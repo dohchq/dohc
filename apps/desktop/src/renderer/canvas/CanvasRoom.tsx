@@ -49,6 +49,7 @@ import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import { createMarkdown } from "./CanvasFooter";
 import { importCanvasFiles } from "./canvasImport";
+import { PrivateAsk } from "./PrivateAsk";
 import "./room.css";
 
 function read(key: string) {
@@ -145,9 +146,22 @@ export function appendDrawingDraft(
   return true;
 }
 
-/** Adds a web page and what was selected on it to the Room's draft, for the person to review and send. */
-// A page can't name people, agents, files or work in the draft: a word joiner follows each "@".
+// Keep mentions and file links in quoted material inert.
 const inert = (text: string) => text.replace(/@/g, "@\u2060");
+
+export function appendPrivateAnswer(draft: TextDraft, answer: string) {
+  const { text, files } = splitComposerDraft(draft.get());
+  const block = inert(answer)
+    .split(/\r\n?|\n|\u2028|\u2029/u)
+    .map((line) => "> " + line)
+    .join("\n");
+  draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
+}
+
+export function addAnswerToRoom(ctx: CanvasContext, answer: string) {
+  appendPrivateAnswer(roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report), answer);
+  ctx.open({ kind: "room" });
+}
 
 export function appendRoomDraft(
   ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
@@ -351,6 +365,10 @@ function Room({
     failed: (error, retry) => report("Could not open this link.", error, retry),
   });
   const [text] = useState(() => roomDraft(scope, report));
+  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
+  const openQuestion = useCallback((message: ChatMessageRecord, revealRoom: () => void) => {
+    setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+  }, []);
   const replyDraft = useCallback(
     (id: string) => roomDraft(scope + ":reply:" + id, report),
     [scope, report],
@@ -427,6 +445,7 @@ function Room({
     <div className="cv-room" data-canvas-room>
       <WorkReferences.Provider value={links}>
         <ChatLane
+          onAskAgent={openQuestion}
           room={{
             focusComposer,
             resolving,
@@ -517,6 +536,30 @@ function Room({
           onFocusLanded={onFocusLanded}
         />
       </WorkReferences.Provider>
+      {ask && (
+        <PrivateAsk
+          source={{
+            workspaceId,
+            canvasFolder: folder,
+            origin: { kind: "message", threadId: ask.threadId, messageId: ask.messageId },
+          }}
+          setup={() => {
+            setAsk(undefined);
+            openAgents();
+          }}
+          close={() => setAsk(undefined)}
+          addToDraft={
+            shared
+              ? (answer) => {
+                  appendPrivateAnswer(text, answer);
+                  setAsk(undefined);
+                  ask.revealRoom();
+                  focusComposer?.();
+                }
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

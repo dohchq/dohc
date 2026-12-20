@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   ArrowUpRight,
+  Bot,
   File,
   History,
   Info,
@@ -21,6 +22,7 @@ import { formatChatDay, formatClock, sameChatDay } from "../time";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { CanvasContext } from "./types";
+import { PrivateAsk } from "./PrivateAsk";
 import "./history.css";
 
 function author(m: Moment) {
@@ -45,15 +47,24 @@ function author(m: Moment) {
 }
 
 const operation = { delete: "deleted", write: "saved", rename: "renamed" };
-type Props = { ctx: CanvasContext; close: () => void; openHomeHistory: () => void };
+type Props = {
+  ctx: Pick<CanvasContext, "workspaceId" | "folder" | "title" | "files" | "open" | "versionEpoch"> &
+    Partial<Pick<CanvasContext, "openSettings">>;
+  close: () => void;
+  openHomeHistory?: () => void;
+  addToDraft?: (answer: string) => void;
+};
 
 export function CanvasHistory(props: Props) {
   const { workspaceId, folder } = props.ctx;
-  return <Timeline key={JSON.stringify([workspaceId, folder])} {...props} />;
+  return (
+    <Timeline key={JSON.stringify([workspaceId, folder, props.ctx.versionEpoch])} {...props} />
+  );
 }
 
-function Timeline({ ctx, close, openHomeHistory }: Props) {
+function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
   const { workspaceId, folder } = ctx;
+  const [selection, select] = useState<string[]>();
   const [help, setHelp] = useState(false);
   const [page, setPage] = useState<{ index: number; prior: Moment[]; cursor?: TimelineCursor }>({
     index: 0,
@@ -96,6 +107,8 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
           return [entry.moment];
         }) ?? [],
       );
+  const canAsk = (m: Moment) => !m.protected && m.versionId === "main";
+  const visible = changes.filter(canAsk).map((m) => m.id);
   // Reads the newest page again. Older pages reload on demand, as in the home's History.
   // A fresh page shows no rows until it answers, for rows that may be another version's.
   function reload(fresh = false) {
@@ -134,7 +147,7 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
       stopNames();
     };
   }, [workspaceId, folder]);
-  return (
+  const history = (
     <Overlay
       onClose={close}
       panelProps={{ ...dialogPanel("History"), className: "cv-panel cv-history" }}
@@ -156,6 +169,14 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
           <X size={17} />
         </button>
       </header>
+      {!help && ready && visible.length > 0 && (
+        <button className="cv-btn cv-ask-history" onClick={() => select(visible)}>
+          <Bot size={15} aria-hidden /> Ask my agent
+          <span aria-hidden>
+            {visible.length} {visible.length === 1 ? "change" : "changes"}
+          </span>
+        </button>
+      )}
       {help && (
         <section aria-label="What’s included?" tabIndex={0}>
           <h3>What’s included?</h3>
@@ -205,17 +226,29 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
               {(!i || !sameChatDay(changes[i - 1].recordedAtMs, m.recordedAtMs)) && (
                 <h3>{formatChatDay(m.recordedAtMs)}</h3>
               )}
-              {open ? (
-                <button
-                  className="cv-change"
-                  title={"Open current file · " + name}
-                  onClick={() => ctx.open({ kind: "file", path: m.path })}
-                >
-                  {row}
-                </button>
-              ) : (
-                <div className="cv-change">{row}</div>
-              )}
+              <div className="cv-change-row">
+                {open ? (
+                  <button
+                    className="cv-change"
+                    title={"Open current file · " + name}
+                    onClick={() => ctx.open({ kind: "file", path: m.path })}
+                  >
+                    {row}
+                  </button>
+                ) : (
+                  <div className="cv-change">{row}</div>
+                )}
+                {canAsk(m) && (
+                  <button
+                    className="cv-icon"
+                    title="Ask my agent about this change"
+                    aria-label={"Ask my agent about " + name}
+                    onClick={() => select([m.id])}
+                  >
+                    <Bot size={15} aria-hidden />
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}
@@ -251,10 +284,33 @@ function Timeline({ ctx, close, openHomeHistory }: Props) {
           {help ? <History size={15} /> : <Info size={15} />}
           {help ? "Back to changes" : "What’s included?"}
         </button>
-        <button className="cv-btn" data-testid="canvas-open-home-history" onClick={openHomeHistory}>
-          All changes <ArrowRight size={15} />
-        </button>
+        {openHomeHistory && (
+          <button
+            className="cv-btn"
+            data-testid="canvas-open-home-history"
+            onClick={openHomeHistory}
+          >
+            All changes <ArrowRight size={15} />
+          </button>
+        )}
       </footer>
     </Overlay>
+  );
+  return (
+    <>
+      {history}
+      {selection && !blocked && (
+        <PrivateAsk
+          source={{
+            workspaceId,
+            canvasFolder: folder,
+            origin: { kind: "history", momentIds: selection },
+          }}
+          close={() => select(undefined)}
+          setup={ctx.openSettings ? () => ctx.openSettings?.("add") : undefined}
+          addToDraft={addToDraft}
+        />
+      )}
+    </>
   );
 }

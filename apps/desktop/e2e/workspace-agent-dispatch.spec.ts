@@ -1278,3 +1278,78 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
+
+test("Ask my agent keeps a Room question and a canvas change out of chat", async () => {
+  test.setTimeout(150_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await seedWorkspaceManifest(temp, "private-ask-e2e");
+    const env = await installFakeAgentTools(temp);
+    const executable = join(
+      temp.baseDir,
+      "agent tools",
+      process.platform === "win32" ? "claude.cmd" : "claude",
+    );
+    const settings: DesktopUserSettings = {
+      ...DEFAULT_USER_SETTINGS,
+      profile: { preferredName: "Sam" },
+      agents: {
+        default: {
+          name: "Nova",
+          hue: "olive",
+          launch: { tool: "claude", executable },
+          changesFiles: true,
+          enabled: true,
+          timeoutMinutes: 1,
+        },
+      },
+    };
+    await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
+    desktop = await launchDesktopApp({ workspace: temp, env });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    const room = await openAgentRoom(page);
+    await chooseRoomAgent(page, room, "No agent");
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("We need 20 posters by Friday.");
+    await composer.press("Enter");
+    const message = room.getByTestId("chats-lane-message");
+    await expect(message).toHaveCount(1);
+    await composer.fill("I'll check with the printer.");
+    await message.hover();
+    await message.getByRole("button", { name: "Ask my agent" }).click();
+    const ask = page.getByRole("dialog", { name: "Ask my agent" });
+    await expect(ask.locator("blockquote")).toContainText("20 posters");
+    const question = ask.getByRole("textbox", { name: "Question" });
+    await question.fill("What should I confirm before I reply?");
+    const capture = async (name: string) => {
+      if (!process.env.UI_AUDIT_SHOT_DIR) return;
+      await mkdir(process.env.UI_AUDIT_SHOT_DIR, { recursive: true });
+      await waitForVisibleAnimations(page);
+      await page.screenshot({ path: join(process.env.UI_AUDIT_SHOT_DIR, name + ".png") });
+    };
+    await capture("ask-room");
+    await ask.getByRole("button", { name: "Ask Nova" }).click();
+    await expect(ask).toContainText("Private answer from claude", { timeout: 45_000 });
+    await capture("ask-answer");
+    await ask.getByRole("button", { name: "Close private question" }).click();
+    await expect(composer).toHaveValue("I'll check with the printer.");
+    await expect(message).toHaveCount(1);
+    await expect(room).not.toContainText("Private answer");
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    const history = page.getByRole("dialog", { name: "History", exact: true });
+    await history.getByRole("button", { name: "Ask my agent about Layout" }).first().click();
+    await expect(ask.locator("blockquote")).toContainText("canvas.dohc.json");
+    await question.fill("What changed on this canvas?");
+    await capture("ask-change");
+    await ask.getByRole("button", { name: "Ask Nova" }).click();
+    await expect(ask).toContainText("Private answer from claude", { timeout: 45_000 });
+    await ask.getByRole("button", { name: "Close private question" }).click();
+    await history.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(composer).toHaveValue("I'll check with the printer.");
+    await expect(message).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});

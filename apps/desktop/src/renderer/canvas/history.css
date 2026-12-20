@@ -51,6 +51,20 @@
     & .cv-btn:last-child {color:var(--cv-ink)}
   }
 }
+.cv-history .cv-ask-history {
+  flex:none;
+  margin:8px 16px 0;
+  gap:6px;
+  justify-content:flex-start;
+  color:var(--cv-ink);
+  & span {margin-left:auto;color:var(--cv-muted);font-size:12px}
+}
+.cv-change-row {
+  display:flex;
+  align-items:center;
+  & > .cv-change {flex:1;min-width:0}
+  & > .cv-icon {flex:none}
+}
 .cv-change {
   width:100%;
   display:grid;

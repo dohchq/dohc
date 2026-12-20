@@ -117,7 +117,7 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
-import { CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import { addAnswerToRoom, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
@@ -2810,6 +2810,14 @@ function Desk({
             <CanvasHistory
               close={close}
               openHomeHistory={showAllChanges}
+              addToDraft={
+                ctx.channel.fileLinks?.kind === "shared"
+                  ? (answer) => {
+                      close();
+                      addAnswerToRoom(ctx, answer);
+                    }
+                  : undefined
+              }
               ctx={{
                 ...ctx,
                 open: (source) => {

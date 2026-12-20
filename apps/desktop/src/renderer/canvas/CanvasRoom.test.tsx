@@ -43,6 +43,7 @@ function room(
   id: string,
   settings: CanvasContext["settings"] = nova,
   focusComposer?: () => void,
+  shared = false,
   open: CanvasContext["open"] = vi.fn(),
 ) {
   return (
@@ -57,7 +58,11 @@ function room(
               title: id,
               canvasTitles: new Map([["shop-folder", "Shop"]]),
               folder: id,
-              channel: channel({ id, type: "chat" }),
+              channel: channel({
+                id,
+                type: "chat",
+                ...(shared && { fileLinks: { kind: "shared", shares: [[id]] } }),
+              }),
               revision: 0,
               files: [{ kind: "file", path: "Notes.md" }],
               folders: [],
@@ -493,11 +498,51 @@ it("reads a previous conversation without posting or marking it read", async () 
   expect(chat.calls("markChatThreadRead")).toEqual([]);
 });
 
+it("asks only on Send, keeps the answer private and appends an inert quote to the shared Room draft", async () => {
+  const preparePrivateAsk = vi.fn().mockResolvedValue({
+    evidence: "> Casey: Stock?",
+    revision: "v1",
+    agents: [{ id: "nova", name: "Nova" }],
+  });
+  const askPrivately = vi.fn().mockResolvedValue({ answer: "18 copies\n@Nova @[Prices.md]" });
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, preparePrivateAsk, askPrivately });
+  chat.addThread("shop-thread", "Shop");
+  chat.post("shop-thread", "request", "Stock?");
+  render(room("Shop", nova, undefined, true));
+  await screen.findByText("Stock?");
+  write("I'll check.");
+  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+  const question = await screen.findByRole("textbox", { name: "Question" });
+  const source = {
+    workspaceId: "home",
+    canvasFolder: "Shop",
+    origin: { kind: "message", messageId: "request", threadId: "shop-thread" },
+  };
+  expect(preparePrivateAsk).toHaveBeenCalledWith(source);
+  expect(askPrivately).not.toHaveBeenCalled();
+  fireEvent.change(question, { target: { value: "How many?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  const add = await screen.findByRole("button", { name: "Add to Room draft" });
+  expect(askPrivately).toHaveBeenCalledWith({
+    ...source,
+    revision: "v1",
+    requestId: expect.any(String),
+    question: "How many?",
+    agentId: "nova",
+  });
+  expect(input().value).toBe("I'll check.");
+  fireEvent.click(add);
+  expect(input().value).toBe("I'll check.\n\n> 18 copies\n> @\u2060Nova @\u2060[Prices.md]");
+  expect(screen.queryByRole("dialog", { name: "Ask my agent" })).toBeNull();
+  expect(started()).toEqual([]);
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
 it("opens a section a Room message links to at that section", async () => {
   chat.addThread("Shop-thread", "Shop");
   chat.post("Shop-thread", "message-1", "See @[Notes.md#Plan] first");
   const open = vi.fn();
-  render(room("Shop", nova, undefined, open));
+  render(room("Shop", nova, undefined, false, open));
   fireEvent.click(await screen.findByTestId("chats-lane-message-body-file-mention"));
   expect(open).toHaveBeenCalledWith(
     { kind: "file", path: "Notes.md" },

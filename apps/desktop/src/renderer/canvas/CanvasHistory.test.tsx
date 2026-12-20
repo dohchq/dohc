@@ -17,6 +17,9 @@ import type { CanvasContext } from "./types";
 const listHistory = vi.hoisted(() =>
   vi.fn<(input: ListHistoryPayload) => Promise<ListHistoryResult>>(),
 );
+const preparePrivateAsk = vi.hoisted(() => vi.fn());
+const askPrivately = vi.hoisted(() => vi.fn());
+const stopPrivateAsk = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => ({
   activity: new Set<(event: WorkspaceActivityEvent) => void>(),
   names: new Set<(event: { workspaceId: string }) => void>(),
@@ -24,6 +27,9 @@ const listeners = vi.hoisted(() => ({
 vi.mock("../bridge", () => ({
   bridge: () => ({
     listHistory,
+    preparePrivateAsk,
+    askPrivately,
+    stopPrivateAsk,
     platform: "linux",
     onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
       listeners.activity.add(listener);
@@ -39,6 +45,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   listHistory.mockReset();
+  vi.clearAllMocks();
 });
 const activity = (event: WorkspaceActivityEvent) =>
   act(() => listeners.activity.forEach((listener) => listener(event)));
@@ -202,4 +209,85 @@ it("drops the newest page's rows when a broad change's read fails", async () => 
   await settle();
   expect(screen.getByText(/Couldn’t load/)).toBeTruthy();
   expect(screen.queryByText(/flyer\.pdf/)).toBeNull();
+});
+
+it("asks privately about visible changes only and stops a pending request on a canvas switch", async () => {
+  const answer = deferred<{ answer: string }>();
+  listHistory.mockResolvedValue(
+    timelinePage([
+      file(source, { id: "first" }),
+      file(folder + "/private.txt", { id: "private", protected: true }),
+      file(folder + "/removed.doc", { id: "second", operation: "delete" }),
+    ]),
+  );
+  preparePrivateAsk.mockResolvedValue({
+    revision: "observed",
+    evidence: "Mia saved flyer.pdf",
+    agents: [{ id: "nova", name: "Nova" }],
+  });
+  askPrivately.mockReturnValue(answer.promise);
+  stopPrivateAsk.mockResolvedValue(undefined);
+  const { switchCanvas } = setup();
+  await screen.findByText("flyer.pdf saved");
+  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+  const input = await screen.findByRole("textbox", { name: "Question" });
+  const target = {
+    workspaceId: "workspace",
+    canvasFolder: folder,
+    origin: { kind: "history", momentIds: ["first", "second"] },
+  };
+  expect(preparePrivateAsk).toHaveBeenCalledWith(target);
+  expect(askPrivately).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "What changed?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  expect(askPrivately).toHaveBeenCalledWith({
+    ...target,
+    agentId: "nova",
+    question: "What changed?",
+    revision: "observed",
+    requestId: expect.any(String),
+  });
+  switchCanvas();
+  expect(stopPrivateAsk).toHaveBeenCalledWith({
+    workspaceId: "workspace",
+    requestId: askPrivately.mock.calls[0]![0].requestId,
+  });
+  await act(async () => answer.resolve({ answer: "Old canvas answer" }));
+  expect(screen.queryByText("Old canvas answer")).toBeNull();
+});
+
+it("keeps the question editable on a refused send and never displays a stopped answer", async () => {
+  listHistory.mockResolvedValue(timelinePage([file(source)]));
+  const reply = deferred<{ answer: string }>();
+  const stopping = deferred<void>();
+  const agents = [
+    { id: "disabled", name: "Local", reason: "Choose another agent." },
+    { id: "nova", name: "Nova" },
+  ];
+  preparePrivateAsk
+    .mockResolvedValueOnce({ revision: "old", evidence: "First version", agents })
+    .mockResolvedValueOnce({ revision: "new", evidence: "Current version", agents });
+  askPrivately.mockRejectedValueOnce(new Error("Changed")).mockReturnValueOnce(reply.promise);
+  stopPrivateAsk.mockReturnValueOnce(stopping.promise);
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "Ask my agent about flyer.pdf" }));
+  const field = await screen.findByRole("textbox", { name: "Question" });
+  fireEvent.change(field, { target: { value: "What's the deadline?" } });
+  const picker = screen.getByRole("combobox", { name: "Your agent" });
+  fireEvent.change(picker, { target: { value: "disabled" } });
+  expect(screen.getByText("Choose another agent.")).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Ask Local" }).disabled).toBe(true);
+  fireEvent.change(picker, { target: { value: "nova" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  fireEvent.click(await screen.findByText("Refresh context"));
+  await screen.findByText("Current version");
+  expect(screen.getByDisplayValue("What's the deadline?")).toBeTruthy();
+  expect(askPrivately).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  expect(askPrivately.mock.calls[1]![0].revision).toBe("new");
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await act(async () => reply.resolve({ answer: "Late answer" }));
+  await act(async () => stopping.resolve());
+  expect(screen.queryByText("Late answer")).toBeNull();
+  expect(screen.getByDisplayValue("What's the deadline?")).toBeTruthy();
 });

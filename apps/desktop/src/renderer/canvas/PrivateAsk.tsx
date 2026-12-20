@@ -1,0 +1,248 @@
+import { Bot, LockKeyhole, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { PrivateAskSource } from "../../ipc/bridgeContract";
+import { withErrorWords } from "../../ipc/errorWords";
+import { bridge } from "../bridge";
+import { dialogPanel, Overlay } from "../Overlay";
+import { PrimaryButton, SecondaryButton } from "../ui/controls";
+import { CopyButton } from "../ui/CopyButton";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+
+type Props = {
+  source: PrivateAskSource;
+  close: () => void;
+  addToDraft?: (answer: string) => void;
+  setup?: () => void;
+};
+
+export function PrivateAsk(props: Props) {
+  return <Question key={JSON.stringify(props.source)} {...props} />;
+}
+
+function Question({ source, close, addToDraft, setup }: Props) {
+  const { workspaceId } = source;
+  const draft = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify(source),
+    load: () => bridge().preparePrivateAsk(source),
+  });
+  const [choice, choose] = useState<string>();
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [running, setRunning] = useState(false);
+  const [failure, setFailure] = useState("");
+  const active = useRef<{ requestId: string; stopping: boolean } | null>(null);
+  const agents = draft.value?.agents ?? [];
+  const agent =
+    choice === undefined
+      ? (agents.find((item) => !item.reason) ?? agents[0])
+      : agents.find((item) => item.id === choice);
+  const editor = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    if (draft.value) editor.current?.focus();
+  }, [draft.value]);
+
+  useLayoutEffect(
+    () => () => {
+      const requestId = active.current?.requestId;
+      active.current = null;
+      if (requestId)
+        void bridge()
+          .stopPrivateAsk({ workspaceId, requestId })
+          .catch(() => {});
+    },
+    [workspaceId],
+  );
+
+  async function ask() {
+    if (
+      !agent ||
+      agent.reason ||
+      !draft.value ||
+      draft.pending ||
+      !question.trim() ||
+      active.current
+    )
+      return;
+    const requestId = crypto.randomUUID();
+    const run = { requestId, stopping: false };
+    active.current = run;
+    setRunning(true);
+    setFailure("");
+    try {
+      const result = await bridge().askPrivately({
+        ...source,
+        agentId: agent.id,
+        question: question.trim(),
+        revision: draft.value.revision,
+        requestId,
+      });
+      if (active.current === run && !run.stopping) setAnswer(result.answer);
+    } catch (error) {
+      if (active.current === run && !run.stopping)
+        setFailure(withErrorWords("Your agent couldn't answer.", error));
+    } finally {
+      if (active.current === run && !run.stopping) {
+        active.current = null;
+        setRunning(false);
+      }
+    }
+  }
+  async function stop() {
+    const run = active.current;
+    if (!run || run.stopping) return;
+    // The runner can answer while the desktop is acknowledging Stop.
+    run.stopping = true;
+    try {
+      await bridge().stopPrivateAsk({ workspaceId, requestId: run.requestId });
+    } catch (error) {
+      if (active.current === run)
+        setFailure(withErrorWords("Couldn’t confirm the request stopped.", error));
+    } finally {
+      if (active.current === run) {
+        active.current = null;
+        setRunning(false);
+        editor.current?.focus();
+      }
+    }
+  }
+  return (
+    <Overlay
+      onClose={close}
+      panelProps={{
+        ...dialogPanel("Ask my agent"),
+        className: "w-full max-w-lg rounded-2xl border border-line bg-panel p-5 text-ink shadow-xl",
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <Bot size={18} aria-hidden />
+        <h2 className="mr-auto text-base font-semibold">Ask my agent</h2>
+        <button
+          type="button"
+          aria-label={running ? "Stop and close" : "Close private question"}
+          onClick={close}
+          className="rounded-md p-1 text-muted hover:bg-hover"
+        >
+          <X size={16} aria-hidden />
+        </button>
+      </div>
+      <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
+        <LockKeyhole size={14} className="shrink-0" aria-hidden />
+        Your question and answer stay out of the Room. Edits to shared work are visible to others.
+      </p>
+      {draft.pending ? (
+        <p role="status" className="mt-4">
+          Loading context…
+        </p>
+      ) : draft.error ? (
+        <div className="mt-4">
+          <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
+          <SecondaryButton onClick={draft.retry}>Try again</SecondaryButton>
+        </div>
+      ) : (
+        draft.value && (
+          <>
+            <blockquote className="my-4 max-h-36 overflow-auto whitespace-pre-wrap break-words border-l-2 border-line px-3 text-sm text-muted">
+              {draft.value.evidence}
+            </blockquote>
+            {answer ? (
+              <>
+                <p className="mb-3 whitespace-pre-wrap break-words text-sm text-muted">
+                  {question}
+                </p>
+                <h3 className="text-sm font-semibold">{agent?.name}</h3>
+                <p
+                  role="status"
+                  className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words text-sm select-text"
+                >
+                  {answer}
+                </p>
+                <footer className="mt-4 flex flex-wrap justify-end gap-2">
+                  <CopyButton label="Copy answer" getText={() => answer} size="button" />
+                  {addToDraft && (
+                    <PrimaryButton onClick={() => addToDraft(answer)}>
+                      Add to Room draft
+                    </PrimaryButton>
+                  )}
+                </footer>
+              </>
+            ) : agents.length === 0 ? (
+              <>
+                <p className="text-sm">
+                  Set up an agent on this computer to ask a private question.
+                </p>
+                {setup && <SecondaryButton onClick={setup}>Set up an agent</SecondaryButton>}
+              </>
+            ) : (
+              <>
+                <textarea
+                  aria-label="Question"
+                  data-unsaved={!!question || undefined}
+                  ref={editor}
+                  value={question}
+                  readOnly={running}
+                  rows={3}
+                  placeholder="What would you like to ask?"
+                  onChange={(event) => setQuestion(event.target.value)}
+                  className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
+                />
+                {agent?.reason && (
+                  <p role="status" className="text-sm text-muted">
+                    {agent.reason}
+                  </p>
+                )}
+                {failure && (
+                  <div role="alert" className="text-sm text-danger">
+                    {failure}{" "}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => {
+                        setFailure("");
+                        void draft.retry();
+                      }}
+                    >
+                      Refresh context
+                    </button>
+                  </div>
+                )}
+                <footer className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <select
+                    className="max-w-48 truncate rounded-md border border-line bg-bg px-2 py-1 text-sm"
+                    aria-label="Your agent"
+                    disabled={running}
+                    value={agent?.id ?? ""}
+                    onChange={(event) => choose(event.target.value)}
+                  >
+                    {!agent && <option value="">Choose an agent</option>}
+                    {agents.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                  {running ? (
+                    <>
+                      <span role="status" className="text-sm text-muted">
+                        Working…
+                      </span>
+                      <SecondaryButton onClick={stop}>Stop</SecondaryButton>
+                    </>
+                  ) : (
+                    <PrimaryButton
+                      disabled={!agent || !!agent.reason || !question.trim()}
+                      onClick={ask}
+                    >
+                      Ask {agent?.name ?? "my agent"}
+                    </PrimaryButton>
+                  )}
+                </footer>
+              </>
+            )}
+          </>
+        )
+      )}
+    </Overlay>
+  );
+}
