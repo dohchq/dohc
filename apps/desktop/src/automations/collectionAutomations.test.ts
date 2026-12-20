@@ -35,8 +35,10 @@ import {
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { localAutomationStoreFolder } from "./localAutomationStore";
 
+import { AUTOMATION_SWITCHED_OFF_BODY } from "@dohc/automation-executor/automation-failed-notice";
 import {
   CollectionAutomations,
+  TIMEOUTS_BEFORE_SWITCH_OFF,
   UNREADABLE_REACH,
   type AutomationFailureReport,
   type AutomationSwitchedOff,
@@ -1270,6 +1272,54 @@ describe("Collection automations", () => {
         sharedSettlementNotAccepted: true,
       });
     });
+  });
+
+  it("switches off an automation after three runs in a row time out, and says so in the failure", async () => {
+    const timingOut: Parameters<typeof createAutomationFormulaEvaluator>[0] = () => ({
+      evaluate: async (_scope, formulas) =>
+        formulas.map(() => ({
+          ok: false as const,
+          error: { code: "timeout" as const, message: "The formula ran longer than 100 ms." },
+        })),
+      runCode: async () => {
+        throw new Error("unused");
+      },
+      close: async () => undefined,
+    });
+    const w = await world({
+      automations: {
+        Tasks:
+          "  - id: slow\n    name: Slow\n    when: {field-changed: Status}\n    do: [{set: {Note: '=spin()'}}]\n",
+      },
+      evaluator: createAutomationFormulaEvaluator(timingOut).forWorkspace("workspace"),
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done" });
+    const claims = Array.from({ length: TIMEOUTS_BEFORE_SWITCH_OFF }, () =>
+      w.claim("collection:Tasks#slow", task),
+    );
+    await w.executor.open();
+    for (const claim of claims) await w.settledClaim(claim);
+
+    expect(TIMEOUTS_BEFORE_SWITCH_OFF).toBe(3);
+    expect(claims.map((claim) => claim.state)).toEqual(["failed", "failed", "failed"]);
+    expect(claims[1]!.error).not.toContain(AUTOMATION_SWITCHED_OFF_BODY);
+    expect(claims[2]!.error).toContain(AUTOMATION_SWITCHED_OFF_BODY);
+    const reported = (claimId: string) =>
+      w.failureReports.find((report) => report.failure.claimId === claimId);
+    await w.until(() => reported(claims[2]!.claimId) !== undefined);
+    expect(reported(claims[1]!.claimId)?.failure.switchedOff).toBeUndefined();
+    expect(reported(claims[2]!.claimId)?.failure.switchedOff).toEqual({
+      reason: "consecutive-timeouts",
+      collectionPath: "Tasks",
+    });
+    expect(await readFile(join(w.root, "Tasks", "automations.yaml"), "utf8")).toContain(
+      "enabled: false",
+    );
+    // Its own switch off is no person's, so nobody hears who did it.
+    const reads = w.automationsChanged();
+    w.executor.handleWatcherEvents([{ operation: "update", path: "Tasks/automations.yaml" }]);
+    await w.until(() => w.automationsChanged() > reads);
+    expect(w.switchedOff).toEqual([]);
   });
 
   it("runs a failed press again only for the person who pressed it or the owner", async () => {
