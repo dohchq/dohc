@@ -286,6 +286,21 @@ function scope(
   };
 }
 
+/** Checks the app object without making its owner-only mapping readable through a share. */
+export function canvasAppRoot(storage: StorageContext, workspaceId: string, reference: string) {
+  const row = storage.db
+    .prepare(
+      "SELECT target_json FROM sync_relay_work_references WHERE workspace_id=? AND reference=?",
+    )
+    .get(workspaceId, reference);
+  if (!row) throw notFound();
+  const target = decodeWorkTarget(JSON.parse(String(row.target_json)));
+  if (target.kind !== "app" || target.versionId !== "main") throw notFound();
+  const current = scope(storage, workspaceId, target);
+  if (!current?.live || !current.path?.includes("/")) throw notFound();
+  return current.path.slice(0, current.path.lastIndexOf("/"));
+}
+
 function authorizations(
   storage: StorageContext,
   workspaceId: string,

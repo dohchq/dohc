@@ -53,6 +53,13 @@ export type SyncRelayRoute =
   | AgentChatRoute
   | PersonalAgentToolRoute
   | AppBackendRoute
+  | {
+      route: "canvas-app";
+      shareId: string;
+      reference: string;
+      action: "descriptor" | "blob" | "invoke" | "file" | "upload";
+      sha256?: string;
+    }
   | DatasetRoute
   | {
       route: "named-dataset";
@@ -293,6 +300,19 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   if (parts[1] === "shares") {
     if (parts.length === 2) return { route: "shares-list" };
     const shareId = parseShareId(parts[2]);
+    if (parts[3] === "apps" && /^[a-zA-Z0-9_-]{43}$/.test(parts[4] ?? "")) {
+      const reference = parts[4]!;
+      if (parts.length === 5)
+        return { route: "canvas-app", shareId, reference, action: "descriptor" };
+      if (
+        parts.length === 6 &&
+        (parts[5] === "invoke" || parts[5] === "file" || parts[5] === "upload")
+      )
+        return { route: "canvas-app", shareId, reference, action: parts[5] };
+      if (parts.length === 7 && parts[5] === "blobs" && /^[a-f0-9]{64}$/.test(parts[6]!))
+        return { route: "canvas-app", shareId, reference, action: "blob", sha256: parts[6] };
+      throw notFound();
+    }
     if (parts[3] === "datasets") {
       if (parts.length === 4) return { route: "named-dataset", shareId, action: "list" };
       const datasetId = parts[4];

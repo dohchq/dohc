@@ -53,6 +53,15 @@ import type { StorageContext } from "./storage/context";
 import { assertContentQuota } from "./storage/accountPlans";
 import { canvasShareOf, isCanvasDataKey } from "./storage/canvasShares";
 import {
+  canvasAppGrants,
+  canvasPublicationId,
+  prepareCanvasApproval,
+  type CanvasApproval,
+} from "./storage/canvasApps";
+import { canvasAppRoot } from "./storage/workReferences";
+import { accountIsFenced } from "./storage/accountDeletion";
+import { carriesAppGrant } from "@dohc/security-contract/app-grants";
+import {
   activateOwnerPublication,
   activateSharedPublication,
   assertActiveDatasetBindings,
@@ -871,7 +880,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   } {
     const row = storage.db
       .prepare(
-        "SELECT p.*,m.slug AS member_slug FROM sync_relay_app_publications p LEFT JOIN sync_relay_member_apps m USING(publication_id) WHERE p.workspace_id=? AND p.publication_id=?",
+        "SELECT p.*,m.slug AS member_slug,a.reference AS canvas_reference,a.approval_id FROM sync_relay_app_publications p LEFT JOIN sync_relay_member_apps m USING(publication_id) LEFT JOIN sync_relay_canvas_apps a USING(publication_id) WHERE p.workspace_id=? AND p.publication_id=?",
       )
       .get(auth.workspaceId, publicationId);
     const pendingActivation =
@@ -897,6 +906,68 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       JSON.parse(Buffer.from(bytes).toString("utf8")),
       limits,
     );
+    if (row.canvas_reference !== null || auth.canvas) {
+      const { workspaceId, userId, grantId, canvas } = auth;
+      if (
+        !grantId ||
+        !canvas ||
+        canvas.reference !== row.canvas_reference ||
+        accountIsFenced(storage, userId) ||
+        accountIsFenced(storage, String(row.owner_user_id)) ||
+        grantId !== row.grant_id ||
+        !auth.launch ||
+        activating ||
+        row.active !== 1 ||
+        userId === row.owner_user_id
+      )
+        throw notFound();
+      const {
+        result: { share, grant },
+        access,
+      } = namedGrant(workspaceId, grantId, userId);
+      if (
+        share.shareId !== row.share_id ||
+        share.granterUserId !== row.owner_user_id ||
+        grant.generation !== row.grant_generation ||
+        grant.parentGrantId !== null ||
+        canvasShareOf(storage, share.shareId)?.part !== "canvas" ||
+        canvasAppRoot(storage, workspaceId, canvas.reference) !== candidate.appRoot ||
+        canvasPublicationId(
+          { workspaceId, ownerUserId: share.granterUserId, shareId: share.shareId, grantId },
+          canvas.reference,
+          String(row.approval_id),
+          String(row.manifest_sha256),
+        ) !== publicationId
+      )
+        throw notFound();
+      const tokens = canvasAppGrants(storage, workspaceId, grantId, userId, candidate);
+      const bindings = candidate.capabilities.map((cap) => {
+        if (cap.kind !== "dataset") throw notFound();
+        requireDatasetLiveAndBound(workspaceId, cap.datasetId, publicationId);
+        return storage.db
+          .prepare(
+            "SELECT token FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+          )
+          .get(workspaceId, cap.datasetId, publicationId)!.token;
+      });
+      const authority = named(workspaceId, grantId, userId);
+      const authorityRevision = Number(row.authority_revision);
+      const recipient = launched(auth, {
+        ...authority,
+        operationCeiling: { grantedOnly: true, readOnlyOnly: access !== "edit" },
+        authorityToken: hash(
+          JSON.stringify([
+            authority.authorityToken,
+            canvas.sessionId,
+            publicationId,
+            authorityRevision,
+            tokens,
+            bindings,
+          ]),
+        ),
+      });
+      return { candidate, authorityRevision, resolveAuthority: () => recipient };
+    }
     if (row.member_slug !== null) return memberPublication(auth, publicationId, row, candidate);
     if (row.audience === "workspace")
       return workspacePublication(auth, publicationId, row, candidate);
@@ -956,19 +1027,19 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const grantId = auth.grantId ?? (authorized.ok ? authorized.grant.grantId : undefined);
     if (!grantId) throw notFound();
     const authority = named(auth.workspaceId, grantId, auth.userId);
-    const namedGrant = storage.getShareGrant(grantId);
+    const recipientGrant = storage.getShareGrant(grantId);
     const namedSelector =
       parsed &&
-      namedGrant &&
+      recipientGrant &&
       effectiveShareSelector(
         // Read at most once, when this selector first judges a path in a canvas.
         () => storage.canvasListFolders(share.workspaceId),
         parsed,
-        namedGrant.access,
+        recipientGrant.access,
       );
     if (
-      !namedGrant ||
-      namedGrant.shareId !== share.shareId ||
+      !recipientGrant ||
+      recipientGrant.shareId !== share.shareId ||
       !namedSelector ||
       "kind" in namedSelector ||
       targetVersionId(namedSelector) !== candidate.versionId ||
@@ -2575,6 +2646,41 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           });
         });
         return operations.map((entry) => entry.datasetId);
+      },
+      publishCanvasApp(input: CanvasApproval) {
+        current();
+        const { workspaceId, ownerUserId, candidate } = input;
+        if (
+          candidate.versionId !== MAIN_VERSION_ID ||
+          outsideAppRoot(candidate) ||
+          [candidate.appRoot, ...candidate.inputs.map((file) => file.path)].some(
+            (path) => visibleSharePath(WHOLE_WORKSPACE, path) !== path,
+          ) ||
+          carriesAppGrant(candidate)
+        )
+          throw badRequest("Include a Main app with only its own files and shared list actions.");
+        const approval = prepareCanvasApproval(input);
+        const operations = candidate.capabilities.map((cap) => {
+          if (
+            cap.kind !== "dataset" ||
+            cap.linkReads ||
+            cap.createFields ||
+            capability(candidate, workspaceId, cap.datasetId).operations.some(
+              (op) => op.access === "owner",
+            )
+          )
+            throw badRequest("Only shared list actions can run on a received canvas.");
+          return bindingOf(candidate, workspaceId, cap.datasetId, approval.publicationId);
+        });
+        const write = () => approval.write(storage, limits, nowMs());
+        if (!operations.length) storage.tx(write);
+        else
+          host.setBindings(
+            { kind: "named", workspaceId, userId: ownerUserId },
+            { workspaceId, operations },
+            write,
+          );
+        return { publicationId: approval.publicationId, authorityRevision: 1 };
       },
       /** Shares a verified Member app revision to the workspace, binding all its Collections and superseding its slot. */
       publishMemberApp(

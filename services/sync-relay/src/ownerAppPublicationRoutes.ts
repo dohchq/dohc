@@ -12,6 +12,8 @@ import { ticketRecord } from "./liveTicketInputs";
 import { parseShareId, parseString } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
+import { includedCanvasApps } from "./storage/canvasApps";
+import type { RelayDatasetHost } from "./datasetHost";
 import { getWorkspaceMembership } from "./storage/workspaceMembers";
 import {
   reportUnsentApps,
@@ -71,6 +73,7 @@ export function createOwnerAppPublicationRoutes(options: {
   storage: SyncRelayStorage;
   limits?: AppPublicationLimits;
   collectionsEnabled?: boolean;
+  publishCanvasApp?: RelayDatasetHost["publishCanvasApp"];
   endShareWebLaunches?(launchHashes: readonly string[]): void;
   readiness?(input: {
     workspaceId: string;
@@ -108,6 +111,20 @@ export function createOwnerAppPublicationRoutes(options: {
     if (!limits || !storage.workspaces.isOwnedBy(route.workspaceId, ownerUserId)) throw notFound();
     if (route.action === "publish" && request.method === "GET") {
       const query = new URL(request.url).searchParams;
+      if (query.size === 1 && query.has("canvasGrantId")) {
+        const grantId = parseShareId(query.get("canvasGrantId")!);
+        const current = readCurrentShareGrant(storage, { grantId });
+        if (
+          !current ||
+          current.share.workspaceId !== route.workspaceId ||
+          !options.publishCanvasApp
+        )
+          throw notFound();
+        return response({
+          generation: current.grant.generation,
+          apps: includedCanvasApps(storage as StorageContext, route.workspaceId, grantId),
+        });
+      }
       if (
         [...query.keys()].some((key) => !["appRoot", "cursor", "audience"].includes(key)) ||
         query.getAll("appRoot").length > 1 ||
@@ -339,28 +356,21 @@ export function createOwnerAppPublicationRoutes(options: {
       !!raw && typeof raw === "object" ? (raw as Record<string, unknown>).audience : undefined;
     const workspace = audience === "workspace",
       own = audience === "owner";
-    const input = own
-      ? record(
-          raw,
-          ["audience", "candidate", "expectedCurrentPublicationId"],
-          ["agent", "requireActiveBindingsFrom"],
-        )
-      : workspace
-        ? record(
-            raw,
-            ["audience", "candidate", "expectedCurrentPublicationId"],
-            ["agent", "requireActiveBindingsFrom"],
-          )
+    const canvas = audience === "canvas";
+    const fields = ["candidate", "expectedCurrentPublicationId"];
+    const input =
+      own || workspace
+        ? record(raw, ["audience", ...fields], ["agent", "requireActiveBindingsFrom"])
         : record(
             raw,
             [
+              ...(canvas ? ["audience", "reference"] : []),
               "shareId",
               "grantId",
               "expectedGrantGeneration",
-              "candidate",
-              "expectedCurrentPublicationId",
+              ...fields,
             ],
-            ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
+            canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
           );
     // The version the publisher reviewed against, so an update never silently replaces another one.
     const expected = input.expectedCurrentPublicationId;
@@ -453,6 +463,25 @@ export function createOwnerAppPublicationRoutes(options: {
         "conflict",
         "This deployment publishes only its registered intake app on its link.",
       );
+    if (canvas) {
+      if (
+        !options.publishCanvasApp ||
+        !("grantId" in owner) ||
+        typeof input.reference !== "string" ||
+        !/^[a-zA-Z0-9_-]{43}$/.test(input.reference)
+      )
+        throw notFound();
+      await desktopOnly(fromDesktop, "Include an app from your desktop.");
+      return response(
+        options.publishCanvasApp({
+          ...owner,
+          reference: input.reference,
+          candidate,
+          expectedCurrentPublicationId,
+          agent,
+        }),
+      );
+    }
     return response(
       storage.publishAppPublication({
         ...owner,

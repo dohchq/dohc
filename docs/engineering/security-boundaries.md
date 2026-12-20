@@ -408,6 +408,28 @@ environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
 
+## A named canvas recipient runs an approved build
+
+The relay accepts an explicit canvas publication from the owner's desktop for
+one existing canvas grant. It checks the registered Main app object and records
+the build and its list bindings together. Sending an app to phones, saving
+files and placing a widget do not publish it to a recipient. An update must
+name the previous publication. It can keep or drop lists and operations within
+the same list revision. A different permission set needs a new inclusion.
+
+The recipient's desktop resolves the widget's reference through that share.
+The answer contains the built files and revisions. The source mapping remains
+private. Files already in the shared canvas folder still follow its ordinary
+file grant. As with a link, anything the app bundles is visible to its reader.
+
+Each request uses the recipient's own account and current grant. A list must
+still be included. Its granted actions intersect with the app's approved
+actions, including actions otherwise open to link visitors. View and Comment
+can only read. This path has no sign-in, outside calls, agent access or work
+summary. A level change, replacement or Undo requires a fresh launch. Ending
+the share or withdrawing the publication stops later requests. A new share
+has a new grant and inherits no app approvals.
+
 ## A Member app runs within both its author's and viewer's reach
 
 A Member app runs within both its author's and its viewer's reach

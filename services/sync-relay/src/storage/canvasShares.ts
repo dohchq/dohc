@@ -22,6 +22,12 @@ export function initializeCanvasShareSchema(db: SqliteDb): void {
       workspace_id TEXT NOT NULL
         REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS sync_relay_canvas_apps (
+      publication_id TEXT PRIMARY KEY REFERENCES sync_relay_app_publications(publication_id) ON DELETE CASCADE,
+      reference TEXT NOT NULL CHECK(length(reference)=43),
+      approval_id TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS idx_canvas_apps_reference ON sync_relay_canvas_apps(reference);
   `);
 }
 
@@ -126,6 +132,7 @@ export function retuneCanvasRoom(storage: StorageContext, shareId: string, acces
   const link = canvasShareOf(storage, shareId);
   if (link?.part !== "canvas") return;
   const room = roomAccessFor(access);
+  renewCanvasApps(storage, shareId);
   const changed = storage.db
     .prepare(
       `UPDATE sync_relay_share_grants SET access = ?, generation = generation + 1
@@ -143,6 +150,16 @@ export function endCanvasRoom(storage: StorageContext, shareId: string, nowMs: n
   revokeShareInTransaction(storage, link.roomShareId, nowMs);
 }
 
+// Reissue the existing approval for the new level in this same transaction. The
+// grant generation is also part of each launch, so old launches cannot follow.
+function renewCanvasApps(storage: StorageContext, shareId: string) {
+  storage.db
+    .prepare(`UPDATE sync_relay_app_publications AS p SET grant_generation=(
+    SELECT generation FROM sync_relay_share_grants WHERE grant_id=p.grant_id)
+    WHERE share_id=? AND active=1 AND publication_id IN (SELECT publication_id FROM sync_relay_canvas_apps)`)
+    .run(shareId);
+}
+
 /**
  * After Undo, the Room grant comes back at the restored canvas grant's level.
  * Nobody ends or leaves the Room alone, so it ended with that canvas grant.
@@ -156,6 +173,7 @@ export function restoreCanvasRoom(
   const link = canvasShareOf(storage, shareId);
   const canvas = link?.part === "canvas" ? activeGrant(storage, shareId) : undefined;
   if (!link || !canvas) return;
+  renewCanvasApps(storage, shareId);
   refuseSecondCanvasShare(storage, shareId, {
     userId:
       canvas.principal_user_id === null

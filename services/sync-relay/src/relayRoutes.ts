@@ -96,6 +96,11 @@ export const RELAY_ROUTES = {
     pattern: "/sync/link/app-publications/:publicationId/sign-in/:step",
     body: APP_SIGN_IN_BODY_BYTES,
   },
+  "canvas-app": {
+    tier: "handler",
+    pattern: "/sync/shares/:shareId/apps/*",
+    streams: (route, method) => route.action === "upload" && method === "POST",
+  },
   "app-backend": {
     tier: "handler",
     pattern: "/sync/:scope/app-publications/:publicationId/backend/*",
