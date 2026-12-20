@@ -11601,13 +11601,23 @@ function registerIpcHandlers(): AgentDoors {
       files: Record<string, string>,
       signal: AbortSignal,
       progress?: SourceCreationProgress,
+      asPerson = false,
     ) => {
       assertWritableWorkspace(workspace);
+      const person = asPerson ? await localPerson() : null;
       await createDatasetSources(
         workspace.rootPath,
         files,
         signal,
         {
+          // A Collection the person makes stays theirs while an agent runs.
+          writeAs: async (write) => {
+            const capture =
+              person && activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
+            return capture
+              ? await capture.addFilesAs(person, write, (paths) => paths)
+              : await write();
+          },
           register: async () => {
             const locked = mainVersionLocks.get(workspace.workspaceId);
             if (locked) {
@@ -11732,6 +11742,8 @@ function registerIpcHandlers(): AgentDoors {
     DesktopRendererWorkspaceOperation
   >({
     ...datasetDependencies,
+    createSources: (workspace, files, signal, progress) =>
+      datasetDependencies.createSources(workspace, files, signal, progress, true),
     historyPeople: (sender, { workspaceId }) => {
       const labels = historyLabelsFor(sender);
       return {

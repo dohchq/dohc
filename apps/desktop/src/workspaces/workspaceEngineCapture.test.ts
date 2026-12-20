@@ -801,6 +801,50 @@ describe("workspaceEngineCapture agent attribution", () => {
     await engine.stop();
   });
 
+  it("records files added inside the version lock in its turn, and queues work that outlives it", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
+    await engine.setActiveAgentRun(AGENT_RUN);
+    const addGuests = (path: string) =>
+      engine.addFilesAs(
+        RESTORER,
+        async () => {
+          await write(root, path, "{}\n");
+          return [path];
+        },
+        (paths) => paths,
+      );
+
+    // Making a Collection writes its sources while holding the version lock.
+    expect(await engine.withVersionLock(() => addGuests("Guests/dataset.json"))).toEqual([
+      "Guests/dataset.json",
+    ]);
+    expect(await liveMomentAuthors(engine)).toEqual([[RESTORER]]);
+
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let late!: Promise<string[]>;
+    await engine.withVersionLock(async () => {
+      late = gate.then(() => addGuests("Hosts/dataset.json"));
+    });
+    // Work the first lock left running waits for the lock someone holds now,
+    // so it never holds capture alongside that lock's own add.
+    await engine.withVersionLock(async () => {
+      go();
+      await addGuests("Hosts/plan.txt");
+    });
+    expect(await late).toEqual(["Hosts/dataset.json"]);
+    let holds = 0;
+    for (const { method } of requests) {
+      if (method === "capture.hold") holds += 1;
+      if (method === "capture.release") holds -= 1;
+      expect(holds).toBeLessThanOrEqual(1);
+    }
+    expect(requests.filter(({ method }) => method === "capture.hold")).toHaveLength(3);
+    await engine.stop();
+  });
+
   it("records a dropped folder's rule before the files it hides, and nothing through a link", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const engine = liveCapture(root, new VersionedLoopbackEngine());

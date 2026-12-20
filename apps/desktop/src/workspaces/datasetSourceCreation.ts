@@ -27,6 +27,8 @@ export async function createDatasetSources(
   files: Record<string, string>,
   signal: AbortSignal,
   finish: {
+    /** Runs the writes, which resolve to the paths written. */
+    writeAs?(write: () => Promise<string[]>): Promise<unknown>;
     register(): Promise<unknown>;
     capture(): Promise<unknown>;
     verify(): Promise<unknown>;
@@ -42,23 +44,27 @@ export async function createDatasetSources(
     await existingSource(root, path, source);
   }
   const created: string[] = [];
-  progress?.("write", [...created]);
-  for (const [path, source] of entries) {
-    signal.throwIfAborted();
-    try {
-      await createFile(root, path, source, { exclusive: true });
-    } catch (error) {
-      if (error instanceof CreatedFileWriteError) {
-        created.push(path);
-        progress?.("write", [...created]);
-        throw error;
-      }
-      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
-      await existingSource(root, path, source);
-    }
-    created.push(path);
+  const write = async () => {
     progress?.("write", [...created]);
-  }
+    for (const [path, source] of entries) {
+      signal.throwIfAborted();
+      try {
+        await createFile(root, path, source, { exclusive: true });
+      } catch (error) {
+        if (error instanceof CreatedFileWriteError) {
+          created.push(path);
+          progress?.("write", [...created]);
+          throw error;
+        }
+        if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+        await existingSource(root, path, source);
+      }
+      created.push(path);
+      progress?.("write", [...created]);
+    }
+    return created;
+  };
+  await (finish.writeAs ? finish.writeAs(write) : write());
   signal.throwIfAborted();
   progress?.("register", [...created]);
   await finish.register();

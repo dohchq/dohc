@@ -119,6 +119,7 @@ import { MAX_DESKTOP_CAPTURE_TEXT_BYTES } from "@dohc/workspace-engine-client/li
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { isTextMediaType, mediaTypeForPath } from "@dohc/workspace-fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, type Stats } from "node:fs";
 import {
@@ -911,7 +912,8 @@ export interface WorkspaceEngineCapture {
   // capture records nothing, then records the files `added` names under
   // `author`, so the agent is not credited with them. Capture records anything
   // else once the hold ends. With no agent running, or when History cannot
-  // hold capture, `work` runs on its own.
+  // hold capture, `work` runs on its own. Inside `withVersionLock`, it runs
+  // in the lock's turn.
   addFilesAs<Result>(
     author: MomentWriteAuthor,
     work: () => Promise<Result>,
@@ -2126,6 +2128,8 @@ export function createWorkspaceEngineCapture(
   let agentRunApplied = false;
   // Imports copying with no run; a run starting waits for them.
   const addingWithoutRun = new Set<Promise<unknown>>();
+  // The version lock a call runs inside, while it is still held.
+  const versionLock = new AsyncLocalStorage<{ held: boolean }>();
   const durableLocalListeners = new Set<(path: string) => void>();
   let ydocOpenAbort = new AbortController();
   const captureWaitAbort = new AbortController();
@@ -7332,7 +7336,7 @@ export function createWorkspaceEngineCapture(
         adding.then(done, done);
         return adding;
       }
-      return enqueueResult("authored file add", async () => {
+      const add = async () => {
         const engine = await engineStore();
         const { holdCapture, renewCapture, releaseCapture } = engine;
         if (!holdCapture || !renewCapture || !releaseCapture) return await run();
@@ -7379,7 +7383,10 @@ export function createWorkspaceEngineCapture(
           lease.stop();
           await endCaptureHold((id) => releaseCapture.call(engine, id), holdId);
         }
-      }).catch((error: unknown) => {
+      };
+      // Inside its version lock, the caller already has the chain's turn.
+      const adding = versionLock.getStore()?.held ? add() : enqueueResult("authored file add", add);
+      return adding.catch((error: unknown) => {
         // History could not hold capture, and nothing was added yet.
         if (!started) return work();
         throw error;
@@ -7522,7 +7529,14 @@ export function createWorkspaceEngineCapture(
     },
 
     withVersionLock(work) {
-      return enqueueResult("hold active version", work);
+      return enqueueResult("hold active version", async () => {
+        const lock = { held: true };
+        try {
+          return await versionLock.run(lock, work);
+        } finally {
+          lock.held = false;
+        }
+      });
     },
 
     compareVersions(sourceVersionId, compareOptions) {
