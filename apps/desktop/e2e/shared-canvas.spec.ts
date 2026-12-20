@@ -678,8 +678,8 @@ automations:
         timeout: 60_000,
       })
       .toEqual([orders, stock].sort());
-    // Allowing a step can raise it again for a moment, so the owner allows
-    // whatever is held until nothing is.
+    // A reach check that read the approvals before an Allow can hold the
+    // step again, so the owner allows whatever is held until nothing is.
     const allowHeld = async () => {
       for (const { automationId, definitionHash, step, seq } of (await holds()).holds)
         await api("confirmCollectionAutomationStep", {
