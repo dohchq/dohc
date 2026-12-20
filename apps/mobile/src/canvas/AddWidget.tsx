@@ -1,23 +1,29 @@
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { useLayoutEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { FlatList, TextInput, Text, View, ActivityIndicator } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { SheetModal } from "../home/FileNameSheet";
-import { appGroups } from "../home/homeModel";
 import { ActionPill } from "../notices/ActionPill";
-import { appName } from "../server/phoneApps";
 import { collectionOperations, type PhoneCollection } from "../server/phoneCollections";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { TOUCH } from "../touch";
 import { useView } from "../workspace/useView";
-import { tableChoices, webChoice, widgetKey, type Choice } from "./arrangement";
+import { appChoices, tableChoices, webChoice, widgetKey, type Choice } from "./arrangement";
 import { fileSource } from "./sources/sources";
 import { Widget } from "./Widget";
 
 type Item = Choice | PhoneCollection;
+const nothing = () => () => undefined;
 const browser = {
   kind: "browser",
   name: words.browser,
@@ -35,7 +41,16 @@ export function AddWidget({
 }) {
   const { data, signIn, apps, collections } = useAccountStores();
   const files = useView(views.files);
-  const catalog = useView(apps ? views.apps : null);
+  // The Apps come from the store Home reads, which reads them again after an approve or a revoke, and here each time the
+  // Library opens: an App approved or revoked on another device since shows as it is now.
+  const catalog = useSyncExternalStore(
+    apps?.subscribe ?? nothing,
+    useCallback(() => apps?.state() ?? null, [apps]),
+  );
+  const retryApps = useCallback(() => void apps?.refresh(), [apps]);
+  useEffect(() => {
+    void apps?.check();
+  }, [apps]);
   const lists = useView(collections ? views.collections : null);
   const theme = useTheme();
   const [query, search] = useState("");
@@ -62,21 +77,14 @@ export function AddWidget({
   }, [collection, data, signIn]);
   const options = useMemo(() => {
     const items: Item[] = [{ source: { kind: "room" }, display: { kind: "room" } }];
-    for (const { app } of appGroups(catalog.state.value ?? [])) {
-      const { appRoot, publicationId, authorityRevision } = app;
-      if (!app.member && app.approved && app.audience === "owner" && !isSharedWithMePath(appRoot))
-        items.push({
-          source: { kind: "app", appRoot, publicationId, authorityRevision },
-          display: { kind: "app", name: appName(app) },
-        });
-    }
+    items.push(...appChoices(catalog?.apps ?? null));
     items.push(...(lists.state.value ?? []));
     for (const { path, objectId } of files.state.value ?? []) {
       if (!isCanvasFile(path) && !isSharedWithMePath(path))
         items.push({ source: { kind: "file", path, objectId }, display: fileSource(path) });
     }
     return items;
-  }, [catalog.state.value, lists.state.value, files.state.value]);
+  }, [catalog?.apps, lists.state.value, files.state.value]);
   const match = query.trim().toLowerCase();
   const rows = (collection ? (tables ?? []) : options).filter((item) => {
     if ("datasetId" in item) return item.name.toLowerCase().includes(match);
@@ -92,7 +100,9 @@ export function AddWidget({
     setWeb(false);
     open(undefined);
   };
-  const problem = [files, catalog, lists].find((v) => v.state.problem);
+  const problem = catalog?.problem
+    ? { retry: retryApps }
+    : [files, lists].find((v) => v.state.problem);
   return (
     <SheetModal
       open

@@ -1,8 +1,13 @@
 import { inkScene } from "@dohc/excalidraw-scene/canvas";
 import { ArrangeCanvas, arrangeCanvas, canvasFolder } from "@dohc/workspace-contracts/canvas";
 import { expect, it } from "vitest";
+import { createAppRunner, createWorkspaceApps } from "../apps/appStore";
+import { createScopedEnds } from "../pages/pageLive";
+import { A, appServer, B, page, signedIn, version } from "../server/testApps";
+import { createReadCache } from "../server/workspaceData";
 import {
   additions,
+  appChoices,
   changes,
   fit,
   magnify,
@@ -126,6 +131,48 @@ it("offers readable tables and leaves out a table that only takes submissions", 
   expect(choices.map((c) => c.source)).toEqual([
     { kind: "table", datasetId: "set", tableId: "people" },
   ]);
+});
+
+it("offers the Apps the App catalog store approves since the Library first showed, and none it no longer lists approved", async () => {
+  const server = appServer();
+  const apps = createWorkspaceApps({
+    signIn: signedIn(server),
+    workspaceId: "ws-1",
+    runner: createAppRunner(),
+    fetch: server.fetch,
+    cache: createReadCache(),
+    ends: createScopedEnds(),
+  });
+  const offered = () =>
+    appChoices(apps.state().apps).map(({ source, display }) => [
+      source.kind === "app" && source.publicationId,
+      "name" in display && display.name,
+    ]);
+  const signup = version(A, true, "events/signup", "owner");
+  server.on(
+    "POST",
+    "/sync/ws-1/ops/apps",
+    page([
+      signup,
+      // Neither is the owner's own approved App: a link copy, and one under the folder shares arrive in.
+      version("c".repeat(64), true, "events/link", "link"),
+      version("d".repeat(64), true, "shared-with-me/tracker", "owner"),
+    ]),
+    page([signup, version(B, true, "events/rsvp", "owner")]),
+    page([{ ...signup, approved: false }, version(B, true, "events/rsvp", "owner")]),
+  );
+  await apps.refresh();
+  expect(offered()).toEqual([[A, "signup"]]);
+  // Approved since, on the phone or the desktop: the next check of the catalog offers it.
+  await apps.check(0);
+  expect(offered()).toEqual([
+    [A, "signup"],
+    [B, "rsvp"],
+  ]);
+  // Revoked since: no longer offered, so a save never names it.
+  await apps.check(0);
+  expect(offered()).toEqual([[B, "rsvp"]]);
+  expect(appChoices(null)).toEqual([]);
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {
