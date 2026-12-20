@@ -147,7 +147,20 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
       stopNames();
     };
   }, [workspaceId, folder]);
-  const history = (
+  if (selection && !blocked)
+    return (
+      <PrivateAsk
+        source={{
+          workspaceId,
+          canvasFolder: folder,
+          origin: { kind: "history", momentIds: selection },
+        }}
+        close={() => select(undefined)}
+        setup={ctx.openSettings ? () => ctx.openSettings?.("add") : undefined}
+        addToDraft={addToDraft}
+      />
+    );
+  return (
     <Overlay
       onClose={close}
       panelProps={{ ...dialogPanel("History"), className: "cv-panel cv-history" }}
@@ -295,22 +308,5 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
         )}
       </footer>
     </Overlay>
-  );
-  return (
-    <>
-      {history}
-      {selection && !blocked && (
-        <PrivateAsk
-          source={{
-            workspaceId,
-            canvasFolder: folder,
-            origin: { kind: "history", momentIds: selection },
-          }}
-          close={() => select(undefined)}
-          setup={ctx.openSettings ? () => ctx.openSettings?.("add") : undefined}
-          addToDraft={addToDraft}
-        />
-      )}
-    </>
   );
 }
