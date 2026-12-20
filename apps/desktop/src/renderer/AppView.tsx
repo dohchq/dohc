@@ -161,6 +161,8 @@ export function useAppView(options: {
 
   const fail = useCallback(
     (message: string, cause: unknown, details?: ReadonlyArray<readonly [string, string]>) => {
+      // A live reload change still waiting on main belongs to the app that just failed.
+      request.current += 1;
       approvalsSeen.current = latest.current.approvals;
       setState({ status: "failed", message });
       setLoading(false);
