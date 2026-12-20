@@ -39,6 +39,9 @@ export interface CanvasContext {
     intent?: "reference" | "edit" | "background",
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
+    // The section of a Page to land on, from a section link: MarkdownView's HeadingTarget, written
+    // out so code outside the renderer that reads canvas types doesn't load the editor.
+    heading?: { anchor: string; occurrence?: number; nonce: number },
   ) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;

@@ -26,6 +26,7 @@ import {
   type Agent,
 } from "../../settings/userSettings";
 import { bridge } from "../bridge";
+import { nextLinkNavigation } from "../MarkdownView";
 import { basenameOf } from "../path";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { AgentToolSymbol } from "../ui/KindGlyph";
@@ -498,7 +499,15 @@ function Room({
           mentionCandidates={mentions}
           fileCandidates={shared ? [] : files}
           onAddFiles={shared ? undefined : add}
-          onOpenPath={(path) => ctx.open({ kind: "file", path })}
+          onOpenPath={(path, anchor) =>
+            ctx.open(
+              { kind: "file", path },
+              undefined,
+              undefined,
+              undefined,
+              anchor ? { anchor, nonce: nextLinkNavigation() } : undefined,
+            )
+          }
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}

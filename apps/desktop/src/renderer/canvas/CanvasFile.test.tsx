@@ -14,9 +14,11 @@ vi.mock("../FileInspector", () => ({
     refreshCauses,
     appLookup,
     inAppFolder,
+    headingTarget,
   }: {
     path: string;
-    onOpenPath: (path: string) => void;
+    onOpenPath: (path: string, heading?: { anchor: string; nonce: number }) => void;
+    headingTarget?: { anchor: string };
     refreshCauses: { history: number };
     appLookup?: string;
     inAppFolder?: boolean;
@@ -26,7 +28,8 @@ vi.mock("../FileInspector", () => ({
       <button
         data-app-lookup={appLookup ?? ""}
         data-in-app={String(Boolean(inAppFolder))}
-        onClick={() => onOpenPath("More.md")}
+        data-heading={headingTarget?.anchor ?? ""}
+        onClick={() => onOpenPath("More.md", { anchor: "Plan", nonce: 7 })}
       >
         {path} {refreshCauses.history}
       </button>
@@ -142,4 +145,28 @@ it("locates the original opaque file through the admitted workspace operation", 
   expect(screen.getByText("ABC file")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
   expect(revealExplorerPath).toHaveBeenCalledWith({ workspaceId: "private", path });
+});
+
+it("lands a Page on the section a link names, and passes its own section links on", () => {
+  const ctx = context();
+  render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile
+        ctx={ctx}
+        path="Notes.md"
+        revision={0}
+        headingTarget={{ anchor: "Steps", nonce: 3 }}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const page = screen.getByRole("button");
+  expect(page.getAttribute("data-heading")).toBe("Steps");
+  fireEvent.click(page);
+  expect(ctx.open).toHaveBeenCalledWith(
+    { kind: "file", path: "More.md" },
+    undefined,
+    undefined,
+    undefined,
+    { anchor: "Plan", nonce: 7 },
+  );
 });

@@ -6,7 +6,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
-import type { PageEditor } from "../MarkdownView";
+import type { HeadingTarget, PageEditor } from "../MarkdownView";
 import { ImageView } from "../ImageView";
 import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
@@ -45,6 +45,8 @@ type Props = {
   refreshCauses?: RefreshCauses;
   accessEnded?: boolean;
   onEditorReady?: (page: PageEditor | null) => void;
+  // Where a link that opened this Page lands.
+  headingTarget?: HeadingTarget;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -74,6 +76,7 @@ const sameFile = (a: Props, b: Props) =>
   a.refreshCauses === b.refreshCauses &&
   a.accessEnded === b.accessEnded &&
   a.onEditorReady === b.onEditorReady &&
+  a.headingTarget === b.headingTarget &&
   (
     [
       "workspaceId",
@@ -99,6 +102,7 @@ export const CanvasFile = memo(function CanvasFile({
   refreshCauses,
   accessEnded,
   onEditorReady,
+  headingTarget,
 }: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
@@ -110,7 +114,11 @@ export const CanvasFile = memo(function CanvasFile({
   );
   const causes = refreshCauses ?? own;
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
-  const onOpenPath = useCallback((next: string) => open({ kind: "file", path: next }), [open]);
+  const onOpenPath = useCallback(
+    (next: string, heading?: HeadingTarget) =>
+      open({ kind: "file", path: next }, undefined, undefined, undefined, heading),
+    [open],
+  );
   const { folders, canvasTitles } = ctx;
   const pages = useMemo(
     () => (kind === "markdown" ? canvasPages(files, folders, path, canvasTitles) : undefined),
@@ -137,6 +145,7 @@ export const CanvasFile = memo(function CanvasFile({
       knownMarkdownFiles={pages}
       refreshCauses={causes}
       onOpenPath={onOpenPath}
+      {...(headingTarget ? { headingTarget } : {})}
       {...(allows ? { allows } : {})}
       {...(accessEnded ? { accessEnded } : {})}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
