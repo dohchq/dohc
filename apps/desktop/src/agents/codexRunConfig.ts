@@ -28,6 +28,8 @@ export interface CodexConfigFiles {
   // On macOS, where an organization's profile sets Codex's managed
   // preferences, for this computer and then for this person.
   managedPreferences: readonly string[];
+  // CODEX_HOME, where `--profile <name>` also reads <name>.config.toml.
+  codexHome?: string;
 }
 
 // The person's own Codex files. Null when CODEX_HOME is relative, because
@@ -61,7 +63,20 @@ export function codexConfigFiles(
               : [path.join("/Library/Managed Preferences", folder, "com.openai.codex.plist")],
           )
         : [],
+    codexHome,
   };
+}
+
+// The profile the person's own flags pick. The last one wins.
+export function codexProfileName(args: readonly string[]): string | undefined {
+  let name: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--profile" || arg === "-p") name = args[++index];
+    else if (arg.startsWith("--profile=")) name = arg.slice("--profile=".length);
+    else if (/^-p[^-]/u.test(arg)) name = arg.slice(2).replace(/^=/u, "");
+  }
+  return name;
 }
 
 // Every Codex run reads these files, so an account dohc can't look up skips
@@ -453,6 +468,8 @@ export function codexRunConfig(input: {
   replyOnly?: boolean;
   // A Room's own run (ToolRun.room).
   room?: boolean;
+  // The profile the person's flags pick (codexProfileName).
+  profile?: string;
   readConfig?: (path: string) => string;
   realPath?: (path: string) => string;
   readLink?: (path: string) => string | null;
@@ -482,10 +499,20 @@ export function codexRunConfig(input: {
       }),
     listFolder: input.listFolder ?? ((path: string) => readdirSync(path)),
   };
-  const tables = input.files && readConfigTables(input.files.config, read);
+  const { files, profile: own } = input;
+  const path = input.platform === "win32" ? win32 : posix;
+  const config =
+    !files || own === undefined
+      ? files?.config
+      : files.codexHome
+        ? [...files.config, path.join(files.codexHome, `${own}.config.toml`)]
+        : null;
+  const tables = config && readConfigTables(config, read);
   if (input.room && !tables)
     throw new Error(
-      "dohc can't read your Codex config.toml, so it didn't start this Room's run. Run `codex mcp list` to see why.",
+      files
+        ? `dohc can't read your Codex config.toml${own === undefined ? "" : ` or ${own}.config.toml`}, so it didn't start this Room's run. Run \`codex mcp list\` to see why.`
+        : "dohc didn't start this Room's run because CODEX_HOME isn't a full folder path. Set CODEX_HOME to a full folder path, then try again.",
     );
   if (
     tables?.some(({ table }) => isTable(table.mcp_servers) && CODEX_RUN_NAME in table.mcp_servers)

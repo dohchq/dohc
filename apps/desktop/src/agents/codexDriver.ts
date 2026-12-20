@@ -17,6 +17,7 @@ import {
 } from "./agentToolThreads";
 import {
   codexConfigFiles,
+  codexProfileName,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
 } from "./codexRunConfig";
@@ -150,6 +151,7 @@ export const codexDriver: AgentToolDriver = {
         readOnly,
         replyOnly: readOnly,
         room: run.room === true,
+        profile: readOnly ? undefined : codexProfileName(run.profile.arguments ?? []),
       }),
     ];
     const args = agentProfileArguments(

@@ -3048,6 +3048,8 @@ function withPhysicalWorkspaceOperation<Result>(
 type AgentCaller = {
   readonly key: string;
   readonly operation: DesktopWorkspaceOperation;
+  /** A Room agent's call. */
+  readonly room?: true;
 };
 
 // An agent's call runs in its admitted operation, never in another workspace.
@@ -12728,6 +12730,7 @@ function registerIpcHandlers(): AgentDoors {
     resolveDatasetRevision,
     resolveDatasetArtifacts,
     callerKey: (caller) => localOwnerCliCaller(caller.key),
+    inRoom: (caller) => caller.room === true,
     withWorkspaceOperation: inAdmittedOperation,
   });
   const agentAppPublication: AgentDoors["ownerAppPublication"] = async (
@@ -12736,8 +12739,12 @@ function registerIpcHandlers(): AgentDoors {
     agent,
     room,
   ) => {
-    if (!room)
-      return cliOwnerPublication({ key: operation.workspace.workspaceId, operation }, input, agent);
+    if (!room || "room" in room)
+      return cliOwnerPublication(
+        { key: operation.workspace.workspaceId, operation, ...(room ? { room: true } : {}) },
+        input,
+        agent,
+      );
     const result = await localPublication(
       input,
       "room:" + room.runId,

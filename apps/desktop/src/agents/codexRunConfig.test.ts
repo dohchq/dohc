@@ -6,6 +6,7 @@ import {
   type CodexConfigFiles,
   codexConfigFiles,
   codexMayRunWithoutLogin,
+  codexProfileName,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
 } from "./codexRunConfig";
@@ -166,6 +167,12 @@ describe("a dohc Codex run", () => {
       "mcp_servers.secret.enabled=false",
       "mcp_servers.dohc.enabled=false",
     ]);
+    // A server named dohc is off whatever it runs.
+    expect(
+      room("[mcp_servers.dohc]\ncommand = 'node'\nargs = ['other.js']\n").filter((entry) =>
+        entry.includes(".enabled="),
+      ),
+    ).toEqual(["mcp_servers.dohc.enabled=false"]);
     expect(() => room("[mcp_servers.'my.dohc']\ncommand = 'dohc-mcp'\n")).toThrow(
       "dohc can't leave `my.dohc` out of a Room's run.",
     );
@@ -183,7 +190,38 @@ describe("a dohc Codex run", () => {
         files: null,
         room: true,
       }),
-    ).toThrow("dohc can't read your Codex config.toml");
+    ).toThrow("Set CODEX_HOME to a full folder path");
+  });
+
+  it("leaves the person's dohc servers out of a Room's run when their flags pick a profile", () => {
+    const PROFILE = "/home/sam/.codex/work.config.toml";
+    const room = (profile: string) =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: {
+          requirements: [],
+          config: ["/home/sam/.codex/config.toml"],
+          managedPreferences: [],
+          codexHome: "/home/sam/.codex",
+        },
+        room: true,
+        profile: codexProfileName(["--model", "m", "-p", "work"]),
+        realPath: (path) => path,
+        readConfig: (path) => (path === PROFILE ? profile : missing(path)),
+      });
+    expect(
+      room("[mcp_servers.mine]\ncommand = 'dohc-mcp'\n").filter((entry) =>
+        entry.includes(".enabled="),
+      ),
+    ).toEqual(["mcp_servers.mine.enabled=false"]);
+    expect(() => room("[mcp_servers.mine\n")).toThrow(
+      "dohc can't read your Codex config.toml or work.config.toml",
+    );
+    for (const flags of [["--profile", "work"], ["--profile=work"], ["-pwork"], ["-p=work"]])
+      expect(codexProfileName(flags)).toBe("work");
+    expect(codexProfileName(["--model", "m"])).toBeUndefined();
   });
 
   it("only reads the workspace when read-only, starts none of the person's own tools, and still doesn't trust the workspace", () => {

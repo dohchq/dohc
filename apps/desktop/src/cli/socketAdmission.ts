@@ -240,6 +240,13 @@ const OWNER_ONLY_APP = new Set([
   "reviewReactivation",
   "updateIsland",
 ]);
+const CHAINED_CHAT_WRITES = new Set([
+  "post",
+  "groupCreate",
+  "fileChatStart",
+  "react",
+  "chatDelete",
+]);
 // A Room's own run builds its app with these, and places it for your review.
 export const ROOM_BUILD_ACTIONS = new Set(["prepareLocal", "approve", "cancel"]);
 // Declare a new read or write in packages/workspace-contracts/src/*Declarations.ts
@@ -658,7 +665,7 @@ async function proveAgentYouRun<Found>(
   if (given === null || !hashes.some((hash) => tokenMatches(hash, given)))
     throw new CliCommandError(
       // A thread's secret lasts until dohc quits.
-      thread && given !== null
+      thread
         ? "dohc restarted. Ask again in the thread."
         : "dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents.",
     );
@@ -694,6 +701,9 @@ async function openForCaller(
   const callerSlot =
     run !== undefined ? slot : runSecret === undefined ? null : options.agentRunBySecret(runSecret);
   const chainedRun = (callerSlot?.run.depth ?? 0) > 0;
+  // An automation's agent replies in the thread that woke it (cliServer.ts).
+  if (chainedRun && CHAINED_CHAT_WRITES.has(request.verb))
+    throw new CliCommandError("An automation's agent replies only in the thread that woke it.");
   if ("runId" in request.args && request.args.runId) {
     const runWorkspaceId = options.agentRunWorkspace(request.args.runId);
     // A run id is only a claim unless the request proves it is that run.
@@ -740,7 +750,7 @@ async function openForCaller(
   return run === undefined ? context : { ...context, run };
 }
 
-/** A Room's run, or one an automation started: others can steer either. */
+/** A Room's run, or one an automation started. */
 export function isRoomOrAutomationRun(run?: { room?: unknown; depth: number }): boolean {
   return !!run && (!!run.room || run.depth > 0);
 }

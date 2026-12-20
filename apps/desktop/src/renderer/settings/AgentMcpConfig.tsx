@@ -24,7 +24,6 @@ export function AgentMcpConfig(props: {
           testId={props.copyTestId}
           disabled={props.config === null}
           sensitive={AGENT_SECRET}
-          failure="dohc could not make this agent's secret."
           getText={async () => {
             const text = await props.getText();
             if (text !== null) setCopied(text);

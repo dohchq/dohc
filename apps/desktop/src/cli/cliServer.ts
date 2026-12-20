@@ -268,6 +268,7 @@ export const CLI_ENDPOINT_FILE = "dohc-cli-endpoint";
 const MAX_REQUEST_BYTES = MAX_CLI_REQUEST_BYTES;
 const MAX_FTS_CANDIDATES = 50_000;
 const ADMIN_READS: ReadonlySet<string> = new Set(["list", "describe", "invoke"]);
+const ROOM_IS_WORKING = "A Room agent is working in this home. Try again after the run ends.";
 const LIST_MOMENTS_HARD_LIMIT = 500;
 const MAX_SOCKET_CONNECTIONS = 64;
 const MAX_LARGE_UPLOADS = 4;
@@ -681,7 +682,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   appPublication?(
     request: OwnerAppPublicationRequest,
     agent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
-    room?: RoomBuild,
+    room?: RoomBuild | { room: true },
   ): Promise<OwnerAppPublicationResult>;
   store: LinkedChatStore;
   // Main's answer to whose account a person's read of this thread journals
@@ -2967,6 +2968,12 @@ async function dispatchWorkspace(
         context.run &&
         context.writer.actor === "agent" &&
         ROOM_BUILD_ACTIONS.has(appRequest.action);
+      if (
+        !roomBuild &&
+        context.inRoomRun &&
+        ["approve", "approveStaged", "createLink", "updateIsland"].includes(appRequest.action)
+      )
+        throw new CliCommandError(ROOM_IS_WORKING);
       if (context.chainedRun || context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
       const agent =
@@ -2987,12 +2994,16 @@ async function dispatchWorkspace(
           check();
           return { result };
         });
-      return publish(appRequest, agent);
+      return context.inRoomRun
+        ? publish(appRequest, agent, { room: true })
+        : publish(appRequest, agent);
     }
     case "dataset": {
       if (request.args.request.action === "export" && !request.args.request.savePath)
         throw new CliCommandError("Collection export requires an explicit savePath.");
       const action = request.args.request.action;
+      if (context.inRoomRun && (action === "setGrant" || action === "setDefaults"))
+        throw new CliCommandError(ROOM_IS_WORKING);
       // Grants are owner-only everywhere (socketAdmission.ts). Approving in
       // another person's workspace is too.
       if (context.readOnly && (action === "approve" || action === "approveMigration"))

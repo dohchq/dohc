@@ -1294,7 +1294,7 @@ describe("CLI socket server", () => {
         },
       }),
     ).rejects.toThrow(UNPROVEN);
-    // An agent you run approves as you, outside the Room's build.
+    // An agent you run approves once the Room's run ends.
     await expect(
       invokeAny("appPublication", {
         ...reader,
@@ -1306,7 +1306,7 @@ describe("CLI socket server", () => {
           candidateDigest: "a".repeat(64),
         },
       }),
-    ).rejects.toThrow(/Unexpected approval/);
+    ).rejects.toThrow("A Room agent is working in this home.");
     callerRunSecret = RUN_SECRET;
     // Deploy and rollback are owner-only, with or without a review.
     const deploy = {
@@ -4521,18 +4521,20 @@ describe("CLI socket server", () => {
         });
         try {
           const [verb, verbArgs] = requests({ agentId: "terminal" })[0]!;
-          await expect(
-            rawRequest({
-              token,
-              protocolVersion: CLI_PROTOCOL_VERSION,
-              verb,
-              args: verbArgs,
-              agentSecret: "e".repeat(64),
-            }),
-          ).resolves.toMatchObject({
-            ok: false,
-            error: expect.stringContaining("dohc restarted. Ask again in the thread."),
-          });
+          // A secret from before the restart, or none.
+          for (const agentSecret of ["e".repeat(64), undefined])
+            await expect(
+              rawRequest({
+                token,
+                protocolVersion: CLI_PROTOCOL_VERSION,
+                verb,
+                args: verbArgs,
+                agentSecret,
+              }),
+            ).resolves.toMatchObject({
+              ok: false,
+              error: expect.stringContaining("dohc restarted. Ask again in the thread."),
+            });
         } finally {
           serverOptions.agentSecretHashes = hashes;
         }
@@ -5247,6 +5249,75 @@ describe("CLI socket server", () => {
       }),
     ).rejects.toThrow(OWNER_ONLY);
     expect(dataset).toHaveBeenCalledTimes(2);
+    agentRunSlot = null;
+  });
+
+  it("holds an agent you run's approvals, links and grants while a Room run works in the home", async () => {
+    const reached = vi.fn(async () => {
+      throw new Error("reached");
+    });
+    context = {
+      ...context,
+      dataset: reached as unknown as CliWorkspaceContext["dataset"],
+      appPublication: reached as unknown as CliWorkspaceContext["appPublication"],
+    };
+    agentRunSlot = {
+      run: {
+        agentId: "default",
+        onBehalfOf: "person-local",
+        agentRunId: "room-run-1",
+        depth: 0,
+        dispatch: "run",
+        room: { folder: "canvas-home", wireId: "room-1" },
+      },
+      secret: RUN_SECRET,
+    };
+    callerRunSecret = undefined;
+    const sha = "a".repeat(64);
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const requests: Array<[CliVerb, Record<string, unknown>]> = [
+      ["appPublication", { action: "approve", approvalId: id(1), candidateDigest: sha }],
+      ["appPublication", { action: "approveStaged", stageId: id(2), reviewDigest: sha }],
+      [
+        "appPublication",
+        {
+          action: "createLink",
+          appRoot: "app",
+          paths: ["notes"],
+          access: "view",
+          operationId: id(3),
+        },
+      ],
+      ["appPublication", { action: "updateIsland" }],
+      [
+        "dataset",
+        {
+          action: "setGrant",
+          datasetPath: "items/dataset.json",
+          grantId: "grant-1",
+          grant: { revision: 1, revisionSha256: sha, operationIds: [id(4)], discover: true },
+        },
+      ],
+      [
+        "dataset",
+        {
+          action: "setDefaults",
+          datasetPath: "items/dataset.json",
+          defaults: { view: [], comment: [], edit: [], revision: 1, revisionSha256: sha },
+        },
+      ],
+    ];
+    for (const [verb, request] of requests)
+      await expect(
+        invokeAny(verb, {
+          cwd: workspaceRoot,
+          actor: "agent",
+          agentId: "terminal",
+          request: { ...request, workspaceId: WORKSPACE_ID },
+        } as never),
+      ).rejects.toThrow("A Room agent is working in this home. Try again after the run ends.");
+    expect(reached).not.toHaveBeenCalled();
+    callerRunSecret = RUN_SECRET;
     agentRunSlot = null;
   });
 

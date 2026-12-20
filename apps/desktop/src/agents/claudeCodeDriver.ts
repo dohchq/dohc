@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -94,8 +94,21 @@ async function claudeFiles(
   return files.flat().sort((a, b) => b.mtime - a.mtime);
 }
 
+// A folder's path as given and with its links resolved, in lower case so
+// any spelling of it matches.
+function folderPaths(folder: string): string[] {
+  const paths = [resolve(folder)];
+  try {
+    paths.push(realpathSync.native(folder));
+  } catch {
+    // A folder that's gone matches only as given.
+  }
+  return paths.map((path) => path.toLowerCase());
+}
+
 // A Room's run uses only the run's own dohc server, so it is denied the tools
-// of the person's user-level servers that run dohc's MCP server.
+// of the person's servers, for every folder or for this one, that run
+// dohc's MCP server.
 function ownerDohcTools(run: ToolRun): string[] {
   const dir = run.env.CLAUDE_CONFIG_DIR;
   const path = join(dir && isAbsolute(dir) ? dir : homedir(), ".claude.json");
@@ -105,9 +118,17 @@ function ownerDohcTools(run: ToolRun): string[] {
   } catch {
     return [];
   }
-  return Object.entries((field(config, "mcpServers") as object | undefined) ?? {}).flatMap(
-    ([name, entry]) =>
+  const here = folderPaths(run.rootPath);
+  const projects = Object.entries((field(config, "projects") as object | undefined) ?? {});
+  return [
+    field(config, "mcpServers"),
+    ...projects.flatMap(([folder, project]) =>
+      folderPaths(folder).some((path) => here.includes(path)) ? [field(project, "mcpServers")] : [],
+    ),
+  ].flatMap((servers) =>
+    Object.entries((servers as object | undefined) ?? {}).flatMap(([name, entry]) =>
       name !== "dohc" && runsDohcMcp(entry) ? [`mcp__${name.replace(/[^\w-]/gu, "_")}`] : [],
+    ),
   );
 }
 

@@ -1,6 +1,6 @@
 import { execFileSync, type spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -678,12 +678,19 @@ describe("OpenCode runs", () => {
     const dir = await createTestScratch("dohc-claude-config-");
     vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
     const claude = await runnerFixture("linux");
+    // Local-scope entries count for the run's folder, by any path that reaches it.
+    const link = join(dir, "link");
+    symlinkSync(claude.root, link, "junction");
     writeFileSync(
       join(dir, ".claude.json"),
       JSON.stringify({
         mcpServers: {
           "my dohc": { command: "node", args: ["/opt/dohc/cli-bin/dohc-mcp.mjs"] },
           github: { command: "gh" },
+        },
+        projects: {
+          [link]: { mcpServers: { "local dohc": { command: "dohc-mcp" } } },
+          [dir]: { mcpServers: { elsewhere: { command: "dohc-mcp" } } },
         },
       }),
     );
@@ -692,7 +699,11 @@ describe("OpenCode runs", () => {
     await claude.spawn("", () => undefined, profile, "all");
     const denied = (args: string[]) =>
       args.flatMap((arg, at) => (args[at - 1] === "--disallowedTools" ? [arg] : []));
-    expect(denied(claude.calls[0]!.args)).toEqual(["mcp__my_dohc", "Edit(/.dohc/**)"]);
+    expect(denied(claude.calls[0]!.args)).toEqual([
+      "mcp__my_dohc",
+      "mcp__local_dohc",
+      "Edit(/.dohc/**)",
+    ]);
     expect(denied(claude.calls[1]!.args)).toEqual(["Edit(/.dohc/**)"]);
   });
 

@@ -629,6 +629,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       requirements: [],
       config: options.codexConfig ? [options.codexConfig] : [],
       managedPreferences: [],
+      ...(options.codexConfig ? { codexHome: dirname(options.codexConfig) } : {}),
     }),
     // Never this computer's own Codex either. Its check finds only dohc's server.
     runCodexCheck: async () => JSON.stringify([{ name: "dohc-run", enabled: true }]),
@@ -1092,12 +1093,18 @@ describe("chatDispatchService", () => {
       async (tool) => {
         const home = await createTestScratch("dohc-tool-home-");
         await writeFile(join(home, "config.toml"), "[mcp_servers.mine]\ncommand = 'dohc-mcp'\n");
+        // The profile the agent's flags pick has its own file.
+        await writeFile(
+          join(home, "work.config.toml"),
+          "[mcp_servers.work]\ncommand = 'dohc-mcp'\n",
+        );
         await writeFile(
           join(home, ".claude.json"),
           JSON.stringify({ mcpServers: { mine: { command: "dohc-mcp" } } }),
         );
         vi.stubEnv("CLAUDE_CONFIG_DIR", home);
         const fixture = await memoryFixture({ codexConfig: join(home, "config.toml") }, tool);
+        fixture.runner.profile = { ...fixture.runner.profile!, arguments: ["-p", "work"] };
         await activate(fixture);
         await askGroup(fixture, "Shop", shopFolder);
         await fixture.service.scanWorkspace(WORKSPACE_ID);
@@ -1105,6 +1112,8 @@ describe("chatDispatchService", () => {
         expect(fixture.spawnCalls[0]!.args).toContain(
           tool === "codex" ? "mcp_servers.mine.enabled=false" : "mcp__mine",
         );
+        if (tool === "codex")
+          expect(fixture.spawnCalls[0]!.args).toContain("mcp_servers.work.enabled=false");
         vi.unstubAllEnvs();
       },
     );

@@ -164,6 +164,12 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
     args: asAgentYouRun,
     agentSecret: "none",
   },
+  "agent you run, also sends a Room agent run's secret": {
+    cwd: "subfolder",
+    run: "proven",
+    room: true,
+    args: asAgentYouRun,
+  },
 };
 
 // Optional members of CliWorkspaceContext and CliServerOptions. A situation

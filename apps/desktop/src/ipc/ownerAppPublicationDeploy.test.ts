@@ -258,6 +258,7 @@ function fakeRelay() {
 
 function harness(
   options: {
+    room?: boolean;
     fromWindow?: true;
     synced?: boolean;
     server?: ReturnType<typeof fakeRelay>;
@@ -275,6 +276,7 @@ function harness(
   const handler = createOwnerAppPublicationHandler({
     callerKey: localOwnerCliCaller,
     ...(options.fromWindow ? { fromWindow: options.fromWindow } : {}),
+    inRoom: () => options.room === true,
     withWorkspaceOperation: (_caller: string, _workspaceId, work) =>
       work({ workspace, signal: controller.signal, scope: "cli", assertCurrent() {} }),
     remoteForWorkspace: async () => {
@@ -592,6 +594,20 @@ describe("rollback", () => {
     expect(h.server.publications.get(v3.publicationId)!.active).toBe(false);
   });
 
+  it("refuses a Room agent's rollback when the stored bundle's secret state is unknown", async () => {
+    const owner = harness();
+    await owner.publishFirst();
+    owner.edit("document.body.textContent='v2';");
+    const v2 = await owner.deploy();
+    if (v2.kind !== "deployed") throw new Error("not deployed");
+    const room = harness({ room: true, server: owner.server });
+    const before = room.server.mutations().length;
+    await expect(room.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
+      "A Room agent can't publish this: likelySecrets",
+    );
+    expect(room.server.mutations()).toHaveLength(before);
+  });
+
   it("refuses while publishing is held or the live version moved", async () => {
     const { h, v2, v3 } = await threeVersions();
     await expect(
@@ -882,9 +898,17 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     const v1 = await owner.confirm(await owner.deploy());
     if (v1.kind !== "deployed") throw new Error("expected deployed");
 
-    // Revoking the dataset binding forces owner review.
+    const room = harness({ room: true, server: owner.server });
+    setupDatasetApp(room, { revision: 1, includeRead: false });
+    room.edit("document.body.textContent='v2';");
+
+    // Revoking the dataset binding forces owner review and blocks Room silent updates.
     owner.server.bindings.get(v1.publicationId)!.clear();
     const mutationsBefore = owner.server.mutations().length;
+    await expect(room.deploy()).rejects.toThrow(
+      "A Room agent can't publish this: collectionAuthorityChanged",
+    );
+    expect(owner.server.mutations()).toHaveLength(mutationsBefore);
     owner.edit("document.body.textContent='v2';");
     expect(await owner.deploy()).toMatchObject({
       kind: "deployReview",
@@ -895,6 +919,9 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     // Restoring binding, then simulating an older relay that omits datasetBindings also fails closed.
     owner.server.bindings.get(v1.publicationId)!.add(id(1));
     owner.server.setOmitDatasetBindings(true);
+    await expect(room.deploy()).rejects.toThrow(
+      "A Room agent can't publish this: collectionAuthorityChanged",
+    );
     expect(await owner.deploy()).toMatchObject({
       kind: "deployReview",
       reason: "collectionAuthorityChanged",
@@ -907,5 +934,39 @@ describe("rollback filter", () => {
   it("requires an active live version and refuses without one", async () => {
     const h = harness();
     await expect(h.call({ action: "rollback", appRoot: "app" })).rejects.toThrow("no live version");
+  });
+});
+
+describe("Room agents", () => {
+  it("update and roll back what the owner shares, and stop before anything that needs review", async () => {
+    const owner = harness();
+    await owner.publishFirst();
+    const unshared = harness({ room: true });
+    await expect(unshared.deploy()).rejects.toThrow("A Room agent can only update");
+    expect(unshared.verify).not.toHaveBeenCalled();
+    expect(unshared.server.calls.every((call) => call.startsWith("GET"))).toBe(true);
+    // The Room works on the owner's live app.
+    const room = harness({ room: true, server: owner.server });
+    room.edit("document.body.textContent='v2';");
+    const updated = await room.deploy();
+    expect(updated).toMatchObject({ kind: "deployed", first: false });
+    expect(updated).not.toHaveProperty("appUrl");
+    // Rollback can't prove the stored bundle is free of likely secrets, so a Room agent refuses.
+    await expect(room.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
+      "A Room agent can't publish this: likelySecrets",
+    );
+    room.source.set("app/app.publish.json", manifest({ collection }));
+    room.source.set(
+      "app/responses/collection.yaml",
+      Buffer.from("fields:\n  name:\n    type: text\n"),
+    );
+    const before = room.server.mutations().length;
+    await expect(room.deploy()).rejects.toThrow(
+      "A Room agent can't publish this: capabilitiesChanged",
+    );
+    await expect(
+      room.deploy({ approvalId: randomUUID(), candidateDigest: "a".repeat(64) }),
+    ).rejects.toThrow("A Room agent can only update");
+    expect(room.server.mutations()).toHaveLength(before);
   });
 });

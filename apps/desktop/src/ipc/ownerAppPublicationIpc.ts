@@ -110,6 +110,8 @@ export function createOwnerAppPublicationHandler<
   callerKey(caller: Caller): string;
   /** Set only by the window's registration: only the window approves an app that reads the work summary. */
   fromWindow?: true;
+  /** A Room agent's call, which deploys only what the owner already approved. */
+  inRoom?(caller: Caller): boolean;
   withWorkspaceOperation<Result>(
     caller: Caller,
     workspaceId: string,
@@ -245,6 +247,7 @@ export function createOwnerAppPublicationHandler<
     const agent = parseApprovalAgent(attribution);
     const request = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
+    const room = dependencies.inRoom?.(caller) === true;
     // deploy and rollback run the other actions through this, in the same operation.
     const run = async (
       operation: Operation,
@@ -929,6 +932,10 @@ export function createOwnerAppPublicationHandler<
           input.expectedCurrentPublicationId !== current?.publicationId
         )
           throw new Error(conflict);
+        if (room && (input.approvalId !== undefined || !current))
+          throw new Error(
+            "A Room agent can only update an app its owner already shares, with no new access. Place the app on the canvas for its owner to review.",
+          );
         if (action === "rollback" && !current)
           throw new Error("This app has no live version to roll back.");
         const finish = async (entry: PendingEntry, approvalId: string, review: DeployReview) => {
@@ -994,8 +1001,8 @@ export function createOwnerAppPublicationHandler<
             first: review.current === null,
             ...{ publicationId, authorityRevision, appQuery, access: published.access },
             previousPublicationId: review.current,
-            // A bearer link goes back only to the caller that created it.
-            ...(url ? { appUrl: url, bearerWarning: published.bearerWarning } : {}),
+            // A bearer link goes back only to the caller that created it, never to a Room.
+            ...(url && !room ? { appUrl: url, bearerWarning: published.bearerWarning } : {}),
             verification: review.verification,
           });
         };
@@ -1216,6 +1223,10 @@ export function createOwnerAppPublicationHandler<
                 : narrowed
                   ? "collectionAuthorityChanged"
                   : null;
+          if (reason && room)
+            throw new Error(
+              `A Room agent can't publish this: ${reason}. Place the app on the canvas for its owner to review.`,
+            );
           const review: DeployReview = {
             action,
             current: current?.publicationId ?? null,
