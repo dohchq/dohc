@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
@@ -1428,7 +1428,11 @@ it("opens a note Search found by its text at the matching line, placed or not", 
     z: 1,
     bounds: { x: 0, y: 0, width: 400, height: 400 },
   });
-  const preview = vi.fn((path: string) => <p>Viewing {path}</p>);
+  const preview = vi.fn(
+    (path: string, _match?: { nonce: number }, _landed?: (nonce: number) => void) => (
+      <p>Viewing {path}</p>
+    ),
+  );
   const jump = vi.fn();
   const view = (placed: boolean) => (
     <WorkspaceSessionProvider workspaceId="home">
@@ -1450,7 +1454,12 @@ it("opens a note Search found by its text at the matching line, placed or not", 
     expect(preview).toHaveBeenLastCalledWith(
       "orders/intro.md",
       expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+      expect.any(Function),
     );
+    // Once it has landed, the preview is the file's own again: an HTML preview can leave its source.
+    const [, match, landed] = preview.mock.lastCall!;
+    act(() => landed!(match!.nonce));
+    expect(preview).toHaveBeenLastCalledWith("orders/intro.md", undefined, undefined);
     shown.unmount();
 
     api.describeWorkReferences.mockResolvedValueOnce({

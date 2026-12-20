@@ -20,7 +20,15 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { nextLinkNavigation, type ScrollTarget } from "../MarkdownView";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
@@ -159,7 +167,8 @@ type PickerProps = {
   deletedFolders?: ReadonlySet<string>;
   onBrowseFiles?: () => void;
   filePath?: string;
-  preview?: (path: string, match?: ScrollTarget) => ReactNode;
+  // `landed` lets the file say a match has landed, so the preview is its own again.
+  preview?: (path: string, match?: ScrollTarget, landed?: (nonce: number) => void) => ReactNode;
   // A canvas has one Room, so a widget can't be replaced by it.
   noRoom?: boolean;
 };
@@ -441,6 +450,10 @@ export function CanvasAdd({
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
   // Where Search's match is in the file being previewed.
   const [match, setMatch] = useState<ScrollTarget>();
+  const matchLanded = useCallback(
+    (nonce: number) => setMatch((now) => (now?.nonce === nonce ? undefined : now)),
+    [],
+  );
   const info = typeof selection === "object" ? selection : undefined;
   const selected = typeof selection === "string" ? selection : info?.source.path;
   const [expandedSources, expandSources] = useState(false);
@@ -1013,7 +1026,11 @@ export function CanvasAdd({
             </div>
           ) : (
             <div className="cv-add-preview" key={selected}>
-              {preview?.(selected, match?.path === selected ? match : undefined) ?? selected}
+              {preview?.(
+                selected,
+                match?.path === selected ? match : undefined,
+                match?.path === selected ? matchLanded : undefined,
+              ) ?? selected}
             </div>
           )}
           <div className="cv-add-footer">

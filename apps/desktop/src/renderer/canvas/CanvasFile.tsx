@@ -47,8 +47,9 @@ type Props = {
   onEditorReady?: (page: PageEditor | null) => void;
   // Where a link that opened this Page lands.
   headingTarget?: HeadingTarget;
-  // Where a Search match that opened this file lands.
+  // Where a Search match that opened this file lands, until it says it has landed.
   scrollTarget?: ScrollTarget;
+  onScrollConsumed?: (nonce: number) => void;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -80,6 +81,7 @@ const sameFile = (a: Props, b: Props) =>
   a.onEditorReady === b.onEditorReady &&
   a.headingTarget === b.headingTarget &&
   a.scrollTarget === b.scrollTarget &&
+  a.onScrollConsumed === b.onScrollConsumed &&
   (
     [
       "workspaceId",
@@ -107,6 +109,7 @@ export const CanvasFile = memo(function CanvasFile({
   onEditorReady,
   headingTarget,
   scrollTarget,
+  onScrollConsumed,
 }: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
@@ -151,6 +154,7 @@ export const CanvasFile = memo(function CanvasFile({
       onOpenPath={onOpenPath}
       {...(headingTarget ? { headingTarget } : {})}
       {...(scrollTarget ? { scrollTarget } : {})}
+      {...(onScrollConsumed ? { onScrollConsumed } : {})}
       {...(allows ? { allows } : {})}
       {...(accessEnded ? { accessEnded } : {})}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}

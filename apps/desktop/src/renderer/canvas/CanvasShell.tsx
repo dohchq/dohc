@@ -661,6 +661,11 @@ function Desk({
     heading?: HeadingTarget;
     match?: ScrollTarget;
   } | null>(null);
+  const matchLanded = useCallback(
+    (nonce: number) =>
+      setLanding((now) => (now?.match?.nonce === nonce ? { ...now, match: undefined } : now)),
+    [],
+  );
   const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
@@ -2249,7 +2254,7 @@ function Desk({
                           ? { headingTarget: landing.heading }
                           : {})}
                         {...(landing?.card === p.id && landing.match
-                          ? { scrollTarget: landing.match }
+                          ? { scrollTarget: landing.match, onScrollConsumed: matchLanded }
                           : {})}
                         onEditorReady={
                           visible && focusFile === p.id && active === p.id && !sheet
@@ -2661,11 +2666,12 @@ function Desk({
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
-              preview={(path, match) => (
+              preview={(path, match, landed) => (
                 <CanvasFile
                   ctx={ctx}
                   path={path}
                   {...(match ? { scrollTarget: match } : {})}
+                  {...(landed ? { onScrollConsumed: landed } : {})}
                   revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
                 />
               )}

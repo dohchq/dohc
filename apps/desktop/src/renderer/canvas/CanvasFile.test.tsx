@@ -15,10 +15,14 @@ vi.mock("../FileInspector", () => ({
     appLookup,
     inAppFolder,
     headingTarget,
+    scrollTarget,
+    onScrollConsumed,
   }: {
     path: string;
     onOpenPath: (path: string, heading?: { anchor: string; nonce: number }) => void;
     headingTarget?: { anchor: string };
+    scrollTarget?: { line: number; nonce: number };
+    onScrollConsumed?: (nonce: number) => void;
     refreshCauses: { history: number };
     appLookup?: string;
     inAppFolder?: boolean;
@@ -29,7 +33,9 @@ vi.mock("../FileInspector", () => ({
         data-app-lookup={appLookup ?? ""}
         data-in-app={String(Boolean(inAppFolder))}
         data-heading={headingTarget?.anchor ?? ""}
+        data-line={scrollTarget?.line ?? ""}
         onClick={() => onOpenPath("More.md", { anchor: "Plan", nonce: 7 })}
+        onDoubleClick={() => scrollTarget && onScrollConsumed?.(scrollTarget.nonce)}
       >
         {path} {refreshCauses.history}
       </button>
@@ -169,4 +175,23 @@ it("lands a Page on the section a link names, and passes its own section links o
     undefined,
     { anchor: "Plan", nonce: 7 },
   );
+});
+
+it("lands a file on a Search match and says when it has landed", () => {
+  const landed = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="private">
+      <CanvasFile
+        ctx={context()}
+        path="site.html"
+        revision={0}
+        scrollTarget={{ path: "site.html", line: 12, nonce: 4 }}
+        onScrollConsumed={landed}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const page = screen.getByRole("button");
+  expect(page.getAttribute("data-line")).toBe("12");
+  fireEvent.doubleClick(page);
+  expect(landed).toHaveBeenCalledWith(4);
 });
