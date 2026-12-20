@@ -30,13 +30,13 @@ import {
   validateUserReadPath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isInside } from "../security/pathContainment";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
-import type { AgentRunSlot } from "../agents/activeAgentRun";
+import type { ActiveAgentRun, AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import type {
   CliConnectedAgent,
@@ -61,6 +61,11 @@ export function namesDohc(message: string): boolean {
 }
 
 const TOKEN_RE = /^[a-f0-9]{64}$/u;
+
+// What dohc keeps of a secret it gives out: its SHA-256, in hex.
+export function secretHash(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
+}
 
 export function tokenMatches(expected: string, supplied: string): boolean {
   if (!TOKEN_RE.test(supplied)) return false;
@@ -185,6 +190,10 @@ interface VerbAdmission<Request extends CliRequest> {
   readonly readOnly?: Rule<Request, ReadOnlyRule | undefined>;
   // Refused for anyone but an agent, before the workspace is looked up.
   readonly agentsOnly?: string;
+  // For you and agents you run only (refuseRoomAndAutomation): the command
+  // changes who has access, shows an invite link or a secret, stops sync, or
+  // deletes kept data.
+  readonly ownerOnly?: Rule<Request, boolean>;
 }
 
 type AdmissionTable<Verb extends CliVerb> = {
@@ -201,6 +210,12 @@ const historyInOwner = {
 };
 // A Collection request with one of these names the Collection by its path.
 const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as const;
+const ownerOnly = { share: "owner", ownerOnly: true } as const;
+// Collection grants say what each app and agent may do; delete drops the data.
+const OWNER_ONLY_DATASET = new Set(["setGrant", "setDefaults", "removeGrant", "delete"]);
+// What changes who can open a published app. A Room's deploy or rollback
+// waits for your approval, which the handler checks.
+const OWNER_ONLY_APP = new Set(["createLink", "withdraw", "revokeCollection", "removeUser"]);
 // Declare a new read or write in packages/workspace-contracts/src/*Declarations.ts
 // and run `pnpm write:operation-pins`; it then needs no row here.
 // The type refuses a declared verb here, so a record left behind cannot
@@ -208,7 +223,7 @@ const DATASET_PATH_FIELDS = ["datasetPath", "descriptorPath", "definition"] as c
 const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | DeclaredWriteVerb>> = {
   // Reads. Account deletion is the account's, not a workspace's.
   accountDeletePreview: { share: "anywhere" },
-  accountDelete: { share: "anywhere" },
+  accountDelete: { share: "anywhere", ownerOnly: true },
   accessRefresh: { share: "anywhere" },
   accessObject: { share: "anywhere" },
   accessSharing: { share: "anywhere" },
@@ -246,6 +261,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   dataset: {
     share: (request) =>
       DATASET_PATH_FIELDS.some((field) => field in request.args.request) ? "anywhere" : "owner",
+    ownerOnly: (request) => OWNER_ONLY_DATASET.has(request.args.request.action),
   },
   appPublication: {
     share: (request) =>
@@ -257,20 +273,26 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
         : "appRoot" in request.args.request && typeof request.args.request.appRoot === "string"
           ? "anywhere"
           : "owner",
+    ownerOnly: (request) => OWNER_ONLY_APP.has(request.args.request.action),
   },
-  stopSync: { share: "owner" },
-  shareCopy: { share: "owner" },
+  stopSync: ownerOnly,
+  shareCopy: ownerOnly,
   shareAgents: { share: "owner" },
-  shareDisconnect: { share: "owner" },
-  shareCanvas: { share: "owner" },
-  shareLevel: { share: "owner" },
-  shareEnd: { share: "owner" },
-  members: { share: "owner" },
+  shareDisconnect: ownerOnly,
+  shareCanvas: ownerOnly,
+  shareLevel: ownerOnly,
+  shareEnd: ownerOnly,
+  // Reading the list or a Group's access is open; every other action changes access.
+  members: {
+    share: "owner",
+    ownerOnly: ({ args: { request } }) =>
+      request.action !== "list" && !(request.action === "group" && request.level === undefined),
+  },
   keptCopies: { share: "owner" },
   saveKeptCopy: { share: "owner" },
   keepOutsideChange: { share: "owner" },
   retainedCopies: { share: "owner" },
-  deleteRetainedCopies: { share: "owner" },
+  deleteRetainedCopies: ownerOnly,
   ownerAppResponses: { share: "owner" },
   groupCreate: { share: "chat", readOnly: chatWrite },
   post: { share: "chat", readOnly: chatWrite },
@@ -297,7 +319,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   retryKeptEdits: { share: keptEditsInOwner },
   stopAgain: { share: keptEditsInOwner },
   // Protected copies stay on the computer of the workspace that kept them.
-  discardProtectedCopy: { share: { answer: keptCopiesUnavailable() } },
+  discardProtectedCopy: { share: { answer: keptCopiesUnavailable() }, ownerOnly: true },
   liveDocuments: { share: liveDocumentsInOwner },
   liveStop: { share: liveDocumentsInOwner },
   documentHeld: { share: { answer: heldChangesUnavailable() } },
@@ -344,8 +366,12 @@ const READ_ONLY_KIND = {
   "refuse-collection": "collection",
   "refuse-file": "file",
 } as const;
-function declaredAdmission(verb: string, admission: ReadAdmission): VerbAdmission<CliRequest> {
+function declaredAdmission(
+  verb: string,
+  admission: ReadAdmission & { ownerOnly?: true },
+): VerbAdmission<CliRequest> {
   return {
+    ...(admission.ownerOnly && { ownerOnly: true }),
     share:
       admission.receivedShare === "own-answer"
         ? DECLARED_OWN_ANSWERS[verb as OwnAnswerVerb]
@@ -369,6 +395,9 @@ function admissionOf(request: CliRequest) {
     share: typeof record.share === "function" ? record.share(request) : record.share,
     readOnly: typeof record.readOnly === "function" ? record.readOnly(request) : record.readOnly,
     agentsOnly: record.agentsOnly,
+    ownerOnly:
+      (typeof record.ownerOnly === "function" ? record.ownerOnly(request) : record.ownerOnly) ===
+      true,
   };
 }
 
@@ -397,7 +426,7 @@ export type AdmittedCall =
 // proves it is that run. Both change `request` in place.
 export async function admitSocketCall(
   request: CliRequest,
-  caller: { runSecret?: string; workspaceId?: string; signal?: AbortSignal },
+  caller: { runSecret?: string; agentSecret?: string; workspaceId?: string; signal?: AbortSignal },
   options: CliServerOptions,
 ): Promise<AdmittedCall> {
   // Undefined until looked up; null outside every workspace.
@@ -420,7 +449,19 @@ export async function admitSocketCall(
     // A wait stops here when its caller has already gone.
     caller.signal?.throwIfAborted();
   }
-  if (isDeviceRequest(request)) return { at: "device", request, workspace: workspace ?? null };
+  if (isDeviceRequest(request)) {
+    const { agentId } = request.args;
+    if (agentId !== undefined) await proveAgentYouRun(agentId, caller.agentSecret, options);
+    if (admission.ownerOnly) {
+      const callerRun =
+        caller.runSecret === undefined ? null : options.agentRunBySecret(caller.runSecret);
+      refuseRoomAndAutomation(
+        { connected: agentId !== undefined, callerRun, runSecret: caller.runSecret },
+        options,
+      );
+    }
+    return { at: "device", request, workspace: workspace ?? null };
+  }
   if (workspace === undefined)
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
@@ -441,13 +482,13 @@ export async function admitSocketCall(
       at: "registry",
       request,
       workspace: found,
-      open: () => openForCaller(request, found, admission.readOnly, caller.runSecret, options),
+      open: () => openForCaller(request, found, admission, caller, options),
     };
   }
   return {
     at: "workspace",
     request,
-    context: await openForCaller(request, found, admission.readOnly, caller.runSecret, options),
+    context: await openForCaller(request, found, admission, caller, options),
   };
 }
 
@@ -481,16 +522,63 @@ async function isInReceivedShare(
   return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
 }
 
-// The verbs refuseRunShare guards in cliServer.ts.
-const RUN_REFUSED_SHARES = new Set<string>(["shareCanvas", "shareLevel", "shareEnd"]);
+const OWNER_ONLY_REFUSAL =
+  "A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run.";
+const UNPROVEN_REFUSAL =
+  "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.";
+
+// Owner-only commands are for you and agents you run. A Room's agent and an
+// automation work for others too, so neither runs one, in any home. While
+// either works on this computer, dohc can't tell a person from them, so only a
+// run that proves it is neither, or an agent you run, gets through.
+function refuseRoomAndAutomation(
+  caller: {
+    connected: boolean;
+    // The live run the caller's run secret names, in any home, or null.
+    callerRun: AgentRunSlot;
+    runSecret: string | undefined;
+    // The run holding this home when the request arrived.
+    runHere?: ActiveAgentRun;
+  },
+  options: CliServerOptions,
+): void {
+  if (caller.runSecret !== undefined && caller.callerRun === null)
+    throw new CliCommandError("This agent run ended. Start a new run to try again.");
+  if (isRoomOrAutomationRun(caller.callerRun?.run)) throw new CliCommandError(OWNER_ONLY_REFUSAL);
+  if (
+    caller.callerRun === null &&
+    !caller.connected &&
+    (isRoomOrAutomationRun(caller.runHere) || options.anyRoomOrAutomationRun())
+  )
+    throw new CliCommandError(UNPROVEN_REFUSAL);
+}
+
+// An agent you run proves who it is with the secret Settings › Agents gave it.
+async function proveAgentYouRun(
+  agentId: string,
+  agentSecret: string | undefined,
+  options: CliServerOptions,
+): Promise<void> {
+  const expected = await options.agentSecretHash(agentId);
+  if (
+    expected === null ||
+    agentSecret === undefined ||
+    !tokenMatches(expected, secretHash(agentSecret))
+  )
+    throw new CliCommandError(
+      "dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents.",
+    );
+}
 
 async function openForCaller(
   request: CliRequest,
   workspace: CliRegistryWorkspace,
-  readOnly: ReadOnlyRule | undefined,
-  runSecret: string | undefined,
+  admission: { readOnly?: ReadOnlyRule; ownerOnly: boolean },
+  caller: { runSecret?: string; agentSecret?: string },
   options: CliServerOptions,
 ): Promise<CliWorkspaceContext> {
+  const { readOnly } = admission;
+  const { runSecret } = caller;
   // An agent you run is named once, here. A person is never one, and a run
   // never names one.
   const { agentId } = request.args;
@@ -504,6 +592,7 @@ async function openForCaller(
       throw new CliCommandError("An agent you run is not a run. Send its id without a run id.");
     connected = await options.connectedAgent(workspace.workspaceId, agentId);
     if (!connected) throw new CliCommandError("No agent you run has this id in Settings › Agents.");
+    await proveAgentYouRun(agentId, caller.agentSecret, options);
     if (!connected.handle)
       throw new CliCommandError(
         "Give this agent a name with a letter or digit in Settings › Agents, so @ can reach it.",
@@ -532,14 +621,22 @@ async function openForCaller(
       : READ_ONLY_REFUSALS[readOnly.refuse];
     if (refusal) throw new CliCommandError(refusal);
   }
-  // Read before opening, which can wait: a run that ends meanwhile still
-  // counted when the request arrived. Only sharing asks (refuseRunShare).
-  const roomOrAutomationRun =
-    RUN_REFUSED_SHARES.has(request.verb) &&
-    !run &&
-    !connected &&
-    (isRoomOrAutomationRun(slot?.run) || options.anyRoomOrAutomationRun());
+  // Checked before opening, which can wait, so a run that ends meanwhile still
+  // counts, and again after, so one that starts meanwhile counts too.
+  const refuseOwnerOnly = () =>
+    admission.ownerOnly &&
+    refuseRoomAndAutomation(
+      {
+        connected: !!connected,
+        callerRun: callerSlot,
+        runSecret,
+        ...(slot && { runHere: slot.run }),
+      },
+      options,
+    );
+  refuseOwnerOnly();
   const opened = await options.openWorkspace(workspace);
+  refuseOwnerOnly();
   // Opening waits for the first account load, so the person is read after it.
   const writer = admitWriter({
     claim: request.args.actor,
@@ -553,7 +650,6 @@ async function openForCaller(
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,
-    ...(roomOrAutomationRun && { roomOrAutomationRun: true }),
     ...(chainedRun && { chainedRun: true }),
     ...(callerSlot && { callerRun: callerSlot.run }),
     ...(runSecret !== undefined && callerSlot === null && { unmatchedRunSecret: true }),

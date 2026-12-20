@@ -28,6 +28,7 @@ export class DohcCliFailure extends Error {
 export function runDohcCli(
   workspace: Pick<TempWorkspace, "homeDir" | "rootPath">,
   args: string[],
+  env: Record<string, string> = {},
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolveRun, rejectRun) => {
     execFile(
@@ -46,6 +47,7 @@ export function runDohcCli(
           // NO_COLOR; Node warns about that inherited combination before the
           // CLI runs. Keep stderr reserved for actual CLI failures.
           NODE_NO_WARNINGS: "1",
+          ...env,
         },
         encoding: "utf8",
         timeout: 15_000,

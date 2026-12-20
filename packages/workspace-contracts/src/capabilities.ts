@@ -487,6 +487,9 @@ const LISTED_CAPABILITIES = {
   "agent.listening.read": capability(
     "Read which agents you run are waiting for messages on this computer.",
   ),
+  "agent.secret.issue": capability(
+    "Make a new secret for an agent you run, which its MCP config carries.",
+  ),
   "agent.thread.connect": capability(
     "Connect one of your agents to its own thread in another tool.",
   ),

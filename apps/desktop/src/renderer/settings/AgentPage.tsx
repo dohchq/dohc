@@ -725,8 +725,9 @@ export function AgentPage(props: {
   // What the open workspace goes by.
   workspaceName: string;
   tools: AgentToolsResult | null;
-  // For an agent you run: its MCP config, or null when this workspace has none.
-  mcpConfig: string | null;
+  // For an agent you run: its MCP config with `secret`, or with the secret's
+  // place when none, or null when this workspace has none.
+  mcpConfig: (secret?: string) => string | null;
   // Why this workspace has no MCP config, when it says.
   mcpUnavailable: string | null;
   listening: boolean;
@@ -1012,12 +1013,16 @@ export function AgentPage(props: {
           <div data-testid="agent-connect" className={BOX}>
             <AgentMcpConfig
               key={props.workspaceId}
-              config={props.mcpConfig}
+              config={props.mcpConfig()}
               unavailable={props.mcpUnavailable}
               copyTestId="mcp-config-copy"
+              getText={async () => {
+                const { secret } = await bridge().issueAgentSecret({ agentId: agent.id });
+                return props.mcpConfig(secret);
+              }}
             />
           </div>
-          {props.mcpConfig !== null ? (
+          {props.mcpConfig() !== null ? (
             <p data-testid="agent-mcp-note" className="m-0 mt-2 text-[12px] text-muted">
               {MCP_SETUP}
             </p>
@@ -1055,7 +1060,7 @@ export function AgentPage(props: {
                 </PageRow>
               </div>
               <p className="m-0 mt-2 text-[12px] text-muted">
-                {`MCP edits (and CLI commands with --agent-id) already show as ${agent.name}'s. Start a run to also mark direct file edits in this workspace.`}
+                {`MCP edits (and CLI commands with --agent-id and its secret) already show as ${agent.name}'s. Start a run to also mark direct file edits in this workspace.`}
               </p>
             </>
           ) : null}

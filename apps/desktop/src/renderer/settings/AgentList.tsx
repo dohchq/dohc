@@ -47,6 +47,7 @@ import {
 } from "../../settings/userSettings";
 import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { bridge } from "../bridge";
+import { SECRET_ON_COPY } from "./AgentMcpConfig";
 import { ipcErrorMessage } from "../ipcError";
 import { relativeTime } from "../relativeTime";
 import type { ErrorDetailField } from "../shell/copyDetails";
@@ -150,15 +151,21 @@ async function stillListed(agentId: string): Promise<boolean> {
   }
 }
 
-// The MCP config that runs dohc's MCP server as this agent you run.
+// The MCP config that runs dohc's MCP server as this agent you run, with the
+// secret that proves it, or the secret's place before you copy it.
 function configSnippet(
   config: Extract<McpConfigResult, { command: string }>,
   agentId: string,
+  secret: string | undefined,
 ): string {
   return JSON.stringify(
     {
       mcpServers: {
-        dohc: { command: config.command, args: [...config.args, "--agent-id", agentId] },
+        dohc: {
+          command: config.command,
+          args: [...config.args, "--agent-id", agentId],
+          env: { DOHC_AGENT_SECRET: secret ?? SECRET_ON_COPY },
+        },
       },
     },
     null,
@@ -1175,8 +1182,8 @@ export function AgentList(props: {
       );
   };
 
-  const mcpConfig = (agentId: string) =>
-    config && !("unavailable" in config) ? configSnippet(config, agentId) : null;
+  const mcpConfig = (agentId: string, secret?: string) =>
+    config && !("unavailable" in config) ? configSnippet(config, agentId, secret) : null;
   const mcpUnavailable = config && "unavailable" in config ? config.message : null;
   const activeRun = props.run?.activeRun ?? null;
 
@@ -1206,7 +1213,7 @@ export function AgentList(props: {
             workspaceId={workspaceId}
             workspaceName={props.workspaceName}
             tools={tools}
-            mcpConfig={mcpConfig(agent.id)}
+            mcpConfig={(secret) => mcpConfig(agent.id, secret)}
             mcpUnavailable={mcpUnavailable}
             listening={listening.has(agent.id)}
             paused={paused}

@@ -35,6 +35,7 @@ import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/co
 import { useRadioGroup, type SegmentedOption } from "../ui/SegmentedControl";
 import { AgentToolSymbol } from "../ui/KindGlyph";
 import { ChatAvatar } from "../workbench/ChatAvatar";
+import { bridge } from "../bridge";
 import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { HueControl, SwitchControl } from "./SettingRow";
 import { T3_CODE, T3CodeChoice, type T3CodeThreadChoice } from "./T3CodeThread";
@@ -203,7 +204,7 @@ export function AddAgentSheet(props: {
   detectionFailed: boolean;
   onDetectAgain: () => void;
   hue: AgentHue;
-  mcpConfig: (agentId: string) => string | null;
+  mcpConfig: (agentId: string, secret?: string) => string | null;
   mcpUnavailable: string | null;
   // The id an agent you run would get.
   mcpAgentId: string;
@@ -686,7 +687,9 @@ export function AddAgentSheet(props: {
                 { keepOpen: true },
               );
               if (!id) return null;
-              const nextConfig = props.mcpConfig(id) ?? config;
+              const { secret } = await bridge().issueAgentSecret({ agentId: id });
+              const nextConfig = props.mcpConfig(id, secret);
+              if (nextConfig === null) return null;
               setSavedMcp({ id, name: trimmed, config: nextConfig });
               return nextConfig;
             }}

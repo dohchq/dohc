@@ -26,6 +26,7 @@ export const ENVELOPE_FIELDS = [
   "protocolVersion",
   "door",
   "runSecret",
+  "agentSecret",
   "cwd",
   "actor",
   "agentId",

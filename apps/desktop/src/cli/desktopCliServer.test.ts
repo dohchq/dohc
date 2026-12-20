@@ -311,6 +311,7 @@ function fixture(
     notices: vi.fn(async () => []),
     anyAgentRun: vi.fn(() => false),
     anyRoomOrAutomationRun: vi.fn(() => false),
+    agentSecretHash: vi.fn(async () => null),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
       chatFileMentions: vi.fn(async () => null),

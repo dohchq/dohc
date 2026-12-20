@@ -92,6 +92,8 @@ import { AccessObjectRef } from "@dohc/workspace-contracts/access";
 interface ParsedCliBase {
   actor: CliActor;
   agentId?: string;
+  // Proves agentId. The client sends it outside the request's args.
+  agentSecret?: string;
   workspaceId?: string;
   json: boolean;
 }
@@ -3937,12 +3939,14 @@ const VALUE_FLAGS = new Set(
 function stripGlobalFlags(argv: readonly string[]): {
   actorFlag: boolean;
   agentId?: string;
+  agentSecret?: string;
   workspaceId?: string;
   json: boolean;
   tokens: string[];
 } {
   let actorFlag = false;
   let agentId: string | undefined;
+  let agentSecret: string | undefined;
   let workspaceId: string | undefined;
   let json = false;
   let optionsEnded = false;
@@ -3971,6 +3975,15 @@ function stripGlobalFlags(argv: readonly string[]): {
       index += 1;
       continue;
     }
+    // Unlisted: dohc puts it in the commands it forwards to an agent's thread.
+    // Anywhere else, DOHC_AGENT_SECRET carries it.
+    if (!optionsEnded && token === "--agent-secret") {
+      agentSecret = takeValue(argv, index, token);
+      if (!/^[a-f0-9]{64}$/u.test(agentSecret))
+        fail("--agent-secret requires the secret Settings › Agents shows");
+      index += 1;
+      continue;
+    }
     if (!optionsEnded && token === "--workspace") {
       workspaceId = takeValue(argv, index, token);
       if (!cliWorkspaceIdSchema.safeParse(workspaceId).success)
@@ -3990,6 +4003,7 @@ function stripGlobalFlags(argv: readonly string[]): {
   return {
     actorFlag,
     ...(agentId === undefined ? {} : { agentId }),
+    ...(agentSecret === undefined ? {} : { agentSecret }),
     ...(workspaceId === undefined ? {} : { workspaceId }),
     json,
     tokens,
@@ -4042,6 +4056,7 @@ export function parseCliArguments(
   return {
     actor: agent ? "agent" : "human",
     ...(global.agentId === undefined ? {} : { agentId: global.agentId }),
+    ...(global.agentSecret === undefined ? {} : { agentSecret: global.agentSecret }),
     ...(global.workspaceId === undefined ? {} : { workspaceId: global.workspaceId }),
     json: global.json,
     ...body,

@@ -65,6 +65,13 @@ describe("chat watch", () => {
     expect(parseCliArguments(["chat", "grep", "--", "--agent-id"], {})).toMatchObject({
       pattern: "--agent-id",
     });
+    const secret = "c".repeat(64);
+    expect(
+      parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", secret], {}),
+    ).toMatchObject({ agentId: "terminal", agentSecret: secret });
+    expect(() =>
+      parseCliArguments(["chat", "watch", "--agent-id", "terminal", "--agent-secret", "x"], {}),
+    ).toThrow("--agent-secret requires the secret Settings › Agents shows");
 
     const request = vi.fn(async () => ({ messages: [], cursor: "next" }));
     await executeCli({

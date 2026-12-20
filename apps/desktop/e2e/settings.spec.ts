@@ -151,20 +151,38 @@ test("MCP config copies the canonical workspace path", async () => {
     const agent = page.getByTestId("agent-page");
     const copy = agent.getByTestId("mcp-config-copy");
     await expect(copy).toBeEnabled();
-    const snippet = await agent.getByTestId("mcp-config").innerText();
-    await holdSystemClipboard(test.info(), async (remainingMs) => {
-      await copy.click({ timeout: remainingMs() });
-      await expect
-        .poll(
-          async () => {
-            const copied = await desktop!.app.evaluate(({ clipboard }) => clipboard.readText());
-            return copied.replaceAll("\r\n", "\n") === snippet;
-          },
-          { timeout: remainingMs() },
-        )
-        .toBe(true);
-    });
-    const config = JSON.parse(snippet) as { mcpServers: { dohc: { args: string[] } } };
+    const shown = agent.getByTestId("mcp-config");
+    // Each copy makes a new secret, which the config then shows.
+    await expect(shown).toContainText("Copy to make this agent's secret");
+    const secrets = new Set<string>();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = await shown.innerText();
+      const snippet = await holdSystemClipboard(test.info(), async (remainingMs) => {
+        await copy.click({ timeout: remainingMs() });
+        await expect(shown).not.toHaveText(before, { timeout: remainingMs() });
+        const text = await shown.innerText();
+        await expect
+          .poll(
+            async () =>
+              (await desktop!.app.evaluate(({ clipboard }) => clipboard.readText())).replaceAll(
+                "\r\n",
+                "\n",
+              ),
+            { timeout: remainingMs() },
+          )
+          .toBe(text);
+        return text;
+      });
+      const { env } = (
+        JSON.parse(snippet) as { mcpServers: { dohc: { env: Record<string, string> } } }
+      ).mcpServers.dohc;
+      expect(env.DOHC_AGENT_SECRET).toMatch(/^[a-f0-9]{64}$/);
+      secrets.add(env.DOHC_AGENT_SECRET!);
+    }
+    expect(secrets.size).toBe(2);
+    const config = JSON.parse(await shown.innerText()) as {
+      mcpServers: { dohc: { args: string[] } };
+    };
     const args = config.mcpServers.dohc.args;
     const workspace = args.indexOf("--workspace");
     expect(args.slice(workspace, workspace + 2)).toEqual([

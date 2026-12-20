@@ -90,6 +90,39 @@ describe("sendCliRequest", () => {
     }
   });
 
+  it("sends an agent's secret from DOHC_AGENT_SECRET only with its agent id", async () => {
+    const stateDir = await tempStateDir();
+    const lines: string[] = [];
+    const transport = vi.fn(async (_endpoint: string, line: string) => {
+      lines.push(line);
+      return { protocolVersion: CLI_PROTOCOL_VERSION, ok: true, result: { groups: [] } };
+    });
+    const secret = "c".repeat(64);
+    const cases = [
+      [{ agentId: "terminal" }, secret, secret],
+      [{ agentId: "terminal" }, "C".repeat(64), undefined],
+      [{ agentId: "terminal" }, undefined, undefined],
+      [{}, secret, undefined],
+    ] as const;
+    for (const [named, given, sent] of cases) {
+      await sendCliRequest(
+        {
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          verb: "groups",
+          args: { cwd: "/workspace", actor: "agent", ...named },
+        },
+        {
+          stateDir,
+          transport,
+          platform: "linux",
+          env: given === undefined ? {} : { DOHC_AGENT_SECRET: given },
+        },
+      );
+      const line = JSON.parse(lines.at(-1) ?? "{}") as { agentSecret?: string };
+      expect(line.agentSecret).toBe(sent);
+    }
+  });
+
   it.each([
     [
       "a newer app",

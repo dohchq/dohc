@@ -146,6 +146,7 @@
     "desktop:hold-quit",
     "desktop:import-to-database",
     "desktop:import-workspace-files",
+    "desktop:issue-agent-secret",
     "desktop:install-update",
     "desktop:join-shared-channel",
     "desktop:keep-collections-here",

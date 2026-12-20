@@ -30,6 +30,7 @@ let _listeningListener: ((event: AgentsListeningEvent) => void) | null = null;
 
 let _personalListener: ((event: PersonalAgentsEvent) => void) | null = null;
 const bridgeMock = {
+  issueAgentSecret: vi.fn(async (_payload: { agentId: string }) => ({ secret: "c".repeat(64) })),
   getUserSettings: vi.fn(async (): Promise<DesktopUserSettingsResult> => ({
     settings: SETTINGS,
     source: "stored",
@@ -354,6 +355,15 @@ it("registers an external MCP agent when copying its config with refreshed setti
   await userEvent.click(form.getByTestId("agent-add-config-copy"));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"--agent-id"'));
+  // The config carries the secret main made for the agent just saved.
+  const savedId = Object.keys(onSave.mock.calls[0]![0].agents).find(
+    (id) => !(id in SETTINGS.agents),
+  );
+  expect(bridgeMock.issueAgentSecret).toHaveBeenCalledWith({ agentId: savedId });
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining(`"DOHC_AGENT_SECRET": "${"c".repeat(64)}"`),
+  );
+  expect(form.getByTestId("mcp-config").textContent).toContain("c".repeat(64));
   expect(form.getByTestId("agent-add-summary-name").textContent).toBe("My Cursor");
   expect(form.getByTestId("agent-add-confirm").textContent).toBe("Done");
   await userEvent.click(form.getByTestId("agent-add-confirm"));

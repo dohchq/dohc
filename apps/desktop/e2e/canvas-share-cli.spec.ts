@@ -8,12 +8,14 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp"
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
+import { holdSystemClipboard } from "./helpers/systemClipboard";
 import {
   cleanupDesktopWorkspace,
   closeCanvasSyncSettings,
   createCanvas,
   createCanvasList,
   createTempWorkspace,
+  openCanvasSettings,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -194,8 +196,52 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
       .screenshot({ path: test.info().outputPath("shared-with-me.png") });
     await closeCanvasSyncSettings(page);
 
+    // An agent you run, set up in Settings › Agents, proves who it is with
+    // the secret its config carries. Its id alone is refused.
+    const agents = await openCanvasSettings(owner.page);
+    await agents.getByRole("button", { name: "Agents", exact: true }).click();
+    await owner.page.getByTestId("agent-add").click();
+    const sheet = owner.page.getByTestId("agent-add-sheet");
+    await sheet.getByTestId("agent-runs-with-mcp").click();
+    await sheet.getByTestId("agent-add-name").fill("Terminal");
+    await sheet.getByTestId("agent-add-next").click();
+    const copy = sheet.getByTestId("agent-add-config-copy");
+    const shown = sheet.getByTestId("mcp-config");
+    await expect(shown).toContainText("Copy to make this agent's secret");
+    const copied = await holdSystemClipboard(test.info(), async (remainingMs) => {
+      await copy.click({ timeout: remainingMs() });
+      await expect(shown).toContainText(/"DOHC_AGENT_SECRET": "[a-f0-9]{64}"/, {
+        timeout: remainingMs(),
+      });
+      return owner!.app.evaluate(({ clipboard }) => clipboard.readText());
+    });
+    expect(copied.replaceAll("\r\n", "\n")).toBe(await shown.innerText());
+    await shown.screenshot({ path: test.info().outputPath("agent-config.png") });
+    await sheet.getByTestId("agent-add-confirm").click();
+    await expect(sheet).toHaveCount(0);
+    await owner.page.keyboard.press("Escape");
+    const { args, env } = (
+      JSON.parse(copied) as {
+        mcpServers: { dohc: { args: string[]; env: { DOHC_AGENT_SECRET: string } } };
+      }
+    ).mcpServers.dohc;
+    const agentId = args[args.indexOf("--agent-id") + 1]!;
+    const asAgent = (secret: Record<string, string>, ...more: string[]) =>
+      runDohcCli(ownerTemp, ["--json", "--agent-id", agentId, ...more], secret);
+    const agentRefusal = (...more: string[]) =>
+      asAgent({}, ...more).then(
+        ({ stdout }) => `succeeded: ${stdout}`,
+        (error: { stdout?: string }) => error.stdout || String(error),
+      );
+    expect(await agentRefusal("share", "level", shareId, grantId, "edit")).toContain(
+      "dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents.",
+    );
+    expect(await recipientAccess()).toBe("view");
+
     // Edit, then the share ends: the relay stops serving the person.
-    const raised = await cli<"shareLevel">("share", "level", shareId, grantId, "edit");
+    const raised = JSON.parse(
+      (await asAgent(env, "share", "level", shareId, grantId, "edit")).stdout,
+    ) as CliResultByVerb["shareLevel"];
     expect(raised).toMatchObject({ grantId, access: "edit", status: "active" });
     expect(await recipientAccess()).toBe("edit");
     // Sharing checks again at most once a minute.

@@ -439,6 +439,7 @@ import {
   chatDispatchPauseOperations,
   agentThreadOperations,
   agentsListeningOperations,
+  agentSecretOperations,
   personalAgentsOperations,
   type ScheduleHostResult,
   type NoticeRef,
@@ -1047,6 +1048,7 @@ import {
   type ThemeMode,
 } from "./settings/userSettings";
 import { createAgentWaits } from "./agents/agentWaits";
+import { createAgentSecrets } from "./settings/agentSecrets";
 import { createPersonalAgentRoster } from "./agents/personalAgentRoster";
 import { createSearchRegistry } from "./workspaces/workspaceSearch";
 import { WorkspaceSearchOwner } from "./workspaces/workspaceSearchOwner";
@@ -1185,6 +1187,13 @@ const crashReports = createCrashReportStore({
 const forgottenShareViews = createForgottenShareViews({
   file: join(stateDir(), "forgotten-share-views.json"),
 });
+// The secrets agents you run prove themselves with (settings/agentSecrets.ts).
+const agentSecrets = createAgentSecrets(join(stateDir(), "agent-secrets.json"));
+// The hash an agent you run in settings proves itself against, or null.
+async function agentSecretHash(agentId: string): Promise<string | null> {
+  const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
+  return agent ? agentSecrets.hash(agent) : null;
+}
 
 // A preview left by a dohc that ended while its dialog was open goes now.
 const crashReportPreview = createCrashReportPreview({
@@ -1944,17 +1953,20 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     read: (store: DesktopLinkedChatStore) => Promise<Result>,
   ) => withWorkspaceAttachmentAsync({ workspaceId }, (lease) => read(linkedChatStoreFor(lease)));
   cachedAgentThreads ??= createAgentThreads({
-    cli: cliForThread(
-      join(
-        resolveDohcCliBinDirectory({
-          appRoot: desktopPackageRootInDev(),
-          isPackaged: app.isPackaged,
-          resourcesPath: process.resourcesPath,
-        }),
-        process.platform === "win32" ? "dohc.cmd" : "dohc",
+    cli: {
+      ...cliForThread(
+        join(
+          resolveDohcCliBinDirectory({
+            appRoot: desktopPackageRootInDev(),
+            isPackaged: app.isPackaged,
+            resourcesPath: process.resourcesPath,
+          }),
+          process.platform === "win32" ? "dohc.cmd" : "dohc",
+        ),
+        process.platform,
       ),
-      process.platform,
-    ),
+      agentSecret: agentSecrets.threadSecret,
+    },
     t3Code: t3Code(),
     chats: {
       listAgentRequestsPage: (input) =>
@@ -8604,6 +8616,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   findWorkspace,
   agentYouRun: async (agentId) =>
     agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId),
+  agentSecretHash,
   agentWaiting: (agentId) => agentWaits.begin(agentId),
   listWorkspaces,
   openWorkspaceActivity,
@@ -14141,6 +14154,17 @@ function registerIpcHandlers(): AgentDoors {
 
   registerOperations(operationBoundary, agentsListeningOperations, {
     readAgentsListening: () => ({ agentIds: agentWaits.listening() }),
+  });
+
+  registerOperations(operationBoundary, agentSecretOperations, {
+    issueAgentSecret: async ({ agentId }) => {
+      const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
+      if (!agent || agent.thread)
+        throw new Error(
+          "dohc could not make a secret because this agent isn't one you connect with MCP.",
+        );
+      return { secret: await agentSecrets.issue(agentId) };
+    },
   });
 
   registerOperations(operationBoundary, personalAgentsOperations, {

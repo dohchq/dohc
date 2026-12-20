@@ -101,6 +101,12 @@ const requestBase = {
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
+  // The secret Settings › Agents gave the agent you run that args.agentId
+  // names (DOHC_AGENT_SECRET). The desktop refuses the id without it.
+  agentSecret: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   // A workspace on this computer, by its id, in place of the one the caller's
   // folder is in. Never a name: other people can change a workspace's name.
   workspaceId: cliWorkspaceIdSchema.optional(),

@@ -14,6 +14,8 @@ const admission: SocketAdmission = {
   run: "never-a-run",
   paths: "none",
 };
+// An incoming webhook lets whoever has its address write here: for you and agents you run only.
+const ownerOnly: SocketAdmission = { ...admission, ownerOnly: true };
 const failed = z.object({ ok: z.literal(false), reason: z.string() }).strict();
 const OWNER_SETUP_REASON =
   "Only the owner's own agents set up the workspace, so shared profiles omit it. The handler refuses a shared view, a workspace the caller doesn't own, and automation-chained agent runs.";
@@ -104,7 +106,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
         AgentIncomingWebhookCreated.extend({ ok: z.literal(true) }).strict(),
         failed,
       ]),
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["webhook", "create"],
@@ -160,7 +162,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
         z.object({ ok: z.literal(true), webhook: IncomingWebhookSummary }).strict(),
         failed,
       ]),
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["webhook", "update"],
@@ -205,7 +207,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
         AgentIncomingWebhookCreated.extend({ ok: z.literal(true) }).strict(),
         failed,
       ]),
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["webhook", "rotate"],
@@ -239,7 +241,7 @@ export const AGENT_SETUP_WRITE_DECLARATIONS = {
         z.object({ ok: z.literal(true), webhookId: IncomingWebhookId }).strict(),
         failed,
       ]),
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["webhook", "delete"],

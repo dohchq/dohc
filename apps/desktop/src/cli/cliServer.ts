@@ -610,9 +610,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   callerRun?: NonNullable<AgentRunSlot>["run"];
   // True when the request supplied a runSecret that no longer matches any live run.
   unmatchedRunSecret?: boolean;
-  // A Room run or an automation run was working here or in another home when
-  // the socket admitted the request.
-  roomOrAutomationRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -893,6 +890,9 @@ export interface CliServerOptions {
   // The agent you run with this id in this computer's settings, as it reads
   // and writes in the workspace, or null when no agent you run has the id.
   connectedAgent(workspaceId: string, agentId: string): Promise<CliConnectedAgent | null>;
+  // The SHA-256 of the secret Settings › Agents gave this agent you run, or
+  // null when it has none, such as one set up before agents had secrets.
+  agentSecretHash(agentId: string): Promise<string | null>;
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
@@ -1060,28 +1060,6 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
   if (work !== undefined && actor !== "agent") {
     throw new CliCommandError("Only an agent reports work. Add --as-agent, or drop --work.");
   }
-}
-
-// Anyone who can post in a Room can ask its agent, and an automation acts on
-// what it receives, so neither shares, re-levels or ends a share, in any home.
-// While either works on this computer, the socket can't tell a person from
-// them, so only a run that proves it is neither, or an agent you run, gets through.
-// Admission reads runs for these verbs before opening (RUN_REFUSED_SHARES).
-function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions): void {
-  if (context.unmatchedRunSecret)
-    throw new CliCommandError("This agent run ended. Start a new run to try again.");
-  if (context.callerRun?.room || context.chainedRun)
-    throw new CliCommandError(
-      "A Room's agent or an automation can't share canvases. Share it yourself or ask an agent you run.",
-    );
-  if (
-    !context.run &&
-    !context.connected &&
-    (context.roomOrAutomationRun || options.anyRoomOrAutomationRun())
-  )
-    throw new CliCommandError(
-      "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
-    );
 }
 
 // A person edits documents and records in the app. Through this socket, an
@@ -2916,7 +2894,6 @@ async function dispatchWorkspace(
         connectionId: request.args.connectionId,
       });
     case "shareCanvas":
-      refuseRunShare(context, options);
       return shareCanvas(context, {
         canvas: request.args.canvas,
         to: request.args.to,
@@ -2925,7 +2902,6 @@ async function dispatchWorkspace(
       });
     case "shareLevel":
     case "shareEnd": {
-      refuseRunShare(context, options);
       if (context.readOnly || !context.canvasShares)
         throw new CliCommandError("Open the original workspace to change its shares.");
       const grant = { shareId: request.args.shareId, grantId: request.args.grantId };
@@ -5186,10 +5162,14 @@ async function handleCliRequest(
 
   try {
     // The caller's door labels counting only; authority never receives it. The
-    // run secret only proves the request is a run's; no verb receives it.
-    const { door: _door, runSecret, workspaceId, ...request } = parsed.data;
+    // run and agent secrets only prove who is asking; no verb receives them.
+    const { door: _door, runSecret, agentSecret, workspaceId, ...request } = parsed.data;
     const completion = { replayed: false };
-    const admitted = await admitSocketCall(request, { runSecret, workspaceId, signal }, options);
+    const admitted = await admitSocketCall(
+      request,
+      { runSecret, agentSecret, workspaceId, signal },
+      options,
+    );
     const unvalidated = await dispatchAdmitted(
       admitted,
       options,

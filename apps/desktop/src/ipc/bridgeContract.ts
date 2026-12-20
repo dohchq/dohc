@@ -8699,6 +8699,19 @@ export const PersonalAgentChangeResult = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(false), error: z.string().min(1) }),
 ]);
 export type PersonalAgentChangeResult = z.infer<typeof PersonalAgentChangeResult>;
+// A new secret for an agent you run, which its config carries. Main keeps
+// only its hash, so the renderer shows it once; the agent's old one stops working.
+export const agentSecretOperations = {
+  issueAgentSecret: {
+    capabilityId: "agent.secret.issue",
+    scope: "device",
+    channel: "desktop:issue-agent-secret",
+    payload: z.strictObject({ agentId: AgentId }),
+    result: z.strictObject({ secret: z.string().regex(/^[a-f0-9]{64}$/) }),
+    guard: "trusted-sender",
+  },
+} as const satisfies OperationTable;
+
 export const personalAgentsOperations = {
   // `refresh` asks the relay first, as Settings › Agents does when it opens.
   readPersonalAgents: {

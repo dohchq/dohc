@@ -147,7 +147,7 @@ export const MCP_USAGE = [
   "Options:",
   "  --workspace <path>       Workspace folder to serve (default: current directory).",
   "  --home <path>            dohc desktop state directory (copy from Settings › Agents; required for desktop-backed tools).",
-  "  --agent-id <id>          Connected agent id from Settings › Agents.",
+  "  --agent-id <id>          Connected agent id from Settings › Agents. Set DOHC_AGENT_SECRET to its secret.",
   "  --share-access <level>   Restrict tools to a share level: view, comment, or edit.",
   "  --tool <name>            Expose only this MCP tool. Repeat for more tools.",
   "  --help, -h               Show this help and exit.",

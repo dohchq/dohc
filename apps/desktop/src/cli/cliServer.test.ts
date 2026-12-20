@@ -94,7 +94,7 @@ import {
   type CliOpenedWorkspace,
   type CliWorkspaceContext,
 } from "./cliServer";
-import { resolveCliWorkspace } from "./socketAdmission";
+import { resolveCliWorkspace, secretHash } from "./socketAdmission";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
@@ -146,6 +146,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const WORKSPACE_ID = "workspace-cli-server";
 // The secret dohc gives the process of the run it dispatched.
 const RUN_SECRET = "b".repeat(64);
+// The secret Settings › Agents made for Terminal, the agent you run.
+const AGENT_SECRET = "d".repeat(64);
+const OWNER_ONLY =
+  "A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run.";
+const UNPROVEN = "While a Room run or an automation is working on this computer";
 const SERVER_NOW_MS = Date.parse("2026-07-10T04:05:06.000Z");
 
 type ArgsFor<Verb extends CliVerb> = Extract<CliRequest, { verb: Verb }>["args"];
@@ -302,6 +307,12 @@ describe("CLI socket server", () => {
   // or another. With no run dispatched it proves nothing.
   let callerRunSecret: string | undefined;
 
+  function withAgentSecret(payload: unknown): unknown {
+    if (typeof payload !== "object" || payload === null || "agentSecret" in payload) return payload;
+    const args = (payload as { args?: { agentId?: unknown } }).args;
+    return typeof args?.agentId === "string" ? { ...payload, agentSecret: AGENT_SECRET } : payload;
+  }
+
   // `show` and `chat` read a thread here; invokeAny also takes a group's stream.
   async function invoke<Verb extends CliVerb>(
     verb: Verb,
@@ -329,7 +340,10 @@ describe("CLI socket server", () => {
     return parseCliResult(verb, response.result);
   }
 
-  async function rawRequest(payload: unknown): Promise<CliTransportResponse> {
+  // As the CLI and MCP send it: a request naming an agent carries its secret,
+  // unless a test sends its own.
+  async function rawRequest(sent: unknown): Promise<CliTransportResponse> {
+    const payload = withAgentSecret(sent);
     if (server) return readSocketResponse(server.socketPath, payload);
     const line = await handleCliRequestLine(JSON.stringify(payload), token, serverOptions);
     return cliTransportResponseSchema.parse(JSON.parse(line) as unknown);
@@ -592,6 +606,8 @@ describe("CLI socket server", () => {
           : undefined,
       agentRunBySecret: (secret) =>
         agentRunSlot && agentRunSlot.secret === secret ? agentRunSlot : null,
+      agentSecretHash: async (agentId) =>
+        agentYouRun(agentSettings, agentId) ? secretHash(AGENT_SECRET) : null,
       // As the desktop finds one: an agent you run in these settings, with
       // the accounts the fixture workspace records for its person.
       async connectedAgent(workspaceId, agentId) {
@@ -641,6 +657,7 @@ describe("CLI socket server", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await server?.close();
     server = null;
     disposeCliServerRuntime(serverOptions);
@@ -2461,6 +2478,8 @@ describe("CLI socket server", () => {
       expect(cli.stderr).toBe("");
       expect(JSON.parse(cli.stdout)).toMatchObject({ kind: "uploaded", file, replayed: false });
       const ctx = { root: workspaceRoot, home: stateDir, agentId: "terminal" };
+      // As the agent's MCP config sets it.
+      vi.stubEnv("DOHC_AGENT_SECRET", AGENT_SECRET);
       expect(await dataset(ctx, upload)).toEqual({ kind: "uploaded", file, replayed: true });
       expect(callers).toEqual([null, expect.objectContaining({ agentId: "terminal" })]);
       const read = await dataset(ctx, { ...pinned, action: "file", fileId: file.fileId });
@@ -2968,6 +2987,7 @@ describe("CLI socket server", () => {
         deleteWebhook: vi.fn(async () => true),
       };
       serverOptions.agentSetup = agentSetup;
+      callerRunSecret = undefined;
     });
 
     const send = (verb: CliVerb, args: Record<string, unknown> = {}) =>
@@ -3085,7 +3105,9 @@ describe("CLI socket server", () => {
       // An automation-chained run (depth > 0) is still refused.
       holdRun("chained-run", "default", 1);
       callerRunSecret = RUN_SECRET;
-      for (const write of writes) expect(await write()).toMatchObject(refused(RUN_REFUSAL));
+      expect(await useServer()).toMatchObject(refused(RUN_REFUSAL));
+      for (const write of [create, pause, rotate, remove])
+        expect(await write()).toMatchObject({ ok: false, error: `dohc: ${OWNER_ONLY}` });
       for (const reply of await Promise.all(reads()))
         expect(reply).toEqual({
           protocolVersion: CLI_PROTOCOL_VERSION,
@@ -3227,14 +3249,16 @@ describe("CLI socket server", () => {
       ) =>
         JSON.parse(
           await handleCliRequestLine(
-            JSON.stringify({
-              token,
-              protocolVersion: CLI_PROTOCOL_VERSION,
-              verb,
-              args: { actor: "agent", ...args },
-              ...(runSecret === undefined ? {} : { runSecret }),
-              ...(workspaceId === undefined ? {} : { workspaceId }),
-            }),
+            JSON.stringify(
+              withAgentSecret({
+                token,
+                protocolVersion: CLI_PROTOCOL_VERSION,
+                verb,
+                args: { actor: "agent", ...args },
+                ...(runSecret === undefined ? {} : { runSecret }),
+                ...(workspaceId === undefined ? {} : { workspaceId }),
+              }),
+            ),
             token,
             multiOptions,
           ),
@@ -3482,6 +3506,7 @@ describe("CLI socket server", () => {
   });
 
   it("requires owner-local authority and refuses all automation publication actions", async () => {
+    callerRunSecret = undefined;
     context.appPublication = vi.fn(async () => ({ kind: "cancelled" as const }));
     const request = {
       action: "createLink" as const,
@@ -3556,7 +3581,7 @@ describe("CLI socket server", () => {
     for (const actor of ["human", "agent"] as const) {
       await expect(
         invoke("appPublication", { cwd: workspaceRoot, actor, request }),
-      ).rejects.toThrow("Automations cannot use app publication");
+      ).rejects.toThrow(UNPROVEN);
       await expect(
         invoke("appPublication", {
           cwd: workspaceRoot,
@@ -4255,11 +4280,10 @@ describe("CLI socket server", () => {
       );
     });
 
-    // Anyone who can post in a Room can steer its agent, and an automation acts
-    // on what it receives, so neither shares, re-levels or ends a share. While
-    // either works on this computer, only an agent you run gets through.
+    // Owner-only commands are for you and agents you run. While a Room run or
+    // an automation works on this computer, only an agent you run gets through.
     describe("with a Room run or an automation", () => {
-      const byRun = "A Room's agent or an automation can't share canvases.";
+      const byRun = "A Room's agent or an automation can't use owner-only commands.";
       const unproven = "While a Room run or an automation is working on this computer";
       const ids = { shareId: "share-1", grantId: "grant-1" };
       const requests = (caller: Record<string, unknown>) => {
@@ -4406,6 +4430,31 @@ describe("CLI socket server", () => {
         anyRoomOrAutomationRun = true;
         for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
         expectEachShared();
+      });
+
+      it("refuses an agent id without its secret, with or without a Room run's secret", async () => {
+        const unconfirmed = "dohc can't confirm this is an agent you run.";
+        for (const secret of [undefined, "e".repeat(64)]) {
+          for (const withRun of [false, true]) {
+            holdRoomRun();
+            callerRunSecret = withRun ? RUN_SECRET : undefined;
+            for (const [verb, verbArgs] of requests({ agentId: "terminal" })) {
+              const response = await rawRequest({
+                token,
+                protocolVersion: CLI_PROTOCOL_VERSION,
+                verb,
+                args: verbArgs,
+                ...(secret === undefined ? { agentSecret: undefined } : { agentSecret: secret }),
+                ...(withRun ? { runSecret: RUN_SECRET } : {}),
+              });
+              expect(response).toMatchObject({
+                ok: false,
+                error: expect.stringContaining(unconfirmed),
+              });
+            }
+          }
+        }
+        expectNoRelayCall();
       });
 
       it("lets a person share with no Room run or automation", async () => {
@@ -5060,7 +5109,7 @@ describe("CLI socket server", () => {
           },
         },
       }),
-    ).rejects.toThrow("A Room agent is working in this home.");
+    ).rejects.toThrow(OWNER_ONLY);
     await expect(
       invoke("dataset", {
         cwd: workspaceRoot,
@@ -5078,7 +5127,7 @@ describe("CLI socket server", () => {
           },
         },
       }),
-    ).rejects.toThrow("A Room agent is working in this home.");
+    ).rejects.toThrow(OWNER_ONLY);
     expect(dataset).toHaveBeenCalledTimes(2);
     agentRunSlot = null;
   });

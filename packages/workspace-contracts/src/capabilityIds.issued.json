@@ -12,6 +12,7 @@
   "agent.personal.read",
   "agent.run.retry",
   "agent.run.state.read",
+  "agent.secret.issue",
   "agent.thread.connect",
   "agent.thread.lines.read",
   "agent.thread.open",
