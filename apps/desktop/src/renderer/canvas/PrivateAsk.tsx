@@ -7,7 +7,11 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
-import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspaceSession";
+
+// Only unsent text survives closing the panel in this visit. The desktop revision
+// binds the selection, account, current access and available agents.
+const questions = new WeakMap<WorkspaceSession, Map<string, string>>();
 
 type Props = {
   source: PrivateAskSource;
@@ -22,7 +26,8 @@ export function PrivateAsk(props: Props) {
 
 function Question({ source, close, addToDraft, setup }: Props) {
   const { workspaceId } = source;
-  const draft = useWorkspaceQuery(useWorkspaceSession(), {
+  const session = useWorkspaceSession();
+  const draft = useWorkspaceQuery(session, {
     key: JSON.stringify(source),
     load: () => bridge().preparePrivateAsk(source),
   });
@@ -41,8 +46,29 @@ function Question({ source, close, addToDraft, setup }: Props) {
   const editor = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
-    if (draft.value) editor.current?.focus();
-  }, [draft.value]);
+    if (!draft.value) return;
+    const saved = questions.get(session)?.get(draft.value.revision);
+    if (saved) setQuestion((current) => current || saved);
+    editor.current?.focus();
+  }, [session, draft.value]);
+
+  useLayoutEffect(
+    () =>
+      bridge().onCloudSessionChanged(() => {
+        questions.delete(session);
+        close();
+      }),
+    [session, close],
+  );
+
+  function editQuestion(value: string) {
+    setQuestion(value);
+    if (!draft.value) return;
+    const held = questions.get(session) ?? new Map<string, string>();
+    if (value) held.set(draft.value.revision, value);
+    else held.delete(draft.value.revision);
+    questions.set(session, held);
+  }
 
   useLayoutEffect(
     () => () => {
@@ -80,7 +106,10 @@ function Question({ source, close, addToDraft, setup }: Props) {
         revision: draft.value.revision,
         requestId,
       });
-      if (active.current === run && !run.stopping) setAnswer(result.answer);
+      if (active.current === run && !run.stopping) {
+        questions.get(session)?.delete(draft.value.revision);
+        setAnswer(result.answer);
+      }
     } catch (error) {
       if (active.current === run && !run.stopping)
         setFailure(withErrorWords("Your agent couldn't answer.", error));
@@ -190,7 +219,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
                   readOnly={running}
                   rows={2}
                   placeholder="What would you like to ask?"
-                  onChange={(event) => setQuestion(event.target.value)}
+                  onChange={(event) => editQuestion(event.target.value)}
                   className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
                 />
                 {draft.value.canEdit && (

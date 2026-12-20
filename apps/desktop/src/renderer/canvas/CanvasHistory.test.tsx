@@ -21,6 +21,7 @@ const preparePrivateAsk = vi.hoisted(() => vi.fn());
 const askPrivately = vi.hoisted(() => vi.fn());
 const stopPrivateAsk = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => ({
+  session: new Set<() => void>(),
   activity: new Set<(event: WorkspaceActivityEvent) => void>(),
   names: new Set<(event: { workspaceId: string }) => void>(),
 }));
@@ -30,6 +31,10 @@ vi.mock("../bridge", () => ({
     preparePrivateAsk,
     askPrivately,
     stopPrivateAsk,
+    onCloudSessionChanged: (listener: () => void) => {
+      listeners.session.add(listener);
+      return () => listeners.session.delete(listener);
+    },
     platform: "linux",
     onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
       listeners.activity.add(listener);
@@ -303,4 +308,36 @@ it("keeps the question editable on a refused send and never displays a stopped a
   await act(async () => stopping.resolve());
   expect(screen.queryByText("Late answer")).toBeNull();
   expect(screen.getByDisplayValue("What's the deadline?")).toBeTruthy();
+});
+
+it("restores an unsent question only for the same selection and closes a private answer on account change", async () => {
+  listHistory.mockResolvedValue(timelinePage([file(source), file(folder + "/Order.md")]));
+  preparePrivateAsk.mockImplementation(async ({ origin }) => ({
+    preview: "Saved",
+    evidence: "> Saved",
+    canEdit: true,
+    revision: origin.momentIds.join(","),
+    agents: [{ id: "nova", name: "Nova" }],
+  }));
+  askPrivately.mockResolvedValue({ answer: "Private order details" });
+  setup();
+  const open = async (name: string) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Ask my agent about " + name }));
+    return screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Question" });
+  };
+  const close = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+  fireEvent.change(await open("flyer.pdf"), { target: { value: "Anything missing?" } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  close();
+  expect((await open("Order.md")).value).toBe("");
+  close();
+  expect((await open("flyer.pdf")).value).toBe("Anything missing?");
+  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  await screen.findByText("Private order details");
+  act(() => listeners.session.forEach((listener) => listener()));
+  expect(screen.queryByText("Private order details")).toBeNull();
+  expect((await open("flyer.pdf")).value).toBe("");
+  expect(localStorage.length).toBe(0);
 });
