@@ -30,8 +30,8 @@ export const recordFiles = (files: readonly WorkspaceFile[], collectionPath: str
 
 /**
  * Whether what the feed says changed can touch an open Collection's records: it names one of them or the Collection's
- * settings, or can't say which files changed. A field edited elsewhere keeps the record's path and object, so the listing reads the same and only
- * the feed tells. A record added or removed changes the listing instead.
+ * settings, or can't say which files changed. A field edited elsewhere keeps the record's path and object, so the
+ * listing reads the same and only the feed tells. A record added or removed changes the listing instead.
  */
 export function recordsChanged(
   changed: FeedChanges | null,
