@@ -58,7 +58,7 @@ import {
   prepareCanvasApproval,
   type CanvasApproval,
 } from "./storage/canvasApps";
-import { canvasAppRoot } from "./storage/workReferences";
+import { canvasAppSource } from "./storage/workReferences";
 import { accountIsFenced } from "./storage/accountDeletion";
 import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import {
@@ -925,13 +925,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         result: { share, grant },
         access,
       } = namedGrant(workspaceId, grantId, userId);
+      const source = canvasAppSource(storage, workspaceId, canvas.reference);
       if (
         share.shareId !== row.share_id ||
         share.granterUserId !== row.owner_user_id ||
         grant.generation !== row.grant_generation ||
         grant.parentGrantId !== null ||
         canvasShareOf(storage, share.shareId)?.part !== "canvas" ||
-        canvasAppRoot(storage, workspaceId, canvas.reference) !== candidate.appRoot ||
+        source.root !== candidate.appRoot ||
         canvasPublicationId(
           { workspaceId, ownerUserId: share.granterUserId, shareId: share.shareId, grantId },
           canvas.reference,
@@ -943,12 +944,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       const tokens = canvasAppGrants(storage, workspaceId, grantId, userId, candidate);
       const bindings = candidate.capabilities.map((cap) => {
         if (cap.kind !== "dataset") throw notFound();
-        requireDatasetLiveAndBound(workspaceId, cap.datasetId, publicationId);
-        return storage.db
-          .prepare(
-            "SELECT token FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-          )
-          .get(workspaceId, cap.datasetId, publicationId)!.token;
+        return requireDatasetLiveAndBound(workspaceId, cap.datasetId, publicationId);
       });
       const authority = named(workspaceId, grantId, userId);
       const authorityRevision = Number(row.authority_revision);
@@ -961,6 +957,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             canvas.sessionId,
             publicationId,
             authorityRevision,
+            source.sequence,
             tokens,
             bindings,
           ]),
@@ -1150,21 +1147,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         "This Collection is archived. Restore it before approving the app.",
       );
   }
-  function requireDatasetLiveAndBound(workspaceId: string, datasetId: string, appId: string): void {
+  function requireDatasetLiveAndBound(workspaceId: string, datasetId: string, appId: string) {
     const binding = storage.db
       .prepare(
-        "SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+        `SELECT b.token, j.host_epoch, COALESCE(l.generation,0) AS lifecycle
+         FROM dohc_dataset_bindings b JOIN dohc_dataset_journals j USING(workspace_id,dataset_id)
+         LEFT JOIN dohc_dataset_lifecycle l USING(workspace_id,dataset_id)
+         WHERE b.workspace_id=? AND b.dataset_id=? AND b.app_id=? AND j.active=1 AND COALESCE(l.archived,0)=0`,
       )
       .get(workspaceId, datasetId, appId);
     if (!binding) throw notFound();
-    const head = storage.db
-      .prepare("SELECT active FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?")
-      .get(workspaceId, datasetId);
-    if (!head || head.active !== 1) throw notFound();
-    const state = storage.db
-      .prepare("SELECT archived FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?")
-      .get(workspaceId, datasetId);
-    if (state?.archived === 1) throw notFound();
+    return binding;
   }
   function bindingOf(
     candidate: AppPublicationCandidate,
@@ -2672,7 +2665,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             throw badRequest("Only shared list actions can run on a received canvas.");
           return bindingOf(candidate, workspaceId, cap.datasetId, approval.publicationId);
         });
-        const write = () => approval.write(storage, limits, nowMs());
+        const write = () => {
+          for (const { datasetId } of operations)
+            requireDatasetActiveForApproval(workspaceId, datasetId);
+          approval.write(storage, limits, nowMs());
+        };
         if (!operations.length) storage.tx(write);
         else
           host.setBindings(

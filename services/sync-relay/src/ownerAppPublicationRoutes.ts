@@ -14,6 +14,7 @@ import type { SyncRelayStorage } from "./storage";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { includedCanvasApps } from "./storage/canvasApps";
 import type { RelayDatasetHost } from "./datasetHost";
+import { response as datasetResponse } from "./datasetRoutes";
 import { getWorkspaceMembership } from "./storage/workspaceMembers";
 import {
   reportUnsentApps,
@@ -464,18 +465,20 @@ export function createOwnerAppPublicationRoutes(options: {
         "This deployment publishes only its registered intake app on its link.",
       );
     if (canvas) {
+      const { publishCanvasApp } = options;
+      const { reference } = input;
       if (
-        !options.publishCanvasApp ||
+        !publishCanvasApp ||
         !("grantId" in owner) ||
-        typeof input.reference !== "string" ||
-        !/^[a-zA-Z0-9_-]{43}$/.test(input.reference)
+        typeof reference !== "string" ||
+        !/^[a-zA-Z0-9_-]{43}$/.test(reference)
       )
         throw notFound();
       await desktopOnly(fromDesktop, "Include an app from your desktop.");
-      return response(
-        options.publishCanvasApp({
+      return datasetResponse(() =>
+        publishCanvasApp({
           ...owner,
-          reference: input.reference,
+          reference,
           candidate,
           expectedCurrentPublicationId,
           agent,

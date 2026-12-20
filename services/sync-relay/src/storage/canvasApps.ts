@@ -18,7 +18,7 @@ import {
   validateBuildIdentity,
   type LinkPublicationOwner,
 } from "./publications";
-import { canvasAppRoot } from "./workReferences";
+import { canvasAppSource } from "./workReferences";
 
 export type CanvasApproval = LinkPublicationOwner & {
   reference: string;
@@ -121,7 +121,7 @@ export function prepareCanvasApproval(input: CanvasApproval) {
         current.grant.principalKind === "link" ||
         current.grant.parentGrantId !== null ||
         canvasShareOf(storage, shareId)?.part !== "canvas" ||
-        canvasAppRoot(storage, workspaceId, reference) !== candidate.appRoot
+        canvasAppSource(storage, workspaceId, reference).root !== candidate.appRoot
       )
         throw notFound();
       validateBuildIdentity(candidate);

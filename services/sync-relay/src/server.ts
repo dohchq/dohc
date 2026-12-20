@@ -14,6 +14,7 @@ import { normalizeLinkRefusal } from "./linkRefusal";
 import type { AppPublicationLimits } from "@dohc/security-contract/app-publication";
 import type { AppBackendAdmissionLimits } from "./appBackendAdmission";
 import { createDatasetAppRoutes, createDatasetRoutes } from "./datasetRoutes";
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-host";
 import { createAppEventWaits } from "./appEventWaits";
 import { createDatasetReplicaRoutes } from "./datasetReplicaRoutes";
 import { createDatasetRecoveryExport } from "./datasetRecoveryExport";
@@ -1672,7 +1673,14 @@ export function createSyncRelayHandler({
               },
             },
           };
-          const resolve = () => datasetHost.servedPublication(auth, publicationId);
+          const resolve = () => {
+            try {
+              return datasetHost.servedPublication(auth, publicationId);
+            } catch (error) {
+              if (error instanceof DatasetHostError) throw notFound();
+              throw error;
+            }
+          };
           const app = resolve();
           const accessRevision = app?.authority.authorityToken;
           if (!app || !accessRevision || app.local || app.authority.caller.kind !== "named")

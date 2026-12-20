@@ -51,7 +51,7 @@ export const ACCOUNT_STORAGE_BYTES_SQL =
 // Intake workspaces serve one dataset revision for their owner and never count as homes.
 const WORKSPACES_SQL = `SELECT count(*) AS n FROM sync_relay_workspaces w WHERE w.owner_user_id=?
   AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id=w.workspace_id)`;
-// Each app live on a link or to workspace members counts once, however many versions it keeps.
+// Each app live on a link, a canvas recipient's grant or a workspace counts once, however many versions it keeps.
 // A phone-only Owner Publication, a member's app, a revoked/rotated grant, an ended membership
 // and an app the operator took down don't count.
 const PUBLICATIONS_SQL = `SELECT count(*) AS n FROM (SELECT DISTINCT p.workspace_id,p.audience,p.share_id,p.grant_id,p.grant_generation,
@@ -232,4 +232,12 @@ export function assertPublicationRoom(
   if (limit === null) return;
   const used = count(storage, PUBLICATIONS_SQL, userId);
   if (limit === 0 || (adding && used >= limit)) throw refuse("publications", limit, used);
+}
+
+/** Undo can bring back several apps at once. Count them inside its transaction. */
+export function assertRestoredPublicationLimit(storage: StorageContext, userId: string): void {
+  const limit = accountLimits(storage, userId).maxPublications;
+  if (limit === null) return;
+  const used = count(storage, PUBLICATIONS_SQL, userId);
+  if (used > limit) throw refuse("publications", limit, used);
 }

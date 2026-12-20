@@ -933,7 +933,8 @@ const rowExists = (f: ReturnType<typeof fixture>, publicationId: string) =>
     .get(publicationId);
 
 function removeLinkMoveMigration(db: StorageContext["db"]) {
-  db.exec(`ALTER TABLE sync_relay_app_publications DROP COLUMN moved_to_root;
+  db.exec(`DROP TABLE sync_relay_canvas_apps;
+    ALTER TABLE sync_relay_app_publications DROP COLUMN moved_to_root;
     ALTER TABLE sync_relay_app_publications DROP COLUMN successor_publication_id;
     DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-link-move-v1';`);
 }
@@ -995,6 +996,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
   expect(audienceSql).not.toMatch(/app_root|owner_state|'owner'/);
   expect(counts).toEqual([2, 1, 3, 1, 1]);
   f.restart();
+  expect(count("sync_relay_canvas_apps")).toBe(0);
   expect(tables.map(count)).toEqual(counts);
   expect(f.storage.readAppPublication(ownRead(link.publicationId))).toMatchObject({
     active: true,
@@ -1008,9 +1010,9 @@ it("keeps every publication, Member app and consent when the owner audience migr
 
 it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains up to 3 replaced approved versions", async () => {
   const f = fixture();
-  removeLinkMoveMigration(f.raw);
   const existing = f.storage.publishAppPublication(ownRequest("1".repeat(64), 10)).publicationId;
   phone(f, existing, "a".repeat(32));
+  removeLinkMoveMigration(f.raw);
   f.raw.exec(`DROP INDEX idx_sync_relay_owner_rollback;
     DELETE FROM sync_relay_migrations WHERE migration_id='owner-app-rollback-v1';`);
   const beforeSql = String(

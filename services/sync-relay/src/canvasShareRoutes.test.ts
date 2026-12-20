@@ -12,6 +12,7 @@ import { DiscussionActivityHub } from "./discussionActivity";
 import { appBuild, limits } from "./datasetTestFixture";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
+import { readAccountUsage, writeAccountPlan } from "./storage/accountPlans";
 import { pendingCanvasDataKey } from "./storage/canvasShares";
 import {
   appendLog,
@@ -246,7 +247,7 @@ const dataGrantCount = (storage: StorageContext) =>
 
 describe("sharing a canvas", () => {
   async function sharedApp(resolveAccountSession = resolveTestAccountSession) {
-    const { h, host } = await setup({
+    const { h, host, storage } = await setup({
       appPublicationLimits: limits,
       resolveAccountSession,
     });
@@ -286,6 +287,7 @@ describe("sharing a canvas", () => {
     return {
       h,
       host,
+      storage,
       open,
       app,
       base,
@@ -298,6 +300,171 @@ describe("sharing a canvas", () => {
       source,
     };
   }
+  it("checks the publication limit when Undo would restore an app", async () => {
+    const { h, storage, open, publish, shareId } = await sharedApp();
+    storage.tx(() =>
+      writeAccountPlan(storage, OWNER, {
+        planName: "one",
+        storageQuotaBytes: null,
+        maxWorkspaces: null,
+        maxPublications: 1,
+        updatedAtMs: 1,
+      }),
+    );
+    expect((await publish()).status).toBe(200);
+    const { undoId } = (await json(await post(h, OWNER, `/sync/shares/${shareId}/revoke`)))
+      .undo as { undoId: string };
+    const cara = await shared(h, { recipientEmail: "cara@dohc.test" });
+    expect((await publish({ grantId: cara.grantId, shareId: cara.shareId })).status).toBe(200);
+    const undo = () => post(h, OWNER, `/sync/shares/${shareId}/undo`, { undoId });
+    const denied = await undo();
+    expect(denied.status, await denied.clone().text()).toBe(413);
+    expect(readAccountUsage(storage, OWNER).publications).toBe(1);
+    expect((await open()).status).toBe(404);
+    expect((await post(h, OWNER, `/sync/shares/${cara.shareId}/revoke`)).status).toBe(200);
+    expect((await undo()).status).toBe(200);
+    expect((await open()).status).toBe(200);
+  });
+  it("invalidates both open and pending launches across list archive and restore", async () => {
+    let hold = false;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let reads = 0;
+    const { h, host, open, publish, app, candidate } = await sharedApp(async (request) => {
+      const session = await resolveTestAccountSession(request);
+      if (hold && session.userId === BEN && ++reads === 2) {
+        started.resolve();
+        await finish.promise;
+      }
+      return session;
+    });
+    const capabilities = [
+      resolveAppDatasetCapability({ kind: "dataset", ...list([READ, EDIT]) }, revision),
+    ];
+    expect((await publish({ candidate: { ...candidate, capabilities } })).status).toBe(200);
+    const first = await json(await open());
+    hold = true;
+    const pending = open();
+    await started.promise;
+    try {
+      host.archiveDataset(ownerAuth, scope);
+      expect((await open()).status).toBe(404);
+      host.restoreDataset(ownerAuth, scope);
+    } finally {
+      finish.resolve();
+    }
+    expect.soft((await pending).status).toBe(404);
+    const edit = (rev: unknown) =>
+      h(
+        request(BEN, `${app}/invoke`, {
+          ...jsonBody({
+            authorityRevision: 1,
+            operation: "edit",
+            input: { id: "1", item: "book" },
+            idempotencyKey: "edit-after-restore",
+          }),
+          headers: { "content-type": "application/json", "x-dohc-canvas-revision": String(rev) },
+        }),
+      );
+    expect.soft((await edit(first.accessRevision)).status).toBe(404);
+    expect((await edit((await json(await open())).accessRevision)).status).toBe(200);
+  });
+  it("refuses canvas app approval while a list is archived or inactive", async () => {
+    const { host, storage, publish, candidate, open } = await sharedApp();
+    const capabilities = [
+      resolveAppDatasetCapability({ kind: "dataset", ...list([READ]) }, revision),
+    ];
+    const include = () => publish({ candidate: { ...candidate, capabilities } });
+    host.archiveDataset(ownerAuth, scope);
+    const archived = await include();
+    expect.soft(archived.status, await archived.text()).toBe(409);
+    host.restoreDataset(ownerAuth, scope);
+    storage.tx(() =>
+      storage.db
+        .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id=? AND dataset_id=?")
+        .run(WS, scope.datasetId),
+    );
+    const inactive = await include();
+    expect.soft(inactive.status, await inactive.text()).toBe(409);
+    storage.tx(() =>
+      storage.db
+        .prepare("UPDATE dohc_dataset_journals SET active=1 WHERE workspace_id=? AND dataset_id=?")
+        .run(WS, scope.datasetId),
+    );
+    expect((await open()).status).toBe(404);
+  });
+  it("stops canvas apps when the owner changes list rules incompatibly", async () => {
+    const { host, open, publish, candidate } = await sharedApp();
+    const capabilities = [
+      resolveAppDatasetCapability({ kind: "dataset", ...list([READ]) }, revision),
+    ];
+    const build = { ...candidate, capabilities };
+    const first = await publish({ candidate: build });
+    expect(first.status, await first.clone().text()).toBe(200);
+    const { publicationId } = await json(first);
+    expect((await open()).status).toBe(200);
+    const nextSource = operationSource.replace("ORDER BY item", "ORDER BY item DESC");
+    const next = describeDatasetRevision({
+      definition,
+      revision: 2,
+      schemaSql,
+      operationSource: nextSource,
+    });
+    const preview = await host.prepareMigration(ownerAuth, {
+      workspaceId: WS,
+      revision: next,
+      schemaSql,
+      operationSource: nextSource,
+      expected: host.approvedArtifacts(ownerAuth, scope).cursor,
+      migrationSql: "SELECT 1;",
+    });
+    await host.approveMigration(ownerAuth, {
+      ...scope,
+      candidateId: preview.candidateId,
+      checkpointSha256: preview.checkpointSha256,
+    });
+    const unavailable = await open();
+    expect.soft(unavailable.status, await unavailable.text()).toBe(404);
+    const again = await publish({ candidate: build, expectedCurrentPublicationId: publicationId });
+    expect(again.status, await again.text()).toBe(409);
+  });
+  it("invalidates old launches when the same app object is deleted and restored", async () => {
+    const { h, open, publish, app, bundle } = await sharedApp();
+    expect((await publish()).status).toBe(200);
+    const first = await json(await open());
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [
+        moment("app/index.ts", "", {
+          objectId: "lib",
+          originSeq: 1,
+          operation: "delete",
+          beforePath: "app/index.ts",
+          beforeContent: "source",
+          afterPath: null,
+          afterContent: null,
+        }),
+      ],
+      { originId: "lib" },
+    );
+    expect((await open()).status).toBe(404);
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [moment("app/index.ts", "source", { objectId: "lib", originSeq: 2 })],
+      { originId: "lib" },
+    );
+    expect((await open()).status).toBe(200);
+    const response = await h(
+      request(BEN, `${app}/blobs/${bundle}?authorityRevision=1`, {
+        headers: { "x-dohc-canvas-revision": String(first.accessRevision) },
+      }),
+    );
+    expect(response.status).toBe(404);
+  });
   it("publishes only the chosen build to one recipient and ends old launches", async () => {
     const { h, open, base, app, publish, shareId, grantId, candidate, bundle, bytes, source } =
       await sharedApp();
