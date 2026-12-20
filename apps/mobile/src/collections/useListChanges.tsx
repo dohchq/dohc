@@ -1,0 +1,311 @@
+import { collectionWords as fields } from "@dohc/interface-words/collections";
+import { chatWords, noticesWords } from "@dohc/interface-words/notices";
+import { sharingWords as words } from "@dohc/interface-words/sharing";
+import { randomUUID } from "expo-crypto";
+import { usePreventRemove } from "expo-router";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Text, View } from "react-native";
+import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { useSignIn } from "../account/AccountProvider";
+import { useBackCloses } from "../backCloses";
+import { askDiscardEdits, confirm } from "../confirm";
+import { ActionPill } from "../notices/ActionPill";
+import type {
+  CollectionField,
+  CollectionRecord,
+  CreateCollectionField,
+  RecordValue,
+} from "../server/phoneCollections";
+import { type ListResult, type ListWrite, writeList } from "../server/receivedLists";
+import { useTheme } from "../theme";
+import { draftOf, draftProblem, editorKind, valueOf, type Draft } from "./collectionFields";
+import { undoChange } from "./collectionStore";
+import { FieldInput } from "./FieldInput";
+
+type Table = Extract<ListResult, { kind: "records" }>;
+type Form = {
+  writeRevision: string;
+  args: Omit<
+    Extract<ListWrite, { operation: "collectionCreate" }>["args"],
+    "idempotencyKey" | "values"
+  >;
+  edit?: { recordId: CollectionRecord["id"]; expectedVersion: number; field: CollectionField };
+  inputs: readonly CreateCollectionField[];
+  drafts: Record<string, Draft>;
+};
+
+const supported = (field: CollectionField | CreateCollectionField) =>
+  editorKind(field) !== null && field.type !== "relation" && field.type !== "attachment";
+
+export function useListChanges(
+  shareId: string,
+  visible: boolean,
+  result: ListResult | string | null,
+  reload: () => void,
+) {
+  const signIn = useSignIn();
+  const theme = useTheme();
+  const [form, setForm] = useState<Form | null>(null);
+  const [pending, setPending] = useState<ListWrite | null>(null);
+  const [undo, setUndo] = useState<Extract<ListWrite, { operation: "collectionEdit" }> | null>(
+    null,
+  );
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  const tableResult =
+    typeof result === "object" && result?.kind === "records" && result.page?.status === "ready"
+      ? result
+      : null;
+  const revision = tableResult?.description.writeRevision;
+  const editing = !!(form || pending || problem);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
+    active.current = controller;
+    return () => {
+      controller.abort();
+      active.current = null;
+      setBusy(false);
+    };
+  }, [visible, signIn]);
+  function close() {
+    if (active.current && !busy) {
+      setForm(null);
+      setPending(null);
+      setProblem(null);
+    }
+  }
+  async function discard() {
+    if (busy) return;
+    if (
+      pending
+        ? await confirm({
+            title: words.discardListChange,
+            message: words.discardListBody,
+            confirm: chatWords.discard,
+            destructive: true,
+          })
+        : !form || (await askDiscardEdits())
+    )
+      close();
+  }
+  useBackCloses(editing, () => void discard());
+  usePreventRemove(editing, () => void discard());
+
+  const sending = useRef(false);
+  async function send(write: ListWrite, reversible = false) {
+    const controller = active.current;
+    if (!controller || sending.current || write.writeRevision !== revision || !signIn.isCurrent())
+      return;
+    sending.current = true;
+    setBusy(true);
+    setPending(write);
+    setUndo(null);
+    setProblem(null);
+    try {
+      const answer = await writeList(signIn.client, shareId, write, controller.signal);
+      if (controller.signal.aborted || !signIn.isCurrent()) return;
+      if (answer.kind === "rulesChanged" && pending) return;
+      setPending(null);
+      if (answer.kind === "saved") {
+        setForm(null);
+        if (reversible && write.operation === "collectionEdit" && "version" in answer) {
+          const args = undoChange({ change: write.args, state: answer, reversible }, randomUUID);
+          if (args) setUndo({ ...write, args });
+        }
+      } else if (answer.kind === "rulesChanged" || answer.code === "stale_record") {
+        setProblem(answer.kind === "rulesChanged" ? fields.rulesChanged : fields.recordChanged);
+        setForm(null);
+      } else setProblem(fields.refused(answer.message));
+    } catch {
+      // Even a 404 can follow a commit. Only an explicit retry can resubmit this request.
+    } finally {
+      sending.current = false;
+      if (!controller.signal.aborted && signIn.isCurrent()) {
+        setBusy(false);
+        reload();
+      }
+    }
+  }
+  const draft = form || pending;
+  const valid =
+    revision &&
+    draft?.writeRevision === revision &&
+    tableResult?.table.tableId === draft.args.tableId;
+  const issues = form?.inputs.map((field) => draftProblem(field, form.drafts[field.fieldId]!));
+  function save() {
+    if (!valid || !form || issues?.some(Boolean)) return;
+    const { inputs, drafts, edit, writeRevision } = form;
+    const values: Record<string, RecordValue> = {};
+    for (const field of inputs) {
+      const parsed = valueOf(field, drafts[field.fieldId]!);
+      if (!parsed) return;
+      values[field.fieldId] = parsed.value;
+    }
+    const args = { ...form.args, idempotencyKey: randomUUID() };
+    if (edit) {
+      const { recordId, expectedVersion, field } = edit;
+      void send(
+        {
+          operation: "collectionEdit",
+          writeRevision,
+          args: {
+            ...args,
+            recordId,
+            expectedVersion,
+            fieldId: field.fieldId,
+            value: values[field.fieldId]!,
+          },
+        },
+        field.reversible,
+      );
+    } else void send({ operation: "collectionCreate", writeRevision, args: { ...args, values } });
+  }
+  const editor =
+    editing && result !== null ? (
+      <KeyboardAwareScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{ padding: 20, gap: 16 }}
+      >
+        {typeof result === "string" ? (
+          <Text style={{ color: theme.muted }}>{result}</Text>
+        ) : draft && !valid ? (
+          <Text style={{ color: theme.danger }}>{fields.rulesChanged}</Text>
+        ) : null}
+        {problem && (
+          <Text accessibilityRole="alert" style={{ color: theme.danger }}>
+            {problem}
+          </Text>
+        )}
+        {pending ? (
+          <Text accessibilityRole="alert" style={{ color: theme.ink }}>
+            {busy ? fields.saving : words.pendingListChange}
+          </Text>
+        ) : valid && form ? (
+          <>
+            <Text style={{ fontSize: 20, color: theme.ink }}>
+              {form.edit?.field.name ?? fields.newRecord}
+            </Text>
+            {form.inputs.map((field, i) => {
+              const change = (next: Draft) => {
+                setForm({ ...form, drafts: { ...form.drafts, [field.fieldId]: next } });
+                setProblem(null);
+              };
+              return (
+                <View key={field.fieldId} style={{ gap: 8 }}>
+                  {!form.edit && field.type !== "checkbox" && (
+                    <Text style={{ color: theme.muted }}>{field.name}</Text>
+                  )}
+                  <FieldInput
+                    field={field}
+                    draft={form.drafts[field.fieldId]!}
+                    onChange={change}
+                    error={issues?.[i]}
+                    onClearDate={() => change("")}
+                  />
+                </View>
+              );
+            })}
+          </>
+        ) : null}
+        {!busy && (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
+            {valid && pending ? (
+              <ActionPill
+                label={noticesWords.tryAgain}
+                onPress={() => void send(pending, form?.edit?.field.reversible)}
+              />
+            ) : valid && form ? (
+              <ActionPill
+                label={form.edit ? fields.save : fields.create}
+                onPress={save}
+                disabled={issues?.some(Boolean)}
+              />
+            ) : (
+              <ActionPill
+                label={fields.reload}
+                onPress={() => {
+                  if (!draft) close();
+                  reload();
+                }}
+              />
+            )}
+            {!!draft && (
+              <ActionPill label={chatWords.discard} onPress={() => void discard()} destructive />
+            )}
+          </View>
+        )}
+      </KeyboardAwareScrollView>
+    ) : null;
+
+  function controls({ description, table, page }: Table) {
+    const { datasetId, revision: rules, revisionSha256, writeRevision } = description;
+    if (!writeRevision || page?.status !== "ready") return null;
+    const args = { datasetId, tableId: table.tableId, revision: rules, revisionSha256 };
+    const canUndo =
+      undo &&
+      undo.writeRevision === writeRevision &&
+      undo.args.tableId === table.tableId &&
+      page.rows.some(
+        (row) => row.id === undo.args.recordId && row.version === undo.args.expectedVersion,
+      );
+    return {
+      create:
+        table.canCreate && table.createFields.every(supported)
+          ? () => {
+              const inputs = table.createFields;
+              setForm({
+                args,
+                writeRevision,
+                inputs,
+                drafts: Object.fromEntries(
+                  inputs.map((field) => [
+                    field.fieldId,
+                    draftOf(field, field.default, { emptyDate: true }),
+                  ]),
+                ),
+              });
+            }
+          : undefined,
+      undo: canUndo ? () => void send(undo) : undefined,
+      edit: (row: CollectionRecord, field: CollectionField) => {
+        const expectedVersion = row.version;
+        if (expectedVersion === null || !field.editable || !supported(field)) return undefined;
+        return () =>
+          setForm({
+            args,
+            writeRevision,
+            inputs: [{ ...field, required: false }],
+            edit: { recordId: row.id, expectedVersion, field },
+            drafts: {
+              [field.fieldId]: draftOf(field, row.values[field.fieldId], { emptyDate: true }),
+            },
+          });
+      },
+      remove: (row: CollectionRecord) => {
+        const expectedVersion = row.version;
+        if (!table.canDelete || expectedVersion === null) return undefined;
+        return async () => {
+          const controller = active.current;
+          if (
+            (await confirm({
+              title: fields.deleteRecordTitle,
+              message: fields.deleteRecordBody,
+              confirm: fields.deleteRecord,
+              destructive: true,
+            })) &&
+            controller === active.current
+          )
+            void send({
+              operation: "collectionDelete",
+              writeRevision,
+              args: { ...args, recordId: row.id, expectedVersion, idempotencyKey: randomUUID() },
+            });
+        };
+      },
+    };
+  }
+  return { editor, busy, controls };
+}

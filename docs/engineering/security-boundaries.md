@@ -724,6 +724,19 @@ the same Collection operations as other phones, including the checks on
 relation labels. The phone displays the current page in memory and clears it
 when it leaves the foreground or a refresh fails.
 
+Only an Edit invitation with an explicit operation for that table allows
+record changes. The phone can create or delete one record or edit one field
+at a time. It cannot change relations or attachments. The relay checks the
+session, invitation, list grants and rules again before committing. A change
+names the access revision from the description and, for edits and deletions,
+the version the person saw. Older servers without an access revision stay
+read-only. Undo submits a new edit against the saved version.
+
+If the reply is lost, the change may already have saved. The phone keeps
+the request and its original key in memory until the person retries, discards
+it or leaves the session. It never queues a retry on disk. After the app
+quits, check the list before creating the same record again.
+
 ## A Member reads a joined workspace on their phone
 
 The phone lists the workspaces its account owns and the ones it joined as a
