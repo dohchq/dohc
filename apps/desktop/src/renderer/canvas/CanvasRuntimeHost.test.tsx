@@ -1783,6 +1783,69 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByTestId("markdown-save-state")?.dataset.state).not.toBe("read-only");
   });
 
+  it("runs a kept edits step once for a quick second click on its toast", async () => {
+    const row: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-1",
+      recovery: "cannot-write",
+    };
+    let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
+    let saved: () => void = () => undefined;
+    // The first save ends the kept edits, so a second one finds none.
+    const saveOwnerLiveRecoveryCopy = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            saved = () =>
+              resolve({
+                copyPath: "notes (kept edits).md",
+                packagePath: ".dohc/local/kept/notes.dohc-kept",
+                notInNote: 0,
+                storedOn: "this-computer",
+                keptEdits: "ended",
+              });
+          }),
+      )
+      .mockRejectedValue(new Error("dohc has no kept edits for this file."));
+    const stopOwnerLiveDocument = vi.fn(() => new Promise(() => undefined));
+    const { emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      saveOwnerLiveRecoveryCopy,
+      stopOwnerLiveDocument,
+    });
+    renderHost(vi.fn());
+    const action = () => screen.getByTestId("owner-live-unwritten-edits-toast-action");
+    await waitFor(() => expect(action().textContent).toBe("Save a copy"));
+
+    fireEvent.click(action());
+    fireEvent.click(action());
+    expect(saveOwnerLiveRecoveryCopy).toHaveBeenCalledTimes(1);
+    // The copy is saved, and the status read after it no longer lists the page.
+    status = SYNCED;
+    act(() => saved());
+    expect(
+      await screen.findByText("Saved a recovery copy of notes.md in the workspace folder."),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId("owner-live-unwritten-edits-toast-action")).toBeNull(),
+    );
+    expect(saveOwnerLiveRecoveryCopy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/could not save a copy/)).toBeNull();
+
+    // Try again, too, writes the kept edits once.
+    status = { ...SYNCED, ownerLiveQuarantines: [{ ...row, recovery: "not-written" }] };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(action().textContent).toBe("Try again"));
+    fireEvent.click(action());
+    fireEvent.click(action());
+    await waitFor(() => expect(stopOwnerLiveDocument).toHaveBeenCalled());
+    expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
+  });
+
   it("hands open pages the same paused list when a status read changes nothing about it", async () => {
     let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
     const { api, emitActivity } = setupBridge({ getSyncStatus: vi.fn(async () => status) });

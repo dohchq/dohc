@@ -527,42 +527,53 @@ export function CanvasRuntimeHost(props: {
       });
   }, [workspaceId]);
   retryLiveDeliveryRef.current = retryLiveDelivery;
+  // The live-editing steps running in each workspace. A step runs once at a
+  // time: a second click before the status shows what the first did is
+  // dropped, so it cannot act on rows the first already changed.
+  const liveStepsRunning = useRef(new Set<string>());
   // A live-editing Notice's Try again. Each document or share that fails
   // again is reported with its files.
   const tryLiveAgain = useCallback(
     (
+      step: string,
       run: (workspaceId: string) => Promise<LiveTryAgain>,
       none: string,
       again: () => void,
       couldNot = "dohc could not start live editing for",
     ) => {
+      const running = `${workspaceId}\0${step}`;
+      if (liveStepsRunning.current.has(running)) return;
+      liveStepsRunning.current.add(running);
       const reportHere = () => {
         const notices = noticesRef.current;
         return notices?.workspaceId === workspaceId ? notices : null;
       };
-      void run(workspaceId).then(
-        ({ tried, failed, told = [] }) => {
-          const notices = reportHere();
-          if (!notices) return;
-          if (tried === 0) notices.showWarning(none);
-          for (const said of told)
-            if (said.tone === "success")
-              notices.showSuccess(
-                said.message,
-                undefined,
-                undefined,
-                { label: "Open", run: () => openHomeFile(said.open) },
-                { to: "file", path: said.open },
-              );
-            else notices.showWarning(said.message, { paths: said.paths });
-          for (const { names, error } of failed)
-            notices.reportError(`${couldNot} ${namedList(names)}.`, error, again);
-        },
-        (error: unknown) =>
-          reportHere()?.reportError("dohc could not try live editing again.", error, again),
-      );
+      void run(workspaceId)
+        .finally(() => retrySyncStatus().catch(() => undefined))
+        .finally(() => liveStepsRunning.current.delete(running))
+        .then(
+          ({ tried, failed, told = [] }) => {
+            const notices = reportHere();
+            if (!notices) return;
+            if (tried === 0) notices.showWarning(none);
+            for (const said of told)
+              if (said.tone === "success")
+                notices.showSuccess(
+                  said.message,
+                  undefined,
+                  undefined,
+                  { label: "Open", run: () => openHomeFile(said.open) },
+                  { to: "file", path: said.open },
+                );
+              else notices.showWarning(said.message, { paths: said.paths });
+            for (const { names, error } of failed)
+              notices.reportError(`${couldNot} ${namedList(names)}.`, error, again);
+          },
+          (error: unknown) =>
+            reportHere()?.reportError("dohc could not try live editing again.", error, again),
+        );
     },
-    [workspaceId, openHomeFile],
+    [workspaceId, openHomeFile, retrySyncStatus],
   );
   // The refused pages as the latest status names them, so a Try again from an
   // error row acts on the current refusal.
@@ -573,6 +584,7 @@ export function CanvasRuntimeHost(props: {
   const retryRefused = useCallback(
     (path?: string) =>
       tryLiveAgain(
+        `retry:${path ?? ""}`,
         (id) =>
           retryRefusedEdits(
             id,
@@ -589,6 +601,7 @@ export function CanvasRuntimeHost(props: {
   const stopRefused = useCallback(
     () =>
       tryLiveAgain(
+        "stop",
         (id) => stopRefusedPages(id, refusedRef.current),
         "No page in this workspace can stop live editing now.",
         () => stopRefused(),
@@ -599,6 +612,7 @@ export function CanvasRuntimeHost(props: {
   const writeUnwritten = useCallback(
     () =>
       tryLiveAgain(
+        "write",
         (id) => writeKeptEditsAgain(id, unwrittenRef.current),
         "No page in this workspace has kept edits to write now.",
         () => writeUnwritten(),
@@ -609,6 +623,7 @@ export function CanvasRuntimeHost(props: {
   const copyUnwritten = useCallback(
     () =>
       tryLiveAgain(
+        "copy",
         (id) => saveKeptEditsCopy(id, unwrittenRef.current),
         "No page in this workspace has kept edits to save now.",
         () => copyUnwritten(),
@@ -619,6 +634,7 @@ export function CanvasRuntimeHost(props: {
   const resumeLive = useCallback(
     () =>
       tryLiveAgain(
+        "resume",
         resumeLiveEditing,
         "No document in this workspace can resume live editing now.",
         () => resumeLive(),
@@ -628,6 +644,7 @@ export function CanvasRuntimeHost(props: {
   const retryShares = useCallback(
     () =>
       tryLiveAgain(
+        "shares",
         retryLiveShares,
         "No share in this workspace is waiting to start live editing.",
         () => retryShares(),
