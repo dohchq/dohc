@@ -850,15 +850,14 @@ pub fn capture_retire_in_tx(
             },
         )?;
         // A head this caller does not own (written by RPC/replication) is
-        // never destroyed by a disk-driven retire. DISK-OWNED heads pass:
-        // capture heads, materialized Y.Doc heads and heads dohc placed — the manifest seeds
-        // those rows precisely so the baseline scanner tracks their files,
-        // and a file deleted while the daemon was down must retire the head
-        // rather than leave a stale snapshot readable forever.
+        // never destroyed by a disk-driven retire. Heads on disk pass (see
+        // [`head_on_disk_sql`]): the manifest seeds those rows precisely so
+        // the baseline scanner tracks their files, and a file deleted while
+        // the daemon was down must retire the head rather than leave a stale
+        // snapshot readable forever.
         if input.only_if_capture_origin
             && head.metadata_origin != CAPTURE_ORIGIN
-            && !(input.allow_ydoc_origin
-                && (head.metadata_origin == YDOC_ORIGIN || head_placed(tx, &input)?))
+            && !(input.allow_ydoc_origin && head_on_disk(tx, &input)?)
         {
             record_request(
                 tx,
@@ -1302,8 +1301,9 @@ pub const SECRET_SEED_SENTINEL_SHA: &str = "rehydrated-secret";
 
 /// Read the initial scan manifest for one workspace and version.
 ///
-/// Includes capture heads, eligible Y.Doc heads, heads dohc placed itself (see
-/// [`placed_head_sql`]), placed folder markers, and capture-owned secret tips.
+/// Includes heads on disk (see [`head_on_disk_sql`]: capture heads, eligible
+/// Y.Doc heads, heads dohc placed itself), placed folder markers, and
+/// capture-owned secret tips.
 /// Other heads are excluded because their content may never have reached disk.
 /// A Y.Doc head is excluded while its matching producer write remains pending.
 /// Matching pending rollback restores also exclude their destination heads,
@@ -1337,27 +1337,7 @@ pub fn capture_manifest_seed(
                  LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
                  LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
                  WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-                   AND (s.metadata_origin = 'capture' \
-                        OR (s.metadata_origin = 'ydoc' \
-                            AND NOT EXISTS ( \
-                                SELECT 1 FROM materialization_jobs j \
-                                JOIN moments producer \
-                                  ON producer.workspace_id = a.workspace_id \
-                                 AND producer.version_id = a.version_id \
-                                 AND producer.object_id = a.object_id \
-                                 AND producer.moment_id = s.latest_moment_id \
-                                 AND producer.moment_order = j.target_generation \
-                                 AND producer.operation = 'write' \
-                                WHERE j.status = 'pending' \
-                                  AND j.operation = 'write' \
-                                  AND (j.workspace_id = ?1 \
-                                       OR j.workspace_id = '') \
-                                  AND j.target_path = a.path \
-                                  AND j.content_sha256 = \
-                                      CASE COALESCE(s.content_kind, 'text') \
-                                      WHEN 'binary' THEN s.binary_sha256 \
-                                      ELSE s.blob_sha256 END)) \
-                        OR {placed}) \
+                   AND {on_disk} \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM materialization_jobs j \
                         WHERE j.status = 'pending' AND j.operation = 'write' \
@@ -1385,7 +1365,7 @@ pub fn capture_manifest_seed(
                         WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
                          AND a.path = j.target_path) \
                  ORDER BY 1",
-                placed = placed_head_sql(),
+                on_disk = head_on_disk_sql(YdocHeads::Settled),
             ))
             .map_err(DomainError::sql_corrupt)?;
         let unwritten = unwritten_switch_writes(conn, &ws, &version)?;
@@ -1493,6 +1473,45 @@ pub fn capture_manifest_seed(
     })
 }
 
+/// Which Y.Doc heads [`head_on_disk_sql`] counts.
+#[derive(Clone, Copy)]
+enum YdocHeads {
+    /// Only those whose producer write is no longer pending.
+    Settled,
+    /// Every one.
+    Any,
+}
+
+/// SQL that holds when History treats head `s` at alias `a` as its bytes on
+/// disk: a capture head, a Y.Doc head, or a head dohc placed itself (see
+/// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
+/// both ask this, so a file edited or deleted while dohc was closed reaches
+/// History exactly when its head is here.
+fn head_on_disk_sql(ydoc: YdocHeads) -> String {
+    let ydoc = match ydoc {
+        YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
+        YdocHeads::Settled => format!(
+            "(s.metadata_origin = '{YDOC_ORIGIN}' \
+              AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
+                  JOIN moments producer ON producer.workspace_id = a.workspace_id \
+                   AND producer.version_id = a.version_id \
+                   AND producer.object_id = a.object_id \
+                   AND producer.moment_id = s.latest_moment_id \
+                   AND producer.moment_order = j.target_generation \
+                   AND producer.operation = 'write' \
+                  WHERE j.status = 'pending' AND j.operation = 'write' \
+                    AND (j.workspace_id = a.workspace_id OR j.workspace_id = '') \
+                    AND j.target_path = a.path \
+                    AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
+                        WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END))"
+        ),
+    };
+    format!(
+        "(s.metadata_origin = '{CAPTURE_ORIGIN}' OR {ydoc} OR {placed})",
+        placed = placed_head_sql()
+    )
+}
+
 /// SQL that holds when dohc placed head `s` at alias `a` itself: its write
 /// moment's own publication job completed there with the head's content, and
 /// no job there is pending or newer (a superseded job also reads complete).
@@ -1514,13 +1533,13 @@ fn placed_head_sql() -> String {
     )
 }
 
-/// Whether dohc itself placed the head at the retired path, see [`placed_head_sql`].
-fn head_placed(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainError> {
+/// Whether the head at the retired path is on disk, see [`head_on_disk_sql`].
+fn head_on_disk(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM path_aliases a JOIN snapshots s \
            USING (workspace_id, version_id, object_id) \
          WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 AND {})",
-        placed_head_sql()
+        head_on_disk_sql(YdocHeads::Any)
     );
     let args = params![input.workspace_id, input.version_id, input.path];
     tx.query_row(&sql, args, |row| row.get(0))
