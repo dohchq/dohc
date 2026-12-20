@@ -252,8 +252,8 @@ const OWNER_LIVE_REFUSALS_BODY =
   "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
 // Pages whose edits the server refused, each read-only until its owner acts.
-// Only edits this computer keeps can go in the file by a Stop, so when the
-// server keeps some, the body names the pages a Stop acts on.
+// Only edits this computer keeps can go in the file by a Stop, so when Stop
+// acts on only some of the pages, the body names them.
 const REFUSED_EDITS_TITLE = "Live editing paused";
 const fileName = (path: string): string => path.split("/").pop() ?? path;
 const pagesNamed = (paths: readonly string[]): string =>
@@ -660,14 +660,15 @@ export function useStatusNotices(input: {
     };
     if (refusedKey) {
       const retry = refused.some(canRetryRefused) ? retryRefusedEdits : undefined;
-      const stop = refused.some(canStopRefused) ? stopRefusedPages : undefined;
+      const stoppable = refused.filter(canStopRefused);
+      const stop = stoppable.length ? stopRefusedPages : undefined;
       keptEditsNotice({
         id: "owner-live-refused-edits",
         title: REFUSED_EDITS_TITLE,
         body: refusedEditsBody(
           refused.map((row) => row.path),
           !!retry,
-          refused.filter(canStopRefused).map((row) => row.path),
+          stoppable.map((row) => row.path),
         ),
         rows: refused,
         actions: [
