@@ -109,14 +109,16 @@ test("a canvas owner includes, updates and removes one Library app for one perso
       {
         path: "Tally/main.ts",
         contents: `
+        const form = document.createElement("form");
         const button = document.createElement("button");
         document.body.style.cssText = "font: 16px system-ui; padding: 24px; color: #192e42";
         button.style.cssText = "border: 0; border-radius: 8px; padding: 12px 18px; background: #195c54; color: white; font: inherit";
         let count = 0;
         const paint = () => button.textContent = "Fair tally · " + count;
-        button.onclick = () => { count++; paint() };
+        form.onsubmit = (event) => { event.preventDefault(); count++; paint() };
         paint();
-        document.body.append(button);
+        form.append(button);
+        document.body.append(form);
         window.addEventListener("message", (event) => {
           if (event.source !== window.parent || event.data?.kind !== "dohc-app-channel") return;
           const port = event.ports[0];

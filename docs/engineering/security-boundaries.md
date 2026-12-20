@@ -437,7 +437,8 @@ private. Files already in the shared canvas folder still follow its ordinary
 file grant. As with a link, anything the app bundles is visible to its reader.
 
 On the received canvas, Open app starts the selected build in its own
-in-memory browser session. The app frame allows scripts only. Its network
+in-memory browser session. The frame allows scripts and form events so an
+app can handle Submit. The content security policy blocks sending forms. Its network
 guard limits the browser to its own local launch server, and outside links
 stay closed. Only the desktop sends the account credentials and launch
 revision to the relay. It rechecks the grant before handing off or resuming

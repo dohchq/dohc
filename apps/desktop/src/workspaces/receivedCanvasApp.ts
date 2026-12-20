@@ -1,11 +1,14 @@
 import { z } from "zod";
+import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import {
   APP_PUBLICATION_MAX_BLOB_BYTES,
   APP_PUBLICATION_MAX_BUNDLE_BYTES,
 } from "@dohc/security-contract/app-publication";
+import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
-import { createLocalAppLaunchHost } from "./localAppLaunch";
+import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
+import { classifyServerError } from "./serverDatasetApps";
 import type { ShareViewIdentity } from "./registryStore";
 import { recordedShareSelector } from "./shareViewRecords";
 import { shareViewIdentityIsIntact } from "./shareViewMarker";
@@ -109,15 +112,38 @@ export async function receivedCanvasApp(input: {
         body: JSON.stringify(body),
       };
     }
-    const response = await input.send(`${base}/${action}`, {
-      ...init,
-      method: "POST",
-      signal: active,
-    });
-    const value = await readDatasetResponse(response, action, active);
+    let response: Response | undefined;
+    try {
+      response = await input.send(`${base}/${action}`, {
+        ...init,
+        method: "POST",
+        signal: active,
+      });
+      if (response.ok || response.status === 409) {
+        const value = await readDatasetResponse(response, action, active);
+        current();
+        if (response.ok) return value;
+      } else await response.body?.cancel();
+    } catch (error) {
+      current();
+      active.throwIfAborted();
+      if (isAppBackendRuntimeError(error)) throw error;
+      // A write may have committed even if its response never arrived or was cut short.
+      // The app kit retains the submission key for an uncertain result.
+      if (!response || response.ok)
+        throw new LocalAppUnavailableError("The sharing server did not answer.", { cause: error });
+    }
     current();
-    if (!response.ok) throw unavailable();
-    return value;
+    if (response.status === 413) throw new RangeError();
+    throw classifyServerError(
+      markDatasetServerNotFound(
+        unavailable(),
+        response.status,
+        null,
+        response.headers.get("retry-after"),
+      ),
+      active,
+    );
   };
   return {
     publicationId,

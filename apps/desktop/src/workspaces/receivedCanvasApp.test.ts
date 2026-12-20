@@ -139,7 +139,8 @@ it("runs a restricted local session with grant-bound query, upload and file, and
   expect(tab.headers.get("content-security-policy")).toContain("connect-src 'self'");
   expect(tab.headers.get("content-security-policy")).not.toContain("https:");
   const html = await tab.text();
-  expect(html).toContain("frame.sandbox='allow-scripts'");
+  expect(html).toContain("frame.sandbox='allow-scripts allow-forms'");
+  expect(tab.headers.get("content-security-policy")).toContain("form-action 'none'");
   expect(html).not.toContain(f.manifest.accessRevision);
   const opened = await enter();
   expect(opened.status).toBe(200);
@@ -196,6 +197,58 @@ it("runs a restricted local session with grant-bound query, upload and file, and
   f.manifest.accessRevision = "d".repeat(64);
   expect((await post("/resume", {}, proof)).status).toBe(404);
   expect((await post("/backend", invoke, proof)).ok).toBe(false);
+});
+
+it.each([
+  [429, 429],
+  [503, 503],
+  [502, 503],
+  [409, 409],
+  [413, 413],
+  [403, 404],
+  [404, 404],
+] as const)(
+  "maps relay status %i to %i without sending the relay body to the app",
+  async (status, expected) => {
+    const f = fixture();
+    const { enter, post } = await f.launch();
+    const { proof } = (await (await enter()).json()) as { proof: string };
+    f.send.mockResolvedValueOnce(
+      new Response("private server detail", {
+        status,
+        headers: { "retry-after": "2" },
+      }),
+    );
+    const response = await post("/backend", invoke, proof);
+    expect(response.status).toBe(expected);
+    if (status === 429) expect(response.headers.get("retry-after")).toBe("2");
+    expect(await response.text()).not.toContain("private server detail");
+  },
+);
+
+it("keeps a list's correction message distinct from a retryable failure", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  const refusal = { code: "out_of_stock", message: "Choose a smaller quantity." };
+  f.send.mockResolvedValueOnce(Response.json(refusal, { status: 409 }));
+  const response = await post("/backend", invoke, proof);
+  expect(response.headers.get("x-dohc-app-refusal")).toBe("1");
+  expect(await response.json()).toEqual(refusal);
+});
+
+it("keeps a write retryable when the connection drops or its answer is cut short", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  f.send
+    .mockRejectedValueOnce(new TypeError("fetch failed"))
+    .mockResolvedValueOnce(new Response("{"));
+  expect((await post("/backend", invoke, proof)).status).toBe(503);
+  expect((await post("/backend", invoke, proof)).status).toBe(503);
+  expect((await post("/backend", invoke, proof)).status).toBe(200);
+  for (const [, init] of f.send.mock.calls.slice(-3))
+    expect(JSON.parse(String(init.body)).idempotencyKey).toBe(invoke.idempotencyKey);
 });
 
 it("drops a held response and ends the launch when the signed-in account changes", async () => {
