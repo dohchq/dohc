@@ -21,6 +21,8 @@ export type LibraryItem = {
   sourceFiles?: readonly string[];
   location?: WidgetLocation;
   excerpt?: string;
+  // The line of the file's text that Search matched.
+  line?: number;
 };
 
 export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
@@ -146,6 +148,7 @@ export function widgetLocations(layouts: readonly Layout[], sources?: ReadonlyMa
 export async function findContent(workspaceId: string, query: string, signal: AbortSignal) {
   const searchId = crypto.randomUUID();
   const files = new Map<string, string>();
+  const lines = new Map<string, number>();
   let notice: string | undefined;
   const api = bridge();
   let unsubscribe: (() => void) | undefined;
@@ -153,7 +156,9 @@ export async function findContent(workspaceId: string, query: string, signal: Ab
     unsubscribe = api.onSearchResults((batch) => {
       if (batch.searchId !== searchId) return;
       for (const hit of batch.entries) {
-        if (hit.surface !== "chat" && !files.has(hit.path)) files.set(hit.path, hit.preview.trim());
+        if (hit.surface === "chat" || files.has(hit.path)) continue;
+        files.set(hit.path, hit.preview.trim());
+        lines.set(hit.path, hit.line);
       }
       notice =
         batch.notice ??
@@ -175,7 +180,7 @@ export async function findContent(workspaceId: string, query: string, signal: Ab
   });
   try {
     await done;
-    return { files, notice };
+    return { files, lines, notice };
   } finally {
     unsubscribe?.();
   }
