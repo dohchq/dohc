@@ -90,6 +90,30 @@ export function freeSpace(
   return best;
 }
 
+// Pack rows in layout order so a second tidy leaves the widgets in place.
+export function tidyCards<T extends { bounds: Bounds }>(
+  cards: readonly T[],
+  area: Pick<Bounds, "width" | "height">,
+): T[] {
+  const gap = 20;
+  const total = cards.reduce((sum, { bounds: b }) => sum + (b.width + gap) * (b.height + gap), 0);
+  const width = Math.max(area.width, Math.sqrt((total * area.width) / area.height));
+  let x = 0,
+    y = 0,
+    rowHeight = 0;
+  return cards.map((card) => {
+    const b = card.bounds;
+    if (x && x + b.width > width) {
+      y += rowHeight + gap;
+      x = rowHeight = 0;
+    }
+    const bounds = { ...b, x, y };
+    x += b.width + gap;
+    rowHeight = Math.max(rowHeight, b.height);
+    return { ...card, bounds };
+  });
+}
+
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],

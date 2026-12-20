@@ -281,6 +281,7 @@ export function CanvasFooter({
             return (
               <button
                 key={tab.id}
+                data-cv-tab={tab.id}
                 ref={tab.id === id ? current : undefined}
                 aria-current={tab.id === id ? "page" : undefined}
                 className="cv-btn"

@@ -66,6 +66,7 @@ interface Props {
   // Without these, the stage only shows the arrangement: nothing moves,
   // resizes, leaves or lands on it.
   onMove?(id: string, bounds: Bounds): void;
+  onReuse?(id: string, canvas: string): void;
   onExpand(id: string): void;
   onRemove?(id: string): void;
   onDropFiles?(files: File[], at: Point): void;
@@ -84,6 +85,7 @@ interface Gesture {
   viewId?: string;
   placement?: Placement;
   edge?: Edge;
+  tab?: HTMLElement;
 }
 
 function client(event: { clientX: number; clientY: number }): Point {
@@ -324,8 +326,28 @@ export function CanvasStage(props: Props) {
     window.dispatchEvent(new Event(CANVAS_MOVED));
   }
 
+  function tabAt(g: Gesture, point: Point) {
+    if (!props.onReuse || !g.placement || g.edge) return;
+    return (
+      document.elementFromPoint?.(point.x, point.y)?.closest<HTMLElement>("[data-cv-tab]") ??
+      undefined
+    );
+  }
+
   function applyPreview(g: Gesture, point: Point) {
-    const next = preview(g, point);
+    const tab = tabAt(g, point);
+    if (g.tab !== tab) {
+      g.tab?.removeAttribute("data-cv-reuse");
+      g.tab = tab;
+      if (
+        g.placement?.source &&
+        g.placement.source.kind !== "room" &&
+        !tab?.hasAttribute("aria-current")
+      )
+        tab?.setAttribute("data-cv-reuse", "");
+    }
+    // A tab adds another placement. Show where the original will stay.
+    const next = preview(g, tab ? g.start : point);
     if (next.camera) {
       draftCamera.current = next.camera;
       paint(next.camera);
@@ -357,6 +379,7 @@ export function CanvasStage(props: Props) {
     const g = gesture.current;
     if (!g) return;
     gesture.current = null;
+    g.tab?.removeAttribute("data-cv-reuse");
     if (g.pointerId !== undefined && g.handle?.hasPointerCapture?.(g.pointerId))
       g.handle.releasePointerCapture(g.pointerId);
     const hadPanDraft = draftCamera.current !== null;
@@ -374,6 +397,11 @@ export function CanvasStage(props: Props) {
     setGestureKind(null);
     if (!at || !active()) {
       if (hadPanDraft) paint(live.current);
+      return;
+    }
+    const tab = tabAt(g, at)?.dataset.cvTab;
+    if (g.placement && tab) {
+      props.onReuse?.(g.placement.id, tab);
       return;
     }
     const next = preview(g, at);
