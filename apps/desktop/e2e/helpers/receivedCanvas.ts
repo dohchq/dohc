@@ -45,7 +45,7 @@ const OWNER_WS = "shared-canvas-owner";
 type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha256"> & {
   datasetPath: string;
   field: string;
-  fields: Record<string,string>;
+  fields: Record<string, string>;
   op(kind: string): { operationId: string };
 };
 
@@ -147,23 +147,23 @@ export async function withReceivedCanvas(
           (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
         { workspaceId: OWNER_WS, ...input },
       );
-    if(options.handoff) {
+    if (options.handoff) {
       const definition = datasetDefinitionFromDrafts({
         name: "Stock",
-        schemaPath:"Stock/schema.sql",
-        operationsPath:"Stock/operations.js",
-        fields:[
-          {name:"Name",type:"text",required:true,unique:false},
-          {name:"Available",type:"number",required:true,unique:false},
-          {name:"Draft order",type:"number",required:true,unique:false},
-        ]
+        schemaPath: "Stock/schema.sql",
+        operationsPath: "Stock/operations.js",
+        fields: [
+          { name: "Name", type: "text", required: true, unique: false },
+          { name: "Available", type: "number", required: true, unique: false },
+          { name: "Draft order", type: "number", required: true, unique: false },
+        ],
       });
       // The organizer can correct the order, never the printer's stock count.
-      const order=definition.tables[0]!.fields.find(f=>f.name==="Draft order")!;
-      definition.operations.find(op=>op.kind==="edit")!.fieldIds=[order.fieldId];
-      expect(await dataset({action:"create",definition})).toMatchObject({kind:"approved"});
-      await placeCanvasTable(owner.page,"Stock");
-    } else await createCanvasList(owner.page,"Stock");
+      const order = definition.tables[0]!.fields.find((f) => f.name === "Draft order")!;
+      definition.operations.find((op) => op.kind === "edit")!.fieldIds = [order.fieldId];
+      expect(await dataset({ action: "create", definition })).toMatchObject({ kind: "approved" });
+      await placeCanvasTable(owner.page, "Stock");
+    } else await createCanvasList(owner.page, "Stock");
     // Each list keeps its Collection in the Library, outside the shared folder.
     const pathOf = async (name: string) =>
       (
@@ -182,10 +182,17 @@ export async function withReceivedCanvas(
         revision: described.revision,
         revisionSha256: described.revisionSha256,
       };
-      const fields = Object.fromEntries(described.tables[0]!.fields.map(entry=>[entry.name,entry.fieldId]));
-      const values = options.handoff && name==="Stock"
-        ? {[fields.Name!]:"Medium shirts",[fields.Available!]:18,[fields["Draft order"]!]:20}
-        : {[fields.Name!]:value};
+      const fields = Object.fromEntries(
+        described.tables[0]!.fields.map((entry) => [entry.name, entry.fieldId]),
+      );
+      const values =
+        options.handoff && name === "Stock"
+          ? {
+              [fields.Name!]: "Medium shirts",
+              [fields.Available!]: 18,
+              [fields["Draft order"]!]: 20,
+            }
+          : { [fields.Name!]: value };
       await dataset({
         action: "invoke",
         ...pinned,
@@ -193,13 +200,15 @@ export async function withReceivedCanvas(
         input: { values },
         idempotencyKey: `seed-${name}`,
       });
-      return { ...pinned, datasetId: described.datasetId, op, field:fields.Name!,fields };
+      return { ...pinned, datasetId: described.datasetId, op, field: fields.Name!, fields };
     };
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
-    const plan=options.handoff ? "Avoid backorders. Check the draft against available stock." : "Bring the float to the fair.";
+    const plan = options.handoff
+      ? "Avoid backorders. Check the draft against available stock."
+      : "Bring the float to the fair.";
     await writeWorkspaceFiles(ownerTemp, [
-      { path: pagePath, contents: "# Plan\n\n"+plan+"\n" },
+      { path: pagePath, contents: "# Plan\n\n" + plan + "\n" },
     ]);
     await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
     await waitForCliEndpoint(ownerTemp.homeDir);
@@ -291,7 +300,7 @@ export async function withReceivedCanvas(
     });
     recipient = await launchDesktopApp({
       workspace: recipientTemp,
-      env: options.handoff ? { ...env, ...await installPrivateAgent(recipientTemp) } : env,
+      env: options.handoff ? { ...env, ...(await installPrivateAgent(recipientTemp)) } : env,
     });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();

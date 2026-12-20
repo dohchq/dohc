@@ -345,9 +345,12 @@ export function useRoomQuestion({
   focusComposer?: () => void;
 }) {
   const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
-  const onAskAgent = useCallback((message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
-    setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
-  }, []);
+  const onAskAgent = useCallback(
+    (message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
+      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+    },
+    [],
+  );
   const close = useCallback(() => setAsk(undefined), []);
   const panel = ask && (
     <PrivateAsk
@@ -356,17 +359,24 @@ export function useRoomQuestion({
         canvasFolder: folder,
         origin: { kind: "message", threadId: ask.threadId, messageId: ask.messageId },
       }}
-      setup={setup && (() => {
-        close();
-        setup();
-      })}
+      setup={
+        setup &&
+        (() => {
+          close();
+          setup();
+        })
+      }
       close={close}
-      addToDraft={draft ? (answer) => {
-        appendPrivateAnswer(draft, answer);
-        close();
-        ask.revealRoom();
-        focusComposer?.();
-      } : undefined}
+      addToDraft={
+        draft
+          ? (answer) => {
+              appendPrivateAnswer(draft, answer);
+              close();
+              ask.revealRoom();
+              focusComposer?.();
+            }
+          : undefined
+      }
     />
   );
   return { onAskAgent, panel };
