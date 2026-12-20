@@ -1468,7 +1468,11 @@ it("opens a note Search found by its text at the matching line, placed or not", 
     render(view(true));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "beans" } });
     fireEvent.click(await screen.findByText("Water the beans"));
-    expect(jump).toHaveBeenCalledWith(expect.objectContaining({ canvas: shop.id }), 12);
+    // Search carries the note's path, so the line survives a canvas this session has not opened.
+    expect(jump).toHaveBeenCalledWith(
+      expect.objectContaining({ canvas: shop.id }),
+      expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+    );
   } finally {
     api.searchWorkspace.mockImplementation(async ({ searchId }) => {
       api.onSearchResults.mock.calls.at(-1)![0]({
