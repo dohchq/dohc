@@ -1397,3 +1397,78 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
   });
   expect(close).toHaveBeenCalledOnce();
 });
+
+it("opens a note Search found by its text at the matching line, placed or not", async () => {
+  const ctx = context();
+  const hit = (searchId: string) =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId,
+      done: true,
+      limitHit: false,
+      entries: [
+        {
+          path: "orders/intro.md",
+          preview: "Water the beans",
+          line: 12,
+          column: 1,
+          matchStart: 10,
+          matchEnd: 15,
+        },
+      ],
+    });
+  api.searchWorkspace.mockImplementation(async ({ searchId }) => {
+    hit(searchId);
+    return { status: "accepted" };
+  });
+  const reference = "b".repeat(43);
+  const shop = newCanvas("Shop");
+  shop.cards.push({
+    reference,
+    id: crypto.randomUUID(),
+    z: 1,
+    bounds: { x: 0, y: 0, width: 400, height: 400 },
+  });
+  const preview = vi.fn((path: string) => <p>Viewing {path}</p>);
+  const jump = vi.fn();
+  const view = (placed: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        findCanvases={placed ? [shop] : []}
+        onOpenWidget={jump}
+        preview={preview}
+      />
+    </WorkspaceSessionProvider>
+  );
+  try {
+    const shown = render(view(false));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "beans" } });
+    fireEvent.click(await screen.findByText("Water the beans"));
+    await screen.findByText("Viewing orders/intro.md");
+    expect(preview).toHaveBeenLastCalledWith(
+      "orders/intro.md",
+      expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+    );
+    shown.unmount();
+
+    api.describeWorkReferences.mockResolvedValueOnce({
+      links: [{ reference, open: { to: "file", path: "orders/intro.md" } }],
+    });
+    render(view(true));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "beans" } });
+    fireEvent.click(await screen.findByText("Water the beans"));
+    expect(jump).toHaveBeenCalledWith(expect.objectContaining({ canvas: shop.id }), 12);
+  } finally {
+    api.searchWorkspace.mockImplementation(async ({ searchId }) => {
+      api.onSearchResults.mock.calls.at(-1)![0]({
+        searchId,
+        done: true,
+        limitHit: false,
+        entries: [],
+      });
+      return { status: "accepted" };
+    });
+  }
+});

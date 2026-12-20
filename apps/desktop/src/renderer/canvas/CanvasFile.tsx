@@ -6,7 +6,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
-import type { HeadingTarget, PageEditor } from "../MarkdownView";
+import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { ImageView } from "../ImageView";
 import { basenameOf, extensionOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
@@ -47,6 +47,8 @@ type Props = {
   onEditorReady?: (page: PageEditor | null) => void;
   // Where a link that opened this Page lands.
   headingTarget?: HeadingTarget;
+  // Where a Search match that opened this file lands.
+  scrollTarget?: ScrollTarget;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -77,6 +79,7 @@ const sameFile = (a: Props, b: Props) =>
   a.accessEnded === b.accessEnded &&
   a.onEditorReady === b.onEditorReady &&
   a.headingTarget === b.headingTarget &&
+  a.scrollTarget === b.scrollTarget &&
   (
     [
       "workspaceId",
@@ -103,6 +106,7 @@ export const CanvasFile = memo(function CanvasFile({
   accessEnded,
   onEditorReady,
   headingTarget,
+  scrollTarget,
 }: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
@@ -146,6 +150,7 @@ export const CanvasFile = memo(function CanvasFile({
       refreshCauses={causes}
       onOpenPath={onOpenPath}
       {...(headingTarget ? { headingTarget } : {})}
+      {...(scrollTarget ? { scrollTarget } : {})}
       {...(allows ? { allows } : {})}
       {...(accessEnded ? { accessEnded } : {})}
       {...(ctx.sharePath ? { onSharePath: ctx.sharePath } : {})}
