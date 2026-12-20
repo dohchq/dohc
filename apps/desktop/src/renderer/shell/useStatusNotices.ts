@@ -19,7 +19,9 @@ import {
 } from "../cloudSyncWords";
 import type { Notice, NoticeAction, StatusNotice } from "../workbench/NoticeCenter";
 import { UPDATE_REQUIRED_LABEL, titleBarNamesServer } from "../workbench/WorkspaceSyncStatus";
+import { queueHoldsNote } from "../fileViewHost";
 import { errorDetails } from "./copyDetails";
+import { canRetryRefused, canStopRefused } from "./liveTryAgain";
 
 // What the person can do about a status row. An absent step offers nothing.
 export interface StatusSteps {
@@ -33,6 +35,10 @@ export interface StatusSteps {
   resumeLiveEditing?: (() => void) | undefined;
   // Starts live editing again for each share the server refused it for.
   retryLiveShares?: (() => void) | undefined;
+  // For the pages whose edits the server refused: try them again, or stop
+  // live editing, which puts the kept edits in the file.
+  retryRefusedEdits?: (() => void) | undefined;
+  stopRefusedPages?: (() => void) | undefined;
   openSharingDeclined?: ((versionId: string, objectId: string) => void) | undefined;
   connectServer?: (() => void) | undefined;
   signInAgain?: (() => void) | undefined;
@@ -235,6 +241,14 @@ const OWNER_LIVE_REFUSALS_TITLE = "Some shares could not start live editing";
 const OWNER_LIVE_REFUSALS_BODY =
   "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
+// Pages whose edits the server refused, each read-only until its owner acts.
+const REFUSED_EDITS_TITLE = "Live editing paused";
+function refusedEditsBody(paths: readonly string[], canAct: boolean): string {
+  const name =
+    paths.length === 1 ? (paths[0]!.split("/").pop() ?? paths[0]) : `${paths.length} pages`;
+  return `The server refused live edits to ${name}. Your edits are kept.${canAct ? " Try again, or stop live editing to put them in the file." : ""}`;
+}
+
 // A synced workspace that can't sync on this computer's session. No row
 // blames the server, and none has a dismiss: each stays until sync can run
 // again. A failure's copy holds exactly what its row says. Not connected is
@@ -374,6 +388,8 @@ export function useStatusNotices(input: {
     retryLiveDelivery,
     resumeLiveEditing,
     retryLiveShares,
+    retryRefusedEdits,
+    stopRefusedPages,
     openSharingDeclined,
     connectServer,
     signInAgain,
@@ -410,13 +426,26 @@ export function useStatusNotices(input: {
   }, []);
   const liveDeliveryPlace = `${workspaceId}\0owner-live-delivery`;
   const refusalsPlace = `${workspaceId}\0owner-live-refusals`;
+  const refusedPlace = `${workspaceId}\0owner-live-refused-edits`;
+  // Each refusal is news: a page refused again after a Try again shows again.
+  const refused = useMemo(
+    () => (status?.ownerLiveQuarantines ?? []).filter(queueHoldsNote),
+    [status],
+  );
+  const refusedKey = refused.length
+    ? `${workspaceId}:refused-edits:${refused
+        .map((row) => row.incident)
+        .sort()
+        .join("\n")}`
+    : null;
   // Recovery forgets the dismissal, so the next failure is announced again
   // instead of staying silent behind an answer about an older one.
   useEffect(() => {
     if (!status) return;
     if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
     if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
-  }, [status, liveDeliveryPlace, refusalsPlace]);
+    if (!refusedKey) toldConditions.delete(refusedPlace);
+  }, [status, liveDeliveryPlace, refusalsPlace, refusedKey, refusedPlace]);
   // Keyed, so an unchanged status keeps one copy object.
   const pausedPaths = status?.ownerLivePausedPaths?.join("\n") ?? "";
   const liveDelivery = useMemo(
@@ -518,6 +547,47 @@ export function useStatusNotices(input: {
                 actionTestId: "owner-live-refusals-toast-action",
                 // Closing ends the announcement; the row stays in Notices.
                 closeLabel: "Dismiss live editing refusals notice",
+              },
+            }),
+      });
+    }
+
+    if (refusedKey) {
+      const actions = [
+        retryRefusedEdits && refused.some(canRetryRefused)
+          ? { label: "Try again", onClick: retryRefusedEdits }
+          : null,
+        stopRefusedPages && refused.some(canStopRefused)
+          ? { label: "Stop live editing", onClick: stopRefusedPages }
+          : null,
+      ].filter((action): action is NoticeAction => action !== null);
+      const paths = refused.map((row) => row.path);
+      const body = refusedEditsBody(paths, actions.length > 0);
+      next.push({
+        id: "owner-live-refused-edits",
+        tone: "warning",
+        title: REFUSED_EDITS_TITLE,
+        body,
+        ...(actions.length ? { actions } : {}),
+        onRead: () => tell(refusedPlace, refusedKey),
+        revision: refusedKey,
+        copy: {
+          report: errorDetails([
+            ["Live editing", REFUSED_EDITS_TITLE],
+            ["Detail", body],
+            ...paths.map((path): [string, string] => ["File", path]),
+            ...refused.map((row): [string, string] => ["Reason", row.reason]),
+            ["Workspace id", workspaceId],
+          ]),
+        },
+        Icon: AlertTriangle,
+        ...(toldConditions.get(refusedPlace)?.news === refusedKey
+          ? {}
+          : {
+              toast: {
+                testId: "owner-live-refused-edits-toast",
+                actionTestId: "owner-live-refused-edits-toast-action",
+                closeLabel: "Dismiss live editing paused notice",
               },
             }),
       });
@@ -727,6 +797,9 @@ export function useStatusNotices(input: {
     refusalsDetails,
     refusalsKey,
     refusalsPlace,
+    refused,
+    refusedKey,
+    refusedPlace,
     tell,
     openConflicts,
     refreshShareView,
@@ -734,6 +807,8 @@ export function useStatusNotices(input: {
     retryLiveDelivery,
     resumeLiveEditing,
     retryLiveShares,
+    retryRefusedEdits,
+    stopRefusedPages,
     openSharingDeclined,
     connectServer,
     signInAgain,

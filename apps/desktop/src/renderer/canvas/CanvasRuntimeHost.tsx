@@ -17,6 +17,7 @@ import type {
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
   MenuCommand,
+  OwnerLiveQuarantine,
   RebuildEngineStoreResult,
   RelayShareReceivedRow,
   SyncStatusResult,
@@ -44,7 +45,7 @@ import {
   watchLiveSessions,
 } from "../documentVersionKey";
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
-import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
+import { FileViewHostProvider, liveEditingPausedEntries, queueHoldsNote } from "../fileViewHost";
 import type { HeadingTarget } from "../MarkdownView";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { OpenSharedView, shareLevel } from "../OpenSharedView";
@@ -68,7 +69,13 @@ import {
   findNoticeAutomation,
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
-import { resumeLiveEditing, retryLiveShares, type LiveTryAgain } from "../shell/liveTryAgain";
+import {
+  resumeLiveEditing,
+  retryLiveShares,
+  retryRefusedEdits,
+  stopRefusedPages,
+  type LiveTryAgain,
+} from "../shell/liveTryAgain";
 import { namedList } from "../../ipc/errorWords";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
@@ -518,7 +525,12 @@ export function CanvasRuntimeHost(props: {
   // A live-editing Notice's Try again. Each document or share that fails
   // again is reported with its files.
   const tryLiveAgain = useCallback(
-    (run: (workspaceId: string) => Promise<LiveTryAgain>, none: string, again: () => void) => {
+    (
+      run: (workspaceId: string) => Promise<LiveTryAgain>,
+      none: string,
+      again: () => void,
+      couldNot = "dohc could not start live editing for",
+    ) => {
       const reportHere = () => {
         const notices = noticesRef.current;
         return notices?.workspaceId === workspaceId ? notices : null;
@@ -529,17 +541,36 @@ export function CanvasRuntimeHost(props: {
           if (!notices) return;
           if (tried === 0) notices.showWarning(none);
           for (const { names, error } of failed)
-            notices.reportError(
-              `dohc could not start live editing for ${namedList(names)}.`,
-              error,
-              again,
-            );
+            notices.reportError(`${couldNot} ${namedList(names)}.`, error, again);
         },
         (error: unknown) =>
           reportHere()?.reportError("dohc could not try live editing again.", error, again),
       );
     },
     [workspaceId],
+  );
+  // The refused pages as the latest status names them, so a Try again from an
+  // error row acts on the current refusal.
+  const refusedRef = useRef<OwnerLiveQuarantine[]>([]);
+  refusedRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(queueHoldsNote);
+  const retryRefused = useCallback(
+    () =>
+      tryLiveAgain(
+        (id) => retryRefusedEdits(id, refusedRef.current),
+        "No page in this workspace can try live editing again now.",
+        () => retryRefused(),
+      ),
+    [tryLiveAgain],
+  );
+  const stopRefused = useCallback(
+    () =>
+      tryLiveAgain(
+        (id) => stopRefusedPages(id, refusedRef.current),
+        "No page in this workspace can stop live editing now.",
+        () => stopRefused(),
+        "dohc could not stop live editing for",
+      ),
+    [tryLiveAgain],
   );
   const resumeLive = useCallback(
     () =>
@@ -791,6 +822,8 @@ export function CanvasRuntimeHost(props: {
     onRetryLiveDelivery: retryLiveDelivery,
     onResumeLiveEditing: resumeLive,
     onRetryLiveShares: retryShares,
+    onRetryRefusedEdits: retryRefused,
+    onStopRefusedPages: stopRefused,
     onConnectServer: openConnectServer,
     onSignInAgain: openSignInAgain,
     onConfirmSyncAccount: () => openSyncSheet("sync"),

@@ -354,8 +354,6 @@ export function MarkdownView(props: {
   // A share shows this new note, and its first file reaches the server only
   // once its editor is left. Saved here then reads as pending share.
   pendingShare?: boolean;
-  // Opens Live documents at this note's row, the way out of a refused pause.
-  onOpenLiveDocuments?: (path: string) => void;
   // Version-switch re-bind token (the shell's versionEpoch), forwarded
   // to useEngineDoc so switching the active version reopens the engine session
   // against the new version's lineage.
@@ -1628,15 +1626,10 @@ export function MarkdownView(props: {
                 action={
                   engine.retryReplacement
                     ? { label: "Try again", run: engine.retryReplacement }
-                    : // Waiting edits end by themselves; a refused pause ends in Live documents.
-                      props.liveEditingPaused === "refused" && props.onOpenLiveDocuments
-                      ? {
-                          label: "Open Live documents",
-                          run: () => props.onOpenLiveDocuments?.(props.path),
-                        }
-                      : editingStopped(engine)
-                        ? { label: "Reopen", run: props.onRetryEngineOpen }
-                        : undefined
+                    : // Waiting edits end by themselves; a refused pause ends in its Notice.
+                      editingStopped(engine)
+                      ? { label: "Reopen", run: props.onRetryEngineOpen }
+                      : undefined
                 }
               />
               {props.presenceFactory && engine.doc && engine.objectId && engine.versionId ? (

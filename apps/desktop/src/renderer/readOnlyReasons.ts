@@ -14,11 +14,10 @@ export const LIVE_STOPPED_REASON =
   "Live editing stopped for this page. Choose Reopen to try again.";
 // An edit dohc refused for good, once its set-aside row is dismissed.
 export const NOT_SAVED_REASON = "dohc could not save this page. Choose Reopen to edit it again.";
-// The server refused the document's edits and holds them. Live documents
-// lists it in every such state, with Try again, Stop and Save recovery copy;
-// a Notices row can be dismissed.
+// The server refused the document's edits and holds them. Its Notice offers
+// Try again and Stop live editing.
 export const LIVE_EDITING_PAUSED_REASON =
-  "Live editing is paused for this page. Open Live documents to continue.";
+  "Live editing is paused for this page. Use Try again or Stop live editing in the Notice.";
 // Too many of its edits wait to reach the server. This ends by itself.
 export const LIVE_EDITS_WAITING_REASON =
   "Live editing is paused until pending edits reach the server.";

@@ -28,6 +28,8 @@ type StatusProps = {
   onRetryLiveDelivery?: () => void;
   onResumeLiveEditing?: () => void;
   onRetryLiveShares?: () => void;
+  onRetryRefusedEdits?: () => void;
+  onStopRefusedPages?: () => void;
   onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
   onConnectServer?: () => void;
   onSignInAgain?: () => void;
@@ -56,6 +58,8 @@ function ShellNotices(props: NoticeProps) {
       retryLiveDelivery: props.onRetryLiveDelivery,
       resumeLiveEditing: props.onResumeLiveEditing,
       retryLiveShares: props.onRetryLiveShares,
+      retryRefusedEdits: props.onRetryRefusedEdits,
+      stopRefusedPages: props.onStopRefusedPages,
       openSharingDeclined: props.onOpenSharingDeclined,
       connectServer: props.onConnectServer,
       signInAgain: props.onSignInAgain,
@@ -305,6 +309,52 @@ describe("live editing Notices", () => {
     expect(row.textContent).not.toMatch(/Live documents/);
     await user.click(within(row).getByRole("button", { name: "Try again" }));
     expect(onRetryLiveShares).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Try again and Stop live editing for a page whose edits the server refused", async () => {
+    const user = userEvent.setup();
+    const onRetryRefusedEdits = vi.fn();
+    const onStopRefusedPages = vi.fn();
+    const refused = (recovery: "paused" | "retrying"): SyncStatusResult => ({
+      ...liveDeliveryStatus("active"),
+      ownerLiveQuarantines: [
+        {
+          objectId: "object-1",
+          path: "Plans/Plan.md",
+          reason: "live-edit-unadmitted",
+          storedOn: "this-computer",
+          incident: `incident-${recovery}`,
+          recovery,
+        },
+      ],
+    });
+    const { rerender } = renderNotices({
+      syncStatus: refused("paused"),
+      onRetryRefusedEdits,
+      onStopRefusedPages,
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = () => screen.getByTestId("notice-owner-live-refused-edits");
+    expect(row().textContent).toContain(
+      "The server refused live edits to Plan.md. Your edits are kept. Try again, or stop live editing to put them in the file.",
+    );
+    await user.click(within(row()).getByRole("button", { name: "Try again" }));
+    expect(onRetryRefusedEdits).toHaveBeenCalledTimes(1);
+    // An action closes Notices.
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    await user.click(within(row()).getByRole("button", { name: "Stop live editing" }));
+    expect(onStopRefusedPages).toHaveBeenCalledTimes(1);
+
+    // While a Try again waits, there is nothing more to do.
+    rerender(
+      noticeElement({ syncStatus: refused("retrying"), onRetryRefusedEdits, onStopRefusedPages }),
+    );
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    expect(row().textContent).toContain(
+      "The server refused live edits to Plan.md. Your edits are kept.",
+    );
+    expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(row()).queryByRole("button", { name: "Stop live editing" })).toBeNull();
   });
 });
 

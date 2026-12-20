@@ -347,7 +347,6 @@ type FileInspectorProps = {
   // a page shows this mark in place of its Edit toggle, since controls the level
   // does not allow are absent, not disabled.
   levelMark?: LevelMark | null;
-  onOpenLiveDocuments?: (path: string) => void;
   onOpenToEdit?: () => void;
   accessEnded?: boolean;
   // Signed-in collaboration for owner workspaces. Read-only shared views do
@@ -1020,7 +1019,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             levelMark={props.levelMark}
             liveEditingPaused={receivedShare ? undefined : liveEditingPaused}
             pendingShare={!receivedShare && !!host?.pendingShare.has(props.path)}
-            onOpenLiveDocuments={props.onOpenLiveDocuments}
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
             switchUnresyncedRef={switchUnresyncedRef}

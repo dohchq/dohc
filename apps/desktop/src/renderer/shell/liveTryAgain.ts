@@ -1,3 +1,4 @@
+import type { OwnerLiveQuarantine } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 
 // What a live-editing Notice's Try again did: how many it tried, and each
@@ -59,5 +60,52 @@ export async function retryLiveShares(workspaceId: string): Promise<LiveTryAgain
     }
     after = page.nextCursor;
   } while (after);
+  return result;
+}
+
+// A page whose edits the server refused can try them again unless a Try
+// again already waits or the server keeps them in an earlier copy of the
+// workspace, and can stop live editing while it waits for its owner.
+export const canRetryRefused = (row: OwnerLiveQuarantine): boolean =>
+  !row.earlier &&
+  (row.recovery === "paused" || row.recovery === "copied" || row.recovery === "unreadable");
+export const canStopRefused = (row: OwnerLiveQuarantine): boolean =>
+  row.recovery === "paused" || row.recovery === "copied";
+
+/** Sends each refused page's kept edits to the server again. */
+export async function retryRefusedEdits(
+  workspaceId: string,
+  rows: readonly OwnerLiveQuarantine[],
+): Promise<LiveTryAgain> {
+  const result: LiveTryAgain = { tried: 0, failed: [] };
+  for (const row of rows.filter(canRetryRefused)) {
+    result.tried += 1;
+    try {
+      await bridge().retryOwnerLiveQuarantine({
+        workspaceId,
+        objectId: row.objectId,
+        incident: row.incident,
+      });
+    } catch (error) {
+      result.failed.push({ names: [row.path], error });
+    }
+  }
+  return result;
+}
+
+/** Stops live editing for each refused page, which puts its kept edits in the file. */
+export async function stopRefusedPages(
+  workspaceId: string,
+  rows: readonly OwnerLiveQuarantine[],
+): Promise<LiveTryAgain> {
+  const result: LiveTryAgain = { tried: 0, failed: [] };
+  for (const row of rows.filter(canStopRefused)) {
+    result.tried += 1;
+    try {
+      await bridge().stopOwnerLiveDocument({ workspaceId, path: row.path, objectId: row.objectId });
+    } catch (error) {
+      result.failed.push({ names: [row.path], error });
+    }
+  }
   return result;
 }

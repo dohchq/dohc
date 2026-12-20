@@ -1653,6 +1653,7 @@ describe("CanvasRuntimeHost", () => {
       })),
       applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
       closeEngineYDocSession: vi.fn(async () => undefined),
+      retryOwnerLiveQuarantine: vi.fn(async () => undefined),
     });
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -1670,6 +1671,15 @@ describe("CanvasRuntimeHost", () => {
     status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
     act(() => emitActivity([]));
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
+    // Its Notice's Try again sends the kept edits again.
+    fireEvent.click(await screen.findByTestId("owner-live-refused-edits-toast-action"));
+    await waitFor(() =>
+      expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        objectId: "object-1",
+        incident: "incident-1",
+      }),
+    );
 
     // Kept edits set aside by a restore hold none of the note's current edits.
     status = { ...SYNCED, ownerLiveQuarantines: [kept({ saveOnly: true })] };
