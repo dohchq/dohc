@@ -873,7 +873,9 @@ export function createSyncRelayHandler({
         );
       } else if (parts.length === 3 && parts[0] === "sync" && parts[2] === "webhooks") {
         // The canvas list folders, as the owner's webhook listing gives them.
-        const folders = storage.canvasListFolders(parseWorkspaceId(parts[1]));
+        const workspaceId = parseWorkspaceId(parts[1]);
+        if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
+        const folders = storage.canvasListFolders(workspaceId);
         response = Response.json(
           folders.length <= MAX_LISTED_CANVAS_LIST_FOLDERS ? { canvasListFolders: folders } : {},
         );

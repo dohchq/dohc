@@ -840,6 +840,25 @@ describe("lists a canvas share leaves out", () => {
     ).not.toHaveProperty("canvasListFolders");
   });
 
+  it("leaves a canvas's lists out of a Group's folder there too, and holds what the Group wrote", async () => {
+    const groupRow = (overrides: Record<string, unknown> = {}) =>
+      row({
+        selector: { kind: "group", channelWireId: "wire-shop", paths: [CANVAS], versionId: null },
+        access: "read-write",
+        fileScope: "served",
+        ...overrides,
+      });
+    const folders = { status: 200, body: { canvasListFolders: [STOCK] } };
+    expect(await runs(listing(folders, [groupRow()]))).toEqual({ allowed: true });
+    expect(await runs(listing({ status: 200, body: {} }, [groupRow()]))).toMatchObject({
+      allowed: false,
+    });
+    expect(await runs(listing(folders, [groupRow({ automationsGeneration: 4 })]))).toEqual({
+      allowed: true,
+      formerStops: [{ evidence: "g-1#4", name: "ana@dohc.test" }],
+    });
+  });
+
   it("holds automations written by someone the canvas is shared with, once, for the owner", async () => {
     // They wrote automations.yaml in a plain canvas folder that the owner later made a list.
     const named = listing({ status: 200, body: { canvasListFolders: [STOCK] } }, [

@@ -40,10 +40,10 @@ import { join } from "node:path";
 import {
   canonicalIpAddress,
   fatal,
+  loopbackDeclaredHttpsTransport,
   parseGracePeriodMs,
   TokenBucketLimiter,
 } from "@dohc/service-http";
-import { loopbackTestTransports } from "./loopbackTestTransports";
 import {
   AnalyticsConfigError,
   createServiceAnalyticsClient,
@@ -1102,7 +1102,13 @@ const relay = await startRelay({
         }
       : {}),
     secretKeyring,
-    ...loopbackTestTransports(nodeEnv, process.env.DOHC_TEST_APP_EXTERNAL_ORIGIN),
+    ...(nodeEnv === "test" && process.env.DOHC_TEST_APP_EXTERNAL_ORIGIN
+      ? {
+          appExternalTransport: loopbackDeclaredHttpsTransport(
+            process.env.DOHC_TEST_APP_EXTERNAL_ORIGIN,
+          ),
+        }
+      : {}),
     appPublicationLimits,
     appCollectionPolicy,
     noticePostRateLimiter,

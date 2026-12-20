@@ -457,6 +457,19 @@ describe("Share canvas", () => {
     await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1));
   });
 
+  it("warns before sharing when who can edit couldn't be listed for the automation check", async () => {
+    const u = user();
+    bridgeMock.automationShareImpact.mockResolvedValue({ stops: [], automationsUnchecked: true });
+    sheet();
+    await share(u);
+    expect((await screen.findByTestId("share-automation-warning")).textContent).toContain(
+      "dohc could not check which automations this share stops.",
+    );
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+    await u.click(screen.getByTestId("share-create"));
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1));
+  });
+
   it("shares in one click at View and Edit while a list on the canvas has an incoming webhook", async () => {
     const stockFolder = `canvas-${CANVAS}/Stock`;
     const hooks = [

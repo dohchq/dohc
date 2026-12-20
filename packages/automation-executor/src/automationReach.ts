@@ -3,11 +3,12 @@ import {
   isSharedWithMePath,
   stripWindowsAliasSuffix,
   validateUserMaterializePath,
+  validateUserWritePath,
 } from "@dohc/workspace-core";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
-import { canvasListsLeftOut } from "./canvasListsLeftOut";
+import { canvasListsLeftOut, inCanvasFolder } from "./canvasListsLeftOut";
 import { datasetOperationLabel } from "./datasetOperationLabel";
 
 // The reach check (ADR 0012). An automation belongs to its Collection, and
@@ -322,8 +323,15 @@ function canEdit(person: Person, path: string): boolean {
   );
 }
 
+// Whether a person can use the Collection at `path`. A canvas share leaves
+// every list inside the canvas out, unless it names that list's folder
+// itself (ADR 0023), so a Collection inside a canvas is reached only by a
+// grant of its own folder, whatever this computer knows of the server's
+// list folders.
 function reaches(person: Person, path: string, access: "edit" | "view"): boolean {
-  return person.grants.some(({ files, leavesOutBelow }) => {
+  const inCanvas = inCanvasFolder(path);
+  const key = looseKey(path);
+  return person.grants.some(({ files }) => {
     if (files === null || files.versionId !== null) return false;
     if (files.memberReach) {
       const level = memberLevel(files, `${path}/collection.yaml`);
@@ -331,7 +339,7 @@ function reaches(person: Person, path: string, access: "edit" | "view"): boolean
     }
     return (
       (access === "view" || files.access === "edit") &&
-      files.paths.some((granted) => within(path, granted) && !leavesOutBelow?.(granted, path))
+      files.paths.some((granted) => (inCanvas ? looseKey(granted) === key : within(path, granted)))
     );
   });
 }
@@ -397,9 +405,7 @@ function peopleOf(roster: Extract<ReachRoster, { kind: "owner" }>): Person[] {
   const people = new Map<string, Person>();
   for (const listed of roster.grants) {
     const leavesOutBelow =
-      listed.files && !listed.files.memberReach
-        ? canvasListsLeftOut(listed.files.paths, roster.canvasListFolders)
-        : null;
+      listed.files && canvasListsLeftOut(listed.files.paths, roster.canvasListFolders);
     const grant: ReachGrant = leavesOutBelow ? { ...listed, leavesOutBelow } : listed;
     if (grant.recipientUserId !== null && grant.recipientUserId === roster.ownerUserId) continue;
     if (grant.recipientUserId === null && grant.recipientEmail === null) {
@@ -759,7 +765,15 @@ export function shareImpactOf(
           known?.recipientUserId ??
           (share.recipientEmail !== null ? "pending-share-preview" : null),
         recipientEmail: known?.recipientEmail ?? share.recipientEmail,
-        files: { paths: share.paths, versionId: share.versionId, access: share.access },
+        // The relay stores each shared path in this normalized form.
+        files: {
+          paths: share.paths.map((raw) => {
+            const validated = validateUserWritePath(raw);
+            return validated.ok ? validated.normalized : raw;
+          }),
+          versionId: share.versionId,
+          access: share.access,
+        },
         chat: null,
       },
     ],

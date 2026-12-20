@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { type Automation } from "@dohc/workspace-contracts/automations";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
+import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import { createServerRuns, type ServerAnswer, type ServerRequest } from "../automations/serverRuns";
 
 type ServerReply = Omit<NonNullable<ServerAnswer>, "asker"> | null;
@@ -46,6 +47,8 @@ function fixture(
     webhookStops?: () => Promise<
       Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"
     >;
+    /** Who main lists as able to edit, for a share's automation check. */
+    roster?: ReachRoster;
   } = {},
 ) {
   const handlers = new Map<string, (event: { sender: string }, payload: unknown) => unknown>();
@@ -122,7 +125,9 @@ function fixture(
     target: "Budget",
     action: "change" as const,
   };
-  const shareImpact = vi.fn(async () => [shareStop]);
+  const shareImpact = vi.fn(async (_share: unknown, roster: ReachRoster) =>
+    roster.kind === "unknown" ? ("unknown" as const) : [shareStop],
+  );
   const oldRun = { claimId: "atc_old", state: "done" as const, writes: [] };
   const runs = vi.fn(async () => ({ runs: [], next: null }));
   const listedRun = vi.fn(async (_automationId: string, claimId: string) =>
@@ -200,6 +205,8 @@ function fixture(
     watchPress: () => undefined,
     serverRuns,
     relayUnreachable: (error) => error instanceof TypeError,
+    rosterForShare: async () =>
+      options.roster ?? { kind: "owner", ownerUserId: "u-owner", grants: [] },
     ...(options.webhookStops ? { incomingWebhookShareStops: options.webhookStops } : {}),
   });
   const write = (payload: Record<string, unknown>) =>
@@ -328,6 +335,19 @@ describe("checking what a share would pause", () => {
       stops: [],
       webhooksUnchecked: true,
     });
+  });
+
+  it("checks an Edit share's automations against a listing made for it, and says when there is none", async () => {
+    const edit = (roster?: ReachRoster) =>
+      fixture({ roster }).call(CHANNELS.automationShareImpact, {
+        paths: ["Trip"],
+        access: "edit",
+        recipientEmail: "ana@dohc.test",
+      });
+    await expect(edit()).resolves.toMatchObject({ stops: [{ automationName: "Spend" }] });
+    await expect(
+      edit({ kind: "unknown", problem: { kind: "unchecked", next: "Try again in a moment." } }),
+    ).resolves.toEqual({ stops: [], automationsUnchecked: true });
   });
 });
 

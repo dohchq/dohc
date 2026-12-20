@@ -826,20 +826,19 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
   }
 });
 
-it("checks a share against the saved roster while it can't list who can edit again", async () => {
+it("checks a share against the roster listed for it, and says when that is unknown", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-share-impact-")),
   );
   const text =
     "version: 1\nautomations:\n  - id: tell\n    name: Tell\n    when: record-added\n    do:\n      - http: https://hooks.example.com/new\n";
-  const saved = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
-  // A sync overlapped the listing, so who can edit is unknown right now.
+  const listed = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
   const { executor, evaluator, engine } = emptyExecutor(store, {
     readText: async (path) =>
       path === "Tasks/automations.yaml" ? { text, truncated: false, contentHash: "hash" } : null,
     pathExists: async () => true,
-    roster: async () => ({ kind: "unknown", problem: { kind: "unchecked", next: "Sync again." } }),
-    cachedRoster: async () => saved,
+    roster: async () => listed,
+    cachedRoster: async () => listed,
     onError: (_where, error) => {
       throw error;
     },
@@ -852,14 +851,22 @@ it("checks a share against the saved roster while it can't list who can edit aga
   });
   try {
     await executor.open();
+    const share = {
+      paths: ["Tasks"],
+      versionId: null,
+      access: "edit" as const,
+      recipientEmail: "ana@dohc.test",
+    };
+    expect(await executor.shareImpact(share, listed)).toMatchObject([
+      { automationName: "Tell", collectionPath: "Tasks" },
+    ]);
+    // A sync overlapped the listing, so who can edit is unknown.
     expect(
-      await executor.shareImpact({
-        paths: ["Tasks"],
-        versionId: null,
-        access: "edit",
-        recipientEmail: "ana@dohc.test",
+      await executor.shareImpact(share, {
+        kind: "unknown",
+        problem: { kind: "unchecked", next: "Sync again." },
       }),
-    ).toMatchObject([{ automationName: "Tell", collectionPath: "Tasks" }]);
+    ).toBe("unknown");
   } finally {
     await executor.dispose();
     await evaluator.close();

@@ -9,6 +9,7 @@ import {
   type ReachStep,
   type RosterGrant,
 } from "./automationReach";
+import { canvasListsLeftOut } from "./canvasListsLeftOut";
 
 const OWNER = "u-owner";
 const trip = { path: "Trip", name: "Trip" };
@@ -688,6 +689,69 @@ describe("lists inside a shared canvas", () => {
     expect(shareImpactOf(withFolders([stock.path]), share([stock.path]), automations)).toHaveLength(
       1,
     );
+  });
+
+  it("reaches a list inside a canvas only through a grant of its own folder, whatever the server's folders say", () => {
+    const secret = { path: `${CANVAS}/Secret`, name: "Secret" };
+    const orders = { path: "Orders", name: "Orders" };
+    const ordersShare = grant(ana, { paths: ["Orders"], access: "edit" });
+    const uses = (roster: ReachRoster) =>
+      checkAutomationReach(roster, {
+        id: "a",
+        collection: orders,
+        codeFiles: [],
+        steps: [find(secret), change(secret)],
+      });
+    // Unknown, out of date (Secret was made after the listing), and current.
+    for (const folders of [undefined, [stock.path], [stock.path, secret.path]])
+      expect(uses(withFolders(folders, ordersShare, canvasShare())), String(folders)).toEqual([
+        stopped("ana@dohc.test cannot view Secret."),
+        stopped("ana@dohc.test cannot edit Secret."),
+      ]);
+    // A grant of Secret's own folder, in any spelling, reaches it.
+    expect(uses(withFolders(undefined, ordersShare, canvasShare([`${CANVAS}/secret`])))).toEqual([
+      allowed,
+      allowed,
+    ]);
+  });
+
+  it("notifies someone a canvas is shared with only about a list shared with them itself", () => {
+    const viewer = (paths: string[]) => grant(ben, { paths, access: "view" });
+    const tell = (roster: ReachRoster) => check(roster, notify(ben.userId, "Ben"), stock);
+    for (const folders of [undefined, [stock.path]])
+      expect(tell(withFolders(folders, viewer([CANVAS]))), String(folders)).toEqual(
+        stopped("ben@dohc.test cannot view Stock."),
+      );
+    expect(tell(withFolders(undefined, viewer([stock.path])))).toEqual(allowed);
+  });
+
+  it("leaves nothing out of a share outside every canvas, even below a folder the server names", () => {
+    const orders = { path: "Shop/Orders", name: "Orders" };
+    expect(
+      run(withFolders([orders.path], grant(ana, { paths: ["Shop"], access: "edit" })), orders)[0],
+    ).toMatchObject({ allowed: false });
+    expect(canvasListsLeftOut(["Shop"], ["Shop/Orders"])).toBeNull();
+  });
+
+  it("leaves nothing out below a canvas folder that once held a list itself", () => {
+    // The relay leaves nothing out below a granted path that is left out.
+    expect(run(withFolders([CANVAS, stock.path], canvasShare()))[0]).toMatchObject({
+      allowed: false,
+    });
+  });
+
+  it("previews a proposed share by the path the server stores for it", () => {
+    const orders = { path: "Shop/Orders", name: "Orders" };
+    const automations = [{ id: "a", collection: orders, codeFiles: [], steps: [http] }];
+    for (const path of ["Shop", "Shop/", "./Shop"])
+      expect(
+        shareImpactOf(
+          withFolders([]),
+          { paths: [path], versionId: null, access: "edit", recipientEmail: "ana@dohc.test" },
+          automations,
+        ),
+        path,
+      ).toHaveLength(1);
   });
 
   it("checks a former editor's writes against everything its paths covered", () => {

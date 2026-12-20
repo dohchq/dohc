@@ -1648,6 +1648,13 @@ automations:
     expect(sent).toHaveLength(2);
   });
 
+  it("reads the canvas list folders in process for the workspace's owner alone", async () => {
+    const { handler } = await canvasListWebhook();
+    const read = (userId: string) => handler.readOwnerShares(userId, `/sync/${WORKSPACE}/webhooks`);
+    expect(await read(OWNER)).toEqual({ status: 200, body: { canvasListFolders: [LIST] } });
+    expect(await read("editor-1")).toMatchObject({ status: 404 });
+  });
+
   it("stops when an Edit share of the list folder itself reaches it", async () => {
     for (const paths of [[LIST], [CANVAS, LIST]]) {
       const { handler, sent, dispatch } = await canvasListWebhook();

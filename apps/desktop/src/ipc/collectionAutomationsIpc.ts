@@ -55,6 +55,7 @@ import {
 } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { formulaProblems } from "@dohc/automation-executor/automation-plan";
+import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
 import {
   AUTOMATIONS_FILE_NAME,
   type CollectionAutomations,
@@ -106,6 +107,11 @@ export function registerCollectionAutomationsIpc<
   serverRuns: ServerRuns;
   /** Whether a request failed because the relay could not be reached, as offline. */
   relayUnreachable(error: unknown): boolean;
+  /**
+   * Who can edit the workspace, for a share's automation check: listed after
+   * sending what sync recorded, as the share does.
+   */
+  rosterForShare(workspaceId: string): Promise<ReachRoster>;
   /** Active incoming webhooks that creating this share would automatically pause. */
   incomingWebhookShareStops?(
     workspaceId: string,
@@ -500,12 +506,17 @@ export function registerCollectionAutomationsIpc<
         }
         const [stops, pausedWebhooks] = await Promise.all([
           input.access === "edit"
-            ? operation.state.collectionAutomations.shareImpact({
-                paths: input.paths,
-                versionId: null,
-                access: input.access,
-                recipientEmail: input.recipientEmail,
-              })
+            ? dependencies.rosterForShare(input.workspaceId).then((roster) =>
+                operation.state.collectionAutomations.shareImpact(
+                  {
+                    paths: input.paths,
+                    versionId: null,
+                    access: input.access,
+                    recipientEmail: input.recipientEmail,
+                  },
+                  roster,
+                ),
+              )
             : Promise.resolve([]),
           dependencies.incomingWebhookShareStops
             ? dependencies
@@ -513,10 +524,14 @@ export function registerCollectionAutomationsIpc<
                 .catch(unlessOffline([]))
             : Promise.resolve([]),
         ]);
-        if (pausedWebhooks === "unknown") return { stops, webhooksUnchecked: true };
         return {
-          stops,
-          ...(pausedWebhooks.length > 0 ? { pausedWebhooks } : {}),
+          stops: stops === "unknown" ? [] : stops,
+          ...(stops === "unknown" ? { automationsUnchecked: true as const } : {}),
+          ...(pausedWebhooks === "unknown"
+            ? { webhooksUnchecked: true as const }
+            : pausedWebhooks.length > 0
+              ? { pausedWebhooks }
+              : {}),
         };
       },
     );

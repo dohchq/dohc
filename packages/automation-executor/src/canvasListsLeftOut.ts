@@ -24,10 +24,24 @@ export function canvasListsLeftOut(
   listFolders: readonly string[] | null | undefined,
 ): ((granted: string, path: string) => boolean) | null {
   if (!listFolders || !paths.some(inCanvasFolder)) return null;
-  const folders = listFolders.map(pathCollisionKey);
+  const leftOut = leftOutBy(listFolders);
+  return (granted, path) => leftOut(path) && !leftOut(granted);
+}
+
+// One lookup per listing, so a check of many grants and automations doesn't
+// rebuild it: whether a path is a list folder or inside one.
+const lookups = new WeakMap<readonly string[], (path: string) => boolean>();
+
+function leftOutBy(listFolders: readonly string[]): (path: string) => boolean {
+  const known = lookups.get(listFolders);
+  if (known) return known;
+  const folders = new Set(listFolders.map(pathCollisionKey));
   const leftOut = (path: string) => {
     const key = pathCollisionKey(path);
-    return folders.some((folder) => key === folder || key.startsWith(`${folder}/`));
+    for (let end = key.indexOf("/"); end !== -1; end = key.indexOf("/", end + 1))
+      if (folders.has(key.slice(0, end))) return true;
+    return folders.has(key);
   };
-  return (granted, path) => leftOut(path) && !leftOut(granted);
+  lookups.set(listFolders, leftOut);
+  return leftOut;
 }

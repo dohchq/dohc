@@ -36,8 +36,10 @@ export function automationShareWarning(
   recipient: string | null,
   pausedWebhooks: AutomationShareImpactResult["pausedWebhooks"] = [],
   webhooksUnchecked = false,
+  automationsUnchecked = false,
 ): string | null {
   const parts: string[] = [];
+  if (automationsUnchecked) parts.push(AUTOMATION_CHECK_FAILED);
   if (stops.length > 0) {
     const automations = new Map(
       stops.map((stop) => [
@@ -119,6 +121,7 @@ export function useAutomationShareCheck(workspaceId: string, target: RelayShareT
         share.recipientName ?? share.recipientEmail,
         result.pausedWebhooks,
         result.webhooksUnchecked,
+        result.automationsUnchecked,
       );
       setChecked({ key, warning, failed: false });
       return warning === null;
