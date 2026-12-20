@@ -1454,10 +1454,6 @@ export async function prepareRecordBackend(
       return "unapproved";
     },
     async apply(run, effect, place, chat) {
-      // Saved plans, including ones prepared before the origin check, can
-      // arrive here without passing through the step planner again.
-      if (effect.kind === "wake-skipped" || (effect.kind === "wake" && !input.ownerStarted))
-        return [{ kind: "wake-skipped" }];
       if (
         current !== null &&
         (effect.kind === "message" || effect.kind === "wake") &&
@@ -1471,6 +1467,10 @@ export async function prepareRecordBackend(
           },
         ];
       }
+      // Keep the receipt for a message already sent. A saved plan may
+      // predate the origin check, so check again before sending a new wake.
+      if (effect.kind === "wake-skipped" || (effect.kind === "wake" && !input.ownerStarted))
+        return [{ kind: "wake-skipped" }];
       if (effect.kind === "message" && effect.to.kind === "direct-message") {
         return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
       }

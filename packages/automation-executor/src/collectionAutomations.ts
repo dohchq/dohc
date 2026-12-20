@@ -5059,18 +5059,16 @@ export class CollectionAutomations {
       return { kind: "disabled", reason: noAccessReason(accessName) };
     // An outside press skips the wake. Keep checking every operation and
     // other step, including outbound HTTP, with the presser's actual access.
-    if (
+    const outside =
       pressedBy !== undefined &&
       roster.kind === "owner" &&
       pressedBy !== roster.ownerUserId &&
-      pressedBy !== roster.localPersonId
-    )
-      inventory.reach = inventory.reach.filter((step) => step.kind !== "personal");
+      pressedBy !== roster.localPersonId;
     const state = await this.runnableButtonState(
       collectionPath,
       automation,
       roster,
-      inventory.reach,
+      outside ? inventory.reach.filter((step) => step.kind !== "personal") : inventory.reach,
     );
     if (state.kind !== "ready") return { kind: state.kind, reason: state.reason };
     const irreversible = irreversibleActionsOf(automation, collectionPath, inventory);
@@ -7825,12 +7823,25 @@ export class CollectionAutomations {
       const { change } = claim;
       if (change.sharedAuthor !== null || boundPress(claim)) return false;
       if (change.kind === "schedule") return true;
+      // The live host records another device's human edit under the
+      // relay-admitted principal, without a declared actor or person.
+      if (change.liveCursor !== null && change.actorKind === null)
+        return (
+          claim.depth === 0 &&
+          !claim.parentClaimId &&
+          change.onBehalfOf === null &&
+          roster.ownerUserId !== null &&
+          change.authorOriginId === roster.ownerUserId
+        );
       // A member's file edit can carry a declared author. Check the source
       // Collection even when a later automation writes somewhere private.
       if (
         claim.collectionPath !== null &&
         roster.grants.some(
-          ({ files }) => files && memberLevel(files, claim.collectionPath!) === "edit",
+          ({ files, recipientUserId }) =>
+            files &&
+            recipientUserId !== roster.ownerUserId &&
+            memberLevel(files, `${claim.collectionPath}/collection.yaml`) === "edit",
         )
       )
         return false;
