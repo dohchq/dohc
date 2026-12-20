@@ -121,6 +121,8 @@ pub struct RetrievalRequest {
     pub surfaces: Option<Vec<RetrievalKind>>,
     pub path_prefix: Option<String>,
     pub collection_path: Option<String>,
+    pub channel_wire_ids: Option<Vec<String>>,
+    pub excluded_roots: Vec<String>,
     pub include_neighbors: bool,
     pub limit: usize,
 }
@@ -563,6 +565,8 @@ pub(crate) fn resolve_live_file_title(
 }
 
 struct SurfaceMask {
+    excluded_roots: Option<String>,
+    channel_wire_ids: Option<String>,
     page: bool,
     collection: bool,
     record: bool,
@@ -571,25 +575,40 @@ struct SurfaceMask {
 
 impl SurfaceMask {
     fn from_request(req: &RetrievalRequest, collection_filter: Option<&str>) -> Self {
-        let mut mask = match &req.surfaces {
-            None => Self {
-                page: true,
-                collection: true,
-                record: true,
-                chat: true,
-            },
-            Some(list) => Self {
-                page: list.contains(&RetrievalKind::Page),
-                collection: list.contains(&RetrievalKind::Collection),
-                record: list.contains(&RetrievalKind::Record),
-                chat: list.contains(&RetrievalKind::Chat),
-            },
+        let wants = |kind| {
+            req.surfaces
+                .as_ref()
+                .is_none_or(|list| list.contains(&kind))
+        };
+        let mut mask = Self {
+            page: wants(RetrievalKind::Page),
+            collection: wants(RetrievalKind::Collection),
+            record: wants(RetrievalKind::Record),
+            chat: wants(RetrievalKind::Chat),
+            excluded_roots: (!req.excluded_roots.is_empty())
+                .then(|| serde_json::json!(req.excluded_roots).to_string()),
+            channel_wire_ids: req
+                .channel_wire_ids
+                .as_ref()
+                .map(|ids| serde_json::json!(ids).to_string()),
         };
         if collection_filter.is_some() {
             mask.page = false;
             mask.chat = false;
         }
         mask
+    }
+
+    // Bind each set once so the number of parameters is independent of home size.
+    fn exclude_roots(&self, bindings: &mut Vec<rusqlite::types::Value>, path: &str) -> String {
+        let Some(roots) = &self.excluded_roots else {
+            return String::new();
+        };
+        bindings.push(roots.clone().into());
+        let n = bindings.len();
+        format!(
+            " AND substr({path},1,instr({path} || '/', '/') - 1) NOT IN (SELECT value FROM json_each(?{n}))"
+        )
     }
 
     fn wants_any_file_surface(&self) -> bool {
@@ -861,6 +880,7 @@ fn retrieve_workspace_on_conn_inner(
                 workspace_id,
                 version_id,
                 &parsed_query,
+                &mask,
                 path_prefix.as_deref(),
                 collection_filter.as_deref(),
                 &mut pool,
@@ -873,6 +893,7 @@ fn retrieve_workspace_on_conn_inner(
                 workspace_id,
                 version_id,
                 &parsed_query,
+                &mask,
                 path_prefix.as_deref(),
                 collection_filter.as_deref(),
                 &mut pool,
@@ -904,6 +925,7 @@ fn retrieve_workspace_on_conn_inner(
             workspace_id,
             version_id,
             &parsed_query,
+            &mask,
             path_prefix.as_deref(),
             &mut pool,
             token,
@@ -1061,6 +1083,7 @@ fn collect_document_collections(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
+    mask: &SurfaceMask,
     path_prefix: Option<&str>,
     collection_filter: Option<&str>,
     pool: &mut CandidatePool,
@@ -1070,7 +1093,7 @@ fn collect_document_collections(
         rusqlite::types::Value::Text(workspace_id.to_owned()),
         rusqlite::types::Value::Text(version_id.to_owned()),
     ];
-    let mut extra = String::new();
+    let mut extra = mask.exclude_roots(&mut bind_values, "schema_path");
     if let Some(filter) = collection_filter {
         let idx = bind_values.len() + 1;
         bind_values.push(rusqlite::types::Value::Text(filter.to_owned()));
@@ -1294,6 +1317,7 @@ fn collect_transactional_datasets(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
+    mask: &SurfaceMask,
     path_prefix: Option<&str>,
     collection_filter: Option<&str>,
     pool: &mut CandidatePool,
@@ -1303,7 +1327,7 @@ fn collect_transactional_datasets(
         rusqlite::types::Value::Text(workspace_id.to_owned()),
         rusqlite::types::Value::Text(version_id.to_owned()),
     ];
-    let mut extra = String::new();
+    let mut extra = mask.exclude_roots(&mut bind_values, "path");
     if let Some(filter) = collection_filter {
         let eq_idx = bind_values.len() + 1;
         let child_idx = eq_idx + 1;
@@ -1620,6 +1644,7 @@ fn collect_file_and_record_candidates(
             workspace_id,
             version_id,
             query,
+            mask,
             path_prefix,
             collection_filter,
         )?;
@@ -1835,6 +1860,7 @@ fn append_file_scope_sql(
         " AND {alias_table}.path <> 'collection.yaml' AND {alias_table}.path NOT LIKE '%/collection.yaml' \
           AND {alias_table}.path <> 'dataset.json' AND {alias_table}.path NOT LIKE '%/dataset.json'"
     );
+    clause.push_str(&mask.exclude_roots(bind_values, &format!("{alias_table}.path")));
     if let Some(prefix) = path_prefix {
         let prefix_col = format!("{alias_table}.path");
         let prefix_clause = append_path_prefix_sql(bind_values, &prefix_col, prefix);
@@ -2048,6 +2074,7 @@ fn query_record_field_candidates(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
+    mask: &SurfaceMask,
     path_prefix: Option<&str>,
     collection_filter: Option<&str>,
 ) -> Result<(Vec<String>, bool), SearchError> {
@@ -2081,7 +2108,7 @@ fn query_record_field_candidates(
         ));
         bind_values.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
     }
-    let mut extra = String::new();
+    let mut extra = mask.exclude_roots(&mut bind_values, "a.path");
     if let Some(filter) = collection_filter {
         let idx = bind_values.len() + 1;
         bind_values.push(rusqlite::types::Value::Text(filter.to_owned()));
@@ -2243,10 +2270,12 @@ fn collect_chat_candidates(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
+    mask: &SurfaceMask,
     path_prefix: Option<&str>,
     pool: &mut CandidatePool,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
+    let scope = ChatScope { mask, path_prefix };
     let mut raw_hits: Vec<(String, String, bool)> = Vec::new();
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
 
@@ -2259,7 +2288,7 @@ fn collect_chat_candidates(
                 workspace_id,
                 version_id,
                 &and_expr,
-                path_prefix,
+                &scope,
                 CHAT_FTS_CANDIDATE_CAP,
             )?;
             if saturated {
@@ -2279,7 +2308,7 @@ fn collect_chat_candidates(
                 workspace_id,
                 version_id,
                 &or_expr,
-                path_prefix,
+                &scope,
                 CHAT_FTS_CANDIDATE_CAP,
             )?;
             if saturated {
@@ -2297,7 +2326,7 @@ fn collect_chat_candidates(
             workspace_id,
             version_id,
             query,
-            path_prefix,
+            &scope,
             SHORT_QUERY_CHAT_SCAN_CAP,
         )?;
         if saturated {
@@ -2311,7 +2340,7 @@ fn collect_chat_candidates(
     }
 
     let (meta_tids, meta_saturated) =
-        query_chat_metadata_candidates(conn, workspace_id, version_id, query, path_prefix)?;
+        query_chat_metadata_candidates(conn, workspace_id, version_id, query, &scope)?;
     if meta_saturated {
         pool.scan_saturated = true;
     }
@@ -2419,6 +2448,7 @@ fn collect_chat_candidates(
                 "SELECT t.title, t.linked_object_id, t.channel_id, ch.name, \
                         (SELECT w.wire_id FROM chat_channel_wire_ids w \
                          WHERE w.workspace_id = t.workspace_id AND w.channel_id = t.channel_id \
+                         AND (?3 IS NULL OR w.wire_id IN (SELECT value FROM json_each(?3))) \
                          ORDER BY w.wire_id LIMIT 1), \
                         (SELECT substr(m.body, 1, 2048) FROM chat_messages m \
                          WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
@@ -2435,7 +2465,7 @@ fn collect_chat_candidates(
                  WHERE t.workspace_id = ?1 AND t.thread_id = ?2",
             )
             .map_err(SearchError::from)?
-            .query_row(params![workspace_id, thread_id], |row| {
+            .query_row(params![workspace_id, thread_id, mask.channel_wire_ids], |row| {
                 Ok(ChatMetaRow {
                     stored_title: row.get(0)?,
                     linked_object_id: row.get(1)?,
@@ -2474,6 +2504,12 @@ fn collect_chat_candidates(
             None => None,
         };
 
+        if mask.channel_wire_ids.is_some()
+            && linked_file_path.is_none()
+            && channel_wire_id.is_none()
+        {
+            continue;
+        }
         if let Some(prefix) = path_prefix {
             let Some(linked_path) = linked_file_path.as_deref() else {
                 continue;
@@ -2552,56 +2588,78 @@ fn collect_chat_candidates(
     Ok(())
 }
 
+struct ChatScope<'a> {
+    mask: &'a SurfaceMask,
+    path_prefix: Option<&'a str>,
+}
+
+impl ChatScope<'_> {
+    // All three chat probes apply the same restrictions before their scan limits.
+    fn sql(
+        &self,
+        bindings: &mut Vec<rusqlite::types::Value>,
+        version: &str,
+        fts: bool,
+    ) -> (String, String) {
+        let filtered_files = self.path_prefix.is_some() || self.mask.excluded_roots.is_some();
+        if !filtered_files && self.mask.channel_wire_ids.is_none() {
+            return (String::new(), String::new());
+        }
+        let mut joins = String::new();
+        if fts {
+            joins.push_str(" JOIN chat_threads t ON t.workspace_id = engine_search_chat_messages_fts.workspace_id \
+                            AND t.thread_id = engine_search_chat_messages_fts.thread_id");
+        }
+        let mut comment = "t.channel_id IS NULL AND t.linked_object_id IS NOT NULL".to_owned();
+        {
+            bindings.push(version.to_owned().into());
+            let n = bindings.len();
+            joins.push_str(&format!(
+                " LEFT JOIN path_aliases a ON a.workspace_id = t.workspace_id \
+                                AND a.version_id = ?{n} AND a.object_id = t.linked_object_id"
+            ));
+            comment.push_str(" AND a.path IS NOT NULL");
+            comment.push_str(&self.mask.exclude_roots(bindings, "a.path"));
+        }
+        if let Some(prefix) = self.path_prefix {
+            let clause = append_path_prefix_sql(bindings, "a.path", prefix);
+            return (joins, format!(" AND {comment} AND {clause}"));
+        }
+        let mut channel = "t.channel_id IS NOT NULL AND t.linked_object_id IS NULL".to_owned();
+        if let Some(ids) = &self.mask.channel_wire_ids {
+            bindings.push(ids.clone().into());
+            let n = bindings.len();
+            channel.push_str(&format!(" AND t.channel_id IN (SELECT w.channel_id FROM chat_channel_wire_ids w \
+                                    WHERE w.workspace_id = ?1 AND w.wire_id IN (SELECT value FROM json_each(?{n})))"));
+        }
+        (joins, format!(" AND (({comment}) OR ({channel}))"))
+    }
+}
+
 fn query_chat_fts_ranked(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     match_expr: &str,
-    path_prefix: Option<&str>,
+    scope: &ChatScope<'_>,
     limit: usize,
 ) -> Result<(Vec<(String, String)>, bool), SearchError> {
-    let rows = if let Some(prefix) = path_prefix {
-        let mut bind_values: Vec<rusqlite::types::Value> = vec![
-            rusqlite::types::Value::Text(workspace_id.to_owned()),
-            rusqlite::types::Value::Text(match_expr.to_owned()),
-            rusqlite::types::Value::Text(version_id.to_owned()),
-        ];
-        let prefix_clause = append_path_prefix_sql(&mut bind_values, "a.path", prefix);
-        let limit_idx = bind_values.len() + 1;
-        bind_values.push(rusqlite::types::Value::Integer(limit as i64));
-        let sql = format!(
-            "SELECT engine_search_chat_messages_fts.thread_id, \
-                    engine_search_chat_messages_fts.message_id \
-             FROM engine_search_chat_messages_fts \
-             JOIN chat_threads t \
-               ON t.workspace_id = engine_search_chat_messages_fts.workspace_id \
-              AND t.thread_id = engine_search_chat_messages_fts.thread_id \
-             JOIN path_aliases a \
-               ON a.workspace_id = t.workspace_id AND a.version_id = ?3 \
-              AND a.object_id = t.linked_object_id \
-             WHERE engine_search_chat_messages_fts MATCH ?2 \
-               AND engine_search_chat_messages_fts.workspace_id = ?1 \
-               AND t.channel_id IS NULL \
-               AND {prefix_clause} \
-             ORDER BY bm25(engine_search_chat_messages_fts) LIMIT ?{limit_idx}"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        stmt.query_map(rusqlite::params_from_iter(bind_values), |row| {
+    let mut bind_values = vec![workspace_id.to_owned().into(), match_expr.to_owned().into()];
+    let (joins, filter) = scope.sql(&mut bind_values, version_id, true);
+    bind_values.push(rusqlite::types::Value::Integer(limit as i64));
+    let limit_idx = bind_values.len();
+    let sql = format!(
+        "SELECT engine_search_chat_messages_fts.thread_id, engine_search_chat_messages_fts.message_id \
+         FROM engine_search_chat_messages_fts{joins} \
+         WHERE engine_search_chat_messages_fts MATCH ?2 AND engine_search_chat_messages_fts.workspace_id = ?1{filter} \
+         ORDER BY bm25(engine_search_chat_messages_fts) LIMIT ?{limit_idx}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(bind_values), |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    } else {
-        let mut stmt = conn.prepare_cached(
-            "SELECT thread_id, message_id \
-             FROM engine_search_chat_messages_fts \
-             WHERE engine_search_chat_messages_fts MATCH ?2 AND workspace_id = ?1 \
-             ORDER BY bm25(engine_search_chat_messages_fts) LIMIT ?3",
-        )?;
-        stmt.query_map(params![workspace_id, match_expr, limit as i64], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    };
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let saturated = rows.len() >= limit;
     Ok((rows, saturated))
 }
@@ -2611,29 +2669,12 @@ fn query_chat_fts_short_scan(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
-    path_prefix: Option<&str>,
+    scope: &ChatScope<'_>,
     scan_cap: usize,
 ) -> Result<(Vec<(String, String)>, bool), SearchError> {
     let mut bind_values: Vec<rusqlite::types::Value> =
         vec![rusqlite::types::Value::Text(workspace_id.to_owned())];
-    let (join_sql, where_extra) = if let Some(prefix) = path_prefix {
-        let ver_idx = bind_values.len() + 1;
-        bind_values.push(rusqlite::types::Value::Text(version_id.to_owned()));
-        let prefix_clause = append_path_prefix_sql(&mut bind_values, "a.path", prefix);
-        (
-            format!(
-                " JOIN chat_threads t \
-                    ON t.workspace_id = engine_search_chat_messages_fts.workspace_id \
-                   AND t.thread_id = engine_search_chat_messages_fts.thread_id \
-                  JOIN path_aliases a \
-                    ON a.workspace_id = t.workspace_id AND a.version_id = ?{ver_idx} \
-                   AND a.object_id = t.linked_object_id"
-            ),
-            format!(" AND t.channel_id IS NULL AND {prefix_clause}"),
-        )
-    } else {
-        (String::new(), String::new())
-    };
+    let (join_sql, where_extra) = scope.sql(&mut bind_values, version_id, true);
     let cap_idx = bind_values.len() + 1;
     let limit_idx = cap_idx + 1;
     bind_values.push(rusqlite::types::Value::Integer(CHAT_BODY_CAP_BYTES));
@@ -2682,7 +2723,7 @@ fn query_chat_metadata_candidates(
     workspace_id: &str,
     version_id: &str,
     query: &ParsedQuery,
-    path_prefix: Option<&str>,
+    scope: &ChatScope<'_>,
 ) -> Result<(Vec<String>, bool), SearchError> {
     let mut probe_terms: Vec<&str> = query
         .terms
@@ -2712,21 +2753,7 @@ fn query_chat_metadata_candidates(
         ));
         bind_values.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
     }
-    let (join_sql, where_extra) = if let Some(prefix) = path_prefix {
-        let ver_idx = bind_values.len() + 1;
-        bind_values.push(rusqlite::types::Value::Text(version_id.to_owned()));
-        let prefix_clause = append_path_prefix_sql(&mut bind_values, "a.path", prefix);
-        (
-            format!(
-                " JOIN path_aliases a \
-                    ON a.workspace_id = t.workspace_id AND a.version_id = ?{ver_idx} \
-                   AND a.object_id = t.linked_object_id"
-            ),
-            format!(" AND t.channel_id IS NULL AND {prefix_clause}"),
-        )
-    } else {
-        (String::new(), String::new())
-    };
+    let (join_sql, where_extra) = scope.sql(&mut bind_values, version_id, false);
     let limit_idx = bind_values.len() + 1;
     bind_values.push(rusqlite::types::Value::Integer(
         CHAT_METADATA_CANDIDATE_CAP as i64,

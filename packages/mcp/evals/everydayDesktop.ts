@@ -2243,6 +2243,8 @@ export async function createEverydayDesktop(
       ...(args.surfaces !== undefined ? { surfaces: args.surfaces } : {}),
       ...(args.pathPrefix !== undefined ? { pathPrefix: args.pathPrefix } : {}),
       ...(args.collectionPath !== undefined ? { collectionPath: args.collectionPath } : {}),
+      channelWireIds: args.channelWireIds,
+      excludedRoots: args.excludedRoots,
       ...(args.includeNeighbors !== undefined ? { includeNeighbors: args.includeNeighbors } : {}),
       ...(args.limit !== undefined ? { limit: args.limit } : {}),
     });
@@ -2331,10 +2333,12 @@ export async function createEverydayDesktop(
       }
     }
 
-    const truncated = hits.length > limit;
+    const roots = new Set(input.excludedRoots);
+    const eligible = hits.filter((hit) => !hit.path || !roots.has(hit.path.split("/")[0]!));
+    const truncated = eligible.length > limit;
     return WorkspaceSearchResult.parse({
       versionId: activeVersionId,
-      results: hits.slice(0, limit),
+      results: eligible.slice(0, limit),
       neighbors: [],
       complete: true,
       indexBuilding: false,

@@ -9234,7 +9234,7 @@
       "owner"
     ],
     "name": "dohc_search_workspace",
-    "description": "Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.",
+    "description": "Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. For direct hits, channelWireIds limits channels but keeps file comments, and excludedRoots omits named top-level files and folders. Use includeNeighbors false to skip related context. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -9267,6 +9267,25 @@
           "minLength": 1,
           "maxLength": 1024
         },
+        "channelWireIds": {
+          "maxItems": 16384,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "excludedRoots": {
+          "maxItems": 16384,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^/\\\\]+$"
+          }
+        },
         "includeNeighbors": {
           "type": "boolean"
         },
@@ -9282,14 +9301,14 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false
     },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
     }
   },
   {

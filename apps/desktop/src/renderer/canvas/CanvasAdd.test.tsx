@@ -856,6 +856,40 @@ it.each(["---", "🌱"])("searches files for %s without requesting a word search
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("searches again after a Room is restored without changing the search words", async () => {
+  const ctx = context();
+  const layout = { ...newCanvas("Restored"), roomId: "restored-room" };
+  const view = (restored: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        findCanvases={restored ? [layout] : []}
+        deletedFolders={new Set(restored ? [] : ["gone"])}
+        onOpenConversation={vi.fn()}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(view(false));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "marigolds" } });
+  await screen.findByText("No matches");
+  expect(api.workspaceSearch).toHaveBeenCalledWith(
+    expect.objectContaining({ channelWireIds: [], excludedRoots: ["gone"] }),
+  );
+  api.workspaceSearch.mockResolvedValueOnce({
+    complete: true,
+    results: [
+      { kind: "chat", channelWireId: "restored-room", threadId: "t", snippet: "Plant marigolds" },
+    ],
+  });
+  rerender(view(true));
+  await screen.findByText("Plant marigolds");
+  expect(api.workspaceSearch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ channelWireIds: ["restored-room"], excludedRoots: [] }),
+  );
+});
+
 it("opens only Rooms on known canvases, comments on visible files and listed records", async () => {
   const ctx = context();
   const layout = { ...newCanvas("Spring fair"), roomId: "fair-room" };

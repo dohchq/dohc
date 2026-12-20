@@ -496,14 +496,21 @@ export function CanvasAdd({
     [findCanvases, places.value],
   );
   const phrase = spotlight ? query : "";
+  // Ignore tab order and layout edits. A deleted or restored canvas changes
+  // which conversations and records can compete for the first 50 results.
+  const channelWireIds =
+    findCanvases?.flatMap(({ roomId }) => (roomId ? [roomId] : [])).sort() ?? [];
+  const excludedRoots = [...(deletedFolders ?? [])].sort();
   const recall = useWorkspaceQuery(session, {
-    key: phrase,
+    key: JSON.stringify([phrase, channelWireIds, excludedRoots]),
     manual: true,
     load: () =>
       bridge().workspaceSearch({
         workspaceId: ctx.workspaceId,
         query: phrase,
         surfaces: ["chat", "record"],
+        channelWireIds,
+        excludedRoots,
         includeNeighbors: false,
         limit: 50,
       }),
@@ -698,7 +705,10 @@ export function CanvasAdd({
             .join(", ");
           ranked.push({
             title: name?.value || hit.title,
-            detail: hit.collectionPath ? "Record · " + basenameOf(hit.collectionPath) : "Record",
+            detail:
+              hit.collectionPath && hit.collectionPath !== "."
+                ? "Record · " + basenameOf(hit.collectionPath)
+                : "Record",
             excerpt: foldCase(hit.snippet).includes(needle) ? hit.snippet : fields || hit.snippet,
             source: { kind: "file", path: hit.path },
           });
@@ -1312,11 +1322,11 @@ export function CanvasAdd({
                 <p role="status">
                   {recall.value.indexBuilding
                     ? "Still indexing conversations and records."
-                    : "Some conversations or records couldn’t be searched."}{" "}
+                    : "Some conversations or records couldn’t be searched. Try more specific words."}{" "}
                   <button onClick={() => void recall.retry()}>Try again</button>
                 </p>
               )}
-              {phrase.length > 512 && phrase.length <= 1000 && (
+              {onOpenConversation && phrase.length > 512 && phrase.length <= 1000 && (
                 <p role="status">
                   Conversation and record searches accept 512 characters. You entered{" "}
                   {phrase.length}.
