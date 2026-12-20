@@ -15,6 +15,11 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
       const call = (name: string, args: Record<string, unknown>) =>
         agent.callTool({ name, arguments: args });
       const read = () => call("dohc_read_file", { path });
+      const digest = ({ structuredContent: data }: Awaited<ReturnType<typeof read>>) => {
+        if (!data || !("sha256" in data) || typeof data.sha256 !== "string")
+          throw new Error("Missing file hash");
+        return data.sha256;
+      };
       const write = (expectedSha256?: string, target = path) =>
         call("dohc_write_file", { path: target, content: "Draft", expectedSha256 });
       const ownerText = () => readFile(join(ownerRoot, path), "utf8");
@@ -29,7 +34,7 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
         expect(original.structuredContent, JSON.stringify(original.content)).toMatchObject({
           content: "Original",
         });
-        const hash = String(original.structuredContent!.sha256);
+        const hash = digest(original);
         expect((await write()).isError).toBe(true);
         for (const name of [
           "canvas.dohc.json",
@@ -61,7 +66,7 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
         });
         expect(stale.isError).toBe(true);
         expect(stale.structuredContent).toMatchObject({
-          currentSha256: draft.structuredContent!.sha256,
+          currentSha256: digest(draft),
         });
         expect(await readFile(join(config.workspacePath, path), "utf8")).toBe("Draft");
         expect(await ownerText()).toBe("Original");
@@ -78,7 +83,7 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
             await call("dohc_write_file", {
               path,
               content: "Revoked",
-              expectedSha256: draft.structuredContent!.sha256,
+              expectedSha256: digest(draft),
             })
           ).isError,
         ).toBe(true);

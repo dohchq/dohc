@@ -38,7 +38,7 @@ function ordinaryText(path: string, paths: string[]) {
 export async function saveReceivedText(
   workspace: { workspaceId: string; rootPath: string },
   file: CliFileWrite,
-  files: Pick<ShareViewFiles, "read" | "change">,
+  files: Pick<ShareViewFiles, "read" | "change" | "list">,
   check: () => Promise<{ access: string; paths: string[]; assertCurrent(): void }>,
 ): Promise<CliResultByVerb["fileWrite"]> {
   const { path, expectedSha256 } = file;
@@ -50,13 +50,22 @@ export async function saveReceivedText(
     throw new Error("Read the file first and pass its expectedSha256.");
   return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
     const { access, paths, assertCurrent } = await check();
-    if (access !== "edit" || !paths.includes(path) || !ordinaryText(path, paths))
+    if (access !== "edit" || !paths.includes(path))
       throw new Error(
         "Choose an existing ordinary text file on a canvas where you have Edit access.",
       );
+    const target = { kind: "standalone" as const, workspaceId: workspace.workspaceId };
+    // A local collision can hide an app or list marker from the projected paths.
+    const all = await files.list(target, { under: path.split("/")[0] });
+    if (
+      !ordinaryText(
+        path,
+        all.files.map((entry) => entry.path),
+      )
+    )
+      throw new Error("Choose an ordinary text file outside apps and lists.");
     if ((await resolveWorkspaceFile(workspace.rootPath, path)).resolvedPath !== path)
       throw new Error("Use the file's own path.");
-    const target = { kind: "standalone" as const, workspaceId: workspace.workspaceId };
     const before = await files.read(target, { kind: "asset", path });
     if (
       before.kind !== "asset" ||
