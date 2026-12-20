@@ -479,14 +479,13 @@ test("the slow-test report leaves out tests that passed on retry", () => {
   assert.equal(report.speak, false);
 });
 
-test("the PR verification step reports slow tests without changing the gate's verdict", async (t) => {
+// Receipts of a passing JavaScript gate whose share proof ran 229 s against its recorded 82 s.
+function slowGateReceipts(t) {
   const parent = resolve(".agent-artifacts/verification");
   mkdirSync(parent, { recursive: true });
   const root = mkdtempSync(join(parent, "slow-tests-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const commit = passingCloudJobs()[0].head_sha,
-    summary = join(root, "summary.md"),
-    outputDirectory = join(root, "aggregate");
+  const commit = passingCloudJobs()[0].head_sha;
   writeTimingReceipts(root, "js", commit);
   const shares = { id: "task-0", kind: "desktop", tag: "@shares", native: true, weight: 82 };
   for (let index = 0; index < JS_SHARDS; index++) {
@@ -497,13 +496,25 @@ test("the PR verification step reports slow tests without changing the gate's ve
   }
   t.mock.method(console, "log", () => {});
   const warn = t.mock.method(console, "warn", () => {});
-  const report = await verifyCompletedCloud("js", {
-    directory: root,
-    env: { GITHUB_SHA: commit, DOHC_WORKFLOW_HEAD_SHA: commit, GITHUB_STEP_SUMMARY: summary },
-    outputDirectory,
-    readJobs: async () => passingCloudJobs(),
-    shardTimes: () => ({ "task-0": 82 }),
-  });
+  const verify = (event) =>
+    verifyCompletedCloud("js", {
+      directory: root,
+      env: {
+        GITHUB_SHA: commit,
+        DOHC_WORKFLOW_HEAD_SHA: commit,
+        GITHUB_STEP_SUMMARY: join(root, `${event}.md`),
+        EVENT_NAME: event,
+      },
+      outputDirectory: join(root, event),
+      readJobs: async () => passingCloudJobs(),
+      shardTimes: () => ({ "task-0": 82 }),
+    });
+  return { root, warn, verify };
+}
+
+test("the merge queue reports slow tests without changing the gate's verdict", async (t) => {
+  const { root, warn, verify } = slowGateReceipts(t);
+  const report = await verify("merge_group");
   assert.equal(report.verdict, "PASS");
   const warnings = warn.mock.calls.map((call) => call.arguments[0]);
   assert.equal(warnings.length, 2);
@@ -515,12 +526,28 @@ test("the PR verification step reports slow tests without changing the gate's ve
     warnings[1],
     /^::warning::With this run's test times.*about 439 s against its 400 s limit/u,
   );
-  assert.match(readFileSync(summary, "utf8"), /^- Slow test: task-0 took 229 s/u);
-  const full = JSON.parse(readFileSync(join(outputDirectory, "js-result.json"), "utf8"));
+  assert.match(
+    readFileSync(join(root, "merge_group.md"), "utf8"),
+    /^- Slow test: task-0 took 229 s/u,
+  );
+  const full = JSON.parse(readFileSync(join(root, "merge_group", "js-result.json"), "utf8"));
   assert.deepEqual(
     full.slowTasks.slow.map((task) => task.id),
     ["task-0"],
   );
+});
+
+test("a slow test fails the pull request's verification and names the time to record", async (t) => {
+  const { root, warn, verify } = slowGateReceipts(t);
+  await assert.rejects(verify("pull_request"), /1 test\(s\) ran far past their recorded time\./u);
+  assert.match(
+    warn.mock.calls[0].arguments[0],
+    /^::warning::Slow test: task-0 took 229 s; .*set "task-0": 229 in scripts\/verification\/shard-times\.json\./u,
+  );
+  const completed = JSON.parse(
+    readFileSync(join(root, "pull_request", "js-completed-result.json"), "utf8"),
+  );
+  assert.equal(completed.verdict, "FAIL");
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {

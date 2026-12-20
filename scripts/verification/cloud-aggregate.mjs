@@ -373,6 +373,12 @@ export async function verifyCompletedCloud(
     const timing = completedGateTiming(scope, await readJobs(), completedReport.commit);
     Object.assign(fullReport, timing);
     Object.assign(completedReport, timing);
+    // A pull request fixes a test's recorded time before the merge queue meets it. The merge
+    // queue only reports, so a time that goes out of date there never drops a group.
+    if (env.EVENT_NAME === "pull_request" && slowTasks?.slow.length)
+      throw new Error(
+        `${slowTasks.slow.length} test(s) ran far past their recorded time. Record the times the warnings name in scripts/verification/shard-times.json.`,
+      );
     fullReport.verdict = "PASS";
     completedReport.verdict = "PASS";
     return completedReport;
