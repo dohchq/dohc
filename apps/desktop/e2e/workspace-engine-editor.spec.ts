@@ -868,7 +868,11 @@ test("a save that puts a text file back as it was adds no History row", async ()
   }
 });
 
-for (const outside of ["changed while dohc was closed", "deleted", "deleted while dohc was closed"]) {
+for (const outside of [
+  "changed while dohc was closed",
+  "deleted",
+  "deleted while dohc was closed",
+]) {
   test(`a note saved in dohc and ${outside} shows that in History`, async () => {
     test.setTimeout(180_000);
     const temp = await createTempWorkspace();
