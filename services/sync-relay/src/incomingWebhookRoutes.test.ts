@@ -933,6 +933,20 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(listed?.pauseReason).toBe(
       "Paused because a folder named Incoming already exists and is not a Collection. Rename it, then resume this webhook.",
     );
+    const notices = inspect(storagePath(storage), (db) =>
+      db
+        .prepare(
+          "SELECT title, body, target_json FROM sync_relay_notices WHERE workspace_id = ? AND recipient_user_id = ?",
+        )
+        .all("ws-1", "owner"),
+    ) as Array<{ title: string; body: string; target_json: string }>;
+    expect(notices).toEqual([
+      {
+        title: 'Incoming webhook "Shortcut" paused',
+        body: "You already have a folder named Incoming, so dohc left it alone. What this webhook received was not saved. Rename the folder, resume the webhook in Settings > Automations, then send it again.",
+        target_json: JSON.stringify({ path: "Incoming" }),
+      },
+    ]);
   });
 
   it("refuses in-flight webhook ops atomically at log admission when a concurrent View share arrives", async () => {

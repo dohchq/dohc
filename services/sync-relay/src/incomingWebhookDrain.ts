@@ -89,6 +89,8 @@ export interface IncomingWebhookDrainResult {
 const SHARE_PAUSE_REASON =
   "Paused because this Collection or a parent folder was shared. Incoming webhooks deliver only to private Collections.";
 
+const OWN_INCOMING_FOLDER_NOTICE = `You already have a folder named ${INBOX_COLLECTION_PATH}, so dohc left it alone. What this webhook received was not saved. Rename the folder, resume the webhook in Settings > Automations, then send it again.`;
+
 function sanitizeNoticeText(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
 }
@@ -384,7 +386,8 @@ export async function drainIncomingWebhooksForWorkspace(
             ? `Paused because a folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then resume this webhook.`
             : "Paused because the target Collection no longer exists.";
           progressed = true;
-          context.storage.incomingWebhooks.settleDelivery({
+          const now = context.nowMs();
+          const paused = context.storage.incomingWebhooks.settleDelivery({
             workspaceId: context.workspaceId,
             webhookId: claimed.webhookId,
             deliveryId: claimed.deliveryId,
@@ -394,8 +397,10 @@ export async function drainIncomingWebhooksForWorkspace(
             state: "paused",
             error: reason,
             pauseWebhookReason: reason,
-            nowMs: context.nowMs(),
+            nowMs: now,
           });
+          // The pause drops what arrived, so the person hears why and how to get it back.
+          if (paused && ownFolder) notice(claimed, OWN_INCOMING_FOLDER_NOTICE, now, "paused");
           continue;
         }
       } else if (
