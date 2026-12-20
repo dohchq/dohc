@@ -942,21 +942,7 @@ function Desk({
     if (selected.current !== canvasId) flushSync(() => select(canvasId));
     // A new browser keeps clear of the Room and can land past the window's edge.
     // Bring it into view, as placing one from Add does, so the person sees what the agent drives.
-    if (placedBounds && stage.current) {
-      const { x, y, width, height } = placedBounds;
-      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-      const { zoom } = cameraFor(canvasId);
-      const center = stage.current.center();
-      const halfW = area.width / (2 * zoom),
-        halfH = area.height / (2 * zoom);
-      if (
-        x < center.x - halfW ||
-        x + width > center.x + halfW ||
-        y < center.y - halfH ||
-        y + height > center.y + halfH
-      )
-        stage.current.centerOn(placedBounds);
-    }
+    if (placedBounds) stage.current?.reveal(placedBounds);
     if (!wasRunning) launches.current.set(key, event.url);
     startRunning({ key, canvas: canvasId, title: sourceName(source), kind: "browser" });
   });
@@ -1195,22 +1181,10 @@ function Desk({
     const last = added.at(-1);
     if (!last || !stage.current) return;
     const { bounds: b } = last;
-    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-    const center = stage.current.center();
-    const { zoom } = cameraFor(id);
-    const halfW = area.width / (2 * zoom),
-      halfH = area.height / (2 * zoom);
-    if (
-      b.x >= center.x - halfW &&
-      b.x + b.width <= center.x + halfW &&
-      b.y >= center.y - halfH &&
-      b.y + b.height <= center.y + halfH
-    )
-      return;
     const room = cards.find((c) => c.reference === "room")?.bounds ?? b;
     const x = Math.min(room.x, b.x),
       y = Math.min(room.y, b.y);
-    stage.current.centerOn({
+    stage.current.reveal(b, {
       x,
       y,
       width: Math.max(room.x + room.width, b.x + b.width) - x,
@@ -1223,20 +1197,7 @@ function Desk({
     if (!roomReveal) return;
     setRoomReveal(null);
     const card = current?.layout.cards.find((c) => c.id === roomReveal.card);
-    if (roomReveal.canvas !== id || !card || !stage.current) return;
-    const { bounds: b } = card;
-    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-    const center = stage.current.center();
-    const { zoom } = cameraFor(roomReveal.canvas);
-    const halfW = area.width / (2 * zoom),
-      halfH = area.height / (2 * zoom);
-    if (
-      b.x < center.x - halfW ||
-      b.x + b.width > center.x + halfW ||
-      b.y < center.y - halfH ||
-      b.y + b.height > center.y + halfH
-    )
-      stage.current.centerOn(b);
+    if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
   function select(canvas: string) {
@@ -1599,13 +1560,10 @@ function Desk({
               return { ...now, cards: [...now.cards, { ...focus, bounds }] };
             }
           }
-          const { x, y, width, height } = focus.bounds;
           const viewLeft = center.x - size.width / 2;
           const viewRight = center.x + size.width / 2;
           const viewTop = center.y - size.height / 2;
           const viewBottom = center.y + size.height / 2;
-          const clipped =
-            x < viewLeft || x + width > viewRight || y < viewTop || y + height > viewBottom;
           const added = placed.layout.cards.slice(now.cards.length);
           const offscreenBatch =
             added.length > 0 &&
@@ -1616,8 +1574,8 @@ function Desk({
                 b.y >= viewBottom ||
                 b.y + b.height <= viewTop,
             );
-          if ((clipped && (existing || items.length === 1)) || offscreenBatch)
-            stage.current?.centerOn(offscreenBatch ? added[0]!.bounds : focus.bounds);
+          if (offscreenBatch) stage.current?.centerOn(added[0]!.bounds);
+          else if (existing || items.length === 1) stage.current?.reveal(focus.bounds);
         }
         return placed.layout;
       });
