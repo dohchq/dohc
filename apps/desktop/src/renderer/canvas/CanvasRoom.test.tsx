@@ -502,6 +502,10 @@ it("asks only on Send, keeps the answer private and appends an inert quote to th
   const preparePrivateAsk = vi.fn().mockResolvedValue({
     preview: "Stock?",
     evidence: "> Casey: Stock?",
+    work: [
+      { kind: "list", name: "Stock", canEdit: true },
+      { kind: "page", name: "Brief.md", canEdit: false },
+    ],
     canEdit: true,
     revision: "v1",
     agents: [{ id: "nova", name: "Nova" }],
@@ -521,6 +525,12 @@ it("asks only on Send, keeps the answer private and appends an inert quote to th
     origin: { kind: "message", messageId: "request", threadId: "shop-thread" },
   };
   expect(preparePrivateAsk).toHaveBeenCalledWith(source);
+  fireEvent.click(screen.getByText(/What your agent can read/));
+  expect(screen.getAllByText("Read only")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(screen.getByText("List · Stock").parentElement?.textContent).toContain("Can edit");
+  expect(screen.getByText("Page · Brief.md").parentElement?.textContent).toContain("Read only");
+  fireEvent.click(screen.getByRole("checkbox"));
   expect(askPrivately).not.toHaveBeenCalled();
   fireEvent.change(question, { target: { value: "How many?" } });
   fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));

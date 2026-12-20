@@ -39,6 +39,8 @@ function Question({ source, close, addToDraft, setup }: Props) {
   const [failure, setFailure] = useState("");
   const active = useRef<{ requestId: string; stopping: boolean } | null>(null);
   const agents = draft.value?.agents ?? [];
+  const work = draft.value?.work ?? [];
+  const edits = allowEdits && draft.value?.canEdit;
   const agent =
     choice === undefined
       ? (agents.find((item) => !item.reason) ?? agents[0])
@@ -175,10 +177,31 @@ function Question({ source, close, addToDraft, setup }: Props) {
             </blockquote>
             <details className="mt-1 mb-3 text-xs text-muted">
               <summary className="cursor-pointer">Review quoted details</summary>
+              <p className="mt-2">Your agent receives this quote with your question.</p>
               <div className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere select-text">
                 {draft.value.evidence}
               </div>
             </details>
+            {work.length > 0 && !answer && (
+              <details className="mb-3 text-xs text-muted">
+                <summary className="cursor-pointer">
+                  {edits ? "What your agent can read and edit" : "What your agent can read"} ·{" "}
+                  {work.length} {work.length === 1 ? "item" : "items"}
+                </summary>
+                <ul className="mt-2 max-h-32 overflow-auto">
+                  {work.map((item, index) => (
+                    <li key={index} className="flex items-baseline justify-between gap-2 py-1">
+                      <span className="wrap-anywhere">
+                        {item.kind === "page" ? "Page" : "List"} · {item.name}
+                      </span>
+                      <span className="shrink-0">
+                        {edits && item.canEdit ? "Can edit" : "Read only"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {answer ? (
               <>
                 <p className="mb-3 whitespace-pre-wrap break-words text-sm text-muted">

@@ -12192,7 +12192,16 @@ function registerIpcHandlers(): AgentDoors {
           "This list or operation isn't available on the shared canvas. Check your access.",
         );
       // Use the same live session as the canvas check, without the window's offline cache.
-      return { ...data, describe: async () => list };
+      return {
+        ...data,
+        describe: async () => list,
+        async invoke(input) {
+          const result = await data.invoke(input);
+          if (list.operations.some((op) => op.operationId === input.operationId && !op.readOnly))
+            notifyCollectionRecordsChanged(operation.workspace.workspaceId, list.datasetId);
+          return result;
+        },
+      };
     },
     withWorkspaceOperation: inAdmittedOperation,
     callerKey: (caller) => caller.key,

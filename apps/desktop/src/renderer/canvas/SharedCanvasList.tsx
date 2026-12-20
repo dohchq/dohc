@@ -32,6 +32,15 @@ export function SharedCanvasList(props: Props) {
   const { workspaceId, datasetId, tableId, writable, report, onTitle } = props;
   // Each read of the list is numbered, and the page reads its rows again on a new answer.
   const reads = useRef(0);
+  const [recordsChanged, setRecordsChanged] = useState(0);
+  useEffect(
+    () =>
+      bridge().onCollectionRecordsChanged((event) => {
+        if (event.workspaceId === workspaceId && event.datasetId === datasetId)
+          setRecordsChanged((n) => n + 1);
+      }),
+    [workspaceId, datasetId],
+  );
   // The newest read that failed. What an older read answered stays hidden, even while a new one is out.
   const [failed, setFailed] = useState(0);
   const described = useWorkspaceQuery(useWorkspaceSession(), {
@@ -104,6 +113,7 @@ export function SharedCanvasList(props: Props) {
         onError={report}
         onRefresh={reread}
         recordsVersion={value?.read}
+        recordsChanged={recordsChanged}
       />
     </div>
   );

@@ -170,6 +170,10 @@ test("@canvas-cutover-shares a private question can update a granted list while 
         await ask.getByText("Review quoted details").click();
         await expect(ask.locator("details")).toContainText("Bring the float");
         await expect(ask).not.toContainText("Secret price");
+        await ask.getByText(/What your agent can read/).click();
+        await expect(ask.getByText("List · Stock")).toBeVisible();
+        await expect(ask).not.toContainText("List · Prices");
+        await ask.getByText(/What your agent can read/).click();
         await expect(allow).not.toBeChecked();
         await question.fill("What did we agree to bring?");
         await send.click();

@@ -6,7 +6,10 @@ import type { TransactionalCollectionPageProps } from "../TransactionalCollectio
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { SharedCanvasList } from "./SharedCanvasList";
 
-const backend = vi.hoisted(() => ({ dataset: vi.fn() }));
+const backend = vi.hoisted(() => ({
+  dataset: vi.fn(),
+  onCollectionRecordsChanged: vi.fn(() => () => {}),
+}));
 const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
 vi.mock("../bridge", () => ({ bridge: () => backend }));
 vi.mock("../TransactionalCollectionPage", () => ({
