@@ -590,13 +590,9 @@ async function canvasFileScope(ctx: ToolContext) {
     ok: false as const,
     reason: "Reopen the shared canvas and check your access.",
   };
-  if (!view || !isRecord(selector)) return ctx.shareAccess ? unavailable : null;
-  if (
-    !Array.isArray(selector.paths) ||
-    selector.paths.length !== 1 ||
-    !isCanvasFolder(selector.paths[0])
-  )
-    return null;
+  if (!view) return ctx.shareAccess ? unavailable : null;
+  if (!isRecord(selector) || !Array.isArray(selector.paths)) return unavailable;
+  if (selector.paths.length !== 1 || !isCanvasFolder(selector.paths[0])) return null;
   if (typeof view.shareId !== "string" || entry?.rootPath !== ctx.root) return unavailable;
   const answer = await requestCli(ctx, "fileList", { shareId: view.shareId });
   if ("ok" in answer) return answer;
@@ -612,6 +608,23 @@ async function canvasFileScope(ctx: ToolContext) {
   return { ok: true as const, paths, folders };
 }
 
+async function fileReadRoot(ctx: ToolContext, path?: string) {
+  const scope = await canvasFileScope(ctx);
+  if (scope && !scope.ok) return scope;
+  const root =
+    path && path.trim().length > 0
+      ? await safeResolve(ctx, path, "read")
+      : { ok: true as const, absolute: ctx.root, normalized: "" };
+  if (!root.ok) return { ok: false as const, reason: root.reason };
+  if (
+    scope &&
+    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
+      ("realRelative" in root && root.realRelative !== root.normalized))
+  )
+    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+  return { ...root, scope };
+}
+
 export async function listWorkspaceFiles(
   ctx: ToolContext,
   args: { path?: string; recursive?: boolean } = {},
@@ -623,19 +636,9 @@ export async function listWorkspaceFiles(
     }
   | { ok: false; reason: string }
 > {
-  const scope = await canvasFileScope(ctx);
-  if (scope && !scope.ok) return scope;
-  const root =
-    args.path && args.path.trim().length > 0
-      ? await safeResolve(ctx, args.path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "" };
-  if (!root.ok) return { ok: false as const, reason: root.reason };
-  if (
-    scope &&
-    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
-      ("realRelative" in root && root.realRelative !== root.normalized))
-  )
-    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+  const root = await fileReadRoot(ctx, args.path);
+  if (!root.ok) return root;
+  const { scope } = root;
 
   const entries: Array<{
     path: string;
@@ -887,19 +890,9 @@ export async function searchWorkspaceFiles(
   if (args.query.length === 0) {
     return { ok: false as const, reason: "query must not be empty" };
   }
-  const scope = await canvasFileScope(ctx);
-  if (scope && !scope.ok) return scope;
-  const root =
-    args.path && args.path.trim().length > 0
-      ? await safeResolve(ctx, args.path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "" };
-  if (!root.ok) return { ok: false as const, reason: root.reason };
-  if (
-    scope &&
-    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
-      ("realRelative" in root && root.realRelative !== root.normalized))
-  )
-    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+  const root = await fileReadRoot(ctx, args.path);
+  if (!root.ok) return root;
+  const { scope } = root;
 
   let regex: RegExp | null = null;
   if (args.regex) {

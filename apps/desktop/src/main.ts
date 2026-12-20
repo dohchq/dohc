@@ -8434,7 +8434,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
     },
     requested,
   );
-  return { ...result, data };
+  return { ...result, data, assertCurrent: scope.assertCurrent };
 }
 const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents> = {
   chatLinks: (operation, input) => workspaceChatLinks(operation.workspace.workspaceId, input),
@@ -8495,11 +8495,13 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     const {
       canvas: { folder },
       grant,
+      assertCurrent,
     } = await receivedCanvasForAgent(operation, []);
-    const { files } = await shareViewFiles.list(
+    const { files } = await createShareViewFilesForOperation(operation).list(
       { kind: "standalone", workspaceId: operation.workspace.workspaceId },
       { under: folder },
     );
+    assertCurrent();
     operation.assertCurrent();
     return {
       access: grant.access,

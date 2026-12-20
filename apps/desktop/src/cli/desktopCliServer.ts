@@ -78,10 +78,9 @@ import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndo
 import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersionActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { isCanvasFolder } from "../canvasFolder";
-import { recordedShareSelector } from "../workspaces/shareViewRecords";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { unjournalablePathMessages } from "../workspaces/shareViewRecords";
+import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/shareViewRecords";
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
 import { syncFailureWords } from "../workspaces/syncFailureWords";
