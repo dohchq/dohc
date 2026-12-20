@@ -317,7 +317,8 @@ impl Fixture {
                     .materialize_outcome;
                 assert_eq!(outcome, Outcome::Applied);
             }
-            // The window saved the file, then recorded what it wrote.
+            // The window saved the file, then recorded what it wrote. For a
+            // Y.Doc head, `answers` adds the job settlement leaves.
             Writer::LocalFile | Writer::Ydoc => {
                 self.put(path, body.as_bytes());
                 let origin = writer.name();
@@ -484,7 +485,8 @@ impl Fixture {
                 assert!(placed.materialized, "the duplicate reaches disk");
             }
             Writer::Switch => unreachable!("see Fixture::switched"),
-            // Sync stores a received head with origin `sync`, then projects it.
+            // Sync stores a received head with origin `sync`, then projects it
+            // as the relay page projection does.
             Writer::Sync => {
                 self.actor
                     .versioned_text_write(
@@ -811,6 +813,29 @@ fn head(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64)
     .unwrap()
 }
 
+/// Leave the job a Y.Doc settlement leaves: `ydoc-mat_<moment>`, numbered with
+/// the head's moment order, finished.
+fn settled(conn: &rusqlite::Connection, version: &str, path: &str) {
+    let (content, order) = head(conn, version, path);
+    let moment: String = conn
+        .query_row(
+            "SELECT s.latest_moment_id FROM path_aliases a \
+             JOIN snapshots s USING (workspace_id, version_id, object_id) \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+            rusqlite::params![WS, version, path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+           preimage_present, preimage_sha256, target_generation, status, created_at_ms, \
+           completed_at_ms, operation, workspace_id) \
+         VALUES (?1, ?2, ?3, 0, NULL, ?4, 'complete', 10, 10, 'write', ?5)",
+        rusqlite::params![format!("ydoc-mat_{moment}"), path, content, order, WS],
+    )
+    .unwrap();
+}
+
 /// Put the jobs at `path` into `state`. False when the writer left no job of
 /// its own to change.
 fn apply(conn: &rusqlite::Connection, version: &str, path: &str, state: State) -> bool {
@@ -860,7 +885,8 @@ fn apply(conn: &rusqlite::Connection, version: &str, path: &str, state: State) -
 /// 4. Retired when the file is gone and last held the head's bytes.
 /// 5. Taken over by capture on first sight of different bytes.
 ///
-/// `n/a` marks a writer with no job of its own to put in that state.
+/// `n/a` marks a writer that leaves no job numbered with the head's moment
+/// order to put in that state. Sync and switch jobs are numbered by time.
 const TODAY: &str = "\
 capture         as-written     YYYYY
 capture         own-pending    n/a
@@ -893,9 +919,9 @@ local-file      own-cancelled  n/a
 local-file      newer-complete ...Y.
 local-file      newer-pending  .....
 ydoc            as-written     YY.Y.
-ydoc            own-pending    n/a
-ydoc            own-conflict   n/a
-ydoc            own-cancelled  n/a
+ydoc            own-pending    .Y.Y.
+ydoc            own-conflict   YY.Y.
+ydoc            own-cancelled  YY.Y.
 ydoc            newer-complete YY.Y.
 ydoc            newer-pending  YY.Y.
 merge           as-written     ...Y.
@@ -982,6 +1008,11 @@ async fn disk_ownership_by_writer_and_job_state() {
 async fn answers(fixture: Fixture, version: &str, cells: &[(Writer, State, String)]) -> String {
     fixture.supervisor.close(&fixture.db).unwrap();
     let conn = rusqlite::Connection::open(&fixture.db).unwrap();
+    for (writer, _, path) in cells {
+        if matches!(writer, Writer::Ydoc) {
+            settled(&conn, version, path);
+        }
+    }
     let applied: Vec<bool> = cells
         .iter()
         .map(|(_, state, path)| apply(&conn, version, path, *state))
