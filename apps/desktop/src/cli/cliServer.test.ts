@@ -61,6 +61,8 @@ import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
+import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
   DATASET_CLI_BASE64_CHARS,
   DATASET_CLI_FILE_BYTES,
@@ -1583,6 +1585,175 @@ describe("CLI socket server", () => {
       error: "dohc: Browser action cancelled.",
     });
     expect(calls).toHaveLength(beforeCalls);
+  });
+
+  describe("a Room run that migrates a list", () => {
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    function listAt(datasetId: string, revision: number) {
+      const definition: DatasetDefinition = {
+        formatVersion: 1,
+        datasetId,
+        name: "Signups",
+        schemaPath: "Signups/schema.sql",
+        operationsPath: "Signups/actions.js",
+        tables: [
+          {
+            tableId: uuid(2),
+            name: "Signups",
+            sqlName: "signups",
+            primaryKey: "id",
+            fields: [
+              {
+                fieldId: uuid(3),
+                name: "ID",
+                sqlColumn: "id",
+                type: "text",
+                required: true,
+                unique: true,
+              },
+            ],
+          },
+        ],
+        operations: [
+          {
+            operationId: uuid(4),
+            name: "list",
+            label: "List",
+            tableId: uuid(2),
+            kind: "read",
+            access: "helper",
+            readOnly: true,
+            fieldIds: [uuid(3)],
+          },
+        ],
+      };
+      return describeDatasetRevision({
+        definition,
+        revision,
+        schemaSql: `-- revision ${revision}`,
+        operationSource: "export {};",
+      });
+    }
+    const created = listAt(uuid(1), 1);
+    const migrated = listAt(uuid(1), 2);
+    const earlier = listAt(uuid(9), 2);
+    const migrate = {
+      action: "approveMigration" as const,
+      workspaceId: WORKSPACE_ID,
+      agentLabel: "Builder",
+      preparationId: uuid(5),
+      revisionSha256: "a".repeat(64),
+      approvalDigest: "b".repeat(64),
+    };
+    const reader = () => ({ cwd: workspaceRoot, actor: "agent" as const });
+
+    // Opens a Room run on its own canvas. Its app approval sees what the run created.
+    async function roomRun(migratedList: ReturnType<typeof listAt>) {
+      const id = "5d2a7c3e-1b4f-4a6d-8e9c-0f1a2b3c4d5e";
+      const folder = "canvas-" + id;
+      const workspaceId = WORKSPACE_ID;
+      const channel = await context.store.createChannel({
+        workspaceId,
+        kind: "channel",
+        type: "chat",
+        name: "Signups",
+        folderPath: folder,
+      });
+      const { thread } = await context.store.startChannelThread({
+        workspaceId,
+        channelId: channel.id,
+        lane: "chat",
+        body: "Build a signup form",
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+      });
+      const wireId = (await context.store.getChannelWireId({
+        workspaceId,
+        channelId: channel.id,
+      }))!;
+      await mkdir(join(workspaceRoot, folder));
+      await writeFile(
+        join(workspaceRoot, folder, "canvas.dohc.json"),
+        JSON.stringify({
+          version: 1,
+          id,
+          roomId: wireId,
+          title: "Signups",
+          channelName: "Signups",
+          cards: [],
+        }),
+      );
+      context.checkRoom = async () => () => {};
+      holdRun("run-1");
+      agentRunSlot!.run.threadId = thread.id;
+      agentRunSlot!.run.room = { wireId, folder };
+      callerRunSecret = RUN_SECRET;
+      const datasetAgents: unknown[] = [];
+      context.dataset = async (request, agent) => {
+        datasetAgents.push(agent);
+        if (request.action === "create")
+          return { kind: "approved", revision: created, warnings: [] } as unknown as DatasetResult;
+        if (request.action !== "approveMigration") throw Error("Unexpected action");
+        return {
+          kind: "migrated",
+          revision: migratedList,
+          cursor: {
+            workspaceId,
+            datasetId: migratedList.datasetId,
+            hostEpoch: "epoch",
+            approvedRevisionHash: migratedList.revisionSha256,
+            revision: 0,
+            digest: "0".repeat(64),
+          },
+        } as unknown as DatasetResult;
+      };
+      const seen: Array<Map<string, string>> = [];
+      context.appPublication = async (_input, _agent, build) => {
+        if (!build || "room" in build) throw Error("Expected a Room build");
+        seen.push(new Map(build.created));
+        return { kind: "cancelled" as const };
+      };
+      const openApp = async () => {
+        for (const request of [
+          { action: "prepareLocal" as const, workspaceId, appRoot: "Form" },
+          {
+            action: "approve" as const,
+            workspaceId,
+            approvalId: uuid(6),
+            candidateDigest: "c".repeat(64),
+          },
+        ])
+          await invokeAny("appPublication", { ...reader(), request });
+        return seen.splice(0);
+      };
+      return { datasetAgents, openApp };
+    }
+
+    it("opens the app here at the revision the run migrated its own list to", async () => {
+      const { datasetAgents, openApp } = await roomRun(migrated);
+      await invokeAny("dataset", {
+        ...reader(),
+        request: { action: "create", workspaceId: WORKSPACE_ID, definition: created.definition },
+      });
+      await invokeAny("dataset", { ...reader(), request: migrate });
+      expect(datasetAgents[1]).toMatchObject({
+        approvalAgent: { kind: "agent", label: "Builder", labelSource: "agent-declared" },
+      });
+      const expected = new Map([[created.datasetId, migrated.revisionSha256]]);
+      expect(migrated.revisionSha256).not.toBe(created.revisionSha256);
+      expect(await openApp()).toEqual([expected, expected]);
+    });
+
+    it("never counts a list from before the run as one it created", async () => {
+      const { openApp } = await roomRun(earlier);
+      await invokeAny("dataset", {
+        ...reader(),
+        request: { action: "create", workspaceId: WORKSPACE_ID, definition: created.definition },
+      });
+      await invokeAny("dataset", { ...reader(), request: migrate });
+      const expected = new Map([[created.datasetId, created.revisionSha256]]);
+      expect(await openApp()).toEqual([expected, expected]);
+    });
   });
 
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {

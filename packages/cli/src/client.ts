@@ -11,6 +11,7 @@ import {
   NEXT_UPLOAD_PART,
   UPLOAD_PART_CHARS,
   cliRequestSchema,
+  cliVersionMismatch,
   cliTransportResponseSchema,
   declaredWait,
   parseCliResult,
@@ -373,7 +374,9 @@ export async function sendCliRequest<Verb extends CliVerb>(
         throw new DohcCliError("desktop app returned an invalid response");
       }
       if (responseVersion.data.protocolVersion !== CLI_PROTOCOL_VERSION) {
-        throw new DohcCliError("CLI/app version mismatch — restart the app");
+        throw new DohcCliError(
+          cliVersionMismatch(CLI_PROTOCOL_VERSION, responseVersion.data.protocolVersion),
+        );
       }
       const response = cliTransportResponseSchema.safeParse(rawResponse);
       if (!response.success) throw new DohcCliError("desktop app returned an invalid response");

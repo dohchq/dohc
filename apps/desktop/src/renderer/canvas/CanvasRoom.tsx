@@ -450,17 +450,18 @@ function Room({
             ),
           }}
           notice={
-            !shared && !local.length && (resolving || settings) ? (
+            // Once the person picks No agent or posts, only the Room agent menu offers setup.
+            !shared && !local.length && (resolving || (awaiting && setup)) ? (
               <div className="cv-room-setup">
                 {resolving ? (
                   <button type="button" onClick={() => choose("")}>
                     Continue without an agent
                   </button>
                 ) : (
-                  <button type="button" onClick={openAgents} data-setup={setup}>
+                  <button type="button" onClick={openAgents} data-setup="true">
                     <Bot size={15} aria-hidden />
-                    {setup ? "Set up an agent" : "Agent settings"}
-                    {setup && <ArrowRight size={14} aria-hidden />}
+                    Set up an agent
+                    <ArrowRight size={14} aria-hidden />
                   </button>
                 )}
               </div>

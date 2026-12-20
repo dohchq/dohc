@@ -131,7 +131,7 @@ type ReplyTarget = Pick<ForwardedMessage, "cli" | "agentId"> & {
 };
 
 const ASK_THERE =
-  'Your replies here stay in this thread, not in dohc. Post progress and questions in that chat thread, never with your own question tool: they may see only dohc. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).';
+  'Your replies here stay in this thread, not in dohc. Finish the request on sensible defaults, then reply in that chat thread with what you did and chose. Ask questions there too, never with your own question tool: they may see only dohc. Skip routine progress updates and "what next?" endings. Only when blocked on a choice only the person can make, add --needs-decision and one --option "<choice>" for each choice to the reply; their answer comes back in that thread (read it with --peek if needed).';
 
 // The reply's text goes in on stdin, so no shell reads it.
 function commandLines(message: ReplyTarget, body = ""): string[] {
@@ -226,7 +226,8 @@ export function introductionText(input: {
     "- Their messages to you in dohc arrive here. Each starts with a line that says who wrote it and where, and ends with the commands for that chat thread.",
     "- Nothing you write here is shown in dohc. Post there only what belongs there, with the reply command a message carries.",
     "- Reply in the chat thread a message came from. Give the reply's text on stdin, never as an argument, so no shell reads what other people wrote.",
-    `- Ask the person in the chat thread, never with your own question tool, which they may not see. To have them choose, add --needs-decision and one --option "<choice>" for each choice to the reply. When you get the answer another way, close the decision with --resolve <message id>.`,
+    '- Finish what they ask on sensible defaults, then reply with what you did and chose. Skip routine progress updates and "what next?" endings.',
+    `- Ask the person in the chat thread, never with your own question tool, which they may not see. Only when blocked on a choice only the person can make, add --needs-decision and one --option "<choice>" for each choice to the reply. When you get the answer another way, close the decision with --resolve <message id>.`,
     "- Read the chat thread when a message points at something you were not sent.",
     input.cli.program === null
       ? "- Report long work with --work and --link."

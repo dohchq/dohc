@@ -90,27 +90,41 @@ describe("sendCliRequest", () => {
     }
   });
 
-  it("reports a protocol mismatch before validating a future response shape", async () => {
-    const stateDir = await tempStateDir();
-    await expect(
-      sendCliRequest(
-        {
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "groups",
-          args: { cwd: "/workspace", actor: "human" },
-        },
-        {
-          stateDir,
-          platform: "linux",
-          transport: async () => ({
-            protocolVersion: CLI_PROTOCOL_VERSION + 1,
-            status: "future-error-shape",
-            detail: { restartRequired: true },
-          }),
-        },
-      ),
-    ).rejects.toThrow("CLI/app version mismatch — restart the app");
-  });
+  it.each([
+    [
+      "a newer app",
+      CLI_PROTOCOL_VERSION + 1,
+      "this dohc CLI or MCP server is older than the running dohc app. Restart your agent's dohc MCP server, or update the CLI.",
+    ],
+    [
+      "an older app",
+      CLI_PROTOCOL_VERSION - 1,
+      "the running dohc app is older than this dohc CLI or MCP server. Update or restart dohc.",
+    ],
+  ])(
+    "reports a protocol mismatch with %s, naming the older side, before validating its response shape",
+    async (_app, appVersion, older) => {
+      const stateDir = await tempStateDir();
+      await expect(
+        sendCliRequest(
+          {
+            protocolVersion: CLI_PROTOCOL_VERSION,
+            verb: "groups",
+            args: { cwd: "/workspace", actor: "human" },
+          },
+          {
+            stateDir,
+            platform: "linux",
+            transport: async () => ({
+              protocolVersion: appVersion,
+              status: "future-error-shape",
+              detail: { restartRequired: true },
+            }),
+          },
+        ),
+      ).rejects.toThrow(`CLI/app version mismatch: ${older}`);
+    },
+  );
 
   it("maps a missing boot token to desktop-not-running", async () => {
     const stateDir = await tempStateDir(false);

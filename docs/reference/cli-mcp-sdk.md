@@ -18,7 +18,7 @@ Agent prompts and scripts depend on these names. During early alpha, a rename re
 
 - The desktop MCP server reports its version as `0.4.0`. A rename or removal of a tool, argument, or result field raises it.
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.
-- The CLI and the app must be the same build. Otherwise the CLI stops with `CLI/app version mismatch — restart the app`.
+- The CLI and the desktop MCP server must speak the running app's protocol. Otherwise they stop with `CLI/app version mismatch` and name the older side: restart your agent's dohc MCP server or update the CLI when they are older, or update or restart dohc when the app is older.
 
 A tool or command that cannot do what was asked returns `{ ok: false, reason }`. MCP marks such a result as an error. The CLI exits with status 1 and prints the reason to stderr, or the whole reply with `--json`.
 

@@ -89,6 +89,24 @@ export type RoomBuild = {
   check: () => void;
 };
 
+// A migration this run approves on a list it created keeps that list its
+// own, at the new revision. A list from before the run never becomes one.
+export function advanceCreatedList(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  revision: { datasetId: string; revisionSha256: string },
+): void {
+  const active = options.agentRunSlot(context.workspaceId)?.run;
+  const receipts = active?.room && createdLists.get(active.room);
+  if (
+    receipts &&
+    receipts.runId === active?.agentRunId &&
+    receipts.runId === context.run?.runId &&
+    receipts.created.has(revision.datasetId)
+  )
+    receipts.created.set(revision.datasetId, revision.revisionSha256);
+}
+
 export async function withRoomLayout<T>(
   context: CliWorkspaceContext,
   options: CliServerOptions,

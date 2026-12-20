@@ -68,6 +68,13 @@ import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sy
 export const CLI_PROTOCOL_VERSION = 6;
 export const CLI_JSON_SCHEMA_VERSION = 3;
 
+/** Why a CLI or MCP client and the running app refuse each other, naming the older side. */
+export function cliVersionMismatch(client: number, app: number): string {
+  return client < app
+    ? "CLI/app version mismatch: this dohc CLI or MCP server is older than the running dohc app. Restart your agent's dohc MCP server, or update the CLI."
+    : "CLI/app version mismatch: the running dohc app is older than this dohc CLI or MCP server. Update or restart dohc.";
+}
+
 // Who runs a CLI command. The CLI never writes as an automation.
 const cliActorSchema = z.enum(["human", "agent"]);
 export type CliActor = z.infer<typeof cliActorSchema>;

@@ -51,6 +51,7 @@ import {
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { makeFolderReference, missingAsNull } from "../workspaces/folderReference";
 import {
+  advanceCreatedList,
   keepCanvasLayout,
   listCanvases,
   nameRoomCanvas,
@@ -111,6 +112,7 @@ import {
   NEXT_UPLOAD_PART,
   UPLOAD_PART_CHARS,
   cliUploadHeaderSchema,
+  cliVersionMismatch,
   type CliUploadHeader,
   type CliFileWrite,
   cliRequestSchema,
@@ -2949,7 +2951,7 @@ async function dispatchWorkspace(
         request.args.request.action === "approveMigration"
       ) {
         const invocationAgent = datasetAgent(context.writer);
-        return context.dataset(
+        const result = await context.dataset(
           request.args.request,
           invocationAgent
             ? {
@@ -2962,6 +2964,9 @@ async function dispatchWorkspace(
               }
             : null,
         );
+        if (result.kind === "migrated" && context.inRoomRun && context.run)
+          advanceCreatedList(context, options, result.revision);
+        return result;
       }
       const dataset = context.dataset;
       const input = request.args.request;
@@ -5002,8 +5007,14 @@ function readCliEnvelope(line: string, token: string) {
     return { error: "dohc: CLI authentication failed" };
 
   const version = versionEnvelopeSchema.safeParse(raw);
-  if (!version.success || version.data.protocolVersion !== CLI_PROTOCOL_VERSION)
-    return { error: "dohc: CLI/app version mismatch — restart the app" };
+  if (!version.success)
+    return {
+      error: "dohc: CLI/app version mismatch: restart dohc and your agent's dohc MCP server.",
+    };
+  if (version.data.protocolVersion !== CLI_PROTOCOL_VERSION)
+    return {
+      error: `dohc: ${cliVersionMismatch(version.data.protocolVersion, CLI_PROTOCOL_VERSION)}`,
+    };
   if ("base64Length" in auth.data) {
     const header = cliUploadHeaderSchema.safeParse(raw);
     if (!header.success) return { error: "dohc: invalid CLI request" };
