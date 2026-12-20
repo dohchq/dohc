@@ -389,10 +389,13 @@ const markdown: LibraryItem = {
 // Keep the original spelling for names. A file such as plan.md isn't a command.
 function listSuggestion(query: string): { kind: ListKind; name: string } | undefined {
   const text = query.replace(/^new\s+/i, "");
-  const prefix = /^(lists?|tables?|tasks?|boards?|kanban|calendars?)(?:\s+(.+))?$/i.exec(text);
-  const suffix = prefix ? null : /^(.+?)\s+(lists?|tables?|boards?|calendars?)$/i.exec(text);
+  const prefix = /^(lists?|tables?|boards?|kanban|calendars?)(?:\s+(.+))?$/i.exec(text);
+  const suffix = prefix ? null : /^(.+?)\s+(lists?|tables?|boards?|kanban|calendars?)$/i.exec(text);
   const word = prefix?.[1] ?? suffix?.[2];
-  if (!word) return;
+  if (!word) {
+    const task = /^tasks?(?:\s+(.+))?$/i.exec(text);
+    return task ? { kind: "table", name: task[1] ?? "" } : undefined;
+  }
   const kind = /^(board|kanban)/i.test(word)
     ? "board"
     : /^calendar/i.test(word)
@@ -420,7 +423,10 @@ export function CanvasAdd({
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selected, select] = useState(filePath);
-  const [choosing, choose] = useState<Extract<Source, { kind: "table" }>>();
+  const [choosing, choose] = useState<{
+    source: Extract<Source, { kind: "table" }>;
+    query: string;
+  }>();
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
   const [drafted, setDraft] = useState<ListKind | "browser">();
@@ -458,28 +464,32 @@ export function CanvasAdd({
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
   const browsing = section === "Files";
-  const library = section === "Library";
+  const library = section === "Library" && !choosing;
   const suggest = library && !spotlight && !noRoom;
   const note = suggest
     ? /^(?:new\s+)?(?:markdown|md|notes?|pages?)(?:\s+(.+))?$/i.exec(query)
     : null;
-  const noteName = note?.[1] ? pageFileStem(note[1].replace(/\.md$/i, ""), bridge().platform) : "";
-  const showMarkdown = suggest && (!needle || !!note);
+  const noteTitle = note?.[1]?.replace(/\.md$/i, "");
+  const noteName = noteTitle ? pageFileStem(noteTitle, bridge().platform) : "";
+  const showMarkdown =
+    library && !spotlight && (!needle || !!note || /^(note|markdown|md)$/.test(needle));
   const showRoom = suggest && (!needle || /^(rooms?|chat)$/.test(needle));
   const address = /^(?:https?:\/\/|localhost:)\S+$/i.test(query) ? query : "";
   const showBrowser =
     suggest && (address || /^(?:new )?(?:browsers?|web|web ?pages?|websites?)$/.test(needle));
   const showImport = suggest && /^(?:import(?: files?)?|files?|from device)$/.test(needle);
-  const suggestion = suggest ? listSuggestion(query) : undefined;
-  const layout = section === "Board" ? "board" : section === "Calendar" ? "calendar" : null;
+  const suggestion = suggest && !note ? listSuggestion(query) : undefined;
+  const layout =
+    choosing?.source.view?.kind ??
+    (section === "Board" ? "board" : section === "Calendar" ? "calendar" : null);
   const listKind: ListKind | null = section === "Table" ? "table" : layout;
   const choosingFor =
     choosing &&
     tables.value?.find(
       ({ source }) =>
         source.kind === "table" &&
-        source.datasetId === choosing.datasetId &&
-        source.tableId === choosing.tableId,
+        source.datasetId === choosing.source.datasetId &&
+        source.tableId === choosing.source.tableId,
     );
   const folderTitle =
     ctx.canvasTitles?.get(folder) ??
@@ -534,13 +544,21 @@ export function CanvasAdd({
       );
     }
     for (const item of [...(apps.value ?? []), ...(tables.value ?? [])]) {
-      if (spotlight && hidden(item.source.path)) continue;
+      if (library && hidden(item.source.path)) continue;
       if (section === "Apps" && item.source.kind !== "app") continue;
       if ((section === "Table" || layout) && item.source.kind !== "table") continue;
-      if (layout && item.source.kind === "table") {
+      const namedTable =
+        item.source.kind === "table" &&
+        suggestion?.name &&
+        foldCase(item.title) === foldCase(suggestion.name);
+      const view = namedTable ? suggestion.kind : layout;
+      if (view && view !== "table" && item.source.kind === "table") {
         const fields =
-          item.fields?.filter((field) => layout === "board" || field.type === "date") ?? [];
-        if (!fields.length) continue;
+          item.fields?.filter((field) => view === "board" || field.type === "date") ?? [];
+        if (!fields.length) {
+          if (namedTable) items.push(item);
+          continue;
+        }
         if (choosingFor) {
           if (item !== choosingFor) continue;
           for (const field of fields) {
@@ -548,20 +566,20 @@ export function CanvasAdd({
             items.push({
               title: field.name,
               detail: item.title,
-              source: { ...item.source, view: { kind: layout, field: field.fieldId } },
+              source: { ...item.source, view: { kind: view, field: field.fieldId } },
             });
           }
           continue;
         }
-        if (matches(item.source.path, `${item.title} ${item.detail}`)) {
+        if (namedTable || matches(item.source.path, `${item.title} ${item.detail}`)) {
           items.push({
             ...item,
             source: {
               ...item.source,
               view: {
-                kind: layout,
+                kind: view,
                 field:
-                  layout === "board"
+                  view === "board"
                     ? boardGroup(fields)
                     : fields.length === 1
                       ? fields[0]!.fieldId
@@ -573,20 +591,15 @@ export function CanvasAdd({
         continue;
       }
       if (browsing && !needle && containingFolder(item) !== folder) continue;
-      const namedTable =
-        item.source.kind === "table" &&
-        suggestion?.kind === "table" &&
-        suggestion.name &&
-        foldCase(item.title) === foldCase(suggestion.name);
       if (needle && !namedTable && !matches(item.source.path, `${item.title} ${item.detail}`))
         continue;
       items.push(item);
     }
     if (browsing || library) {
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
-        if (spotlight && inDeleted) continue;
+        if (library && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const namedNote = noteName && foldCase(title) === foldCase(noteName + ".md");
+        const namedNote = noteTitle && foldCase(title) === foldCase(noteTitle + ".md");
         if (!inScope(path) || (needle && !namedNote && !folded.includes(needle))) continue;
         items.push({
           title,
@@ -609,7 +622,7 @@ export function CanvasAdd({
     browsing,
     library,
     needle,
-    noteName,
+    noteTitle,
     suggestion?.kind,
     suggestion?.name,
     fileIndex,
@@ -634,8 +647,8 @@ export function CanvasAdd({
   }, [section, folder, selected, creating, choosing, drafted]);
 
   function add(source: Source) {
-    if (layout && source.kind === "table" && !source.view?.field) {
-      choose(source);
+    if (source.kind === "table" && source.view && !source.view.field) {
+      choose({ source, query: filter });
       setFilter("");
       setLimit(60);
       return;
@@ -652,7 +665,16 @@ export function CanvasAdd({
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);
   const freshKind = listKind ?? suggestion?.kind;
-  const fresh = freshKind && !choosingFor && tables.value && tables.error === null && (
+  const existingList =
+    suggestion?.name &&
+    list.some(
+      (item) =>
+        "source" in item &&
+        item.source.kind === "table" &&
+        foldCase(item.title) === foldCase(suggestion.name),
+    );
+  const canCreateList = !existingList && !choosing && tables.value && tables.error === null;
+  const fresh = freshKind && canCreateList && (
     <button
       className="cv-add-entry"
       aria-label={suggestion?.name ? `New ${freshKind}, ${suggestion.name}` : `New ${freshKind}`}
@@ -722,7 +744,9 @@ export function CanvasAdd({
     </>
   );
   const heading = drafted
-    ? `New ${drafted}`
+    ? drafted === "browser"
+      ? "Browser"
+      : `New ${drafted}`
     : choosingFor
       ? layout === "board"
         ? `Group ${choosingFor.title} by`
@@ -753,14 +777,16 @@ export function CanvasAdd({
     >
       {(!spotlight || selected) && (
         <div className="cv-add-head">
-          {(drafted || choosingFor || selected || (browsing && folder)) && (
+          {(drafted || choosing || selected || (browsing && folder)) && (
             <button
               aria-label="Back"
               disabled={savingList}
               onClick={() => {
                 if (drafted) setDraft(undefined);
-                else if (choosingFor) navigate(section);
-                else if (selected) select(undefined);
+                else if (choosing) {
+                  choose(undefined);
+                  setFilter(choosing.query);
+                } else if (selected) select(undefined);
                 else if (browsing && folder) navigate("Files", dirnameOf(folder));
                 else navigate("Library");
               }}
@@ -810,7 +836,7 @@ export function CanvasAdd({
         </>
       ) : section === "Browser" || drafted === "browser" ? (
         <div className="cv-add-body">
-          <NewBrowser ctx={ctx} close={close} initial={address} />
+          <NewBrowser key={section} ctx={ctx} close={close} initial={address} />
         </div>
       ) : drafted ? (
         <div className="cv-add-body">
@@ -1001,9 +1027,9 @@ export function CanvasAdd({
                           : source.kind === "app"
                             ? "App"
                             : source.kind === "table"
-                              ? (layout === "calendar"
+                              ? (source.view?.kind === "calendar"
                                   ? "Calendar"
-                                  : layout === "board"
+                                  : source.view?.kind === "board"
                                     ? "Board"
                                     : "Table") +
                                 " · " +

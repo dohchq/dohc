@@ -345,13 +345,40 @@ it("reuses a named list or note before creating another one", async () => {
   await screen.findByText("Items");
   const input = screen.getByLabelText("Search library");
   fireEvent.change(input, { target: { value: "list Items" } });
-  expect(screen.getByText("New table")).toBeTruthy();
+  expect(screen.queryByText("New table")).toBeNull();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith(expect.objectContaining({ tableId: "item" }));
   fireEvent.change(input, { target: { value: "note Intro" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "orders/intro.md" });
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["board Items", "board", "status"],
+  ["Items calendar", "calendar", "due"],
+])("reuses the requested view for %s on Enter", async (value, kind, field) => {
+  const { ctx } = picker();
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ tableId: "item", view: { kind, field } }),
+  );
+});
+
+it.each([
+  ["Task board", "Task", "board"],
+  ["Tasks calendar", "Tasks", "calendar"],
+])("prefers the explicit view in %s", async (value, name, kind) => {
+  emptyHome();
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value } });
+  await screen.findByText(/^New (board|calendar|table)$/);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole("heading").textContent).toBe("New " + kind);
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(name);
 });
 
 it("offers familiar names and takes a web address only as far as the editable form", async () => {
@@ -392,6 +419,25 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
   expect(screen.queryByText("New table")).toBeNull();
 });
 
+it("doesn't turn a named note into a match from a deleted canvas or a fallback file name", async () => {
+  const ctx = context();
+  ctx.files = [
+    { path: "canvas-old/Receipts.md", kind: "file" },
+    { path: "Untitled.md", kind: "file" },
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} deletedFolders={new Set(["canvas-old"])} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note Receipts" } });
+  expect(screen.queryByText("Receipts.md")).toBeNull();
+  fireEvent.change(input, { target: { value: "note ..." } });
+  expect(screen.queryByText("Untitled.md")).toBeNull();
+});
+
 it("keeps creation shortcuts out of Find and widget replacement", async () => {
   for (const mode of [{ search: true }, { noRoom: true }]) {
     render(
@@ -400,6 +446,7 @@ it("keeps creation shortcuts out of Find and widget replacement", async () => {
       </WorkspaceSessionProvider>,
     );
     await screen.findByText("Items");
+    if ("noRoom" in mode) expect(screen.getByText("Note")).toBeTruthy();
     for (const value of ["notes", "calendar", "website", "plan.md"]) {
       fireEvent.change(screen.getByRole("textbox"), { target: { value } });
       expect(screen.getByText("No matches")).toBeTruthy();
@@ -507,8 +554,16 @@ it("lets a person choose when several choice fields are readable", async () => {
     ],
   });
   const { ctx } = picker();
-  fireEvent.click(screen.getByRole("button", { name: "Board" }));
-  fireEvent.click(await screen.findByText("Tasks"));
+  await screen.findByText("Tasks");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "Tasks board" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText("Priority")).toBeTruthy();
+  expect(screen.queryByText("Note")).toBeNull();
+  fireEvent.click(screen.getByLabelText("Back"));
+  const restored = screen.getByLabelText<HTMLInputElement>("Search library");
+  expect(restored.value).toBe("Tasks board");
+  fireEvent.keyDown(restored, { key: "Enter" });
   expect(ctx.open).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Priority"));
   expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
