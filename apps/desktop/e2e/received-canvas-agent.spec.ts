@@ -172,6 +172,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
         await expect(ask).not.toContainText("Secret price");
         await ask.getByText(/What your agent can read/).click();
         await expect(ask.getByText("List · Stock")).toBeVisible();
+        await expect(ask.getByText("Page · Plan.md")).toBeVisible();
         await expect(ask).not.toContainText("List · Prices");
         await ask.getByText(/What your agent can read/).click();
         await expect(allow).not.toBeChecked();

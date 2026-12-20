@@ -41,6 +41,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
   const agents = draft.value?.agents ?? [];
   const work = draft.value?.work ?? [];
   const edits = allowEdits && draft.value?.canEdit;
+  const prefix = source.canvasFolder + "/";
   const agent =
     choice === undefined
       ? (agents.find((item) => !item.reason) ?? agents[0])
@@ -192,7 +193,10 @@ function Question({ source, close, addToDraft, setup }: Props) {
                   {work.map((item, index) => (
                     <li key={index} className="flex items-baseline justify-between gap-2 py-1">
                       <span className="wrap-anywhere">
-                        {item.kind === "page" ? "Page" : "List"} · {item.name}
+                        {item.kind === "page" ? "Page" : "List"} ·{" "}
+                        {item.kind === "page" && item.name.startsWith(prefix)
+                          ? item.name.slice(prefix.length)
+                          : item.name}
                       </span>
                       <span className="shrink-0">
                         {edits && item.canEdit ? "Can edit" : "Read only"}

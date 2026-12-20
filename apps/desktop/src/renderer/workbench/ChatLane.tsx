@@ -87,9 +87,9 @@ export function ChatLane(props: {
   onNotice?: (message: string) => void;
   // Opens Settings at Agents, from a failed run whose agent is gone.
   onOpenAgentSettings?: () => void;
-  // Undo run in an ended run's details, where this home can undo it.
   asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
+  // Undo run in an ended run's details, where this home can undo it.
   onUndoRun?: (run: ChatRunRecord, message: ChatMessageRecord) => void;
   // Bumped by the host when a thread starts.
   revision: number;

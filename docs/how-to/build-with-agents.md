@@ -37,6 +37,17 @@ Ask your agent to fix a spelling mistake and keep your Paid choice. The link poi
 
 Try adding an arrival date next. Review the changes before you approve them.
 
+## Ask about work on a shared canvas
+
+Suppose the printer says there are 18 shirts left and the draft order is for 20. You can check the order yourself or ask your own agent.
+
+1. On the printer's Room message, choose **Ask my agent**. You can also open **History** to ask about one saved change or the visible changes. In a canvas someone shared with you, History needs Edit.
+2. Review the quote and the pages and lists your agent can read. Choose a local Claude Code or Codex agent. Ask “How many shirts can we order without a backorder?” and select **Ask** with your agent’s name.
+3. To change the order, start another question and choose **Allow edits for this question**. Ask for the correction, then check the saved quantity in the list. Your agent can only use edits available to you on the listed work. Others with access can see saved edits.
+4. To share a conclusion, choose **Add to Room draft** if you can post there. Edit the draft and send it yourself. You can also copy the answer.
+
+Each question starts fresh. Your agent and its provider receive the question, the quote and the results of any tools it uses. The exchange stays out of the Room. Mentioning another person's agent in a shared Room won't start it.
+
 ## Install the public dohc Agent Skill
 
 This optional [guide for agents](../../skills/dohc/SKILL.md) explains how to work with apps, Collections, and automations.

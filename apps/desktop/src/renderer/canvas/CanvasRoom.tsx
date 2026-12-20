@@ -330,6 +330,48 @@ function RoomAgent(props: {
   );
 }
 
+// Both sides of a share ask through their own window. A read-only Room has no draft.
+export function useRoomQuestion({
+  workspaceId,
+  folder,
+  draft,
+  setup,
+  focusComposer,
+}: {
+  workspaceId: string;
+  folder: string;
+  draft: TextDraft | null;
+  setup?: () => void;
+  focusComposer?: () => void;
+}) {
+  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
+  const onAskAgent = useCallback((message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
+    setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+  }, []);
+  const close = useCallback(() => setAsk(undefined), []);
+  const panel = ask && (
+    <PrivateAsk
+      source={{
+        workspaceId,
+        canvasFolder: folder,
+        origin: { kind: "message", threadId: ask.threadId, messageId: ask.messageId },
+      }}
+      setup={setup && (() => {
+        close();
+        setup();
+      })}
+      close={close}
+      addToDraft={draft ? (answer) => {
+        appendPrivateAnswer(draft, answer);
+        close();
+        ask.revealRoom();
+        focusComposer?.();
+      } : undefined}
+    />
+  );
+  return { onAskAgent, panel };
+}
+
 type RoomProps = {
   ctx: CanvasContext;
   onNewList: () => void;
@@ -365,10 +407,6 @@ function Room({
     failed: (error, retry) => report("Could not open this link.", error, retry),
   });
   const [text] = useState(() => roomDraft(scope, report));
-  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
-  const openQuestion = useCallback((message: ChatMessageRecord, revealRoom: () => void) => {
-    setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
-  }, []);
   const replyDraft = useCallback(
     (id: string) => roomDraft(scope + ":reply:" + id, report),
     [scope, report],
@@ -431,6 +469,13 @@ function Room({
   );
   const setup = !!settings && !agents.length && !settings.agentProblems?.length;
   const openAgents = () => ctx.openSettings(setup ? "add" : undefined);
+  const question = useRoomQuestion({
+    workspaceId,
+    folder,
+    draft: shared ? text : null,
+    setup: openAgents,
+    focusComposer,
+  });
   const picker = shared ? null : (
     <RoomAgent
       agents={local}
@@ -445,8 +490,8 @@ function Room({
     <div className="cv-room" data-canvas-room>
       <WorkReferences.Provider value={links}>
         <ChatLane
-          asking={!!ask}
-          onAskAgent={openQuestion}
+          asking={!!question.panel}
+          onAskAgent={question.onAskAgent}
           room={{
             focusComposer,
             resolving,
@@ -537,30 +582,7 @@ function Room({
           onFocusLanded={onFocusLanded}
         />
       </WorkReferences.Provider>
-      {ask && (
-        <PrivateAsk
-          source={{
-            workspaceId,
-            canvasFolder: folder,
-            origin: { kind: "message", threadId: ask.threadId, messageId: ask.messageId },
-          }}
-          setup={() => {
-            setAsk(undefined);
-            openAgents();
-          }}
-          close={() => setAsk(undefined)}
-          addToDraft={
-            shared
-              ? (answer) => {
-                  appendPrivateAnswer(text, answer);
-                  setAsk(undefined);
-                  ask.revealRoom();
-                  focusComposer?.();
-                }
-              : undefined
-          }
-        />
-      )}
+      {question.panel}
     </div>
   );
 }
