@@ -4731,9 +4731,10 @@ export const CloudJoinWorkspacePayload = z.object({
 });
 export type CloudJoinWorkspacePayload = z.infer<typeof CloudJoinWorkspacePayload>;
 
-export const CloudJoinWorkspaceResult = z.object({
-  workspace: WorkspaceSummary,
-});
+export const CloudJoinWorkspaceResult = z.union([
+  z.object({ workspace: WorkspaceSummary }),
+  z.object({ pendingRoot: PATH_STRING }),
+]);
 export type CloudJoinWorkspaceResult = z.infer<typeof CloudJoinWorkspaceResult>;
 
 export const RelayShareSelector = z.object({

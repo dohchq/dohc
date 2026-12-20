@@ -7,6 +7,7 @@ import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sy
 import { syncPauseFor } from "../workspaces/syncPauseFor";
 import { createWorkspaceSyncStop } from "../workspaces/stopWorkspaceSync";
 import { registerCloudIpcHandlers } from "./cloudIpc";
+import { usageEventFor } from "../telemetry/telemetry";
 import { workspaceSyncOperations, type SyncStatusResult } from "./bridgeContract";
 import { createWorkspaceRootApproval } from "./workspaceRegistryIpc";
 import { CredentialSessionCache } from "../workspaces/credentialSessionCache";
@@ -176,7 +177,8 @@ async function harness() {
   const mkdir = vi.fn(async () => {
     steps.push("mkdir");
   });
-  const joinFolderIdentity = vi.fn(async () => "folder-a");
+  const joinFolderIdentity = vi.fn<Dependencies["joinFolderIdentity"]>(async () => "folder-a");
+  const closeInterruptedJoin = vi.fn(async () => {});
   const bindRelay = vi.fn<Dependencies["relayClientForWorkspace"]>(() => relay);
   const setRemote = vi.fn<Dependencies["setWorkspaceRemote"]>(async (id, remote) => {
     steps.push("remote");
@@ -360,6 +362,7 @@ async function harness() {
       return `${home}/dohc`;
     },
     joinFolderIdentity,
+    closeInterruptedJoin,
     confirmAccountSwitch,
     confirmNewWorkspaceFolder: confirmFolder,
     readdir,
@@ -406,6 +409,7 @@ async function harness() {
     joinPayload,
     roots,
     joinFolderIdentity,
+    closeInterruptedJoin,
     workspace,
     registry,
     authorities,
@@ -729,16 +733,13 @@ describe("registered cloud handlers", () => {
 
   it("retries a registered interruption only in the original folder for the same account and stream", async () => {
     const h = await harness();
-    let pending: RegistryEntry | undefined;
-    h.enable.mockImplementationOnce(async () => {
-      pending = h.registry.get("joined");
-      throw new Error("offline");
-    });
-    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      "Files stay in",
-    );
-    // A crash leaves the exact registered entry the rollback would have removed.
-    h.registry.set("joined", pending!);
+    h.enable.mockRejectedValueOnce(new Error("offline"));
+    const paused = await h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload);
+    expect(paused).toEqual({ pendingRoot: h.joinPayload.rootPath });
+    expect(usageEventFor(CHANNELS.cloudJoinWorkspace, paused, h.joinPayload)).toBeNull();
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
+    expect(h.closeInterruptedJoin).toHaveBeenCalledOnce();
+    expect(h.removeJoinedWorkspace).not.toHaveBeenCalled();
     const retry = { ...h.joinPayload, rootPath: undefined, resume: true };
     const other = { ...credentials, userId: "someone-else" };
     h.login.credentials.mockResolvedValueOnce(other);
@@ -753,14 +754,69 @@ describe("registered cloud handlers", () => {
     });
     await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).rejects.toThrow(/Remove from list/);
     expect(h.enable).toHaveBeenCalledOnce();
-    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).resolves.toMatchObject({
+    h.enable.mockRejectedValueOnce(new Error("offline again"));
+    const again = await h.invoke(CHANNELS.cloudJoinWorkspace, retry);
+    expect(again).toEqual({ pendingRoot: h.joinPayload.rootPath });
+    expect(h.closeInterruptedJoin).toHaveBeenCalledTimes(2);
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
+    const completed = await h.invoke(CHANNELS.cloudJoinWorkspace, retry);
+    expect(completed).toMatchObject({
       workspace: { rootPath: h.joinPayload.rootPath },
     });
+    expect(
+      [paused, again, completed].map((result) =>
+        usageEventFor(CHANNELS.cloudJoinWorkspace, result, retry),
+      ),
+    ).toEqual([null, null, { name: "workspace_added", method: "join_cloud" }]);
     expect(h.enable).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceId: "joined" }), {
       joinBootstrap: true,
     });
     expect(h.registry.get("joined")?.joinBootstrapPending).toBeUndefined();
     expect(h.createFolder).toHaveBeenCalledOnce();
+  });
+
+  it("retains files without offering in-place retry if the folder cannot be identified", async () => {
+    const h = await harness();
+    h.joinFolderIdentity.mockResolvedValue(null);
+    h.enable.mockRejectedValueOnce(new Error("offline"));
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      "Files stay in",
+    );
+    expect(h.removeJoinedWorkspace).toHaveBeenCalledOnce();
+    expect(h.registry.has("joined")).toBe(false);
+  });
+
+  it("throws instead of pausing if the destination changes during a failed pull", async () => {
+    const h = await harness();
+    h.enable.mockImplementationOnce(async () => {
+      h.joinFolderIdentity.mockResolvedValue("replacement");
+      throw new Error("lost connection");
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      "Files stay in",
+    );
+    expect(h.removeJoinedWorkspace).toHaveBeenCalledOnce();
+    expect(h.registry.has("joined")).toBe(false);
+    expect(h.steps).not.toContain("complete");
+  });
+
+  it("closes a restarted pull without completing the home if the account changes", async () => {
+    const h = await harness();
+    h.enable.mockRejectedValueOnce(new Error("offline"));
+    await h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload);
+    h.enable.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, userId: "another" });
+    });
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, {
+        ...h.joinPayload,
+        rootPath: undefined,
+        resume: true,
+      }),
+    ).rejects.toThrow(/session changed/);
+    expect(h.closeInterruptedJoin).toHaveBeenCalledTimes(2);
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
+    expect(h.steps).not.toContain("complete");
   });
 
   it("stops a join when the account changes during folder confirmation", async () => {

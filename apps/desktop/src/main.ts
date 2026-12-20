@@ -11199,6 +11199,8 @@ function registerIpcHandlers(): AgentDoors {
     },
     usableRoot,
     joinFolderIdentity,
+    closeInterruptedJoin: (workspace) =>
+      closeDispatchRunActivity(workspace, { notifyRenderer: false }),
     defaultJoinRoot: () => {
       const base = defaultWorkspaceRoot(effectiveHome());
       workspaceRootApproval.approveRoot(base);

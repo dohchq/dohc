@@ -143,6 +143,7 @@ export function registerCloudIpcHandlers<
   usableRoot(rootPath: string): string;
   defaultJoinRoot(): string;
   joinFolderIdentity(workspace: CreatedWorkspace): Promise<string | null>;
+  closeInterruptedJoin(workspace: CreatedWorkspace): Promise<void>;
   confirmAccountSwitch?(credentials: CloudCredentials, event: Event): Promise<boolean>;
   confirmNewWorkspaceFolder?(rootPath: string, event: Event): Promise<boolean>;
   readdir(rootPath: string): Promise<string[]>;
@@ -577,30 +578,55 @@ export function registerCloudIpcHandlers<
     await engineDaemonStartup();
     assertJoinSession();
 
+    let paused = false;
     const populate = async (created: CreatedWorkspace) => {
-      await openWorkspaceActivity(created, {
-        afterActivityOpen: () =>
-          withWorkspaceSyncTransition(created.workspaceId, async () => {
-            assertJoinSession();
-            const current = findWorkspace(created.workspaceId);
-            if (
-              !current?.joinBootstrapPending ||
-              current.rootPath !== created.rootPath ||
-              (recovery && pendingJoinFor(current, input.sessionKey)?.folder !== recovery.folder)
-            )
-              throw new Error(unsafeRetry);
-            await setWorkspaceRemote(created.workspaceId, {
-              serverUrl: credentials.serverUrl,
-              ownerUserId: credentials.userId,
-            });
-            assertJoinSession();
-            // The first successful pull materializes files and commits its cursor
-            // before this engine may push. A restart keeps the same ordering.
-            await activity.enableCloud(created, { joinBootstrap: true });
-            assertJoinSession();
-            completeWorkspaceJoinBootstrap(created.workspaceId);
-          }),
-      });
+      let pulling = false;
+      try {
+        await openWorkspaceActivity(created, {
+          afterActivityOpen: () =>
+            withWorkspaceSyncTransition(created.workspaceId, async () => {
+              assertJoinSession();
+              const current = findWorkspace(created.workspaceId);
+              if (
+                !current?.joinBootstrapPending ||
+                current.rootPath !== created.rootPath ||
+                (recovery && pendingJoinFor(current, input.sessionKey)?.folder !== recovery.folder)
+              )
+                throw new Error(unsafeRetry);
+              await setWorkspaceRemote(created.workspaceId, {
+                serverUrl: credentials.serverUrl,
+                ownerUserId: credentials.userId,
+              });
+              assertJoinSession();
+              // The first successful pull materializes files and commits its cursor
+              // before this engine may push. A restart keeps the same ordering.
+              pulling = true;
+              await activity.enableCloud(created, { joinBootstrap: true });
+              pulling = false;
+              assertJoinSession();
+              completeWorkspaceJoinBootstrap(created.workspaceId);
+            }),
+        });
+      } catch (cause) {
+        // Let the failed open unwind without launching ordinary workspace hooks.
+        // Only a verified owner download can outlive its first pull.
+        const entry = findWorkspace(created.workspaceId);
+        const pin = entry && pendingJoinFor(entry, input.sessionKey);
+        if (!pin?.folder || entry?.rootPath !== created.rootPath) throw cause;
+        // A retry has no fresh registration for the join runner to roll back.
+        // Stop its engine even if the session changed while it was pulling.
+        await dependencies.closeInterruptedJoin(created);
+        if (!pulling) throw cause;
+        assertJoinSession();
+        if (
+          !entry.remote ||
+          !workspaceRemoteMatchesCredentials(entry.remote, credentials) ||
+          (await dependencies.joinFolderIdentity(created).catch(() => null)) !== pin.folder
+        )
+          throw cause;
+        assertJoinSession();
+        paused = true;
+      }
     };
 
     if (existing && recovery) {
@@ -615,7 +641,11 @@ export function registerCloudIpcHandlers<
       assertJoinSession();
       await populate(existing);
       notifyRenderer();
-      return CloudJoinWorkspaceResult.parse({ workspace: findWorkspace(existing.workspaceId) });
+      return CloudJoinWorkspaceResult.parse(
+        paused
+          ? { pendingRoot: existing.rootPath }
+          : { workspace: findWorkspace(existing.workspaceId) },
+      );
     }
 
     const confirm = async (path: string) => {
@@ -628,19 +658,18 @@ export function registerCloudIpcHandlers<
       const base = dependencies.defaultJoinRoot();
       const name =
         folderSegment(input.preferredName ?? "") ?? folderSegment(parsed.workspaceId) ?? "Home";
-      const first = await firstFreeFolderName(base, name, usableRoot);
-      for (let n = 1; n <= 99; n++) {
-        const path = usableRoot(`${base}/${n === 1 ? first : name + " " + n}`);
+      const reserved = await firstFreeFolderName(base, name, usableRoot, async (path) => {
         await confirm(path);
-        if (n === 1) await mkdir(base, { recursive: true });
+        await mkdir(base, { recursive: true });
         try {
           await mkdir(path, { recursive: false });
-          return path;
+          return true;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          return false;
         }
-      }
-      throw new Error("All 99 suggested folder names are in use. Choose an empty folder.");
+      });
+      return usableRoot(`${base}/${reserved}`);
     };
     const rootPath = custom ?? (await reserveDefault());
     if (custom) {
@@ -715,9 +744,11 @@ export function registerCloudIpcHandlers<
         );
       },
     });
-    desktopMarks.measureSince("workspace-join", "workspace-join-start");
+    if (!paused) desktopMarks.measureSince("workspace-join", "workspace-join-start");
     // Scope-free: the join added a registry entry no window has active yet.
     notifyRenderer();
-    return CloudJoinWorkspaceResult.parse({ workspace: summary });
+    return CloudJoinWorkspaceResult.parse(
+      paused ? { pendingRoot: summary.rootPath } : { workspace: summary },
+    );
   }
 }

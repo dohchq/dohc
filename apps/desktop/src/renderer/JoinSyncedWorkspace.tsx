@@ -49,7 +49,11 @@ export function JoinSyncedWorkspace(
   const [gate, setGate] = useState<Gate>({ kind: "checking" });
   const [code, setCode] = useState("");
   const [manual, setManual] = useState(false);
-  const [home, setHome] = useState<CloudSyncedHomesResult["homes"][number] | null>(null);
+  const [home, setHome] = useState<Pick<
+    CloudSyncedHomesResult["homes"][number],
+    "name" | "pendingRoot"
+  > | null>(null);
+  const [listVersion, setListVersion] = useState(0);
   const [folder, setFolder] = useState<string | null>(null);
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [recoveryNote, setRecoveryNote] = useState<string | null>(null);
@@ -226,6 +230,14 @@ export function JoinSyncedWorkspace(
         ...(needsPassphrase ? { passphrase } : {}),
       });
       if (!actionRequests.isCurrent(actionRequest)) return;
+      if ("pendingRoot" in result) {
+        setHome({ name: home?.name ?? null, pendingRoot: result.pendingRoot });
+        setListVersion((version) => version + 1);
+        setError(
+          "Download paused. Check your connection, then choose Finish download to try again in the same folder.",
+        );
+        return;
+      }
       props.onWorkspaceReady(result.workspace);
     } catch (cause) {
       if (!actionRequests.isCurrent(actionRequest)) return;
@@ -317,6 +329,7 @@ export function JoinSyncedWorkspace(
         <Step number={2} title="Choose a synced home" state={fieldState}>
           {gate.kind === "signed-in" ? (
             <SyncedHomesList
+              key={listVersion}
               account={gate.account}
               selected={manual ? "" : code}
               disabled={joining || picking}

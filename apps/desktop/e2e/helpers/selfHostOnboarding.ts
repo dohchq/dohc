@@ -213,7 +213,7 @@ export class HostedLogClientClosedError extends Error {
 }
 
 interface PendingHostedLogResponse extends HostedLogResponseBarrier {
-  workspaceId: string;
+  path: string;
   hold(incoming: IncomingMessage, outgoing: ServerResponse, body: Readable): void;
   attach(outgoing: ServerResponse): void;
   receive(response: IncomingMessage): void;
@@ -331,22 +331,13 @@ export async function startServerProxy(
         .end(JSON.stringify(answered.body));
       return;
     }
-    const hostedWorkspace =
-      incoming.method === "GET"
-        ? /^\/sync\/([^/]+)\/hosted\/log$/u.exec(new URL(path, "http://proxy.test").pathname)?.[1]
-        : undefined;
-    const holding =
-      holdingHostedLog && encodeURIComponent(holdingHostedLog.workspaceId) === hostedWorkspace
-        ? holdingHostedLog
-        : undefined;
+    const logPath = incoming.method === "GET" ? new URL(path, "http://proxy.test").pathname : null;
+    const holding = holdingHostedLog?.path === logPath ? holdingHostedLog : undefined;
     if (holding) {
       holding.hold(incoming, outgoing, body);
       return;
     }
-    const barrier =
-      nextHostedLog && encodeURIComponent(nextHostedLog.workspaceId) === hostedWorkspace
-        ? nextHostedLog
-        : undefined;
+    const barrier = nextHostedLog?.path === logPath ? nextHostedLog : undefined;
     if (barrier) {
       nextHostedLog = undefined;
       barrier.attach(outgoing);
@@ -559,8 +550,11 @@ export async function startServerProxy(
     routeShareWebTo(url: string) {
       shareWebUrl = url;
     },
-    /** Buffers the next real hosted-log response for this workspace until released. */
-    holdNextHostedLogResponse(workspaceId: string): HostedLogResponseBarrier {
+    /** Buffers the next real log response for this workspace until released. */
+    holdNextLogResponse(
+      workspaceId: string,
+      kind: "hosted" | "workspace",
+    ): HostedLogResponseBarrier {
       assert.ok(!nextHostedLog, "A hosted-log response barrier is already waiting for a request.");
       let resolve!: (response: ProxiedHostedLogResponse) => void;
       let reject!: (error: Error) => void;
@@ -583,7 +577,7 @@ export async function startServerProxy(
       const held: Array<{ incoming: IncomingMessage; outgoing: ServerResponse; body: Readable }> =
         [];
       const barrier: PendingHostedLogResponse = {
-        workspaceId,
+        path: `/sync/${encodeURIComponent(workspaceId)}/${kind === "hosted" ? "hosted/" : ""}log`,
         captured,
         delivered,
         hold(incoming, outgoing, body) {

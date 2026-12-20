@@ -10,18 +10,21 @@ export async function firstFreeFolderName(
   rootPath: string,
   name: string,
   usableRoot: (path: string) => string,
+  reserve?: (path: string) => Promise<boolean>,
 ): Promise<string> {
   for (let n = 1; n < 100; n += 1) {
     const candidate = n === 1 ? name : `${name} ${n}`;
-    const taken = await lstat(usableRoot(`${rootPath}/${candidate}`)).then(
+    const path = usableRoot(`${rootPath}/${candidate}`);
+    const taken = await lstat(path).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
         throw error;
       },
     );
-    if (!taken) return candidate;
+    if (!taken && (!reserve || (await reserve(path)))) return candidate;
   }
+  if (reserve) throw new Error("All 99 suggested folder names are in use. Choose an empty folder.");
   return name;
 }
 

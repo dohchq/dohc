@@ -235,6 +235,8 @@ export async function joinFolderIdentity(workspace: CreatedWorkspace): Promise<s
   const manifest = await inspectManifest(metadata);
   return manifest.kind === "valid" &&
     manifest.workspaceId === workspace.workspaceId &&
+    manifest.workspaceKind === workspace.kind &&
+    manifest.mode === workspace.mode &&
     sameFsEntry(folder, await folderAt(workspace.rootPath)) === "same"
     ? identityOf(folder)
     : null;
@@ -329,12 +331,16 @@ export async function createWorkspaceFolderWithFreshness(input: {
   // a folder on the path became a link meanwhile.
   if (rootSpelling(dirname(metadataDir)) !== rootPath) throw new Error(FOLDER_CHANGED);
   const state = await inspectManifest(metadataDir);
+  if (
+    input.newFolderOnly &&
+    input.workspaceId !== undefined &&
+    (state.kind === "valid" || !(await holdsOnlyNewMetadata(rootPath, metadataDir)))
+  )
+    throw new WorkspaceFolderRefusalError(existingFolderRefusal(basename(rootPath)));
   await assertSameFolder();
   // A folder that is already a dohc workspace keeps its identity — sync and
   // history hang off workspaceId, so overwriting the manifest severs them.
   if (state.kind === "valid") {
-    if (input.newFolderOnly)
-      throw new WorkspaceFolderRefusalError(existingFolderRefusal(basename(rootPath)));
     return {
       workspace: {
         workspaceId: state.workspaceId,

@@ -219,6 +219,26 @@ describe("JoinSyncedWorkspace", () => {
     await waitFor(() => expect(onReady).toHaveBeenCalledWith(JOINED));
   });
 
+  it("offers to finish a paused download without entering the incomplete workspace", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.cloudJoinWorkspace.mockResolvedValueOnce({ pendingRoot: JOINED.rootPath });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Download paused");
+    expect(screen.queryByTestId("join-choose-folder")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Finish download" }));
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+      resume: true,
+    });
+    expect(bridgeMock.pickWorkspaceRoot).toHaveBeenCalledOnce();
+    expect(onReady).toHaveBeenCalledWith(JOINED);
+  });
+
   it("finishes a verified pending download in its original folder", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();

@@ -184,7 +184,9 @@ The connection applies to this dohc installation; workspace permissions still de
 On another computer, choose **Join a synced workspace** and sign in to the same account on your server.
 Choose the home by name and select **Join workspace**.
 dohc creates a new folder inside your dohc folder. To use a different empty folder, choose **Browse** before joining.
-If a download was interrupted, choose **Finish download** when it appears beside the home.
+If the connection drops during the first download or the app closes, reopen the same home and choose **Finish download**.
+dohc checks the account, server copy and local folder before continuing.
+If the download stopped before dohc could register the home, the next attempt uses a fresh folder. Any files from the earlier attempt stay in place.
 If you already have a code from **Settings → Sync and sharing**, choose **Use a workspace code** to enter it instead.
 
 ## Share work
