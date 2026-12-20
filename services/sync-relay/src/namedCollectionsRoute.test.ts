@@ -1,9 +1,22 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  datasetPrincipalKey,
+  describeDatasetRevision,
+} from "@dohc/security-contract/dataset-artifacts";
+import {
+  appendLog,
+  chatChannelCreate,
+  jsonBody,
+  logOp,
+  request,
+  resolveTestAccountSession,
+  resetOpSeq,
+  testHandler,
+} from "./testing";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
@@ -282,6 +295,169 @@ it("names an owner's table for a canvas inside one read, and nobody else's", asy
   expect(name("ben")).toBeNull();
   host.archiveDataset(owner, scope);
   expect(name("owner")).toBeNull();
+});
+
+async function phoneTrip(operations = [LIST]) {
+  const { host, storage, stamp } = await trip();
+  let check: (() => void) | undefined;
+  let countdown = 0;
+  const h = testHandler(storage, {
+    datasetHost: host,
+    resolvePhoneCapableAccountSession: async (req) => {
+      const session = await resolveTestAccountSession(req);
+      if (--countdown === 0) check?.();
+      return session;
+    },
+  });
+  resetOpSeq();
+  const folderPath = "canvas-11111111-2222-4333-8444-555555555555";
+  const room = chatChannelCreate("meet", { type: "chat", folderPath });
+  await appendLog(h, "owner", "w", [logOp(room.opKind, room.payload)]);
+  const created = await h(
+    request(
+      "owner",
+      "/sync/w/canvas-shares",
+      jsonBody({
+        canvasFolder: folderPath,
+        channelWireId: "meet",
+        recipientUserId: "ben",
+        access: "edit",
+        lists: [
+          {
+            datasetId: DATASET,
+            revision: stamp.revision,
+            revisionSha256: stamp.revisionSha256,
+            operationIds: operations,
+          },
+        ],
+      }),
+    ),
+  );
+  expect(created.status, await created.clone().text()).toBe(200);
+  const { shareId, grantId, roomShareId } = await created.json();
+  const route = "/sync/account/received-canvases/" + shareId + "/lists";
+  const call = (operation: string, args: object = {}, url = route, token = "phone:ben") =>
+    h(
+      request(null, url, {
+        ...jsonBody({ operation, args }),
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      }),
+    );
+  const downgrade = async () => {
+    const r = await h(
+      request(
+        "owner",
+        `/sync/shares/${shareId}/grants/${grantId}/retune`,
+        jsonBody({ workspaceId: "w", access: "view" }),
+      ),
+    );
+    expect(r.status).toBe(200);
+  };
+  const remove = () =>
+    host.removeDataGrant(owner, {
+      ...scope,
+      principalKey: datasetPrincipalKey("w", grantId, "ben"),
+    });
+  const reading = (n: number, f: () => void) => {
+    check = f;
+    countdown = n;
+  };
+  return {
+    host,
+    storage,
+    call,
+    route,
+    room: route.replace(shareId, roomShareId),
+    downgrade,
+    remove,
+    reading,
+  };
+}
+const tableArgs = { datasetId: DATASET, tableId: TABLE };
+
+it("uses only the phone canvas list grant even for an Admin with a separate invitation", async () => {
+  const { call, storage, route, room, remove } = await phoneTrip();
+  expect(
+    storage.members.invite({
+      workspaceId: "w",
+      actorUserId: "owner",
+      workspaceName: "Home",
+      email: "ben@dohc.test",
+      recipientUserId: "ben",
+      newMemberId: () => "member-ben",
+      newGrantId: () => "member-grant",
+      newShareId: () => "member-share",
+      nowMs: 1,
+    }),
+  ).toMatchObject({ ok: true });
+  expect(
+    storage.members.setRole({
+      workspaceId: "w",
+      actorUserId: "owner",
+      memberId: "member-ben",
+      role: "admin",
+    }),
+  ).toMatchObject({ ok: true });
+  const catalog = await call("collections");
+  expect(catalog.status, await catalog.clone().text()).toBe(200);
+  expect(catalog.headers.get("cache-control")).toContain("no-store");
+  expect(await catalog.json()).toEqual({
+    ok: true,
+    result: { collections: [{ datasetId: DATASET, name: "Trip budget" }], nextCursor: null },
+  });
+  const described = await (await call("collection", { datasetId: DATASET })).json();
+  expect(
+    described.result.tables[0].fields.every((field: { editable: boolean }) => !field.editable),
+  ).toBe(true);
+  const rows = await (await call("collectionRecords", tableArgs)).json();
+  expect(rows.result.rows).toHaveLength(2);
+  for (const token of ["user:ben", "phone:owner", "phone:cara"])
+    expect((await call("collections", {}, route, token)).status).toBe(404);
+  expect((await call("collections", {}, room)).status).toBe(404);
+  expect((await call("collections", { grantId: "ben-grant" })).status).toBeGreaterThanOrEqual(400);
+  expect(
+    (await call("collectionRecords", { ...tableArgs, search: "secret" })).status,
+  ).toBeGreaterThanOrEqual(400);
+  expect((await call("collectionAttachmentRead", tableArgs)).status).toBe(404);
+  remove();
+  expect((await (await call("collections")).json()).result.collections).toEqual([]);
+  expect((await call("collectionRecords", tableArgs)).status).toBe(404);
+});
+it("continues past a hidden phone list without returning its ID in a cursor", async () => {
+  const { host, call } = await phoneTrip();
+  const hidden = id(0);
+  // Simulate an internal catalog page boundary before the granted list.
+  const read = host.list.bind(host);
+  const pages = vi.spyOn(host, "list").mockImplementationOnce((auth, input) => {
+    const visible = read(auth, input).datasets[0]!;
+    return {
+      datasets: [{ ...visible, datasetId: hidden, name: "Missing file" }],
+      nextCursor: hidden,
+    };
+  });
+  try {
+    expect(await (await call("collections")).json()).toEqual({
+      ok: true,
+      result: { collections: [{ datasetId: DATASET, name: "Trip budget" }], nextCursor: null },
+    });
+    expect(pages).toHaveBeenCalledTimes(2);
+  } finally {
+    pages.mockRestore();
+  }
+});
+
+it("drops a phone list when a downgrade removes its last operation", async () => {
+  const { call, downgrade } = await phoneTrip([CREATE]);
+  expect((await (await call("collections")).json()).result.collections).toHaveLength(1);
+  await downgrade();
+  expect((await (await call("collections")).json()).result.collections).toEqual([]);
+  expect((await call("collection", { datasetId: DATASET })).status).toBe(404);
+});
+it("withholds a phone list when the owner removes just its grant during a record read", async () => {
+  const { call, reading, remove } = await phoneTrip();
+  reading(3, remove);
+  expect((await call("collectionRecords", tableArgs)).status).toBe(404);
+  expect((await (await call("collections")).json()).result.collections).toEqual([]);
 });
 
 it("lets a person invited by name read the table and change one field, and nothing else", async () => {

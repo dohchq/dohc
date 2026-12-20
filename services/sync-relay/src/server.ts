@@ -1009,9 +1009,11 @@ export function createSyncRelayHandler({
     stopPhoneWorkspace: (userId, workspaceId) =>
       ownerLiveSockets()?.stopPhoneWorkspace(userId, workspaceId),
   };
+  const phoneCollections = createPhoneCollections({ storage, host: datasetHost });
   const respondToPhoneCanvas = resolvePhoneCapableAccountSession
     ? createPhoneCanvasRoutes({
         storage,
+        phoneCollections,
         lookupUserDisplayName,
         reads: { chatResolverFor },
         activity: discussionActivity,
@@ -1064,7 +1066,6 @@ export function createSyncRelayHandler({
           },
         })
       : undefined;
-  const phoneCollections = createPhoneCollections({ storage, host: datasetHost });
   const namedCollections =
     accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCollectionsRoute({
@@ -2255,6 +2256,7 @@ export function createSyncRelayHandler({
     "phone-canvas": respondToPhoneCanvas,
     "phone-canvas-file": respondToPhoneCanvas,
     "phone-canvas-room": respondToPhoneCanvas,
+    "phone-canvas-lists": respondToPhoneCanvas,
     "account-workspace": respondToAccountWorkspaces,
     "account-workspace-last-seen": respondToAccountWorkspaces,
     "account-sessions": respondToAccountSessions,

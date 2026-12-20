@@ -77,6 +77,7 @@ describe("routes opened from a link", () => {
       "home.tsx",
       "received.tsx",
       "received-room.tsx",
+      "received-lists.tsx",
       "settings.tsx",
       "settings-notifications.tsx",
       "settings-sessions.tsx",
