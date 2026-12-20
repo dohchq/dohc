@@ -1375,3 +1375,28 @@ it("shows the latest review outcome after reopening with reduced access and hide
   view.rerender(show(withShare({ access: "view", ended: true })));
   expect(screen.queryByText(/Latest proposal/i)).toBeNull();
 });
+
+it("does not restore a receipt or an action when a delayed send answers after revocation", async () => {
+  const answer = Promise.withResolvers<unknown>();
+  fake("submitShareChanges").mockReturnValue(answer.promise);
+  fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
+  const view = render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+  await waitFor(() => expect(called("submitShareChanges")).toHaveLength(1));
+  view.rerender(show(withShare({ access: "edit", ended: true })));
+  const reads = called("listMyShareChanges").length;
+  await act(async () =>
+    answer.resolve({
+      ok: true,
+      submitted: 1,
+      capturedLocalChanges: 0,
+      skippedOutsideShare: 0,
+      morePending: true,
+    }),
+  );
+  expect(called("listMyShareChanges")).toHaveLength(reads);
+  expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
+  expect(screen.queryByTestId("share-changes-skipped")).toBeNull();
+  expect(screen.queryByText(/Sent 1 change/)).toBeNull();
+});

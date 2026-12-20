@@ -209,6 +209,7 @@ type Bridge = Pick<
   | "listChatChannels"
   | "listShareProposals"
   | "readShareProposalFileContent"
+  | "settleShareProposal"
   | "listRelayShares"
   | "openSharedView"
   | "mountShare"
@@ -911,6 +912,25 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
           { timeout: 30_000 },
         )
         .toContain("Recipient edit. Last detail.");
+      const banner = reopenedEdit.getByTestId("shared-view-banner");
+      await banner.screenshot({ path: test.info().outputPath("proposal-awaiting-review.png") });
+      await editDesktop.close();
+      editDesktop = null;
+      const answer = await owner.page.evaluate(async (workspaceId) => {
+        const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
+        const { proposals } = await api.listShareProposals({ workspaceId });
+        if (proposals.length !== 1) throw Error("Expected one proposal after one Send");
+        return api.settleShareProposal({
+          workspaceId,
+          proposalId: proposals[0]!.proposalId,
+          decision: "decline",
+        });
+      }, OWNER_WS);
+      expect(answer.state).toBe("declined");
+      editDesktop = await launchDesktopApp({ workspace: editTemp });
+      const declined = editDesktop.page.getByTestId("shared-view-banner");
+      await expect(declined).toContainText(/Latest proposal .*declined/, { timeout: 60_000 });
+      await declined.screenshot({ path: test.info().outputPath("proposal-declined.png") });
     } finally {
       await cleanupDesktopWorkspace(editDesktop, editTemp);
     }
