@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { javascriptGroups, simulateJavascript } from "./shards.mjs";
+import { javascriptGroups, simulateJavascript, vitestGroupWeight } from "./shards.mjs";
 
 // Limits set from 61 passing JavaScript gates on 2026-12-20 (UTC). In the 23 that ran with the times
 // #5824 recorded, no task ran more than 47 s past its recorded time, and 99% ran within 28 s. In the
@@ -30,11 +30,13 @@ const PLAN_FIELDS = [
   "weight",
 ];
 
-/** The planner's view of a task, as a worker records it for the report. */
-export const plannedTask = (task) =>
-  Object.fromEntries(
+/** The planner's view of a task and the group it runs in, as a worker records it for the report. */
+export const plannedTask = (task, group) => ({
+  ...Object.fromEntries(
     PLAN_FIELDS.filter((field) => task[field] !== undefined).map((field) => [field, task[field]]),
-  );
+  ),
+  group: group.id,
+});
 
 const seconds = (value) => `${Math.round(value)} s`;
 
@@ -57,6 +59,8 @@ export function slowTaskReport(records, times) {
     for (const test of record.tests ?? []) measured.set(test.id, test.seconds);
     for (const step of record.steps ?? []) measured.set(step.name, step.seconds);
   }
+  // A test that passed on retry ran twice, so its time says nothing about its recorded time.
+  for (const flaky of workers.flatMap((record) => record.flaky ?? [])) measured.delete(flaky.id);
   const plan = workers.flatMap((record) => record.plan ?? []);
   if (!workers.length || workers.some((record) => !Array.isArray(record.plan))) return null;
   const solo = (task, weight) =>
@@ -85,21 +89,24 @@ export function slowTaskReport(records, times) {
   );
   const predicted = workers.map((record) => {
     const nativeReady = Math.max(nativeReadyAt(record), JS_NATIVE_READY_REBUILT_SECONDS);
-    const tasks = record.plan.map((task) => ({
-      ...task,
-      weight: Number.isFinite(measured.get(task.id)) ? measured.get(task.id) : task.weight,
-    }));
-    return {
-      part: record.part,
-      seconds: simulateJavascript(javascriptGroups(tasks), { nativeReady }).seconds,
-    };
+    // Keep the groups the worker ran: planned afresh with this run's times, they could differ.
+    const groups = [...Map.groupBy(record.plan, (task) => task.group).values()].map((planned) => {
+      const [group] = javascriptGroups(planned);
+      const tasks = group.tasks.map((task) => ({
+        ...task,
+        weight: Number.isFinite(measured.get(task.id)) ? measured.get(task.id) : task.weight,
+      }));
+      const weight =
+        group.kind === "vitest" ? vitestGroupWeight(tasks, group.pkg) : tasks[0].weight;
+      return { ...group, tasks, weight };
+    });
+    return { part: record.part, seconds: simulateJavascript(groups, { nativeReady }).seconds };
   });
   const slowest = predicted.reduce((a, b) => (b.seconds > a.seconds ? b : a));
   const prediction = {
     part: slowest.part,
     workerSeconds: slowest.seconds,
     gateSeconds: slowest.seconds + JS_GATE_OVERHEAD_SECONDS,
-    nativeReadySeconds: JS_NATIVE_READY_REBUILT_SECONDS,
   };
   const lines = slow.map((task) => {
     const planned = task.recorded

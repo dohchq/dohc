@@ -405,7 +405,7 @@ export async function cloudJavascript(part, index = 0) {
       const shard = partitionJavascript(javascriptGroups(tasks))[index];
       record.assigned = shard.flatMap((group) => group.tasks.map((task) => task.id));
       // The gate's report compares these planned times with the measured ones.
-      record.plan = shard.flatMap((group) => group.tasks.map(plannedTask));
+      record.plan = shard.flatMap((group) => group.tasks.map((task) => plannedTask(task, group)));
       save();
       process.env.DOHC_QA_OUTPUT = output;
       // The desktop's unit tests ask for the binary too, in their own process.

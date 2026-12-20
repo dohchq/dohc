@@ -13,6 +13,7 @@ import {
   packedPreparedArtifactPaths,
   partitionJavascript,
   preparedArtifactPaths,
+  simulateJavascript,
 } from "./shards.mjs";
 import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
@@ -312,7 +313,7 @@ function slowWorker(part, plan, measured, nativeReady = 80) {
     new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
   return {
     part,
-    plan,
+    plan: plan.map((task) => ({ group: task.id, ...task })),
     tests: plan
       .filter((task) => task.kind === "vitest")
       .map((task) => ({ id: task.id, seconds: measured[task.id] ?? task.weight })),
@@ -406,7 +407,6 @@ test("the slow-test report names each test far past its recorded time and what t
     part: "worker-0",
     workerSeconds: JS_NATIVE_READY_REBUILT_SECONDS + 229,
     gateSeconds: JS_NATIVE_READY_REBUILT_SECONDS + 229 + JS_GATE_OVERHEAD_SECONDS,
-    nativeReadySeconds: JS_NATIVE_READY_REBUILT_SECONDS,
   });
   assert.match(
     report.lines[3],
@@ -438,6 +438,45 @@ test("the slow-test report stays quiet when tests run near their recorded times"
   assert.equal(report.lines.length, 1);
   // Receipts from before workers recorded their plan give no report.
   assert.equal(slowTaskReport([{ ...records[0], plan: undefined }, records[1]], times), null);
+});
+
+test("the slow-test forecast keeps the test files each worker ran together", () => {
+  // Three files the planner put in one chunk of 90 s. At this run's 50 s each they would no longer
+  // fit one 120 s chunk if planned afresh, but the worker ran them together, two at a time.
+  const files = ["a", "b", "c"].map((name) => ({
+    id: `vitest:@dohc/mcp::packages/mcp/src/${name}.test.ts`,
+    kind: "vitest",
+    package: "@dohc/mcp",
+    project: "",
+    file: `packages/mcp/src/${name}.test.ts`,
+    native: false,
+    weight: 30,
+    group: "vitest-group:mcp:0",
+  }));
+  const measured = Object.fromEntries(files.map((task) => [task.id, 50]));
+  const report = slowTaskReport([slowWorker("worker-0", files, measured)], {});
+  assert.equal(
+    report.prediction.workerSeconds,
+    simulateJavascript([{ id: "chunk", kind: "vitest", tasks: files, cpu: 2, weight: 150 / 2 + 4 }])
+      .seconds,
+  );
+});
+
+test("the slow-test report leaves out tests that passed on retry", () => {
+  const shares = {
+    id: "desktop:@shares",
+    kind: "desktop",
+    tag: "@shares",
+    native: true,
+    weight: 82,
+  };
+  const worker = slowWorker("worker-0", [shares], { [shares.id]: 229 });
+  worker.flaky = [{ id: shares.id, test: "shares a canvas" }];
+  const report = slowTaskReport([worker], { [shares.id]: 82 });
+  assert.deepEqual(report.slow, []);
+  // Its measured time includes the failed attempt, so the forecast keeps the recorded time.
+  assert.equal(report.prediction.workerSeconds, JS_NATIVE_READY_REBUILT_SECONDS + 82);
+  assert.equal(report.speak, false);
 });
 
 test("the PR verification step reports slow tests without changing the gate's verdict", async (t) => {

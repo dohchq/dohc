@@ -25,6 +25,14 @@ const databasePackages = new Set([
 
 // Partition the same execution units that the runner schedules. A large file
 // stays whole; small files share their package and project initialization.
+/** A vitest group's simulated seconds: two files at a time, one for app-backend-runtime. */
+export const vitestGroupWeight = (tasks, pkg) =>
+  Math.max(
+    ...tasks.map((task) => task.weight),
+    tasks.reduce((sum, task) => sum + task.weight, 0) /
+      (pkg === "@dohc/app-backend-runtime" ? 1 : 2),
+  ) + 4;
+
 export function javascriptGroups(tasks) {
   const packages = Map.groupBy(
     tasks.filter((task) => task.kind === "vitest"),
@@ -64,11 +72,7 @@ export function javascriptGroups(tasks) {
           : files[0].package === "@dohc/mobile"
             ? "mobile-editor"
             : null,
-        weight:
-          Math.max(
-            ...chunk.tasks.map((task) => task.weight),
-            chunk.weight / (files[0].package === "@dohc/app-backend-runtime" ? 1 : 2),
-          ) + 4,
+        weight: vitestGroupWeight(chunk.tasks, files[0].package),
       })),
     );
   }
