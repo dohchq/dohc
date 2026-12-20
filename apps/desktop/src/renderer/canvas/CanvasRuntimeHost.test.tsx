@@ -1240,6 +1240,68 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
+  it("opens a comment again for everyone with a reply when someone else resolved it too", async () => {
+    const thread = { id: "thread-both", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
+    const message = (id: string, body: string) => ({
+      id,
+      threadId: thread.id,
+      presentation: { group: "human", hue: null, self: false },
+      authorKind: "human",
+      authorDisplayName: "Kit",
+      body,
+      createdAtMs: 1,
+    });
+    const tick = (authorId: string, name: string) => ({
+      reactionId: `reaction-${authorId}`,
+      messageId: "reply-both",
+      threadId: thread.id,
+      emoji: "✅",
+      authorId,
+      authorKind: "human",
+      authorDisplayName: name,
+    });
+    const setChatReaction = vi.fn(async () => ({}));
+    // The reply posts slowly, so a second click lands while it is on its way.
+    let posted = () => {};
+    const sendChatMessage = vi.fn(
+      () => new Promise<object>((resolve) => (posted = () => resolve({}))),
+    );
+    setupBridge({
+      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
+      listChatMessages: vi.fn(async () => ({
+        messages: [message("first-both", "Is 5 too early?"), message("reply-both", "5 is fine.")],
+      })),
+      listChatReactions: vi.fn(async () => ({
+        reactions: [tick("me", "Ice"), tick("sam", "Sam")],
+        viewerAuthorId: "me",
+      })),
+      setChatReaction,
+      sendChatMessage,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+
+    const card = await screen.findByTestId("file-comment");
+    expect(within(card).getByTestId("file-comment-resolved-by").textContent).toBe(
+      "Resolved by Ice, Sam",
+    );
+    // Taking back only my ✅ would leave Sam's, and only Sam takes that back.
+    fireEvent.click(within(card).getByText("Open again"));
+    fireEvent.click(within(card).getByText("Open again"));
+    await waitFor(() =>
+      expect(sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: "ws-canvas-1",
+        threadId: "thread-both",
+        body: "Opened again",
+      }),
+    );
+    act(() => posted());
+    expect(sendChatMessage).toHaveBeenCalledOnce();
+    expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
   it("drops a comment's draft on Escape and keeps the file window open", async () => {
     setupBridge({
       listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),

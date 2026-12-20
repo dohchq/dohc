@@ -753,3 +753,54 @@ test("a person learns from a Notice that their agent commented on a file", async
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
+
+test("Open again opens a comment for everyone when the agent resolved it too", async ({}, testInfo) => {
+  test.setTimeout(240_000);
+  const temp = await createTempWorkspace();
+  let desktop: Desktop | null = null;
+  try {
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, "notes/plan.md");
+    await waitForCliEndpoint(temp.homeDir);
+    const comment = await agentCli(temp, "fileChatStart", {
+      path: "notes/plan.md",
+      title: "Timing",
+      body: "Is 5 too early?",
+    });
+    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
+
+    await openDocument(page, "notes/plan.md");
+    const modal = page.getByTestId("canvas-file-modal");
+    const card = modal.locator(
+      `[data-testid="file-comment"][data-thread-id="${comment.threadId}"]`,
+    );
+    // The person resolves it, and then the agent does too.
+    await card.getByTestId("file-comment-resolve").click();
+    const resolved = modal.getByTestId("file-comments-resolved");
+    await expect(resolved.locator("summary")).toHaveText("Resolved (1)");
+    await expect(
+      agentCli(temp, "react", { message: comment.messageId, emoji: "✅", state: "added" }),
+    ).resolves.toMatchObject({ state: "added" });
+    await resolved.locator("summary").click();
+    await expect(card.getByTestId("file-comment-resolved-by")).toHaveText(
+      /Resolved by .+, Agent|Resolved by Agent, .+/,
+    );
+
+    await card.getByText("Open again").click();
+    await expect(resolved).toHaveCount(0);
+    await expect(card.getByTestId("file-comment-message").last()).toContainText("Opened again");
+    await expect(card.getByTestId("file-comment-resolve")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("opened-again.png") });
+    // The agent reads it as open.
+    const listed = await agentCli(temp, "fileChats", { path: "notes/plan.md" });
+    expect(listed.ok && listed.threads.map(({ resolved: done }) => done)).toEqual([false]);
+    assertDesktopEngineHealthy(desktop.logs);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
