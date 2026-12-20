@@ -74,5 +74,14 @@ describe("workspace headings", () => {
     // The anchor dohc gives a repeated heading still names that heading.
     expect(line("plan-1")).toBe(4);
     expect(line("Later")).toBeUndefined();
+    expect(line("")).toBeUndefined();
+  });
+
+  it("prefers the heading whose own words match over a repeat's anchor", () => {
+    const headings = extractWorkspaceHeadings("## Plan\n## Plan\n## Plan 1\n## plan\n");
+    const line = (anchor: string) =>
+      resolveWorkspaceHeadingAnchorTarget(headings, { anchor })?.line;
+    expect(line("Plan 1")).toBe(3);
+    expect(line("plan")).toBe(1);
   });
 });
