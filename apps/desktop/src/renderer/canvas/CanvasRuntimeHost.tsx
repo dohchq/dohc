@@ -845,9 +845,9 @@ export function CanvasRuntimeHost(props: {
     reloadProposals,
   ]);
 
-  // Undo run, opened from a Room's Run details, or from the Notice an undo
-  // left, to put that undo back. It lives here so the Notice's Undo still
-  // works after the Room closes.
+  // Undo run, opened from a Room's Run details, from History, or from the
+  // Notice an undo left, to put that undo back. It lives here so the Notice's
+  // Undo still works after the Room closes.
   const [agentRunUndo, setAgentRunUndo] = useState<{
     agentRunId: string;
     agentName: string | null;
@@ -867,6 +867,13 @@ export function CanvasRuntimeHost(props: {
   useEffect(() => {
     if (workspaceStopped) setAgentRunUndo(null);
   }, [workspaceStopped]);
+  const undoAgentRunFromHistory = useCallback(
+    (agentRunId: string, agentName: string | null) => undoAgentRun({ agentRunId, agentName }),
+    [undoAgentRun],
+  );
+  // History offers no undo while it can't record, since it may be missing
+  // changes the undo would need.
+  const historyCanUndo = !isHistoryPaused(syncStatus) && !syncStatus?.engineStoreRefused;
 
   // Lineage gate + version rounds (CLI / MCP version switches).
   const beginLineageOperation = useCallback(async () => {
@@ -1514,7 +1521,8 @@ export function CanvasRuntimeHost(props: {
           }}
           onOpenFile={openHomeFile}
           onStopAndRestore={stopAndRestore.open}
-          onUndoRestoreBatch={undoRestoreBatch}
+          onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
+          onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
           onError={(fallback, error, retry, identity, path) => {
             if (path && notices.onRestoreRefused(path, error)) return;
             notices.reportError(fallback, error, retry ?? null, undefined, identity);
