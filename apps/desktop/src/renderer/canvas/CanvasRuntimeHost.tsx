@@ -277,6 +277,9 @@ export function CanvasRuntimeHost(props: {
   const syncStatusRef = useRef(syncStatus);
   syncStatusRef.current = syncStatus;
   const retrySyncStatus = syncQuery.retry;
+  // The current query's read, for a step that ends after the query changed.
+  const retrySyncStatusRef = useRef(retrySyncStatus);
+  retrySyncStatusRef.current = retrySyncStatus;
   useEffect(() => {
     if (statusReady) void retrySyncStatus();
   }, [statusReady, retrySyncStatus]);
@@ -558,7 +561,7 @@ export function CanvasRuntimeHost(props: {
       void run(workspaceId)
         .finally(() => {
           liveSteps.current.set(running, statusReads.current.started);
-          return retrySyncStatus();
+          return retrySyncStatusRef.current();
         })
         .then(
           ({ tried, failed, told = [] }) => {
@@ -582,7 +585,7 @@ export function CanvasRuntimeHost(props: {
             reportHere()?.reportError("dohc could not try live editing again.", error, again),
         );
     },
-    [workspaceId, openHomeFile, retrySyncStatus],
+    [workspaceId, openHomeFile],
   );
   // The refused pages as the latest status names them, so a Try again from an
   // error row acts on the current refusal.
