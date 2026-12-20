@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
   assertTaskCoverage,
+  desktopProofFiles,
   javascriptGroups,
   javascriptTasks,
   nativeTestFiles,
@@ -13,6 +15,7 @@ import {
   preparedArtifactPaths,
 } from "./shards.mjs";
 import { readWorkspacePackages } from "./selection.mjs";
+import { desktopProofTags } from "./verify.mjs";
 import {
   CLOUD_JOB_GRAPH,
   aggregateJavascript,
@@ -124,6 +127,89 @@ test("package typechecks and native proofs stay complete when changed files sele
   ]);
   assert.ok(groups[0].resource);
   assert.equal(groups[0].resource, groups[1].resource);
+});
+
+test("a desktop proof whose tests sit in several spec files runs one task per file", async () => {
+  const tasks = await javascriptTasks({ changed: ["docs/guide.md"], proofs: true });
+  const desktop = tasks.filter((task) => task.kind === "desktop");
+  // The share proofs sit in several files; one of them alone takes over two minutes.
+  const shares = desktopProofFiles("@canvas-cutover-shares");
+  assert.ok(shares.length > 1);
+  assert.ok(shares.includes("apps/desktop/e2e/canvas-share-cli.spec.ts"));
+  for (const tag of desktopProofTags().required) {
+    const files = desktopProofFiles(tag);
+    assert.ok(files.length, tag);
+    assert.deepEqual(
+      desktop.filter((task) => task.tag === tag).map(({ id, file }) => ({ id, file })),
+      files.length === 1
+        ? [{ id: `desktop:${tag}`, file: undefined }]
+        : files.map((file) => ({ id: `desktop:${tag}:${file}`, file })),
+    );
+  }
+  assert.equal(
+    desktop.length,
+    desktopProofTags().required.flatMap((tag) => desktopProofFiles(tag)).length,
+  );
+  // The files are the ones Playwright itself finds each proof's tests in, so a split drops none.
+  const listing = spawnSync(
+    process.execPath,
+    [
+      "apps/desktop/scripts/run-playwright.mjs",
+      "--config",
+      "apps/desktop/playwright.config.ts",
+      "--list",
+      "--reporter=json",
+      "--grep",
+      desktopProofTags().required.join("|"),
+    ],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  assert.equal(listing.status, 0, listing.stderr);
+  const listed = JSON.parse(listing.stdout).suites.flatMap((suite) => {
+    const titles = [];
+    const walk = (node, path) => {
+      for (const spec of node.specs ?? [])
+        titles.push([...path, spec.title, ...spec.tags.map((tag) => `@${tag}`)].join(" "));
+      for (const child of node.suites ?? []) walk(child, [...path, child.title]);
+    };
+    walk(suite, []);
+    const file = `apps/desktop/e2e/${suite.file.replaceAll("\\", "/")}`;
+    return titles.map((title) => ({ file, title }));
+  });
+  for (const tag of desktopProofTags().required)
+    assert.deepEqual(
+      [
+        ...new Set(listed.filter(({ title }) => title.includes(tag)).map(({ file }) => file)),
+      ].sort(),
+      desktopProofFiles(tag),
+      tag,
+    );
+});
+
+test("desktop proof files are the spec files Playwright runs that mention the tag", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "desktop-proof-files-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const files = {
+    "a.spec.ts": 'test("@proof one", () => {});',
+    "nested/b.spec.ts": 'test.describe("@proof", () => {});',
+    "c.spec.ts": 'test("@proof-other two", () => {});',
+    "d.spec.ts": 'test("unrelated", () => {});',
+    "helpers/proof.ts": "// @proof",
+    "profiling/e.spec.ts": 'test("@proof profiled", () => {});',
+    "together/f.spec.ts": 'test("@proof together", () => {});',
+  };
+  for (const [path, source] of Object.entries(files)) {
+    mkdirSync(join(directory, path, ".."), { recursive: true });
+    writeFileSync(join(directory, path), source);
+  }
+  const id = (path) => relative(process.cwd(), join(directory, path)).replaceAll("\\", "/");
+  // Like --grep, the tag matches inside a longer title too.
+  assert.deepEqual(desktopProofFiles("@proof", directory), [
+    id("a.spec.ts"),
+    id("c.spec.ts"),
+    id("nested/b.spec.ts"),
+  ]);
+  assert.deepEqual(desktopProofFiles("@missing", directory), []);
 });
 
 test("prepared artifact references keep tests and their helpers behind restoration", (t) => {
@@ -1041,6 +1127,8 @@ test("a refresh drops the times of test files that are gone and keeps the rest",
     "node:scripts/kept.test.mjs": 5,
     "typecheck:@dohc/desktop": 6,
     "desktop:@two-computer-drag": 7,
+    "desktop:@proof:apps/desktop/e2e/deleted.spec.ts": 12,
+    "desktop:@proof:apps/desktop/e2e/kept.spec.ts": 13,
     "self-host-native:services/share-web/src/deletedNative.integration.ts": 9,
     "self-host-native:services/share-web/src/keptNative.integration.ts": 10,
     "self-host-native:keeps a deleted/renamed note live": 11,
@@ -1055,6 +1143,7 @@ test("a refresh drops the times of test files that are gone and keeps the rest",
   assert.deepEqual(refreshShardTimes([record], current, exists), {
     [kept]: 8,
     [unmeasured]: 2,
+    "desktop:@proof:apps/desktop/e2e/kept.spec.ts": 13,
     "desktop:@two-computer-drag": 7,
     "node:scripts/kept.test.mjs": 5,
     "self-host-native:keeps a deleted/renamed note live": 11,
