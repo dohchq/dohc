@@ -500,7 +500,9 @@ it("reads a previous conversation without posting or marking it read", async () 
 
 it("asks only on Send, keeps the answer private and appends an inert quote to the shared Room draft", async () => {
   const preparePrivateAsk = vi.fn().mockResolvedValue({
+    preview: "Stock?",
     evidence: "> Casey: Stock?",
+    canEdit: true,
     revision: "v1",
     agents: [{ id: "nova", name: "Nova" }],
   });
@@ -528,12 +530,13 @@ it("asks only on Send, keeps the answer private and appends an inert quote to th
     revision: "v1",
     requestId: expect.any(String),
     question: "How many?",
+    allowEdits: false,
     agentId: "nova",
   });
-  expect(input().value).toBe("I'll check.");
+  expect(screen.queryByTestId("chats-lane-composer")).toBeNull();
   fireEvent.click(add);
   expect(input().value).toBe("I'll check.\n\n> 18 copies\n> @\u2060Nova @\u2060[Prices.md]");
-  expect(screen.queryByRole("dialog", { name: "Ask my agent" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Ask my agent" })).toBeNull();
   expect(started()).toEqual([]);
   expect(chat.calls("sendChatMessage")).toEqual([]);
 });

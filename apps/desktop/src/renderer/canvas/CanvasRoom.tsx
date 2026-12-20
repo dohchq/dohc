@@ -445,6 +445,7 @@ function Room({
     <div className="cv-room" data-canvas-room>
       <WorkReferences.Provider value={links}>
         <ChatLane
+          asking={!!ask}
           onAskAgent={openQuestion}
           room={{
             focusComposer,

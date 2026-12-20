@@ -222,6 +222,7 @@ it("asks privately about visible changes only and stops a pending request on a c
   );
   preparePrivateAsk.mockResolvedValue({
     revision: "observed",
+    canEdit: false,
     evidence: "Mia saved flyer.pdf",
     agents: [{ id: "nova", name: "Nova" }],
   });
@@ -244,6 +245,7 @@ it("asks privately about visible changes only and stops a pending request on a c
     ...target,
     agentId: "nova",
     question: "What changed?",
+    allowEdits: false,
     revision: "observed",
     requestId: expect.any(String),
   });
@@ -265,8 +267,14 @@ it("keeps the question editable on a refused send and never displays a stopped a
     { id: "nova", name: "Nova" },
   ];
   preparePrivateAsk
-    .mockResolvedValueOnce({ revision: "old", evidence: "First version", agents })
-    .mockResolvedValueOnce({ revision: "new", evidence: "Current version", agents });
+    .mockResolvedValueOnce({ revision: "old", evidence: "First version", canEdit: true, agents })
+    .mockResolvedValueOnce({
+      revision: "new",
+      evidence: "Current version",
+      preview: "flyer.pdf saved",
+      canEdit: true,
+      agents,
+    });
   askPrivately.mockRejectedValueOnce(new Error("Changed")).mockReturnValueOnce(reply.promise);
   stopPrivateAsk.mockReturnValueOnce(stopping.promise);
   setup();
@@ -278,13 +286,18 @@ it("keeps the question editable on a refused send and never displays a stopped a
   expect(screen.getByText("Choose another agent.")).toBeTruthy();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Ask Local" }).disabled).toBe(true);
   fireEvent.change(picker, { target: { value: "nova" } });
+  const allow = () => screen.getByRole<HTMLInputElement>("checkbox", { name: /Allow edits/ });
+  expect(allow().checked).toBe(false);
+  fireEvent.click(allow());
   fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
   fireEvent.click(await screen.findByText("Refresh context"));
   await screen.findByText("Current version");
   expect(screen.getByDisplayValue("What's the deadline?")).toBeTruthy();
   expect(askPrivately).toHaveBeenCalledTimes(1);
+  expect(askPrivately.mock.calls[0]![0].allowEdits).toBe(true);
+  expect(allow().checked).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
-  expect(askPrivately.mock.calls[1]![0].revision).toBe("new");
+  expect(askPrivately.mock.calls[1]![0]).toMatchObject({ revision: "new", allowEdits: false });
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await act(async () => reply.resolve({ answer: "Late answer" }));
   await act(async () => stopping.resolve());

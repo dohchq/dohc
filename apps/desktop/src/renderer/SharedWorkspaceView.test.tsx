@@ -970,10 +970,15 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
       },
     ],
   });
-  fake("preparePrivateAsk").mockResolvedValue({ evidence: "> Plan", revision: "v1", agents: [] });
+  fake("preparePrivateAsk").mockResolvedValue({
+    preview: "Plan.md saved",
+    evidence: "> Plan",
+    revision: "v1",
+    agents: [],
+  });
   fireEvent.click(within(canvas).getByRole("button", { name: "History" }));
   fireEvent.click(await screen.findByRole("button", { name: "Ask my agent about Plan.md" }));
-  await screen.findByText("> Plan");
+  await screen.findByText("Plan.md saved");
   expect(called("preparePrivateAsk")).toEqual([
     [
       {

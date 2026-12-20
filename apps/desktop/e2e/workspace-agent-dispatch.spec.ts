@@ -1319,7 +1319,9 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     await composer.fill("I'll check with the printer.");
     await message.hover();
     await message.getByRole("button", { name: "Ask my agent" }).click();
-    const ask = page.getByRole("dialog", { name: "Ask my agent" });
+    const ask = page
+      .getByRole("dialog", { name: "Ask my agent" })
+      .or(room.getByRole("region", { name: "Ask my agent" }));
     await expect(ask.locator("blockquote")).toContainText("20 posters");
     const question = ask.getByRole("textbox", { name: "Question" });
     await question.fill("What should I confirm before I reply?");
@@ -1340,7 +1342,10 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     await page.getByRole("button", { name: "History", exact: true }).click();
     const history = page.getByRole("dialog", { name: "History", exact: true });
     await history.getByRole("button", { name: "Ask my agent about Layout" }).first().click();
-    await expect(ask.locator("blockquote")).toContainText("canvas.dohc.json");
+    await expect(ask.locator("blockquote")).toContainText("Layout");
+    await ask.getByText("Review quoted details").click();
+    await expect(ask.locator("details")).toContainText("canvas.dohc.json");
+    await ask.getByText("Review quoted details").click();
     await question.fill("What changed on this canvas?");
     await capture("ask-change");
     await ask.getByRole("button", { name: "Ask Nova" }).click();

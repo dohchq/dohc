@@ -27,6 +27,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
     load: () => bridge().preparePrivateAsk(source),
   });
   const [choice, choose] = useState<string>();
+  const [allowEdits, setAllowEdits] = useState(false);
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [running, setRunning] = useState(false);
@@ -75,6 +76,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
         ...source,
         agentId: agent.id,
         question: question.trim(),
+        allowEdits: draft.value.canEdit && allowEdits,
         revision: draft.value.revision,
         requestId,
       });
@@ -85,6 +87,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
     } finally {
       if (active.current === run && !run.stopping) {
         active.current = null;
+        setAllowEdits(false);
         setRunning(false);
       }
     }
@@ -102,19 +105,14 @@ function Question({ source, close, addToDraft, setup }: Props) {
     } finally {
       if (active.current === run) {
         active.current = null;
+        setAllowEdits(false);
         setRunning(false);
         editor.current?.focus();
       }
     }
   }
-  return (
-    <Overlay
-      onClose={close}
-      panelProps={{
-        ...dialogPanel("Ask my agent"),
-        className: "w-full max-w-lg rounded-2xl border border-line bg-panel p-5 text-ink shadow-xl",
-      }}
-    >
+  const content = (
+    <>
       <div className="flex items-center gap-2">
         <Bot size={18} aria-hidden />
         <h2 className="mr-auto text-base font-semibold">Ask my agent</h2>
@@ -127,9 +125,9 @@ function Question({ source, close, addToDraft, setup }: Props) {
           <X size={16} aria-hidden />
         </button>
       </div>
-      <p className="mt-1 flex items-center gap-1.5 text-xs text-muted">
+      <p className="mt-1 flex items-start gap-1.5 text-xs text-muted">
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
-        Your question and answer stay out of the Room. Edits to shared work are visible to others.
+        Your question and answer stay out of the Room.
       </p>
       {draft.pending ? (
         <p role="status" className="mt-4">
@@ -143,9 +141,15 @@ function Question({ source, close, addToDraft, setup }: Props) {
       ) : (
         draft.value && (
           <>
-            <blockquote className="my-4 max-h-36 overflow-auto whitespace-pre-wrap break-words border-l-2 border-line px-3 text-sm text-muted">
-              {draft.value.evidence}
+            <blockquote className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap wrap-anywhere border-l-2 border-line px-3 text-sm select-text">
+              {draft.value.preview}
             </blockquote>
+            <details className="mt-1 mb-3 text-xs text-muted">
+              <summary className="cursor-pointer">Review quoted details</summary>
+              <div className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere select-text">
+                {draft.value.evidence}
+              </div>
+            </details>
             {answer ? (
               <>
                 <p className="mb-3 whitespace-pre-wrap break-words text-sm text-muted">
@@ -170,7 +174,9 @@ function Question({ source, close, addToDraft, setup }: Props) {
             ) : agents.length === 0 ? (
               <>
                 <p className="text-sm">
-                  Set up an agent on this computer to ask a private question.
+                  {setup
+                    ? "Set up an agent on this computer to ask a private question."
+                    : "Open your own canvas and choose Settings → Agents to set up an agent on this computer."}
                 </p>
                 {setup && <SecondaryButton onClick={setup}>Set up an agent</SecondaryButton>}
               </>
@@ -182,11 +188,28 @@ function Question({ source, close, addToDraft, setup }: Props) {
                   ref={editor}
                   value={question}
                   readOnly={running}
-                  rows={3}
+                  rows={2}
                   placeholder="What would you like to ask?"
                   onChange={(event) => setQuestion(event.target.value)}
                   className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
                 />
+                {draft.value.canEdit && (
+                  <label className="mt-2 flex items-start gap-2 text-sm">
+                    <input
+                      className="mt-1"
+                      type="checkbox"
+                      checked={allowEdits}
+                      disabled={running}
+                      onChange={(event) => setAllowEdits(event.target.checked)}
+                    />
+                    <span>
+                      Allow edits for this question
+                      <span className="block text-xs text-muted">
+                        Changes to shared pages and lists are visible to others.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {agent?.reason && (
                   <p role="status" className="text-sm text-muted">
                     {agent.reason}
@@ -213,7 +236,10 @@ function Question({ source, close, addToDraft, setup }: Props) {
                     aria-label="Your agent"
                     disabled={running}
                     value={agent?.id ?? ""}
-                    onChange={(event) => choose(event.target.value)}
+                    onChange={(event) => {
+                      setAllowEdits(false);
+                      choose(event.target.value);
+                    }}
                   >
                     {!agent && <option value="">Choose an agent</option>}
                     {agents.map((item) => (
@@ -243,6 +269,26 @@ function Question({ source, close, addToDraft, setup }: Props) {
           </>
         )
       )}
+    </>
+  );
+  if (source.origin.kind === "message")
+    return (
+      <section
+        aria-label="Ask my agent"
+        className="mx-3 mb-3 max-h-[88%] shrink-0 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-panel p-3 text-ink"
+      >
+        {content}
+      </section>
+    );
+  return (
+    <Overlay
+      onClose={close}
+      panelProps={{
+        ...dialogPanel("Ask my agent"),
+        className: "w-full max-w-lg rounded-2xl border border-line bg-panel p-5 text-ink shadow-xl",
+      }}
+    >
+      {content}
     </Overlay>
   );
 }

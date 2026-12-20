@@ -115,6 +115,7 @@ export function ThreadedChat(props: {
   listRef: RefObject<ChatMessageListHandle | null>;
   firstUnreadMessageId?: string | null;
   flashMessageId?: string | null;
+  asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
   // Delete on a message the reader may delete, last on its hover bar.
   deleteAction?: (message: ChatMessageRecord, testId: string) => ReactNode;
@@ -547,7 +548,7 @@ export function ThreadedChat(props: {
               {hasList ? props.failed : null}
               {props.belowList}
               {centerNotice ? null : props.notice}
-              {props.composer(narrow ? "narrow" : "stream")}
+              {props.asking ? null : props.composer(narrow ? "narrow" : "stream")}
             </div>
           </div>
         </div>
