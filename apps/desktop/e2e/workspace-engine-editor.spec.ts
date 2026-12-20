@@ -924,3 +924,56 @@ for (const outside of [
     }
   });
 }
+
+for (const outside of ["changed", "deleted"] as const) {
+  test(`a note renamed in dohc and ${outside} while dohc was closed shows that in History`, async () => {
+    test.setTimeout(180_000);
+    const temp = await createTempWorkspace();
+    let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+    const from = "notes/plan.txt";
+    const to = "notes/renamed.txt";
+    try {
+      await writeWorkspaceFiles(temp, [{ path: from, contents: "Plan\n" }]);
+      desktop = await launchDesktopApp({ workspace: temp });
+      const workspace = await openWorkspaceFromFirstRun(desktop.page, temp);
+      await waitForWorkspaceFile(desktop.page, workspace.workspaceId, from);
+      await expect
+        .poll(() => momentTextsForPath(temp.rootPath, from).length, { timeout: 60_000 })
+        .toBeGreaterThan(0);
+      await desktop.page.evaluate(
+        (input) =>
+          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.moveWorkspacePath(
+            input,
+          ),
+        { workspaceId: workspace.workspaceId, fromPath: from, toPath: to },
+      );
+      await expect
+        .poll(() => textFileTrackedByEngine(temp.rootPath, to), { timeout: 20_000 })
+        .toBe(true);
+
+      await quitDesktop(desktop);
+      desktop = null;
+      if (outside === "deleted") await rm(join(temp.rootPath, to));
+      else await writeWorkspaceFiles(temp, [{ path: to, contents: "Changed while closed.\n" }]);
+      desktop = await launchDesktopApp({ workspace: temp });
+      await openWorkspaceFromFirstRun(desktop.page, temp);
+      if (outside === "changed") {
+        await expect
+          .poll(
+            () =>
+              momentTextsForPath(temp.rootPath, to).some((text) =>
+                text.includes("Changed while closed."),
+              ),
+            { timeout: 20_000 },
+          )
+          .toBe(true);
+      } else {
+        await expect
+          .poll(() => textFileTrackedByEngine(temp.rootPath, to), { timeout: 20_000 })
+          .toBe(false);
+      }
+    } finally {
+      await cleanupDesktopWorkspace(desktop, temp);
+    }
+  });
+}
