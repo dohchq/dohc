@@ -20,7 +20,16 @@ import {
   Table2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { nextLinkNavigation, type ScrollTarget } from "../MarkdownView";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
@@ -153,12 +162,14 @@ type PickerProps = {
   initialSection?: Section | "New list";
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
-  onOpenWidget?: (location: WidgetLocation) => void;
+  // `match`: where a Search match in the widget's file lands.
+  onOpenWidget?: (location: WidgetLocation, match?: ScrollTarget) => void;
   onOpenConversation?: (target: Conversation) => void;
   deletedFolders?: ReadonlySet<string>;
   onBrowseFiles?: () => void;
   filePath?: string;
-  preview?: (path: string) => ReactNode;
+  // `landed` lets the file say a match has landed, so the preview is its own again.
+  preview?: (path: string, match?: ScrollTarget, landed?: (nonce: number) => void) => ReactNode;
   // A canvas has one Room, so a widget can't be replaced by it.
   noRoom?: boolean;
 };
@@ -438,6 +449,12 @@ export function CanvasAdd({
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
+  // Where Search's match is in the file being previewed.
+  const [match, setMatch] = useState<ScrollTarget>();
+  const matchLanded = useCallback(
+    (nonce: number) => setMatch((now) => (now?.nonce === nonce ? undefined : now)),
+    [],
+  );
   const info = typeof selection === "object" ? selection : undefined;
   const selected = typeof selection === "string" ? selection : info?.source.path;
   const [expandedSources, expandSources] = useState(false);
@@ -751,11 +768,13 @@ export function CanvasAdd({
         const group = implementation.has(path) && !(needle && foldCase(title).includes(needle));
         const bucket = literalNote ? literalNotes : group ? grouped : byName ? items : excerpts;
         const untitled = excerpt && /^Untitled(?: \d+)?\.md$/i.test(title);
+        const line = byName ? undefined : content.value?.lines.get(path);
         bucket.push({
           title: untitled ? excerpt : title,
           excerpt: untitled ? title : excerpt,
           detail,
           source: { kind: "file", path },
+          ...(line ? { line } : {}),
         });
       }
       if (requested)
@@ -1008,7 +1027,11 @@ export function CanvasAdd({
             </div>
           ) : (
             <div className="cv-add-preview" key={selected}>
-              {preview?.(selected) ?? selected}
+              {preview?.(
+                selected,
+                match?.path === selected ? match : undefined,
+                match?.path === selected ? matchLanded : undefined,
+              ) ?? selected}
             </div>
           )}
           <div className="cv-add-footer">
@@ -1219,8 +1242,22 @@ export function CanvasAdd({
                         .join(", ")}
                       onClick={() => {
                         if (!spotlight) add(source);
+                        else if (location && item.line && source.kind === "file")
+                          onOpenWidget?.(location, {
+                            path: source.path,
+                            line: item.line,
+                            nonce: nextLinkNavigation(),
+                          });
                         else if (location) onOpenWidget?.(location);
-                        else select(source.kind === "file" ? source.path : item);
+                        else if (source.kind !== "file") select(item);
+                        else {
+                          setMatch(
+                            item.line
+                              ? { path: source.path, line: item.line, nonce: nextLinkNavigation() }
+                              : undefined,
+                          );
+                          select(source.path);
+                        }
                       }}
                     >
                       {!spotlight ? (

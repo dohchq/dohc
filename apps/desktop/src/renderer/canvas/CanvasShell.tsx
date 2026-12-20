@@ -79,7 +79,7 @@ import { useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
-import type { HeadingTarget, PageEditor } from "../MarkdownView";
+import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isHtmlPath } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -650,8 +650,17 @@ function Desk({
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
-  // Where the Page a link just opened lands, once.
-  const [landing, setLanding] = useState<{ card: string; heading: HeadingTarget } | null>(null);
+  // Where the Page a link or Search match just opened lands, once.
+  const [landing, setLanding] = useState<{
+    card: string;
+    heading?: HeadingTarget;
+    match?: ScrollTarget;
+  } | null>(null);
+  const matchLanded = useCallback(
+    (nonce: number) =>
+      setLanding((now) => (now?.match?.nonce === nonce ? { ...now, match: undefined } : now)),
+    [],
+  );
   const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
@@ -2194,7 +2203,12 @@ function Desk({
                         ctx={contextForCard}
                         path={path}
                         revision={changedFiles[path] ?? 0}
-                        {...(landing?.card === p.id ? { headingTarget: landing.heading } : {})}
+                        {...(landing?.card === p.id && landing.heading
+                          ? { headingTarget: landing.heading }
+                          : {})}
+                        {...(landing?.card === p.id && landing.match
+                          ? { scrollTarget: landing.match, onScrollConsumed: matchLanded }
+                          : {})}
                         onEditorReady={
                           visible && focusFile === p.id && active === p.id && !sheet
                             ? focusCreatedFile
@@ -2581,7 +2595,7 @@ function Desk({
                 );
                 if (card) stage.current?.centerOn(card.bounds);
               }}
-              onOpenWidget={({ canvas, card, reference }) => {
+              onOpenWidget={({ canvas, card, reference }, match) => {
                 const target = records
                   .find((r) => r.layout.id === canvas)
                   ?.layout.cards.find((c) => c.id === card && c.reference === reference);
@@ -2592,6 +2606,7 @@ function Desk({
                 flushSync(() => {
                   select(canvas);
                   setActive(card);
+                  if (match) setLanding({ card, match });
                 });
                 stage.current?.centerOn(target.bounds);
               }}
@@ -2599,10 +2614,12 @@ function Desk({
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               {...(relink ? {} : { onBrowseFiles: browseFiles })}
               filePath={file || undefined}
-              preview={(path) => (
+              preview={(path, match, landed) => (
                 <CanvasFile
                   ctx={ctx}
                   path={path}
+                  {...(match ? { scrollTarget: match } : {})}
+                  {...(landed ? { onScrollConsumed: landed } : {})}
                   revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
                 />
               )}

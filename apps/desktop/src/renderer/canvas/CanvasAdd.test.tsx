@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
@@ -1396,4 +1396,92 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
     profile: "incognito",
   });
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("opens a note Search found by its text at the matching line, placed or not", async () => {
+  const ctx = context();
+  const hit = (searchId: string) =>
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId,
+      done: true,
+      limitHit: false,
+      entries: [
+        {
+          path: "orders/intro.md",
+          preview: "Water the beans",
+          line: 12,
+          column: 1,
+          matchStart: 10,
+          matchEnd: 15,
+        },
+      ],
+    });
+  api.searchWorkspace.mockImplementation(async ({ searchId }) => {
+    hit(searchId);
+    return { status: "accepted" };
+  });
+  const reference = "b".repeat(43);
+  const shop = newCanvas("Shop");
+  shop.cards.push({
+    reference,
+    id: crypto.randomUUID(),
+    z: 1,
+    bounds: { x: 0, y: 0, width: 400, height: 400 },
+  });
+  const preview = vi.fn(
+    (path: string, _match?: { nonce: number }, _landed?: (nonce: number) => void) => (
+      <p>Viewing {path}</p>
+    ),
+  );
+  const jump = vi.fn();
+  const view = (placed: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        findCanvases={placed ? [shop] : []}
+        onOpenWidget={jump}
+        preview={preview}
+      />
+    </WorkspaceSessionProvider>
+  );
+  try {
+    const shown = render(view(false));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "beans" } });
+    fireEvent.click(await screen.findByText("Water the beans"));
+    await screen.findByText("Viewing orders/intro.md");
+    expect(preview).toHaveBeenLastCalledWith(
+      "orders/intro.md",
+      expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+      expect.any(Function),
+    );
+    // Once it has landed, the preview is the file's own again: an HTML preview can leave its source.
+    const [, match, landed] = preview.mock.lastCall!;
+    act(() => landed!(match!.nonce));
+    expect(preview).toHaveBeenLastCalledWith("orders/intro.md", undefined, undefined);
+    shown.unmount();
+
+    api.describeWorkReferences.mockResolvedValueOnce({
+      links: [{ reference, open: { to: "file", path: "orders/intro.md" } }],
+    });
+    render(view(true));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "beans" } });
+    fireEvent.click(await screen.findByText("Water the beans"));
+    // Search carries the note's path, so the line survives a canvas this session has not opened.
+    expect(jump).toHaveBeenCalledWith(
+      expect.objectContaining({ canvas: shop.id }),
+      expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+    );
+  } finally {
+    api.searchWorkspace.mockImplementation(async ({ searchId }) => {
+      api.onSearchResults.mock.calls.at(-1)![0]({
+        searchId,
+        done: true,
+        limitHit: false,
+        entries: [],
+      });
+      return { status: "accepted" };
+    });
+  }
 });
