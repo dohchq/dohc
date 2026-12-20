@@ -383,6 +383,7 @@ export function CollectionRecordFieldWrite({
         return;
       case "error":
       case "changed-on-disk":
+      case "kept-in-history":
         onFailed(docState.saveError ? `${WRITE_NOT_SAVED_MESSAGE} ${docState.saveError}` : null);
         return;
       case "unknown":
