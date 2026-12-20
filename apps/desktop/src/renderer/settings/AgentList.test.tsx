@@ -455,23 +455,37 @@ it("skips the check after Add quietly when another agent holds the workspace", a
   expect(onError).not.toHaveBeenCalled();
 });
 
-it("says why Send test didn't run when another agent holds the workspace", async () => {
+it("says Send test didn't run, not that the agent didn't reply, when another agent holds the workspace", async () => {
+  bridgeMock.runnerSelfTest.mockResolvedValueOnce({ ok: true, detail: "Replied." });
   bridgeMock.runnerSelfTest.mockResolvedValue(BUSY);
   const { onError } = renderList();
   const agentPage = await openAgent("Codex");
   await userEvent.click(agentPage.getByTestId("agent-check"));
   await waitFor(() =>
+    expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/),
+  );
+  await userEvent.click(agentPage.getByTestId("agent-check"));
+  await waitFor(() =>
     expect(onError).toHaveBeenCalledWith(
-      "The agent Codex did not reply to the check.",
+      "dohc could not check Codex.",
       undefined,
       expect.any(Function),
       [["Cause", BUSY.detail]],
       expect.anything(),
     ),
   );
-  await waitFor(() =>
-    expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Did not reply"),
+  expect(onError).not.toHaveBeenCalledWith(
+    expect.stringContaining("did not reply"),
+    expect.anything(),
+    expect.anything(),
+    expect.anything(),
+    expect.anything(),
   );
+  // Nothing ran, so the page keeps the last check's result.
+  await waitFor(() =>
+    expect(agentPage.getByTestId("agent-check")).not.toHaveProperty("disabled", true),
+  );
+  expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/);
 });
 
 it("shows the check after Add as still running when Settings opens again, and holds Send test until it replies", async () => {

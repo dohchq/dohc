@@ -910,8 +910,9 @@ export function AgentList(props: {
 
   // One row in Notices per agent's failed check, which its next pass takes back.
   // It reports after the panel closes too; only this panel's state waits on it being open.
-  // An automatic check after Add that finds the workspace busy just doesn't
-  // run; the person didn't ask for it. A Send test they clicked says why.
+  // A check that finds another agent working in the workspace doesn't run, so
+  // the agent keeps its last result. An automatic check after Add says
+  // nothing; the person didn't ask for it. A Send test they clicked says why.
   const check = useCallback(
     async (agent: Agent, options?: { auto?: boolean }) => {
       const identity = checkIdentity(workspaceId, agent.id);
@@ -932,10 +933,18 @@ export function AgentList(props: {
       let next: CheckState | null;
       try {
         const result = await bridge().runnerSelfTest({ workspaceId, agentId: agent.id });
-        const skipped = result.busy === true && options?.auto === true;
+        const skipped = result.busy === true;
         if (result.ok) onClearError?.(identity);
         else if (skipped) {
-          /* Nothing ran, so there is nothing to report or retry. */
+          if (!options?.auto && (await stillListed(agent.id))) {
+            onError?.(
+              `dohc could not check ${agent.name}.`,
+              undefined,
+              () => check(agent),
+              [["Cause", result.detail]],
+              identity,
+            );
+          }
         } else if (await stillListed(agent.id)) {
           onError?.(
             result.unconfirmed
