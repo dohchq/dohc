@@ -12,6 +12,8 @@ export type FileViewHost = {
   // the server refused them and still holds them ("refused"). Their editors
   // stay read-only rather than set each keystroke aside.
   liveEditingPaused: ReadonlyMap<string, "refused" | "full">;
+  retryablePages: ReadonlySet<string>;
+  retryRefused: (path: string) => void;
   // Notes a share shows that the server has no file for yet.
   pendingShare: ReadonlySet<string>;
   // Notes capture holds because the editor can't keep their Markdown as

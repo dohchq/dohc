@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
+import { sourceCaptureAdapter } from "../../testing/sourceCaptureAdapter";
+import { createDescribeWorkReferencesHandler } from "../../ipc/workLinksIpc";
 import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
   createCanvas,
@@ -270,6 +272,7 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   const reported = await resolveCardsReporting(home, references);
   expect(reported.sources.size).toBe(64);
   expect(reported.missed).toBe(true);
+  expect(reported.unread).toEqual(new Set([references[64]]));
   expect((await resolveCardsReporting(home, references.slice(0, 64))).missed).toBe(false);
   const running = { kind: "app", path: "apps/stock" } as never;
   const kept = new Map([[references[64]!, running]]);
@@ -277,6 +280,54 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   await expect(resolveCards(home, references.slice(64))).rejects.toThrow("could not read");
   describe.mockRestore();
 });
+it("keeps the cached source for a failed reference beside a missing and a valid widget", async () => {
+  const adapter = sourceCaptureAdapter(new Map());
+  vi.spyOn(adapter, "getActiveVersion").mockResolvedValue(null);
+  const failed = "A".repeat(43),
+    gone = "B".repeat(43),
+    present = "C".repeat(43);
+  vi.spyOn(adapter, "resolveWorkReference").mockImplementation(async ({ reference }) => {
+    if (reference === failed) throw Error("Capture interrupted");
+    if (reference === gone) return { status: "unknown" };
+    return {
+      reference,
+      status: "found",
+      registration: "registered",
+      state: "live",
+      createdAtMs: 1,
+      target: { kind: "file", objectId: "flowers", versionId: "main" },
+      path: "Flowers.md",
+    };
+  });
+  const describe = createDescribeWorkReferencesHandler({
+    withEngineAdapter: async (_, work) => work(adapter),
+  });
+  const operation = { workspace: home, signal: new AbortController().signal };
+  const spy = vi.spyOn(desk, "describeWorkReferences").mockImplementation(
+    async (input) =>
+      (await describe(input as { workspaceId: string; references: string[] }, {
+        operation,
+      })) as never,
+  );
+  try {
+    const cached = { kind: "file" as const, path: "Garden.md" };
+    const result = await resolveCardsReporting(
+      home,
+      [failed, gone, present],
+      new Map([
+        [failed, cached],
+        [gone, cached],
+      ]),
+    );
+    expect(result.unread).toEqual(new Set([failed]));
+    expect(result.sources.get(failed)).toBe(cached);
+    expect(result.sources.has(gone)).toBe(false);
+    expect(result.sources.get(present)).toMatchObject({ path: "Flowers.md" });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("reads canvases while the file walk runs and reports a marker without a Room as unavailable", async () => {
   const roomed = await createCanvas(home, newCanvas("Shop"));
   const lone = newCanvas("No room");

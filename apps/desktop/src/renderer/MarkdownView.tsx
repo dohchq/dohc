@@ -351,6 +351,7 @@ export function MarkdownView(props: {
   // sends its queue or a Stop releases the note. The session stays bound, so
   // remote edits still show.
   liveEditingPaused?: "refused" | "full";
+  onRetryRefused?: () => void;
   // A share shows this new note, and its first file reaches the server only
   // once its editor is left. Saved here then reads as pending share.
   pendingShare?: boolean;
@@ -1626,10 +1627,14 @@ export function MarkdownView(props: {
                 action={
                   engine.retryReplacement
                     ? { label: "Try again", run: engine.retryReplacement }
-                    : // Waiting edits end by themselves; a refused pause ends in its Notice.
-                      editingStopped(engine)
+                    : editingStopped(engine)
                       ? { label: "Reopen", run: props.onRetryEngineOpen }
-                      : undefined
+                      : props.onRetryRefused &&
+                          !engine.deletedWhileEditing &&
+                          !readOnlyCopy &&
+                          engine.readOnlyCause !== "access-ended"
+                        ? { label: "Try again", run: props.onRetryRefused }
+                        : undefined
                 }
               />
               {props.presenceFactory && engine.doc && engine.objectId && engine.versionId ? (

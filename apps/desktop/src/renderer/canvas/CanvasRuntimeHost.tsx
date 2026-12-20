@@ -70,6 +70,7 @@ import {
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
 import {
+  canRetryRefused,
   resumeLiveEditing,
   retryLiveShares,
   retryRefusedEdits,
@@ -570,14 +571,21 @@ export function CanvasRuntimeHost(props: {
   const unwrittenRef = useRef<OwnerLiveQuarantine[]>([]);
   unwrittenRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(unwrittenKeptEdits);
   const retryRefused = useCallback(
-    () =>
+    (path?: string) =>
       tryLiveAgain(
-        (id) => retryRefusedEdits(id, refusedRef.current),
-        "No page in this workspace can try live editing again now.",
-        () => retryRefused(),
+        (id) =>
+          retryRefusedEdits(
+            id,
+            refusedRef.current.filter((row) => path === undefined || row.path === path),
+          ),
+        path === undefined
+          ? "No page in this workspace can try live editing again now."
+          : "This page has no edits to retry right now.",
+        () => retryRefused(path),
       ),
     [tryLiveAgain],
   );
+  const retryAllRefused = useCallback(() => retryRefused(), [retryRefused]);
   const stopRefused = useCallback(
     () =>
       tryLiveAgain(
@@ -858,7 +866,7 @@ export function CanvasRuntimeHost(props: {
     onRetryLiveDelivery: retryLiveDelivery,
     onResumeLiveEditing: resumeLive,
     onRetryLiveShares: retryShares,
-    onRetryRefusedEdits: retryRefused,
+    onRetryRefusedEdits: retryAllRefused,
     onStopRefusedPages: stopRefused,
     onWriteKeptEditsAgain: writeUnwritten,
     onSaveKeptEditsCopy: copyUnwritten,
@@ -1476,6 +1484,7 @@ export function CanvasRuntimeHost(props: {
   // Keyed on the notes themselves: a status read that changes anything else
   // must not repaint every open page.
   const fileViewFacts = JSON.stringify({
+    retryable: refusedRef.current.filter(canRetryRefused).map((row) => row.path),
     paused: liveEditingPausedEntries(
       syncStatus?.ownerLivePausedPaths,
       syncStatus?.ownerLiveQuarantines,
@@ -1498,6 +1507,7 @@ export function CanvasRuntimeHost(props: {
   const { retryHeldCapture } = notices;
   const fileViewHost = useMemo(() => {
     const facts = JSON.parse(fileViewFacts) as {
+      retryable: string[];
       paused: ReturnType<typeof liveEditingPausedEntries>;
       pendingShare: string[];
       held: string[];
@@ -1506,6 +1516,8 @@ export function CanvasRuntimeHost(props: {
     return {
       workspaceId,
       liveEditingPaused: new Map(facts.paused),
+      retryablePages: new Set(facts.retryable),
+      retryRefused,
       pendingShare: new Set(facts.pendingShare),
       captureHeld: new Set(facts.held),
       retryHeldCapture: (path: string) => void retryHeldCapture(path),
@@ -1513,7 +1525,7 @@ export function CanvasRuntimeHost(props: {
       openMomentDiff: (momentId: string, path: string) => openHomeHistory({ momentId, path }),
       markNotices: aboutNotices,
     };
-  }, [workspaceId, fileViewFacts, retryHeldCapture, openHomeHistory, aboutNotices]);
+  }, [workspaceId, fileViewFacts, retryRefused, retryHeldCapture, openHomeHistory, aboutNotices]);
 
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>

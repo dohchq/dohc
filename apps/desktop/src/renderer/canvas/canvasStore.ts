@@ -365,6 +365,12 @@ export async function resolveCardsReporting<S = Source>(
   toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
 ) {
   const sources = new Map<string, S>();
+  const unread = new Set<string>();
+  function keep(reference: string) {
+    unread.add(reference);
+    const source = kept.get(reference);
+    if (source) sources.set(reference, source);
+  }
   let failure: { error: unknown } | null = null;
   let answered = false;
   for (let i = 0; i < references.length; i += 64) {
@@ -375,17 +381,30 @@ export async function resolveCardsReporting<S = Source>(
       answered = true;
     } catch (error) {
       failure ??= { error };
-      for (const reference of batch) {
-        const source = kept.get(reference);
-        if (source) sources.set(reference, source);
-      }
+      for (const reference of batch) keep(reference);
       continue;
     }
-    for (const { reference, open } of links) {
-      const source = toSource(open);
-      if (source) sources.set(reference, source);
-    }
+    // A mixed IPC result hides individual read errors as unavailable links.
+    // On its own, a failed reference rejects while a missing one still answers.
+    await Promise.all(
+      links.map(async ({ reference, open, kind }) => {
+        if (batch.length > 1 && open === null && kind === null) {
+          try {
+            const answer = await bridge().describeWorkReferences({
+              workspaceId,
+              references: [reference],
+            });
+            open = answer.links[0]?.open ?? null;
+          } catch {
+            keep(reference);
+            return;
+          }
+        }
+        const source = toSource(open);
+        if (source) sources.set(reference, source);
+      }),
+    );
   }
   if (failure && !answered) throw failure.error;
-  return { sources, missed: failure !== null };
+  return { sources, unread, missed: unread.size > 0 };
 }
