@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
+import { DRIVE_SERVER_ORIGIN } from "../workspaces/cloudConfiguration";
 import { CloudLogin } from "./CloudLogin";
 const bridgeMock = {
   cloudStatus: vi.fn(),
@@ -52,6 +53,48 @@ afterEach(() => {
 });
 
 describe("CloudLogin", () => {
+  it("keeps local work and sign-in available after Drive discovery fails from Share", async () => {
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
+    render(<CloudLogin />);
+    const start = await screen.findByTestId("cloud-drive-connect");
+    expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(start));
+    expect(screen.getByTestId("workspace-shell-error").textContent).toContain(
+      "Could not connect to dohc Drive.",
+    );
+    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "About dohc Drive" })),
+    );
+    expect(bridgeMock.openExternalUrl).toHaveBeenCalledWith({
+      url: "https://dohc.computer/#drive",
+    });
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId("cloud-server-url"), {
+      target: { value: CONNECTED.serverUrl },
+    });
+    await act(async () => fireEvent.click(screen.getByTestId("cloud-connect-start")));
+    expect(bridgeMock.cloudLoginStart).toHaveBeenLastCalledWith({ serverUrl: CONNECTED.serverUrl });
+    expect(screen.getByTestId("cloud-user-code").textContent).toBe("ABCD");
+  });
+
+  it("keeps renewal pinned to Drive when polling fails", async () => {
+    vi.useFakeTimers();
+    bridgeMock.cloudStatus.mockResolvedValue({ ...CONNECTED, serverUrl: DRIVE_SERVER_ORIGIN });
+    bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
+    render(<CloudLogin renew embedded onConnectionError={vi.fn()} />);
+    await act(async () => {});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(screen.getByRole("button", { name: "About dohc Drive" })).toBeTruthy();
+    expect(screen.queryByTestId("cloud-server-url")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByTestId("cloud-renew-start")));
+    expect(bridgeMock.cloudLoginStart).toHaveBeenLastCalledWith({ serverUrl: DRIVE_SERVER_ORIGIN });
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["off this machine", "http://dohc.example.test", false],
     ["off this machine under the e2e switch", "http://dohc.example.test", true],

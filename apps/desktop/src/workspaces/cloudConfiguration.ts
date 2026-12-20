@@ -1,6 +1,7 @@
 const MAX_CLOUD_ORIGIN_LENGTH = 2048;
 
 export const DRIVE_SERVER_ORIGIN = "https://drive.dohc.computer";
+export const DRIVE_CONNECTION_FAILED = "Could not connect to dohc Drive.";
 
 // The e2e switch that lets a debug engine sync with a plain http server on
 // this machine. Without it, every server must use https.

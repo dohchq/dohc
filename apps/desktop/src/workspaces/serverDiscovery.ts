@@ -1,4 +1,9 @@
-import { canonicalCloudOrigin, isServerDisplayName } from "./cloudConfiguration";
+import {
+  canonicalCloudOrigin,
+  DRIVE_CONNECTION_FAILED,
+  DRIVE_SERVER_ORIGIN,
+  isServerDisplayName,
+} from "./cloudConfiguration";
 
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
 const DISCOVERY_TIMEOUT_MS = 10_000;
@@ -28,12 +33,14 @@ export async function discoverServer(
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     });
   } catch {
+    if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
     throw new Error(
       "dohc could not reach this server. Check the address and connection, then try again.",
     );
   }
   if (!response.ok || response.redirected) {
     await response.body?.cancel();
+    if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
     throw new Error(
       "This address does not provide a dohc server connection. Check the server setup.",
     );

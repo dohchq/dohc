@@ -9,9 +9,14 @@ import {
 } from "@dohc/security-contract/secret-passphrase";
 import type { CloudStatusResult, SyncStatusResult } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
-import { canonicalCloudOrigin, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
+import {
+  canonicalCloudOrigin,
+  DRIVE_CONNECTION_FAILED,
+  DRIVE_SERVER_ORIGIN,
+} from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { bridge } from "../bridge";
+import { DriveConnectionHelp } from "../CloudLogin";
 import { stopKeepingEngineDocs } from "../collab/engineDocLease";
 import {
   SYNC_NOT_CONNECTED,
@@ -93,6 +98,7 @@ type PassphrasePurpose = "protect" | "unlock";
 // this workspace starts syncing.
 type DriveSignIn =
   | { kind: "idle" }
+  | { kind: "failed" }
   | { kind: "starting" }
   | { kind: "waiting"; userCode: string; verificationUri: string }
   | { kind: "refused"; reason: string };
@@ -318,9 +324,10 @@ export function CloudSyncSettings(props: {
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
       if (connected.current) return stop();
-      setDrive({ kind: "idle" });
+      const message = ipcErrorMessage(cause, "dohc could not reach dohc Drive.");
+      setDrive({ kind: message === DRIVE_CONNECTION_FAILED ? "failed" : "idle" });
       cloud.onError({
-        message: ipcErrorMessage(cause, "dohc could not reach dohc Drive."),
+        message,
         cause,
         serverUrl: DRIVE_SERVER_ORIGIN,
         retry: () => {
@@ -437,6 +444,8 @@ export function CloudSyncSettings(props: {
           <span data-testid="settings-drive-refused" role="alert" className="text-danger">
             {drive.reason}
           </span>
+        ) : drive.kind === "failed" ? (
+          <DriveConnectionHelp />
         ) : undefined
       }
     >

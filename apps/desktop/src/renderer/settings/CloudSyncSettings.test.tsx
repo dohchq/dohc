@@ -337,6 +337,21 @@ describe("Turn on dohc Drive", () => {
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
   });
 
+  it("keeps Drive retry and self-host available after Drive fails to connect", async () => {
+    const settings = cloud(SIGNED_OUT);
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
+    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "About dohc Drive" }));
+    expect(opened).toHaveBeenCalledWith("https://dohc.computer/#drive");
+    expect(screen.getByTestId("settings-cloud-drive").hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByTestId("settings-cloud-connect"));
+    expect(settings.onConnect).toHaveBeenCalledOnce();
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+  });
+
   it("says so when the browser denies the sign-in, and syncs nothing", async () => {
     vi.useFakeTimers();
     bridgeMock.cloudLoginStart.mockResolvedValue({
@@ -448,6 +463,7 @@ describe("Turn on dohc Drive", () => {
     expect(settings.onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
+    expect(screen.queryByText(/keep working locally/i)).toBeNull();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
   });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CloudCredentials, DeletedAccount } from "./cloudCredentialStore";
 import { createCloudLogin, type CloudLoginStore, type InvalidSessionMarker } from "./cloudLogin";
+import { DRIVE_SERVER_ORIGIN } from "./cloudConfiguration";
 import { deferred } from "../testing/deferred";
 
 function memoryStore(): CloudLoginStore & {
@@ -73,6 +74,59 @@ const DEVICE = {
 };
 
 describe("cloud device-flow login", () => {
+  it("keeps the discovery advice for self-hosted servers", async () => {
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async () => new Response(null, { status: 521 }),
+    });
+    await expect(login.start("https://cloud.test")).rejects.toThrow("Check the server setup.");
+  });
+
+  it("reports an unreachable Drive without blaming the server address", async () => {
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    await expect(login.start(DRIVE_SERVER_ORIGIN)).rejects.toThrow(/connect to dohc Drive/);
+  });
+
+  it.each([
+    ["dohc-server", 521],
+    ["code", 521],
+    ["token", 521],
+    ["token", 429],
+    ["get-session", 521],
+  ] as const)("reports a Drive connection failure during %s on HTTP %i", async (stage, status) => {
+    const store = memoryStore();
+    const origin = DRIVE_SERVER_ORIGIN;
+    const login = createCloudLogin({
+      store,
+      fetch: async (url) => {
+        const step = new URL(String(url)).pathname.split("/").pop();
+        if (step === stage) return Response.json({ error: "unavailable" }, { status });
+        if (step === "dohc-server")
+          return Response.json({
+            version: 1,
+            authUrl: origin,
+            shareUrl: origin,
+            relayUrl: origin,
+          });
+        if (step === "code")
+          return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+        if (step === "token") return Response.json({ access_token: "fixture" });
+        throw new Error("Unexpected request");
+      },
+    });
+    const attempt = async () => {
+      await login.start(origin);
+      return login.poll();
+    };
+    await expect(attempt()).rejects.toThrow(/connect to dohc Drive/);
+    expect(store.saved).toBeNull();
+  });
+
   it.each(["https://other.test/device?user_code=ABCD1234"])(
     "rejects a verification address outside the selected server: %s",
     async (verificationUri) => {

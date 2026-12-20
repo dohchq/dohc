@@ -3,7 +3,11 @@ import { Cloud, ExternalLink, Loader2, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Overlay, dialogPanel } from "./Overlay";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
-import { canonicalCloudOrigin, DRIVE_SERVER_ORIGIN } from "../workspaces/cloudConfiguration";
+import {
+  canonicalCloudOrigin,
+  DRIVE_CONNECTION_FAILED,
+  DRIVE_SERVER_ORIGIN,
+} from "../workspaces/cloudConfiguration";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { openLinkExternally } from "./linkActivation";
@@ -52,14 +56,33 @@ export function ServerLinkDialog({
 }
 
 const SETUP_GUIDE_URL = "https://github.com/dohchq/dohc/blob/main/docs/how-to/self-host.md";
-const DRIVE_INVITE_URL = "https://dohc.computer/#drive";
+function DriveInfoLink() {
+  return (
+    <button
+      type="button"
+      onClick={() => void openLinkExternally("https://dohc.computer/#drive")}
+      className="inline-flex items-center gap-1 text-[12px] text-muted underline underline-offset-2 transition-colors hover:text-ink"
+    >
+      <ExternalLink size={12} aria-hidden />
+      About dohc Drive
+    </button>
+  );
+}
+
+export function DriveConnectionHelp() {
+  return (
+    <span className="block text-[12px] leading-relaxed text-muted">
+      You can keep working locally and try again later. <DriveInfoLink />
+    </span>
+  );
+}
 
 type Phase =
   | { kind: "loading" }
   // Main could not say whether this machine has a session. Say that rather
   // than guessing "disconnected"; the notice carries the failure and Try again.
   | { kind: "unknown" }
-  | { kind: "disconnected" }
+  | { kind: "disconnected"; driveFailed?: boolean }
   | { kind: "connecting" }
   | { kind: "code"; userCode: string; verificationUri: string }
   | { kind: "connected"; email: string }
@@ -280,13 +303,7 @@ export function CloudLogin(
           if (!sessionRef.isCurrent(session)) return;
           // The code on screen is unreachable now, so the form comes back and
           // a retry starts the whole flow again at the same address.
-          setPhase({ kind: "disconnected" });
-          reportConnectionError({
-            message: ipcErrorMessage(cause, "dohc could not reach the server."),
-            cause,
-            serverUrl: origin,
-            retry: retryFor(session, () => void connect(origin)),
-          });
+          connectionFailed(session, origin, cause, "dohc could not reach the server.");
         });
     }, 3000);
   }
@@ -295,6 +312,20 @@ export function CloudLogin(
     sessionRef.next();
     clearPollTimer();
     setPhase({ kind: "disconnected" });
+  }
+
+  function connectionFailed(session: number, origin: string, cause: unknown, fallback: string) {
+    const message = ipcErrorMessage(cause, fallback);
+    setPhase({
+      kind: "disconnected",
+      driveFailed: origin === DRIVE_SERVER_ORIGIN && message === DRIVE_CONNECTION_FAILED,
+    });
+    reportConnectionError({
+      message,
+      cause,
+      serverUrl: origin,
+      retry: retryFor(session, () => void connect(origin)),
+    });
   }
 
   function submitConnect() {
@@ -328,15 +359,12 @@ export function CloudLogin(
       pollUntilDone(session, origin, started.attempt);
     } catch (cause) {
       if (!sessionRef.isCurrent(session)) return;
-      setPhase({ kind: "disconnected" });
-      reportConnectionError({
-        // Main reports the concrete validation or discovery failure. The
-        // fallback only covers a rejection that carries no message.
-        message: ipcErrorMessage(cause, "dohc could not reach this server. Check the address."),
+      connectionFailed(
+        session,
+        origin,
         cause,
-        serverUrl: origin,
-        retry: retryFor(session, () => void connect(origin)),
-      });
+        "dohc could not reach this server. Check the address.",
+      );
     }
   }
 
@@ -358,6 +386,7 @@ export function CloudLogin(
   }
 
   const connecting = phase.kind === "connecting";
+  const driveFailed = phase.kind === "disconnected" && phase.driveFailed;
 
   // In its own dialog the address is the first field, so it takes focus when
   // the form appears. A host that embeds the panel decides its own focus.
@@ -397,6 +426,12 @@ export function CloudLogin(
       {phase.kind === "unknown" ? (
         <div className="-ml-2 mt-2">
           <RetryRow testId="cloud-connection-unknown" onRetry={recheckStatus} />
+        </div>
+      ) : null}
+
+      {driveFailed ? (
+        <div className="mt-2">
+          <DriveConnectionHelp />
         </div>
       ) : null}
 
@@ -462,6 +497,7 @@ export function CloudLogin(
               data-unsaved={serverUrl.trim() !== "" && !connecting ? "" : undefined}
               value={serverUrl}
               onChange={(event) => {
+                if (driveFailed) setPhase({ kind: "disconnected" });
                 setServerUrlTouched(true);
                 setServerUrl(event.currentTarget.value);
                 setAddressProblem(null);
@@ -511,7 +547,7 @@ export function CloudLogin(
                 dohc Drive
               </p>
               <p className="m-0 mt-1 text-[12px] leading-relaxed text-muted">
-                dohc handles hosting, setup, and maintenance. During the alpha, it needs an invite.
+                dohc handles hosting, setup, and maintenance.
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-3">
                 <SecondaryButton
@@ -522,15 +558,7 @@ export function CloudLogin(
                 >
                   Connect to dohc Drive
                 </SecondaryButton>
-                <button
-                  type="button"
-                  data-testid="cloud-drive-request-invite"
-                  onClick={() => void openLinkExternally(DRIVE_INVITE_URL)}
-                  className="flex items-center gap-1 text-[12px] text-muted underline underline-offset-2 transition-colors hover:text-ink"
-                >
-                  <ExternalLink size={12} aria-hidden />
-                  Request an invite
-                </button>
+                {driveFailed ? null : <DriveInfoLink />}
               </div>
             </div>
           )}

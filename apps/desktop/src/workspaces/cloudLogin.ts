@@ -4,7 +4,11 @@ import {
   type CloudCredentials,
   type DeletedAccount,
 } from "./cloudCredentialStore";
-import { canonicalCloudOrigin } from "./cloudConfiguration";
+import {
+  canonicalCloudOrigin,
+  DRIVE_CONNECTION_FAILED,
+  DRIVE_SERVER_ORIGIN,
+} from "./cloudConfiguration";
 import { discoverServer } from "./serverDiscovery";
 
 // Desktop side of the device-authorization flow against a self-hosted server:
@@ -377,19 +381,34 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     return mutation;
   }
 
-  async function postJson(url: string, body: unknown): Promise<Response> {
+  // An unavailable device endpoint can return JSON or an HTML error page.
+  // Neither is an answer about the code or the account.
+  async function loginRequest(url: string, init: RequestInit): Promise<Response> {
+    const drive = new URL(url).origin === DRIVE_SERVER_ORIGIN;
+    let response: Response;
     try {
-      return await fetchImpl(url, {
-        method: "POST",
-        redirect: "error",
-        credentials: "omit",
-        signal: AbortSignal.timeout(10_000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch {
+      response = await fetchImpl(url, init);
+    } catch (cause) {
+      if (drive) throw new Error(DRIVE_CONNECTION_FAILED);
+      if (init.method !== "POST") throw cause;
       throw new Error("dohc could not reach this server. Check your connection, then try again.");
     }
+    if (drive && (response.status >= 500 || response.status === 429 || response.status === 408)) {
+      await response.body?.cancel();
+      throw new Error(DRIVE_CONNECTION_FAILED);
+    }
+    return response;
+  }
+
+  function postJson(url: string, body: unknown): Promise<Response> {
+    return loginRequest(url, {
+      method: "POST",
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(10_000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
   }
 
   async function pollAttempt(
@@ -410,7 +429,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     if (data.access_token) {
       // Resolve who we are so the UI can show it; the token itself stays in
       // the encrypted store.
-      const session = await fetchImpl(`${serverUrl}/api/auth/get-session`, {
+      const session = await loginRequest(`${serverUrl}/api/auth/get-session`, {
         headers: { authorization: `Bearer ${data.access_token}` },
         redirect: "error",
         credentials: "omit",
