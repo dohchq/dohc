@@ -593,7 +593,8 @@ async function canvasFileScope(ctx: ToolContext) {
   if (!view) return ctx.shareAccess ? unavailable : null;
   if (!isRecord(selector) || !Array.isArray(selector.paths)) return unavailable;
   if (selector.paths.length !== 1 || !isCanvasFolder(selector.paths[0])) return null;
-  if (typeof view.shareId !== "string" || entry?.rootPath !== ctx.root) return unavailable;
+  if (typeof view.shareId !== "string" || relative(entry.rootPath, ctx.root) !== "")
+    return unavailable;
   const answer = await requestCli(ctx, "fileList", { shareId: view.shareId });
   if ("ok" in answer) return answer;
   const paths = new Set(answer.paths);

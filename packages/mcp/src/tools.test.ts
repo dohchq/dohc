@@ -160,7 +160,9 @@ describe("mcp tool path containment", () => {
       };
       await writeFile(
         join(ctx.home, "dohc-workspaces.json"),
-        JSON.stringify({ workspaces: [{ rootPath: ctx.root, workspaceId: "ws", shareView }] }),
+        JSON.stringify({
+          workspaces: [{ rootPath: ctx.root.replaceAll("\\", "/"), workspaceId: "ws", shareView }],
+        }),
       );
       expect(await readWorkspaceFile(shared, { path })).toMatchObject({
         ok: true,
