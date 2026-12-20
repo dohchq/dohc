@@ -124,7 +124,9 @@ export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
   const initialText = literal(text.replace(/\r\n?/g, "\n"))
     .replace(/=/g, "\\=")
     .replace(/^[ \t]/gm, (first) => (first === " " ? "&#32;" : "&#9;"))
-    .replace(/^([^\n]*)\n/gm, (_, line: string) => (line ? line + "  \n" : "\\\n"));
+    .replace(/\n+/g, (breaks, offset, source) =>
+      offset + breaks.length === source.length ? breaks : "\\\n".repeat(breaks.length),
+    );
   return createMarkdown(ctx, { initialText });
 }
 

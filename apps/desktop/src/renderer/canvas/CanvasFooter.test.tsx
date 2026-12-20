@@ -66,6 +66,23 @@ it.each([
   ).toBe(text);
 });
 
+it.each(["\n", "\r\n\r\n", "\n\n\n"])(
+  "keeps trailing line endings without adding text: %j",
+  async (ending) => {
+    const create = vi.fn(
+      async ({ relativePath }: { relativePath: string; initialText?: string }) => ({
+        path: relativePath,
+      }),
+    );
+    await pasteOnCanvas(context(create), "Order 102" + ending, []);
+    const markdown = create.mock.lastCall![0].initialText!;
+    expect(markdown).toBe("Order 102" + ending.replaceAll("\r", ""));
+    expect(parseRichdocMarkdown(markdown).content?.[0]?.content).toEqual([
+      { type: "text", text: "Order 102" },
+    ]);
+  },
+);
+
 function type(text: string) {
   for (const key of text) fireEvent.keyDown(document.body, { key });
 }
