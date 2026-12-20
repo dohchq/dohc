@@ -123,6 +123,7 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
     shareId: "share-1",
     grantId: "grant-1",
     access: "view",
+    shareCode: "dohc-share:share-1:https://relay.test",
     invitationEmail: "limit",
     invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
     pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],

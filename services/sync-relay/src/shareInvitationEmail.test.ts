@@ -261,7 +261,7 @@ it("leads a canvas invitation with the dohc app, and gives its browser link seco
   expect(sent).toHaveLength(1);
   expect(sent[0]!.text).toBe(atEdit);
   // The app comes first in the page too; the browser button follows the share code.
-  const html = sent[0]!.html;
+  const html = sent[0]!.html ?? "";
   expect(html.indexOf("Open in the dohc app")).toBeGreaterThan(-1);
   expect(html.indexOf("Open in the dohc app")).toBeLessThan(html.indexOf(code));
   expect(html.indexOf(code)).toBeLessThan(html.indexOf("Open files in browser"));
