@@ -79,6 +79,8 @@ export const sharingWords = {
   tooManyFiles: "This canvas has too many files to show on a phone.",
   noCanvasFiles: "No files in this canvas.",
   canvasFiles: "Files in this canvas",
+  filePreviewLimit: "Shared photos can be previewed up to 5 MiB and 16 megapixels.",
+  previewUnavailable: "This server can list shared files but can’t preview them on a phone.",
   lane: {
     granted: {
       label: "Shared by me",

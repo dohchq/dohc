@@ -143,6 +143,7 @@ export function ZoomableImage({
         <Animated.View style={[styles.fill, picture]}>
           <Image
             source={{ uri }}
+            resizeMethod={uri.startsWith("data:") ? "resize" : "auto"}
             style={styles.fill}
             resizeMode="contain"
             onLoad={(event) => {

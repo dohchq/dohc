@@ -1012,6 +1012,9 @@ export function createSyncRelayHandler({
   const respondToPhoneCanvas = resolvePhoneCapableAccountSession
     ? createPhoneCanvasRoutes({
         storage,
+        linkKey,
+        registerLinkStream,
+        admitLinkBlobBytes,
         resolveAccountSession: resolvePhoneCapableAccountSession,
         lookupVerifiedUserEmail,
         sender: (userId) => shareSenderLabel(userId, null),
@@ -2247,6 +2250,7 @@ export function createSyncRelayHandler({
     "account-workspaces": respondToAccountWorkspaces,
     "phone-canvases": respondToPhoneCanvas,
     "phone-canvas": respondToPhoneCanvas,
+    "phone-canvas-file": respondToPhoneCanvas,
     "account-workspace": respondToAccountWorkspaces,
     "account-workspace-last-seen": respondToAccountWorkspaces,
     "account-sessions": respondToAccountSessions,
