@@ -354,6 +354,9 @@ test("@two-client two desktops that open a document offline each show the other'
       await expect(desktop.page.getByTestId("sync-status")).toHaveAccessibleName(
         /Files synced as of/,
       );
+      await expect(desktop.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
+        "Live editing unavailable",
+      );
     }
   } finally {
     try {
@@ -429,7 +432,9 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     ]);
     const offline = right.page.getByTestId("sync-status");
     await expect(offline).toHaveAccessibleName(/try sync again/i, { timeout: 60_000 });
-    await offline.screenshot({ path: test.info().outputPath("offline-files.png") });
+    await right.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("offline-files.png") });
     await editCell(list, names.first(), "Left draft");
     await expect(list).toContainText("1 change queued");
     await expect.poll(() => pending(left!.page)).toBe(1);
@@ -457,8 +462,13 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await expect(reopened).toContainText("Newer value", { timeout: 60_000 });
     const mark = left.page.getByTestId("sync-status");
     await expect(mark).toHaveAccessibleName(/Check list changes/, { timeout: 60_000 });
+    await expect(left.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
+      "Live editing unavailable",
+    );
     await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
-    await mark.screenshot({ path: test.info().outputPath("list-rejected.png") });
+    await left.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("list-rejected.png") });
     await mark.getByRole("button").click();
     await expect(left.page.getByText(/did not save a change to Stock/).first()).toBeVisible();
     await left.page.keyboard.press("Escape");
@@ -475,7 +485,9 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await expect.poll(() => pending(left!.page)).toBe(0);
     await expect(otherNames).toHaveText(["Agreed value"], { timeout: 60_000 });
     await expect(mark).toHaveAccessibleName(/Files synced as of/, { timeout: 60_000 });
-    await mark.screenshot({ path: test.info().outputPath("files-confirmed.png") });
+    await left.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("files-confirmed.png") });
   } finally {
     try {
       await cleanupDesktopWorkspace(right, second);

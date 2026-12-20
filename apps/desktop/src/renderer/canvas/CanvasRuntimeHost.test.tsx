@@ -1580,7 +1580,12 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("keeps a previous sync from confirming waiting updates and offers recovery until they clear", async () => {
-    let status: SyncStatusResult = { ...SYNCED, collectionsWaitingForSync: "sync" };
+    const filesOnly: SyncStatusResult = {
+      ...SYNCED,
+      ownerLiveDelivery: "retrying",
+      ownerLiveDeliveryReason: "live-hosting-unavailable",
+    };
+    let status: SyncStatusResult = { ...filesOnly, collectionsWaitingForSync: "sync" };
     const { emitActivity } = setupBridge({ getSyncStatus: async () => status });
     renderHost();
     const mark = await screen.findByTestId("sync-status");
@@ -1590,15 +1595,18 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(within(mark).getByRole("button"));
     expect(await screen.findByRole("button", { name: "Pause sync" })).toBeTruthy();
 
-    status = { ...SYNCED, ownerPendingShare: ["Notes.md"] };
+    status = { ...filesOnly, ownerPendingShare: ["Notes.md"] };
     act(() => emitActivity(["Notes.md"]));
     await waitFor(() => expect(mark.title).toMatch(/page/i));
     expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
 
-    status = SYNCED;
+    status = filesOnly;
     act(() => emitActivity(["Notes.md"]));
     await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
-    expect(mark.title).toMatch(/files synced/i);
+    expect(mark.getAttribute("aria-label")).toMatch(/Files synced as of/);
+    expect(screen.getByTestId("owner-live-delivery-status").getAttribute("aria-label")).toBe(
+      "Live editing unavailable",
+    );
   });
 
   it("retries from the offline mark without treating the previous sync as current", async () => {

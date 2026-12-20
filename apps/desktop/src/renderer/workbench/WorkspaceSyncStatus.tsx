@@ -243,7 +243,12 @@ function outstanding(
       dot: "waiting",
     };
   if (list === "pending") return { label: "Saving list changes…", dot: "ring" };
-  if (status.ownerLiveDelivery === "retrying")
+  // A server without live hosting still syncs files. Its separate live
+  // editing indicator explains that capability even when no edit waits.
+  if (
+    status.ownerLiveDelivery === "retrying" &&
+    status.ownerLiveDeliveryReason !== "live-hosting-unavailable"
+  )
     return { label: "Waiting for live editing", dot: "ring" };
 }
 
