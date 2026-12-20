@@ -1,4 +1,4 @@
-import { installShutdown, parseGracePeriodMs, withConnectRetry } from "@dohc/service-http";
+import { fatal, installShutdown, parseGracePeriodMs, withConnectRetry } from "@dohc/service-http";
 import { createServiceAnalyticsClient } from "@dohc/service-http/telemetry";
 import {
   createWorkspaceAuth,
@@ -6,6 +6,7 @@ import {
   signOutUnverifiedAccounts,
 } from "@dohc/workspace-auth/betterAuth";
 import { signUpInviteKey } from "@dohc/workspace-auth/signUp";
+import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import {
   createSmtpSender,
   refuseEmail,
@@ -48,7 +49,11 @@ const deliverEmail: SendEmail = config.smtp
     : refuseEmail;
 
 const email = accountEmailDelivery(deliverEmail);
+const namespace = process.env.DOHC_RECOVERY_NAMESPACE;
+if (namespace !== undefined && (!process.env.POSTGRES_URL || config.testAuthSeam))
+  fatal("FATAL: Paired recovery requires the configured account store.");
 const pool = new Pool({
+  onConnect: accountStoreGuard(namespace, fatal),
   connectionString: config.postgresUrl,
   connectionTimeoutMillis: 3000,
   query_timeout: 5000,
@@ -61,6 +66,7 @@ pool.on("connect", (client) =>
   client.on("error", () => console.error("[workspace-api] A database connection failed.")),
 );
 pool.on("error", () => undefined);
+if (namespace !== undefined || process.env.DOHC_POSTGRES_HOST) (await pool.connect()).release();
 const analytics = config.analytics
   ? createServiceAnalyticsClient({ service: "workspace-api", config: config.analytics })
   : null;

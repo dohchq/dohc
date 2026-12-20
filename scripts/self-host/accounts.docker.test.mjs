@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+import { accountStoreGuard } from "../../packages/workspace-auth/src/accountStore.ts";
+
+// Run from the checkout root with freshly built service bundles and a local postgres:17-alpine.
+// No operator env file, dev database, SMTP transport, test bearer or device approval shortcut.
+const relay = "services/sync-relay/dist/main.js";
+const accounts = "services/workspace-api/dist/main.js";
+const migrate = "scripts/migrate-postgres.mjs";
+const entry = "tools/self-host/entrypoint.mjs";
+const loopback = "127.0.0.1";
+const commandOptions = { windowsHide: true, encoding: "utf8", timeout: 30000 };
+
+function run(env, args, refusal) {
+  const result = spawnSync(process.execPath, args, { ...commandOptions, env });
+  assert.ifError(result.error);
+  assert.equal(result.status, refusal ? 1 : 0, args[0]);
+  if (refusal) {
+    assert.match(result.stderr, refusal);
+    assert.doesNotMatch(result.stdout, /LISTENING|listening on/);
+  }
+  return result.stdout.trim();
+}
+
+async function postgres(t) {
+  const password = randomUUID();
+  const docker = (...args) =>
+    execFileSync("docker", args, {
+      ...commandOptions,
+      env: { ...process.env, POSTGRES_PASSWORD: password },
+    }).trim();
+  const endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
+  assert.match(endpoint, /^(npipe|unix):\/\//);
+  if (process.env.DOCKER_HOST) assert.match(process.env.DOCKER_HOST, /^(npipe|unix):\/\//);
+  const id = docker(
+    "run",
+    "-d",
+    "--rm",
+    "--pull=never",
+    "--tmpfs",
+    "/var/lib/postgresql/data",
+    "-p",
+    "127.0.0.1::5432",
+    "-e",
+    "POSTGRES_PASSWORD",
+    "postgres:17-alpine",
+  );
+  t.after(() => {
+    docker("rm", "--force", id);
+  });
+  const address = docker("port", id, "5432/tcp");
+  assert.match(address, /^127\.0\.0\.1:\d+$/);
+  const url = (name) => "postgres://postgres:" + password + "@" + address + "/" + name;
+  async function query(name, text, values) {
+    const client = new pg.Client({ connectionString: url(name), connectionTimeoutMillis: 3000 });
+    try {
+      await client.connect();
+      return (await client.query(text, values)).rows;
+    } finally {
+      await client.end();
+    }
+  }
+  const admin = (text) => query("postgres", text);
+  const start = Date.now();
+  for (;;) {
+    try {
+      await admin("select 1");
+      break;
+    } catch (error) {
+      if (Date.now() - start > 90000) throw error;
+      await delay(250);
+    }
+  }
+  return { url, query, admin };
+}
+
+async function service(entrypoint, env, pattern, work) {
+  const child = spawn(process.execPath, [entrypoint], { windowsHide: true, env });
+  const closed = once(child, "close");
+  const deadline = setTimeout(() => child.kill("SIGKILL"), 45000);
+  child.stderr.resume();
+  let output = "";
+  try {
+    for await (const bytes of child.stdout.iterator({ destroyOnReturn: false })) {
+      output += String(bytes);
+      const match = pattern.exec(output);
+      if (!match) continue;
+      clearTimeout(deadline);
+      child.stdout.resume();
+      return await work("http://127.0.0.1:" + match[1]);
+    }
+    assert.fail(entrypoint + " exited before listening");
+  } finally {
+    clearTimeout(deadline);
+    child.kill("SIGKILL");
+    await closed;
+  }
+}
+
+async function accountOrigin() {
+  const probe = createServer().listen(0, loopback);
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise((resolve) => probe.close(resolve));
+  return "http://127.0.0.1:" + port;
+}
+
+async function request(url, headers = {}, data, status = 200) {
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+    headers: { origin: new URL(url).origin, "content-type": "application/json", ...headers },
+    ...(data ? { method: "POST", body: JSON.stringify(data) } : {}),
+  });
+  assert.equal(response.status, status, new URL(url).pathname);
+  return response;
+}
+
+async function signIn(origin, credentials) {
+  const auth = origin + "/api/auth";
+  const signin = await request(auth + "/sign-in/email", {}, credentials);
+  const browser = { cookie: signin.headers.get("set-cookie").split(";")[0] };
+  const client = { client_id: "dohc-desktop" };
+  const device = await (await request(auth + "/device/code", {}, client)).json();
+  await request(auth + "/device?user_code=" + encodeURIComponent(device.user_code), browser);
+  await request(auth + "/device/approve", browser, { userCode: device.user_code });
+  const exchange = await request(
+    auth + "/device/token",
+    {},
+    {
+      ...client,
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    },
+  );
+  const headers = { authorization: "Bearer " + (await exchange.json()).access_token };
+  const current = await (await request(auth + "/get-session", headers)).json();
+  assert.equal(current.user.emailVerified, true);
+  return { user: current.user.id, session: current.session.id, headers };
+}
+
+test(
+  "account identity, sign-in and session revocation across a restart and an isolated cold replacement",
+  {
+    skip: process.env.DOHC_RECOVERY_DRILL !== "1",
+    timeout: 300000,
+  },
+  async (t) => {
+    const { url, query, admin } = await postgres(t);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-accounts-")));
+    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+    const disk = join(root, "disk"),
+      continuity = join(disk, "continuity"),
+      config = join(continuity, "deployment.json");
+    const origin = await accountOrigin();
+    const env = {
+      SYSTEMROOT: process.env.SYSTEMROOT,
+      TEMP: root,
+      TMP: root,
+      TMPDIR: root,
+      NODE_ENV: "test",
+      BETTER_AUTH_SECRET: randomUUID(),
+      POSTGRES_URL: url("current_accounts"),
+      WORKSPACE_API_PORT: new URL(origin).port,
+      WORKSPACE_API_BASE_URL: origin,
+      SYNC_RELAY_AUTH_BASE_URL: origin,
+      SYNC_RELAY_PORT: "0",
+      SYNC_RELAY_BIND: loopback,
+      DOHC_RELAY_DEPLOYMENT_CONFIG: config,
+    };
+    const history = join(continuity, "history");
+    run(env, [
+      "services/sync-relay/dist/relay-deployment.js",
+      "initialize",
+      "--config",
+      config,
+      "--database",
+      join(disk, "data", "sync-relay.sqlite"),
+      "--continuity-directory",
+      history,
+    ]);
+    const { namespace } = JSON.parse(readFileSync(config, "utf8"));
+    const check = (settings, refusal) => run(settings, [entry, "check-accounts"], refusal);
+    for (const name of ["current_accounts", "unrelated"]) {
+      await admin("create database " + name);
+      const unpaired = { ...env, POSTGRES_URL: url(name) };
+      run(unpaired, [migrate]);
+      assert.equal(check(unpaired), "present");
+    }
+    const paired = { ...env, DOHC_RECOVERY_NAMESPACE: namespace };
+    const wrong = { ...paired, POSTGRES_URL: url("unrelated") };
+    const mismatch = /account store/i;
+    assert.equal(check(wrong, mismatch), "mismatch");
+    const enroll = async (name, id) => {
+      await query(
+        name,
+        "create table public.dohc_recovery_binding (singleton boolean primary key default true check (singleton), namespace uuid not null)",
+      );
+      await query(name, "insert into public.dohc_recovery_binding(namespace) values ($1)", [id]);
+    };
+    await enroll("unrelated", randomUUID());
+    assert.equal(check(wrong, mismatch), "mismatch");
+    await admin("create database untouched");
+    run({ ...paired, POSTGRES_URL: url("untouched") }, [migrate], mismatch);
+    assert.equal(check({ ...env, POSTGRES_URL: url("untouched") }), "missing");
+    const database = join(disk, "data", "sync-relay.sqlite");
+    const before = readFileSync(database);
+    for (const file of [migrate, accounts, relay]) run(wrong, [file], mismatch);
+    assert.deepEqual(readFileSync(database), before);
+    await enroll("current_accounts", namespace);
+    assert.equal(check(env, mismatch), "mismatch");
+    run(env, [migrate], mismatch);
+    await query("current_accounts", "create schema shadow");
+    const pool = new pg.Pool({
+      connectionString: paired.POSTGRES_URL,
+      onConnect: accountStoreGuard(namespace, (message) => {
+        throw new Error(message);
+      }),
+    });
+    try {
+      (await pool.connect()).release(true);
+      await admin("alter database current_accounts set search_path to shadow,public");
+      assert.equal(check(paired, mismatch), "mismatch");
+      await assert.rejects(pool.query("select 1"), mismatch);
+      await admin("alter database current_accounts reset search_path");
+    } finally {
+      await pool.end();
+    }
+    assert.equal(check(paired), "paired");
+    run(paired, [migrate]);
+    const wrongConfig = join(root, "other", "deployment.json");
+    const other = join(root, "other", "data", "sync-relay.sqlite");
+    run(env, [
+      "services/sync-relay/dist/relay-deployment.js",
+      "initialize",
+      "--config",
+      wrongConfig,
+      "--database",
+      other,
+      "--continuity-directory",
+      join(root, "other", "history"),
+    ]);
+    const otherBefore = readFileSync(other);
+    run({ ...paired, DOHC_RELAY_DEPLOYMENT_CONFIG: wrongConfig }, [relay], mismatch);
+    assert.deepEqual(readFileSync(other), otherBefore);
+    const api = (work) => service(accounts, paired, /listening on 127\.0\.0\.1:(\d+)/, work);
+    const serve = (work) =>
+      service(relay, paired, /SYNC_RELAY_LISTENING host=127\.0\.0\.1 port=(\d+)/, work);
+    const credentials = { email: "fictional@dohc.test", password: randomUUID() };
+    const [owner, removed] = await api(async (host) => {
+      await request(host + "/api/auth/sign-up/email", {}, { ...credentials, name: "Fictional" });
+      const { messages } = await (await request(host + "/test/email/messages")).json();
+      const token = /verify-email\?token=([^&\s]+)/.exec(messages[0].text)[1];
+      await request(host + "/api/auth/verify-email?token=" + token);
+      return [await signIn(host, credentials), await signIn(host, credentials)];
+    });
+    assert.equal(owner.user, removed.user);
+    assert.notEqual(owner.session, removed.session);
+    // With all processes stopped, keep the same account store from just before the revoke.
+    await admin("create database earlier template current_accounts");
+    const bytes = "Fictional packing list";
+    const blob = "/sync/proof/blobs/" + createHash("sha256").update(bytes).digest("hex");
+    const sessions = "/sync/account/sessions";
+    await serve(async (host) => {
+      await request(host + sessions, removed.headers);
+      await request(host + "/sync/workspaces", owner.headers, { workspaceId: "proof" });
+      const saved = await fetch(host + blob, {
+        method: "PUT",
+        body: bytes,
+        headers: owner.headers,
+        signal: AbortSignal.timeout(15000),
+      });
+      assert.equal(saved.status, 200);
+      await request(host + sessions + "/" + removed.session + "/revoke", owner.headers, {});
+      await request(host + sessions, removed.headers, undefined, 401);
+    });
+    // No service may start against the stale clone. A matching identity cannot detect this rollback.
+    const present = async (name) =>
+      (await query(name, 'select id from public."session" where id=$1', [removed.session])).length;
+    assert.equal(check({ ...paired, POSTGRES_URL: url("earlier") }), "paired");
+    assert.equal(await present("earlier"), 1);
+    assert.equal(await present("current_accounts"), 0);
+    t.diagnostic(
+      "Same identity, different currency. Only the older copy contains the removed session.",
+    );
+    const reopen = async (label) => {
+      const fresh = await api((host) => signIn(host, credentials));
+      assert.equal(fresh.user, owner.user);
+      await serve(async (host) => {
+        await request(host + sessions, removed.headers, undefined, 401);
+        await request(host + blob, removed.headers, undefined, 401);
+        for (const device of [owner, fresh]) {
+          await request(host + sessions, device.headers);
+          assert.equal(await (await request(host + blob, device.headers)).text(), bytes);
+        }
+      });
+      t.diagnostic(label + ": original and new devices read the file, revoked device refused.");
+    };
+    await reopen("Retained disk restart");
+    for (const folder of [history, continuity]) {
+      renameSync(folder, folder + "-withheld");
+      run(paired, [relay], /ENOENT/);
+      assert.equal(existsSync(folder), false);
+      mkdirSync(folder);
+      run(paired, [relay], /ENOENT/);
+      assert.deepEqual(readdirSync(folder), []);
+      rmdirSync(folder);
+      renameSync(folder + "-withheld", folder);
+    }
+    // Replacement bytes were copied cold. This does not exercise replication or independent disks.
+    const copy = join(root, "copy");
+    cpSync(disk, copy, { recursive: true, errorOnExist: true, force: false });
+    renameSync(disk, join(root, "original-withheld"));
+    renameSync(copy, disk);
+    await reopen("Isolated cold replacement");
+  },
+);

@@ -2,6 +2,7 @@
 # one. Leaves out the bundled service and its volume, so nothing waits on them.
 # Every connection verifies the server certificate against the provider's CA.
 x-external-database: &external-database
+  DOHC_RECOVERY_NAMESPACE:
   DOHC_POSTGRES_HOST: ${DOHC_POSTGRES_HOST:?Set DOHC_POSTGRES_HOST}
   DOHC_POSTGRES_PORT: ${DOHC_POSTGRES_PORT:?Set DOHC_POSTGRES_PORT}
 
@@ -20,6 +21,8 @@ services:
     volumes: [*database-ca]
   # A first start whose migrations fail leaves the relay volumes empty, so a retry with --first-start passes its check.
   relay-initialize:
+    environment:
+      DOHC_RECOVERY_NAMESPACE:
     depends_on:
       postgres-migrate: {condition: service_completed_successfully}
   workspace-api:

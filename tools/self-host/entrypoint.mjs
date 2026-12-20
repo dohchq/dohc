@@ -3,8 +3,23 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import {
+  AccountStoreMismatch,
+  checkAccountStore,
+} from "../../packages/workspace-auth/src/accountStore.ts";
 
-export function relayInitializationRequired(config, dataDirectory, continuityDirectory) {
+export function relayInitializationRequired(config, dataDirectory, continuityDirectory, namespace) {
+  if (namespace !== undefined) {
+    if (
+      !existsSync(config) ||
+      !namespace ||
+      JSON.parse(readFileSync(config, "utf8")).namespace !== namespace
+    )
+      throw new Error(
+        "Paired recovery requires the original relay deployment. Never initialize a replacement.",
+      );
+    return false;
+  }
   if (existsSync(config)) return false;
   if (
     [dataDirectory, continuityDirectory].some((directory) => readdirSync(directory).length !== 0)
@@ -70,6 +85,7 @@ export async function accountsSchemaState(client) {
 }
 
 async function checkAccounts() {
+  if (!process.env.POSTGRES_URL) throw new Error("Set the account database connection.");
   const { default: pg } = await import("pg");
   const client = new pg.Client({
     connectionString: process.env.POSTGRES_URL,
@@ -77,7 +93,13 @@ async function checkAccounts() {
   });
   await client.connect();
   try {
-    console.log(await accountsSchemaState(client));
+    const namespace = process.env.DOHC_RECOVERY_NAMESPACE;
+    await checkAccountStore(client, namespace);
+    console.log(namespace === undefined ? await accountsSchemaState(client) : "paired");
+  } catch (error) {
+    if (!(error instanceof AccountStoreMismatch)) throw error;
+    console.log("mismatch");
+    throw error;
   } finally {
     await client.end();
   }
@@ -105,7 +127,14 @@ async function main(action) {
   };
   if (action === "initialize") {
     const config = "/continuity/deployment.json";
-    if (relayInitializationRequired(config, "/data", "/continuity")) {
+    if (
+      relayInitializationRequired(
+        config,
+        "/data",
+        "/continuity",
+        process.env.DOHC_RECOVERY_NAMESPACE,
+      )
+    ) {
       const result = spawnSync(
         process.execPath,
         [

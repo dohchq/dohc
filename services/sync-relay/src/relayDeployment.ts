@@ -206,8 +206,10 @@ export function initializeRelayDeployment(input: {
   }
 }
 
-function acquireDeployment(configPath: string) {
+function acquireDeployment(configPath: string, expectedNamespace?: string) {
   const config = validate(absolute(configPath), JSON.parse(readFileSync(configPath, "utf8")));
+  if (expectedNamespace !== undefined && expectedNamespace !== config.namespace)
+    throw new Error("The relay deployment does not match the configured account store.");
   const lock = openExisting(join(config.continuityDirectory, "lock.sqlite"));
   let side: DatabaseSync | undefined;
   try {
@@ -367,8 +369,18 @@ export function validateRelayDeploymentMarker(
   validateRelayDeploymentMarkerValue(relayDeploymentMarker(db, config), stamp, nonce);
 }
 
-export function openRelayDeployment(configPath: string, options: OpenSyncRelayStorageOptions = {}) {
-  const { config, lock, side, stamp: confirmed, nonce } = acquireDeployment(configPath);
+export function openRelayDeployment(
+  configPath: string,
+  options: OpenSyncRelayStorageOptions = {},
+  expectedNamespace?: string,
+) {
+  const {
+    config,
+    lock,
+    side,
+    stamp: confirmed,
+    nonce,
+  } = acquireDeployment(configPath, expectedNamespace);
   let transferred = false;
   try {
     options.opened?.("lock");

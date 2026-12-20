@@ -32,6 +32,7 @@ import {
   sweepAppSignIns,
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
 import { tmpdir } from "node:os";
@@ -439,6 +440,12 @@ const desktopEditorLimits = (() => {
 })();
 const dbPath = process.env.SYNC_RELAY_DB_PATH ?? join(tmpdir(), "dohc-sync-relay.sqlite");
 const deploymentConfig = process.env.DOHC_RELAY_DEPLOYMENT_CONFIG;
+const expectedNamespace = process.env.DOHC_RECOVERY_NAMESPACE;
+if (
+  expectedNamespace !== undefined &&
+  (!deploymentConfig || testAuthSeam || !process.env.POSTGRES_URL)
+)
+  fatal("FATAL: Paired recovery requires the relay deployment and its account store.");
 if (!isDevOrTest && !deploymentConfig)
   fatal(
     "FATAL: DOHC_RELAY_DEPLOYMENT_CONFIG must name an initialized deployment outside development/test.",
@@ -486,6 +493,7 @@ const accountResolvers: {
   : await (async () => {
       const { createWorkspaceAuth } = await import("@dohc/workspace-auth/betterAuth");
       pool = new Pool({
+        onConnect: accountStoreGuard(expectedNamespace, fatal),
         connectionString: process.env.POSTGRES_URL ?? DEV_POSTGRES_URL,
         // A request waiting for a connection Postgres can't give fails instead of hanging.
         connectionTimeoutMillis: 5_000,
@@ -497,6 +505,8 @@ const accountResolvers: {
       pool.on("error", (error) => {
         console.error("[sync-relay] postgres pool error", serverLogLine(error));
       });
+      if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
+        (await pool.connect()).release();
       const auth = createWorkspaceAuth({
         pool,
         baseURL:
@@ -557,7 +567,7 @@ const storageOptions = {
   opened: (part: SyncRelayOpenPart) => startTimeline.done(`database ${part}`),
 };
 const deployment = deploymentConfig
-  ? openRelayDeployment(deploymentConfig, storageOptions)
+  ? openRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
   : undefined;
 const storage = deployment?.storage ?? openSyncRelayStorage(dbPath, storageOptions);
 if (secretKeyring && secretKeys?.trim()) {
