@@ -265,6 +265,22 @@ describe("keeping the roster current", () => {
     };
   }
 
+  it("keeps the canvas list folders it knew when a listing can't read them", async () => {
+    // The server only ever adds these, so the last ones it named still hold.
+    const folders = ["canvas-11111111-2222-4333-8444-555555555555/Stock"];
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    const answers: RosterAnswer[] = [
+      { kind: "answered", listing: { ...listing, canvasListFolders: folders } },
+      { kind: "answered", listing },
+    ];
+    const { rosters: r, list } = rosters(async () => answers.shift()!);
+    expect(await r.forRun(WORKSPACE)).toMatchObject({ kind: "owner", canvasListFolders: folders });
+    now += SHARE_ROSTER_FRESH_MS;
+    expect(await r.forRun(WORKSPACE)).toMatchObject({ kind: "owner", canvasListFolders: folders });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(store.find(WORKSPACE)?.shareRoster).toMatchObject({ canvasListFolders: folders });
+  });
+
   it("refuses the pull when the mark cannot be saved, and names the write", async () => {
     seed();
     let fail = true;

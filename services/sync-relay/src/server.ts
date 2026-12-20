@@ -92,6 +92,7 @@ import {
 import {
   createIncomingWebhookLimiters,
   createIncomingWebhookRoutes,
+  MAX_LISTED_CANVAS_LIST_FOLDERS,
 } from "./incomingWebhookRoutes";
 import type {
   OutboundWebhookDispatchRequest,
@@ -869,6 +870,12 @@ export function createSyncRelayHandler({
           request,
           parseWorkspaceId(parts[1]),
           actor,
+        );
+      } else if (parts.length === 3 && parts[0] === "sync" && parts[2] === "webhooks") {
+        // The canvas list folders, as the owner's webhook listing gives them.
+        const folders = storage.canvasListFolders(parseWorkspaceId(parts[1]));
+        response = Response.json(
+          folders.length <= MAX_LISTED_CANVAS_LIST_FOLDERS ? { canvasListFolders: folders } : {},
         );
       } else {
         throw notFound();

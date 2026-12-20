@@ -825,3 +825,43 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
     await evaluator.close();
   }
 });
+
+it("checks a share against the saved roster while it can't list who can edit again", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-share-impact-")),
+  );
+  const text =
+    "version: 1\nautomations:\n  - id: tell\n    name: Tell\n    when: record-added\n    do:\n      - http: https://hooks.example.com/new\n";
+  const saved = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
+  // A sync overlapped the listing, so who can edit is unknown right now.
+  const { executor, evaluator, engine } = emptyExecutor(store, {
+    readText: async (path) =>
+      path === "Tasks/automations.yaml" ? { text, truncated: false, contentHash: "hash" } : null,
+    pathExists: async () => true,
+    roster: async () => ({ kind: "unknown", problem: { kind: "unchecked", next: "Sync again." } }),
+    cachedRoster: async () => saved,
+    onError: (_where, error) => {
+      throw error;
+    },
+  });
+  Object.assign(engine, {
+    listCollections: async () => ({
+      collections: [{ path: "Tasks", objectId: "Tasks", status: "valid", reasons: [] }],
+    }),
+    subscribeAutomation: async () => {},
+  });
+  try {
+    await executor.open();
+    expect(
+      await executor.shareImpact({
+        paths: ["Tasks"],
+        versionId: null,
+        access: "edit",
+        recipientEmail: "ana@dohc.test",
+      }),
+    ).toMatchObject([{ automationName: "Tell", collectionPath: "Tasks" }]);
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});

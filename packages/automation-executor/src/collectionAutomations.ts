@@ -3160,7 +3160,11 @@ export class CollectionAutomations {
         steps: this.reachSteps(collectionPath, automation),
       };
     });
-    const stopped = shareImpactOf(await this.options.roster(), share, reach);
+    // While a sync overlaps the listing, who can edit is unknown for a run.
+    // The dialog checks the last saved roster then, rather than show nothing.
+    const listed = await this.options.roster();
+    const roster = listed.kind === "unknown" ? await this.options.cachedRoster() : listed;
+    const stopped = shareImpactOf(roster, share, reach);
     return stopped.flatMap(({ automationId, step }): CollectionAutomationShareStop[] => {
       const index = reach.findIndex((candidate) => candidate.id === automationId);
       const owner = automations[index];

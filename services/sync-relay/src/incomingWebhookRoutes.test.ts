@@ -66,7 +66,11 @@ const resolveDesktopOrOtherSession: ResolveAccountSession = async (req) => {
   };
 };
 
-async function setup(options?: { nowMs?: () => number; automationServerEnabled?: boolean }) {
+async function setup(options?: {
+  nowMs?: () => number;
+  automationServerEnabled?: boolean;
+  withoutLinkKey?: boolean;
+}) {
   let clock = 1_760_000_000_000;
   const nowMs = options?.nowMs ?? (() => clock);
   const storage = (await testStorage()) as StorageContext;
@@ -76,6 +80,7 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
     nowMs,
     relayPublicOrigin: "https://sync.example.com",
     resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,
+    ...(options?.withoutLinkKey ? { linkKey: undefined } : {}),
     ...(automationServerEnabled
       ? {
           automationServer: { label: "dohc server" },
@@ -2201,6 +2206,46 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
     expect(past).not.toHaveProperty("canvasListFolders");
     expect(past.webhooks).toHaveLength(1);
   });
+
+  // The owner's desktop reads the folders to tell which automation steps a
+  // share reaches, so a server without incoming webhooks still gives them.
+  it.each([
+    ["without server-hosted automations", { automationServerEnabled: false }, { webhooks: [] }],
+    ["without a link key", { withoutLinkKey: true }, {}],
+  ] as const)(
+    "gives the list folders with its 503 %s, only to the owner",
+    async (_, options, rest) => {
+      const { storage, handler } = await setup(options);
+      const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
+      insert.run("ws-1", LIST);
+      await createShare(handler, "owner", "ws-1", {
+        recipientUserId: "editor-1",
+        paths: [CANVAS],
+        access: "edit",
+      });
+      const listed = async () => {
+        const response = await handler(request("owner", "/sync/ws-1/webhooks"));
+        return {
+          status: response.status,
+          body: (await response.json()) as Record<string, unknown>,
+        };
+      };
+      const first = await listed();
+      expect(first).toEqual({
+        status: 503,
+        body: { ok: false, error: expect.any(String), canvasListFolders: [LIST], ...rest },
+      });
+      // Someone the canvas is shared with can't read them.
+      expect((await handler(request("editor-1", "/sync/ws-1/webhooks"))).status).toBe(404);
+      // Past the budget the field is left out.
+      for (let i = 1; i <= MAX_LISTED_CANVAS_LIST_FOLDERS; i++)
+        insert.run("ws-1", `${CANVAS}/List ${i}`);
+      const past = await listed();
+      expect(past.status).toBe(503);
+      expect(past.body).not.toHaveProperty("canvasListFolders");
+      expect(past.body).toMatchObject(rest);
+    },
+  );
 
   it("keeps running and delivering when the owner shares the canvas at Edit", async () => {
     const { storage, handler, createWebhook, paused, webhook, token, listObjectId } =

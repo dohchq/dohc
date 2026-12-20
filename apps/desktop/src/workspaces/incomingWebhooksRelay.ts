@@ -105,7 +105,7 @@ export async function readIncomingWebhooks(
           "This server is not configured for incoming webhooks.",
         ),
       },
-      canvasListFolders: null,
+      canvasListFolders: parseCanvasListFolders(listed.body),
       none: isEmptyList((listed.body as { webhooks?: unknown } | undefined)?.webhooks),
     };
   }

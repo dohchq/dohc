@@ -1,14 +1,15 @@
 import { expect, test } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { editCell } from "./helpers/dataCollection";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
-import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
+import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
+import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   canvasWidget,
   cleanupDesktopWorkspace,
@@ -563,6 +564,202 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await relay?.stop();
     await cleanupDesktopWorkspace(editor, editorTemp);
     await cleanupDesktopWorkspace(recipient, recipientTemp);
+    await cleanupDesktopWorkspace(owner, ownerTemp);
+  }
+});
+
+// A list inside a shared canvas stays the owner's: the share leaves its
+// folder out (ADR 0023), so a teammate with Edit on the canvas can't change
+// Stock's automations, and the owner's computer keeps Stock's webhook step
+// running. An ordinary list shared at Edit is the control: its step stops.
+// The relay tests prove the webhook then reaches its destination.
+test("@canvas-cutover-shares a webhook on a list inside a canvas shared at Edit keeps running", async () => {
+  test.setTimeout(300_000);
+  const ownerTemp = await createTempWorkspace();
+  const ws = "canvas-webhook-owner";
+  let relay: SyncRelayHandle | null = null;
+  let owner: LaunchedDesktopApp | null = null;
+  try {
+    relay = await spawnSyncRelay({
+      dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
+      linkBoundary: {
+        linkKey: randomBytes(32).toString("base64url"),
+        relayExchangeKey: randomBytes(32).toString("base64url"),
+        publicViewerOrigin: "http://127.0.0.1:4199",
+      },
+    });
+    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: ws });
+    await seedWorkspaceManifest(ownerTemp, ws);
+    await seedWorkspaceRegistry(ownerTemp, [
+      {
+        workspaceId: ws,
+        rootPath: ownerTemp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(ownerTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+    owner = await launchDesktopApp({ workspace: ownerTemp });
+    const desk = owner.page;
+    await openWorkspaceFromFirstRun(desk, ownerTemp);
+    await createCanvas(desk);
+    const folder = `canvas-${await desk.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
+    const stock = `${folder}/Stock`;
+    const orders = "Orders";
+    const list = (path: string, name: string, host: string) => [
+      {
+        path: `${path}/collection.yaml`,
+        contents: `name: ${name}\nfields:\n  Title: {type: text}\n`,
+      },
+      {
+        path: `${path}/automations.yaml`,
+        contents: `version: 1
+automations:
+  - id: tell-${host}
+    name: Tell the ${host}
+    when: record-added
+    do:
+      - http: https://${host}.example.test/new
+        body:
+          record: '=record.id'
+`,
+      },
+    ];
+    await writeWorkspaceFiles(ownerTemp, [
+      ...list(stock, "Stock", "shop"),
+      ...list(orders, "Orders", "warehouse"),
+    ]);
+    // The server learns Stock is a canvas list once it has the synced files.
+    await expect
+      .poll(
+        async () => {
+          const query = new URLSearchParams({
+            since: "0",
+            limit: "1000",
+            ...relayAdoptedIdentity(relay!.dbPath, ws),
+          });
+          const log = await relayJson(relay!.baseUrl, `test:${OWNER}`, `/sync/${ws}/log?${query}`);
+          return (
+            log.status === 200 &&
+            [stock, orders].every((path) => log.body.includes(`${path}/automations.yaml`))
+          );
+        },
+        { timeout: 120_000 },
+      )
+      .toBe(true);
+    const api = <T>(method: string, input: Record<string, unknown>) =>
+      desk.evaluate(
+        async ({ method, input }) =>
+          (
+            (window as unknown as ApiWindow).dohcDesktop as unknown as Record<
+              string,
+              (payload: unknown) => Promise<unknown>
+            >
+          )[method]!(input) as Promise<T>,
+        { method, input: { workspaceId: ws, ...input } },
+      );
+    type Step = { automationId: string; definitionHash: string; step: string; seq: number };
+    type Holds = {
+      holds: Array<Step & { action: string; collectionPath: string }>;
+      stops: Array<{ collectionPath: string }>;
+    };
+    const holds = () => api<Holds>("listAutomationHolds", {});
+    // A first record in each list raises its new webhook step's notice, and
+    // the owner allows both there.
+    for (const path of [stock, orders])
+      await api("createCollectionRecord", { collectionPath: path, name: "Opening" });
+    await expect
+      .poll(async () => (await holds()).holds.map((held) => held.collectionPath).sort(), {
+        timeout: 60_000,
+      })
+      .toEqual([orders, stock].sort());
+    // Allowing a step can raise it again for a moment, so the owner allows
+    // whatever is held until nothing is.
+    const allowHeld = async () => {
+      for (const { automationId, definitionHash, step, seq } of (await holds()).holds)
+        await api("confirmCollectionAutomationStep", {
+          automationId,
+          definitionHash,
+          step,
+          seq,
+          onServer: false,
+        });
+    };
+
+    // The Share sheet's check for an Edit share of the canvas and of Orders
+    // names only Orders' step. It skips a held or stopped step, so it counts
+    // only while both run. Naming Orders shows it read the owner's roster.
+    const stopped = (paths: string[]) =>
+      api<{ stops: Array<{ collectionPath: string }> }>("automationShareImpact", {
+        recipientEmail: `${RECIPIENT}@dohc.test`,
+        paths,
+        access: "edit",
+      }).then(({ stops }) => stops.map((stop) => stop.collectionPath));
+    await expect
+      .poll(
+        async () => {
+          await allowHeld();
+          const before = await holds();
+          const preview = await stopped([folder, orders]);
+          const after = await holds();
+          return {
+            preview,
+            waiting: [...before.holds, ...before.stops, ...after.holds, ...after.stops].length,
+          };
+        },
+        { timeout: 90_000, intervals: [2_000] },
+      )
+      .toEqual({ preview: [orders], waiting: 0 });
+
+    // A teammate holds Edit on the canvas, without Stock, and another on Orders.
+    await api("createRelayShare", {
+      recipientEmail: `${RECIPIENT}@dohc.test`,
+      paths: [folder],
+      access: "edit",
+    });
+    await api("createRelayShare", {
+      recipientEmail: `${EDITOR}@dohc.test`,
+      paths: [orders],
+      access: "edit",
+    });
+    // The owner's computer saves both grants and the canvas lists the server named.
+    const roster = async () => {
+      const directory = join(ownerTemp.homeDir, "share-rosters");
+      const [name] = await readdir(directory).catch(() => []);
+      if (!name) return null;
+      const listed = JSON.parse(await readFile(join(directory, name), "utf8")) as {
+        grants: Array<{ selector: { paths?: string[] }; access: string }> | null;
+        canvasListFolders?: string[];
+      };
+      return {
+        grants: listed.grants?.map((grant) => `${grant.selector.paths} ${grant.access}`).sort(),
+        canvasListFolders: listed.canvasListFolders,
+      };
+    };
+    await expect
+      .poll(roster, { timeout: 60_000 })
+      .toEqual({ grants: [`${folder} edit`, `${orders} edit`].sort(), canvasListFolders: [stock] });
+    // Checked against that roster, Orders' webhook step stops and Stock's
+    // keeps running, with no notice for it.
+    await expect
+      .poll(
+        async () => {
+          const { holds: held, stops } = await holds();
+          return {
+            held: held.map((hold) => hold.collectionPath),
+            stopped: stops.map((stop) => stop.collectionPath),
+          };
+        },
+        { timeout: 60_000 },
+      )
+      .toEqual({ held: [], stopped: [orders] });
+  } finally {
+    await relay?.stop();
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });

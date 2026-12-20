@@ -277,8 +277,19 @@ export function createShareRosters(dependencies: {
     state.checkedAtMs = listedAtMs;
     state.checkedContext = capturedContext;
     state.invalidated = capturedChange !== state.changeGeneration || answer.listing.grants === null;
+    // The server only ever adds canvas list folders, so the last ones it
+    // named are still list folders. A listing that couldn't read them keeps
+    // those, rather than stop each list's steps until the next listing and
+    // then hold them for the owner.
+    const unsaved = state.unsaved?.context === capturedContext ? state.unsaved : null;
+    const previous = readStoredRoster(unsaved ? unsaved.listing : current.shareRoster);
+    const known = previous && previous.grants !== null ? previous.canvasListFolders : undefined;
+    const listing =
+      answer.listing.grants !== null && !answer.listing.canvasListFolders && known
+        ? { ...answer.listing, canvasListFolders: known }
+        : answer.listing;
     state.unsaved = {
-      listing: answer.listing,
+      listing,
       listedAtMs,
       context: capturedContext,
       pulledAfter: pullRunning || state.pullStarts !== pullStartsBefore,

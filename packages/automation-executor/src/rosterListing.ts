@@ -6,10 +6,15 @@ import {
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
 import type { FormerEditor, ReachRoster, RosterGrant, RosterProblem } from "./automationReach";
+import { inCanvasFolder } from "./canvasListsLeftOut";
 
 // 50 pages of 1,000 grants or share links. Past this the listing is not one dohc can
 // check.
 const MAX_INVENTORY_PAGES = 50;
+// The relay lists at most this many canvas list folders
+// (MAX_LISTED_CANVAS_LIST_FOLDERS). Past it, they are unknown.
+const MAX_CANVAS_LIST_FOLDERS = 2_000;
+const CanvasListFolders = z.array(z.string().min(1).max(4_096)).max(MAX_CANVAS_LIST_FOLDERS);
 
 const EndedHolder = z.object({
   grantId: z.string().min(1).max(256),
@@ -136,6 +141,15 @@ const ListedLinkSchema = z
   })
   .refine((link) => link.automationsGeneration === null || declaresFilePaths(link.grant));
 
+// A grant whose paths reach into a canvas folder, which leaves the canvas's
+// list folders out (ADR 0023). Automations it wrote, perhaps in a folder that
+// became a list after, wait for the owner once, as a former editor's do.
+function reachesCanvas(grant: z.infer<typeof GrantSchema>): boolean {
+  return grant.selector.kind !== "chat" && grant.selector.kind !== "workspace"
+    ? grant.selector.paths.some(inCanvasFolder)
+    : false;
+}
+
 // A recorded automation write requires a file scope: stored file paths, or
 // a membership's whole workspace. Group paths remain historical scope when
 // its channel no longer serves files.
@@ -194,6 +208,10 @@ export type RosterListing =
       links: ListedLink[];
       formerGrants: FormerGrant[];
       endedGrants: EndedGrant[];
+      // The list folders inside canvas folders that the relay leaves out of a
+      // canvas share, including folders that once held a list. Absent when
+      // the relay didn't list them all.
+      canvasListFolders?: string[];
     }
   | { grants: null; problem: Exclude<RosterProblem, { kind: "unchecked" }> };
 
@@ -205,6 +223,7 @@ const StoredRoster = z.union([
     links: z.array(ListedLinkSchema),
     formerGrants: z.array(FormerGrantSchema),
     endedGrants: z.array(EndedGrantSchema),
+    canvasListFolders: CanvasListFolders.optional(),
   }),
   z.object({ grants: z.null(), problem: ProblemSchema }),
 ]);
@@ -372,7 +391,10 @@ function grantedListing(
     const lowered =
       files?.memberReach?.role === "member" &&
       files.memberReach.rules.some(([, level]) => level !== "edit");
-    if (generation !== null && (revoked || files?.access !== "edit" || lowered)) {
+    if (
+      generation !== null &&
+      (revoked || files?.access !== "edit" || lowered || reachesCanvas(grant.data))
+    ) {
       formerGrants.push({ grant: grant.data, automationsGeneration: generation });
     }
   }
@@ -508,12 +530,31 @@ export async function listRosterGrants(
     if (cursors.has(cursor)) return UNUSABLE_ROSTER;
     cursors.add(cursor);
   }
+  const canvasListFolders = await listedCanvasListFolders(workspaceId, get);
   return answered({
     grants: grants.sort(byGrantId),
     links: links.sort((left, right) => byGrantId(left.grant, right.grant)),
     formerGrants: formerGrants.sort((left, right) => byGrantId(left.grant, right.grant)),
     endedGrants: endedGrants.sort(byGrantId),
+    ...(canvasListFolders ? { canvasListFolders } : {}),
   });
+}
+
+// The canvas list folders from the owner's webhook listing, or null when it
+// doesn't give them all. Their absence only keeps every list reached. A
+// server without incoming webhooks gives them with its 503.
+async function listedCanvasListFolders(
+  workspaceId: string,
+  get: (path: string) => Promise<{ status: number; body: unknown }>,
+): Promise<string[] | null> {
+  try {
+    const response = await get(`/sync/${encodeURIComponent(workspaceId)}/webhooks`);
+    if (response.status !== 200 && response.status !== 503) return null;
+    const parsed = z.object({ canvasListFolders: CanvasListFolders }).safeParse(response.body);
+    return parsed.success ? parsed.data.canvasListFolders : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A saved listing as this build reads it, or null when it cannot. */
@@ -540,6 +581,7 @@ export function ownerRoster(ownerUserId: string, listing: unknown, next: string)
       ),
       ...links.flatMap(formerLinkOf),
     ],
+    ...(stored.canvasListFolders ? { canvasListFolders: stored.canvasListFolders } : {}),
   };
 }
 
@@ -574,6 +616,11 @@ function formerEditorOf(
 function formerLinkOf(link: ListedLink): FormerEditor[] {
   const generation = link.automationsGeneration;
   if (generation === null) return [];
-  if (!link.ended && rosterGrantOf(link.grant).files?.access === "edit") return [];
+  if (
+    !link.ended &&
+    rosterGrantOf(link.grant).files?.access === "edit" &&
+    !reachesCanvas(link.grant)
+  )
+    return [];
   return formerEditorOf(link.grant, generation, "link");
 }

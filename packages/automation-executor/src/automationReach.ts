@@ -7,6 +7,7 @@ import {
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
+import { canvasListsLeftOut } from "./canvasListsLeftOut";
 import { datasetOperationLabel } from "./datasetOperationLabel";
 
 // The reach check (ADR 0012). An automation belongs to its Collection, and
@@ -107,6 +108,10 @@ export type ReachRoster =
       localPersonId?: string;
       grants: readonly RosterGrant[];
       formerEditors?: readonly FormerEditor[];
+      // The list folders inside canvas folders that the server leaves out of
+      // a canvas share, including folders that once held a list. Absent when
+      // unknown, which leaves nothing out.
+      canvasListFolders?: readonly string[];
     }
   | { kind: "unknown"; problem: RosterProblem }
   // A collaborator's computer. The relay tells a recipient only about their
@@ -227,11 +232,14 @@ export interface StoppedStep {
 interface Person {
   userId: string | null;
   email: string | null;
-  grants: RosterGrant[];
+  grants: ReachGrant[];
   // The name that tells this editor apart when an email cannot: a share
   // link, or a former editor dohc has no email for.
   link?: { name: string };
 }
+
+// A grant with the canvas list folders it leaves out below a granted path.
+type ReachGrant = RosterGrant & { leavesOutBelow?: (granted: string, path: string) => boolean };
 
 const ALLOWED: StepReach = { allowed: true };
 const SETTINGS = "Settings → Sync and sharing";
@@ -303,16 +311,19 @@ function memberLevel(files: FileScope, path: string): ShareAccess | null {
 function canEdit(person: Person, path: string): boolean {
   const key = looseKey(path);
   return person.grants.some(
-    ({ files }) =>
+    ({ files, leavesOutBelow }) =>
       files !== null &&
       (files.memberReach
         ? memberLevel(files, path) === "edit"
-        : files.access === "edit" && files.paths.some((granted) => within(key, looseKey(granted)))),
+        : files.access === "edit" &&
+          files.paths.some(
+            (granted) => within(key, looseKey(granted)) && !leavesOutBelow?.(granted, path),
+          )),
   );
 }
 
 function reaches(person: Person, path: string, access: "edit" | "view"): boolean {
-  return person.grants.some(({ files }) => {
+  return person.grants.some(({ files, leavesOutBelow }) => {
     if (files === null || files.versionId !== null) return false;
     if (files.memberReach) {
       const level = memberLevel(files, `${path}/collection.yaml`);
@@ -320,7 +331,7 @@ function reaches(person: Person, path: string, access: "edit" | "view"): boolean
     }
     return (
       (access === "view" || files.access === "edit") &&
-      files.paths.some((granted) => within(path, granted))
+      files.paths.some((granted) => within(path, granted) && !leavesOutBelow?.(granted, path))
     );
   });
 }
@@ -384,7 +395,12 @@ function reachesChat(person: Person, channelWireId: string | null, post: boolean
 // a person who opened it in dohc holds a grant of their own.
 function peopleOf(roster: Extract<ReachRoster, { kind: "owner" }>): Person[] {
   const people = new Map<string, Person>();
-  for (const grant of roster.grants) {
+  for (const listed of roster.grants) {
+    const leavesOutBelow =
+      listed.files && !listed.files.memberReach
+        ? canvasListsLeftOut(listed.files.paths, roster.canvasListFolders)
+        : null;
+    const grant: ReachGrant = leavesOutBelow ? { ...listed, leavesOutBelow } : listed;
     if (grant.recipientUserId !== null && grant.recipientUserId === roster.ownerUserId) continue;
     if (grant.recipientUserId === null && grant.recipientEmail === null) {
       people.set(`link:${grant.grantId}`, linkPerson(grant, "Anyone with your share link"));
@@ -410,7 +426,7 @@ function peopleOf(roster: Extract<ReachRoster, { kind: "owner" }>): Person[] {
 }
 
 // A link names the first path it shares, so two links read apart.
-function linkPerson(grant: RosterGrant, who: string): Person {
+function linkPerson(grant: ReachGrant, who: string): Person {
   const path = grant.files?.paths[0];
   return {
     userId: null,

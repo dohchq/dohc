@@ -99,6 +99,7 @@ describe("listing from the relay", () => {
     expect(get.mock.calls.map(([path]) => path)).toEqual([
       "/sync/shares?workspaceId=ws-trip",
       "/sync/ws-trip/shares/links",
+      "/sync/ws-trip/webhooks",
     ]);
     expect(answer).toEqual({
       kind: "answered",
@@ -238,6 +239,8 @@ describe("listing from the relay", () => {
       "/sync/shares?workspaceId=ws%20trip",
       "/sync/shares?workspaceId=ws%20trip&cursor=c%201",
       "/sync/ws%20trip/shares/links",
+      // Then the canvas list folders, which no answer here gives.
+      "/sync/ws%20trip/webhooks",
     ]);
   });
 
@@ -767,4 +770,106 @@ it("keeps reach verdicts unchanged with View and Comment links in the stored ros
   expect(
     checkAutomationReach(ownerRoster("owner", { ...listing, links: additions }, ""), automation),
   ).toEqual(checkAutomationReach(ownerRoster("owner", listing, ""), automation));
+});
+
+// The relay leaves every list folder inside a shared canvas out of the share
+// (ADR 0023). The owner's webhook listing names those folders.
+describe("lists a canvas share leaves out", () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const STOCK = `${CANVAS}/Stock`;
+  const stock = { path: STOCK, name: "Stock" };
+  const http: ReachStep = { kind: "http", target: "hooks.example.com", stepOrdinal: 0 };
+  const canvasRow = (overrides: Record<string, unknown> = {}) =>
+    row({ selector: { paths: [CANVAS], versionId: null }, ...overrides });
+  const listing = (webhooks: Page, granted = [canvasRow()], links: unknown[] = []) =>
+    relay({
+      "/sync/shares?workspaceId=ws-trip": { status: 200, body: { granted } },
+      "/sync/ws-trip/shares/links": { status: 200, body: { links } },
+      "/sync/ws-trip/webhooks": webhooks,
+    });
+  const runs = async (get: ReturnType<typeof relay>) => {
+    const answer = await listRosterGrants(WORKSPACE, get);
+    if (answer.kind !== "answered") throw new Error("the relay answered");
+    // Saved and read back, as the registry keeps it.
+    const roster = ownerRoster(
+      "u-owner",
+      readStoredRoster(JSON.parse(JSON.stringify(answer.listing))),
+      "",
+    );
+    return checkAutomationReach(roster, {
+      id: "a",
+      collection: stock,
+      codeFiles: [],
+      steps: [http],
+    })[0];
+  };
+
+  it("reads the server's canvas list folders, so a canvas share at Edit leaves their webhooks running", async () => {
+    const get = listing({ status: 200, body: { webhooks: [], canvasListFolders: [STOCK] } });
+    expect(await runs(get)).toEqual({ allowed: true });
+    expect(get).toHaveBeenCalledWith("/sync/ws-trip/webhooks");
+    // A server without incoming webhooks gives them with its 503.
+    const without = { ok: false, error: "not enabled", canvasListFolders: [STOCK] };
+    expect(await runs(listing({ status: 503, body: { ...without, webhooks: [] } }))).toEqual({
+      allowed: true,
+    });
+    expect(await runs(listing({ status: 503, body: without }))).toEqual({ allowed: true });
+  });
+
+  it("leaves nothing out when the server's folders are missing, bounded, refused, or unreadable", async () => {
+    for (const webhooks of [
+      { status: 200, body: { webhooks: [] } },
+      { status: 200, body: { canvasListFolders: "all" } },
+      { status: 200, body: { canvasListFolders: [STOCK, 7] } },
+      {
+        status: 200,
+        body: {
+          canvasListFolders: [STOCK, ...Array.from({ length: 2_000 }, (_, i) => `${CANVAS}/L${i}`)],
+        },
+      },
+      { status: 403, body: { canvasListFolders: [STOCK] } },
+      { status: 503, body: { webhooks: [] } },
+      new Error("offline"),
+    ] satisfies Page[])
+      expect(await runs(listing(webhooks)), JSON.stringify(webhooks).slice(0, 80)).toMatchObject({
+        allowed: false,
+      });
+    // A copy saved before the folders were listed has none.
+    expect(
+      readStoredRoster({ grants: [], links: [], formerGrants: [], endedGrants: [] }),
+    ).not.toHaveProperty("canvasListFolders");
+  });
+
+  it("holds automations written by someone the canvas is shared with, once, for the owner", async () => {
+    // They wrote automations.yaml in a plain canvas folder that the owner later made a list.
+    const named = listing({ status: 200, body: { canvasListFolders: [STOCK] } }, [
+      canvasRow({ automationsGeneration: 3 }),
+    ]);
+    expect(await runs(named)).toEqual({
+      allowed: true,
+      formerStops: [{ evidence: "g-1#3", name: "ana@dohc.test" }],
+    });
+    const byLink = listing(
+      { status: 200, body: { canvasListFolders: [STOCK] } },
+      [],
+      [
+        link({
+          selector: { paths: [CANVAS], versionId: null },
+          automationsGeneration: 2,
+          dependents: [],
+        }),
+      ],
+    );
+    expect(await runs(byLink)).toEqual({
+      allowed: true,
+      formerStops: [{ evidence: "g-link#2", name: `Anyone who had your share link to ${CANVAS}` }],
+    });
+    // A share outside any canvas that wrote automations is a current editor, as before.
+    const plain = listing({ status: 200, body: { canvasListFolders: [STOCK] } }, [
+      row({ automationsGeneration: 3 }),
+    ]);
+    const answer = await listRosterGrants(WORKSPACE, plain);
+    if (answer.kind !== "answered" || answer.listing.grants === null) throw new Error("answered");
+    expect(answer.listing.formerGrants).toEqual([]);
+  });
 });

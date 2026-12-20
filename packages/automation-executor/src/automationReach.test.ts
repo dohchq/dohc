@@ -595,3 +595,117 @@ it("sends a webhook while workspace members can only view or comment, and holds 
     ),
   ).toHaveLength(1);
 });
+
+// A share of a canvas leaves every list folder inside it out (ADR 0023), as
+// the relay decides from its history of the canvas's list folders. Its
+// recipient can't change those lists' automations, so they keep running.
+describe("lists inside a shared canvas", () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const stock = { path: `${CANVAS}/Stock`, name: "Stock" };
+  const http: ReachStep = { kind: "http", target: "hooks.example.com", stepOrdinal: 0 };
+  const steps = [http, personal(OWNER), change(stock)];
+  const run = (roster: ReachRoster, collection = stock) =>
+    checkAutomationReach(roster, { id: "a", collection, codeFiles: [], steps });
+  const canvasShare = (paths: string[] = [CANVAS], access: "view" | "edit" = "edit") =>
+    grant(ana, { paths, access });
+  const withFolders = (
+    folders: string[] | undefined,
+    ...grants: RosterGrant[]
+  ): Extract<ReachRoster, { kind: "owner" }> => ({
+    kind: "owner",
+    ownerUserId: OWNER,
+    grants,
+    ...(folders ? { canvasListFolders: folders } : {}),
+  });
+
+  it("keeps an outbound webhook and an automation on a left-out list running at Edit", () => {
+    expect(run(withFolders([stock.path], canvasShare()))).toEqual(steps.map(() => allowed));
+    // The server's folder spelling need not match the path's.
+    expect(run(withFolders([`${CANVAS}/STOCK`], canvasShare()))).toEqual(steps.map(() => allowed));
+  });
+
+  it("keeps a folder that once held a list left out, from the server's history alone", () => {
+    // Stock's automation runs code kept in a folder that held a list once and
+    // holds none now. The server's history still names it, so the recipient
+    // can't edit the code there.
+    const code = [`${CANVAS}/Old stock/run.js`];
+    const withCode = (folders: string[]) =>
+      checkAutomationReach(withFolders(folders, canvasShare()), {
+        id: "a",
+        collection: stock,
+        codeFiles: code,
+        steps,
+      });
+    expect(withCode([stock.path, `${CANVAS}/Old stock`])).toEqual(steps.map(() => allowed));
+    expect(withCode([stock.path])[0]).toMatchObject({ allowed: false });
+  });
+
+  it("still stops an ordinary shared folder, a canvas folder that never held a list, and a list the share names itself", () => {
+    const orders = { path: "Shop/Orders", name: "Orders" };
+    expect(
+      run(withFolders([stock.path], grant(ana, { paths: ["Shop"], access: "edit" })), orders)[0],
+    ).toEqual(
+      stopped(
+        "This step sends a webhook to hooks.example.com, and ana@dohc.test can also edit Orders.",
+      ),
+    );
+    const notes = { path: `${CANVAS}/Notes`, name: "Notes" };
+    expect(run(withFolders([stock.path], canvasShare()), notes)[0]).toMatchObject({
+      allowed: false,
+    });
+    // A grant of the list folder itself still counts as reaching it.
+    for (const paths of [[stock.path], [CANVAS, stock.path]])
+      expect(run(withFolders([stock.path], canvasShare(paths)))[0]).toMatchObject({
+        allowed: false,
+      });
+    // A list outside the canvas that the same share names.
+    const outside = { path: "Stock", name: "Stock" };
+    expect(
+      run(withFolders([stock.path], canvasShare([CANVAS, "Stock"])), outside)[0],
+    ).toMatchObject({
+      allowed: false,
+    });
+  });
+
+  it("keeps stopping when the server's list folders are unknown", () => {
+    expect(run(withFolders(undefined, canvasShare()))[0]).toEqual(
+      stopped(
+        "This step sends a webhook to hooks.example.com, and ana@dohc.test can also edit Stock.",
+      ),
+    );
+  });
+
+  it("previews a canvas share at Edit as stopping nothing on its lists, and an ordinary one as before", () => {
+    const automations = [{ id: "a", collection: stock, codeFiles: [], steps: [http] }];
+    const share = (paths: string[]) => ({
+      paths,
+      versionId: null,
+      access: "edit" as const,
+      recipientEmail: "ana@dohc.test",
+    });
+    expect(shareImpactOf(withFolders([stock.path]), share([CANVAS]), automations)).toEqual([]);
+    expect(shareImpactOf(withFolders(undefined), share([CANVAS]), automations)).toHaveLength(1);
+    expect(shareImpactOf(withFolders([stock.path]), share([stock.path]), automations)).toHaveLength(
+      1,
+    );
+  });
+
+  it("checks a former editor's writes against everything its paths covered", () => {
+    const roster: ReachRoster = {
+      ...withFolders([stock.path], canvasShare()),
+      formerEditors: [
+        {
+          grantId: "g-canvas",
+          generation: 1,
+          holder: "person",
+          recipientEmail: "ana@dohc.test",
+          files: { paths: [CANVAS], versionId: null },
+        },
+      ],
+    };
+    expect(run(roster)[0]).toEqual({
+      allowed: true,
+      formerStops: [{ evidence: "g-canvas#1", name: "ana@dohc.test" }],
+    });
+  });
+});

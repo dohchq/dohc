@@ -1525,8 +1525,8 @@ automations:
 // A share of a canvas leaves every list folder inside it out (ADR 0023), so an
 // Edit recipient can't change the list's automations, and the relay's own
 // check doesn't stop its webhooks. Any other Edit reach still stops them.
-// The automation reach check reads the owner's share listing, which doesn't
-// say yet which folders a canvas share leaves out, so it still stops them.
+// The automation reach check reads which folders a canvas share leaves out
+// from the owner's webhook listing, so it agrees.
 describe("outbound webhooks from a list inside a canvas folder", () => {
   const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
   const LIST = `${CANVAS}/${COLLECTION}`;
@@ -1637,21 +1637,15 @@ automations:
     }),
   };
 
-  it("passes the relay's own check when the owner shares the canvas at Edit", async () => {
+  it("sends when the owner shares the canvas at Edit", async () => {
     const { handler, sent, dispatch } = await canvasListWebhook();
     await createShare(handler, OWNER, WORKSPACE, {
       recipientUserId: "editor-1",
       paths: [CANVAS],
       access: "edit",
     });
-    expect(await dispatch()).toEqual({
-      status: 403,
-      body: expect.objectContaining({
-        error: "reach_stopped",
-        reason: expect.stringContaining("editor-1@dohc.test can also edit Tasks"),
-      }),
-    });
-    expect(sent).toHaveLength(1);
+    expect(await dispatch()).toEqual({ status: 200, body: { ok: true, status: 200 } });
+    expect(sent).toHaveLength(2);
   });
 
   it("stops when an Edit share of the list folder itself reaches it", async () => {
