@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { DatasetHistoryPage } from "@dohc/cli/dataset";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { runDohcCli } from "./helpers/dohcCli";
 import { canvasWidget } from "./helpers/workspace";
@@ -139,7 +140,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
       const { revision, revisionSha256, datasetId } = stock;
       const read = () =>
         dataset<{
-          result: { rows: { id: string; version: number; values: Record<string, string> }[] };
+          result: { rows: { id: string; version: number; values: Record<string, string | number> }[] };
         }>({
           action: "invoke",
           datasetPath: stock.datasetPath,
@@ -149,9 +150,15 @@ test("@canvas-cutover-shares a private question can update a granted list while 
           input: { limit: 10 },
           idempotencyKey: crypto.randomUUID(),
         });
-      const { id, version } = (await read()).result.rows[0]!;
+      const stockHistory=()=>dataset<DatasetHistoryPage>({action:"history",datasetPath:stock.datasetPath,limit:5});
+      const before=await stockHistory();
+      const order=stock.fields["Draft order"]!;
+      const available=stock.fields.Available!;
+      const { id, version,values } = (await read()).result.rows[0]!;
+      expect(values).toMatchObject({[order]:20,[available]:18});
       const grid = canvasWidget(page, "Stock").getByRole("grid");
-      await expect(grid).toContainText("Lanterns", { timeout: 60_000 });
+      await expect(grid).toContainText("Medium shirts", { timeout: 60_000 });
+      await expect(grid.getByText("20",{exact:true})).toHaveCount(1);
       const history = page.getByRole("dialog", { name: "History", exact: true });
       const ask = page.getByRole("dialog", { name: "Ask my agent" });
       const openQuestion = async () => {
@@ -168,7 +175,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
       await whileOwnerOffline(async () => {
         await openQuestion();
         await ask.getByText("Review quoted details").click();
-        await expect(ask.locator("details[open]")).toContainText("Bring the float");
+        await expect(ask.locator("details[open]")).toContainText("Avoid backorders");
         await expect(ask).not.toContainText("Secret price");
         await ask.getByText(/What your agent can read/).click();
         await expect(ask.getByText("List · Stock")).toBeVisible();
@@ -176,7 +183,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
         await expect(ask).not.toContainText("List · Prices");
         await ask.getByText(/What your agent can read/).click();
         await expect(allow).not.toBeChecked();
-        await question.fill("What did we agree to bring?");
+        await question.fill("How many shirts can we order without a backorder?");
         await send.click();
         await expect(ask).toContainText("Private answer from claude", { timeout: 30_000 });
         await ask.getByRole("button", { name: "Close private question" }).click();
@@ -190,7 +197,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
           revision,
           revisionSha256,
           idempotencyKey: crypto.randomUUID(),
-          input: { id, expectedVersion: version, values: { [stock.field]: "Paper lanterns · 18" } },
+          input: { id, expectedVersion: version, values: { [order]: 18 } },
         };
         await question.fill(
           "Ask MCP " + JSON.stringify({ name: "dohc_collection_access", arguments: { request } }),
@@ -200,11 +207,18 @@ test("@canvas-cutover-shares a private question can update a granted list while 
         await expect(ask).toContainText('"kind":"invoked"', { timeout: 45_000 });
         await ask.getByRole("button", { name: "Close private question" }).click();
         await history.getByRole("button", { name: "Close", exact: true }).click();
-        await expect(grid).toContainText("Paper lanterns · 18", { timeout: 30_000 });
+        await expect(grid.getByText("18",{exact:true})).toHaveCount(2,{timeout:30_000});
+        await expect(grid.getByText("20",{exact:true})).toHaveCount(0);
       });
       await expect
-        .poll(async () => (await read()).result.rows[0]?.values[stock.field], { timeout: 30_000 })
-        .toBe("Paper lanterns · 18");
+        .poll(async () => (await read()).result.rows[0], { timeout: 30_000 })
+        .toMatchObject({id,version:version+1,values:{[stock.field]:"Medium shirts",[order]:18,[available]:18}});
+      // Independently verify the printer can see the correction after reopening.
+      await expect.poll(async()=>(await stockHistory()).entries[0],{timeout:30_000}).toMatchObject({
+        revision:before.headRevision+1,
+        by:{kind:"person"},
+        undo:{recordId:id,fields:expect.arrayContaining([expect.objectContaining({fieldId:order,value:20})])}
+      });
       await openQuestion();
       await expect(allow).not.toBeChecked();
       await question.fill("Read it again");
@@ -217,6 +231,6 @@ test("@canvas-cutover-shares a private question can update a granted list while 
         .toBe(true);
       await expect(ask).not.toContainText("Private answer from claude");
     },
-    { personalAgent: true },
+    { handoff: true },
   );
 });

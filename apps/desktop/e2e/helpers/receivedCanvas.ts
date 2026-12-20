@@ -8,6 +8,7 @@ import type { DohcDesktopBridge, McpConfigResult } from "../../src/ipc/bridgeCon
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { startServerProxy } from "./selfHostOnboarding";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
+import { datasetDefinitionFromDrafts } from "../../src/renderer/collections/datasetDefinitionFromDrafts";
 import { installPrivateAgent } from "./agentTools";
 import { runDohcCli, waitForCliEndpoint } from "./dohcCli";
 import { claimRelayWorkspace } from "./relayPeer";
@@ -19,6 +20,7 @@ import {
   createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  placeCanvasTable,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -43,6 +45,7 @@ const OWNER_WS = "shared-canvas-owner";
 type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha256"> & {
   datasetPath: string;
   field: string;
+  fields: Record<string,string>;
   op(kind: string): { operationId: string };
 };
 
@@ -67,7 +70,7 @@ export async function withReceivedCanvas(
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
-  options: { live?: boolean; personalAgent?: boolean } = {},
+  options: { live?: boolean; handoff?: boolean } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -138,13 +141,29 @@ export async function withReceivedCanvas(
     const pagePath = `${folder}/Plan.md`;
     // New widgets cascade, so Stock, placed last, sits above Prices.
     await createCanvasList(owner.page, "Prices");
-    await createCanvasList(owner.page, "Stock");
     const dataset = <T>(input: Record<string, unknown>) =>
       owner!.page.evaluate(
         async (request) =>
           (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
         { workspaceId: OWNER_WS, ...input },
       );
+    if(options.handoff) {
+      const definition = datasetDefinitionFromDrafts({
+        name: "Stock",
+        schemaPath:"Stock/schema.sql",
+        operationsPath:"Stock/operations.js",
+        fields:[
+          {name:"Name",type:"text",required:true,unique:false},
+          {name:"Available",type:"number",required:true,unique:false},
+          {name:"Draft order",type:"number",required:true,unique:false},
+        ]
+      });
+      // The organizer can correct the order, never the printer's stock count.
+      const order=definition.tables[0]!.fields.find(f=>f.name==="Draft order")!;
+      definition.operations.find(op=>op.kind==="edit")!.fieldIds=[order.fieldId];
+      expect(await dataset({action:"create",definition})).toMatchObject({kind:"approved"});
+      await placeCanvasTable(owner.page,"Stock");
+    } else await createCanvasList(owner.page,"Stock");
     // Each list keeps its Collection in the Library, outside the shared folder.
     const pathOf = async (name: string) =>
       (
@@ -163,20 +182,24 @@ export async function withReceivedCanvas(
         revision: described.revision,
         revisionSha256: described.revisionSha256,
       };
-      const field = described.tables[0]!.fields.find((entry) => entry.name === "Name")!.fieldId;
+      const fields = Object.fromEntries(described.tables[0]!.fields.map(entry=>[entry.name,entry.fieldId]));
+      const values = options.handoff && name==="Stock"
+        ? {[fields.Name!]:"Medium shirts",[fields.Available!]:18,[fields["Draft order"]!]:20}
+        : {[fields.Name!]:value};
       await dataset({
         action: "invoke",
         ...pinned,
         operationId: op("create").operationId,
-        input: { values: { [field]: value } },
+        input: { values },
         idempotencyKey: `seed-${name}`,
       });
-      return { ...pinned, datasetId: described.datasetId, op, field };
+      return { ...pinned, datasetId: described.datasetId, op, field:fields.Name!,fields };
     };
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
+    const plan=options.handoff ? "Avoid backorders. Check the draft against available stock." : "Bring the float to the fair.";
     await writeWorkspaceFiles(ownerTemp, [
-      { path: pagePath, contents: "# Plan\n\nBring the float to the fair.\n" },
+      { path: pagePath, contents: "# Plan\n\n"+plan+"\n" },
     ]);
     await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
     await waitForCliEndpoint(ownerTemp.homeDir);
@@ -198,7 +221,7 @@ export async function withReceivedCanvas(
       )
       .not.toBe("");
     expect((await cli<"canvasPlace">("canvas", "place", "--", reference)).status).toBe("placed");
-    await expect(canvasWidget(owner.page, "Plan")).toContainText("Bring the float to the fair.");
+    await expect(canvasWidget(owner.page, "Plan")).toContainText(plan);
 
     const shared = await owner.page.evaluate(
       async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
@@ -268,7 +291,7 @@ export async function withReceivedCanvas(
     });
     recipient = await launchDesktopApp({
       workspace: recipientTemp,
-      env: options.personalAgent ? { ...env, ...await installPrivateAgent(recipientTemp) } : env,
+      env: options.handoff ? { ...env, ...await installPrivateAgent(recipientTemp) } : env,
     });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
