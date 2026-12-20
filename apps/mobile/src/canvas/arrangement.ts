@@ -83,11 +83,7 @@ export function changes(before: readonly CanvasCard[], after: Cards) {
   });
 }
 
-/**
- * The Apps the Library offers, from the App catalog store's list (src/apps/appStore.ts): each of the person's own Apps
- * approved for their phones, as Home shows it. That store reads the catalog again after an approve or a revoke and
- * when the Library opens, so a save names no App the relay has stopped approving.
- */
+/** The Apps the Library offers from a catalog: each of the person's own Apps approved for their phones, as Home shows it. */
 export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
   const choices: Choice[] = [];
   for (const { app } of appGroups(apps ?? [])) {

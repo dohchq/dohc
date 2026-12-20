@@ -41,8 +41,9 @@ export function AddWidget({
 }) {
   const { data, signIn, apps, collections } = useAccountStores();
   const files = useView(views.files);
-  // The Apps come from the store Home reads, which reads them again after an approve or a revoke, and here each time the
-  // Library opens: an App approved or revoked on another device since shows as it is now.
+  // The Apps come from the store Home reads (src/apps/appStore.ts), which reads them again after an approve or a revoke,
+  // and here each time the Library opens: an App approved or revoked on another device since shows as it is now, so a
+  // save names no App the relay has stopped approving.
   const catalog = useSyncExternalStore(
     apps?.subscribe ?? nothing,
     useCallback(() => apps?.state() ?? null, [apps]),
@@ -100,9 +101,8 @@ export function AddWidget({
     setWeb(false);
     open(undefined);
   };
-  const problem = catalog?.problem
-    ? { retry: retryApps }
-    : [files, lists].find((v) => v.state.problem);
+  const appsRead = { state: { problem: catalog?.problem ?? null }, retry: retryApps };
+  const problem = [files, appsRead, lists].find((v) => v.state.problem);
   return (
     <SheetModal
       open
