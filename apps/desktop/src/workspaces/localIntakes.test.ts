@@ -352,7 +352,7 @@ it("refuses a breaking required field before writing any revision files, while a
   ).rejects.toThrow("Attempted to write revision files");
 });
 
-it("checks a published form itself for an optional field, and leaves other changes to review", async () => {
+it("judges a published form by its own rule, so safe changes need no review", async () => {
   const { host, revision, record } = await fixture();
   host.intakes.save(record({ registered: true, phase: "live" }));
   const files = new Map(Object.entries(generateDatasetSources(definition).files));
@@ -389,21 +389,76 @@ it("checks a published form itself for an optional field, and leaves other chang
     });
     return result;
   };
-  // The list's own migration refuses anything that would stop the form, so an optional field needs no other check.
-  const optional = await prepare({
-    kind: "addField",
-    field: { name: "Status", type: "text", required: false, unique: false },
-  });
-  expect(optional.boundAppsIncomplete).toBeUndefined();
-  expect(optional.boundApps).toBeUndefined();
+  const form = (status: "compatible" | "incompatible", reasons?: string[]) => [
+    {
+      scope: "form",
+      publicationId: `intake:${id(50)}`,
+      appRoot: "app",
+      pinnedRevision: revision.revision,
+      pinnedRevisionSha256: revision.revisionSha256,
+      operationIds: [id(7)],
+      status,
+      ...(reasons ? { reasons } : {}),
+    },
+  ];
+  // Every change the form's own rule calls safe lists the form as working, with nothing left unchecked.
   for (const change of [
+    { kind: "addField", field: { name: "Status", type: "text", required: false, unique: false } },
     {
       kind: "addField",
       field: { name: "Stage", type: "text", required: true, unique: false, default: "New" },
     },
     { kind: "renameField", fieldId: id(5), name: "Details" },
-  ])
-    expect((await prepare(change)).boundAppsIncomplete).toBe(true);
+    { kind: "removeField", fieldId: id(6) },
+  ]) {
+    const prepared = await prepare(change);
+    expect(prepared.boundAppsIncomplete, change.kind).toBeUndefined();
+    expect(prepared.boundApps, change.kind).toEqual(form("compatible"));
+  }
+  // A change that would stop the form, written by hand as an agent would, names the form with its own reason.
+  const next = structuredClone(definition);
+  Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
+  for (const [path, source] of Object.entries(generateDatasetSources(next).files))
+    files.set(path, source);
+  files.set(
+    "data/migration.sql",
+    generateFieldMigration({
+      previous: definition,
+      next,
+      schemaSql: host.approvedArtifacts(id(1)).schemaSql,
+      tableId: id(2),
+      field: text(5, "Note"),
+      numberMarks: { group: ",", decimal: "." },
+    }).migrationSql,
+  );
+  const breaking = await dataset("owner", {
+    action: "prepareMigration",
+    workspaceId: "w",
+    datasetPath: "data/dataset.json",
+    migrationPath: "data/migration.sql",
+  });
+  if (breaking.kind !== "migration-prepared") throw new Error("Expected a review");
+  expect(breaking.boundAppsIncomplete).toBeUndefined();
+  expect(breaking.boundApps).toEqual(
+    form("incompatible", [
+      expect.stringMatching(/Cannot change Note's type while app collects it/),
+    ]),
+  );
+  await dataset("owner", {
+    action: "discard",
+    workspaceId: "w",
+    preparationId: breaking.preparationId,
+  });
+  for (const [path, source] of Object.entries(generateDatasetSources(definition).files))
+    files.set(path, source);
+  // The access panel and `dohc dataset permissions` list the form, checked.
+  const permissions = await dataset("owner", {
+    action: "permissions",
+    workspaceId: "w",
+    datasetPath: "data/dataset.json",
+  });
+  expect(permissions).toMatchObject({ boundApps: form("compatible") });
+  expect(permissions).not.toHaveProperty("boundAppsIncomplete");
 });
 
 it.each(["rename", "add", "type"])(

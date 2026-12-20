@@ -34,6 +34,7 @@ export const BOUND_APP_SCOPE_LABEL = {
   link: "Share link",
   workspace: "Workspace",
   owner: "Your phones",
+  form: "Form",
 } as const;
 export interface CollectionMigrationReviewDialogProps {
   /** On a canvas, where a Collection is a list. */
@@ -867,7 +868,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="flex flex-wrap items-center gap-1.5">
                             <span className="font-mono text-[11px] text-ink">{app.appRoot}</span>
-                            {app.alias ? (
+                            {app.scope !== "form" && app.alias ? (
                               <span className="text-[11px] text-muted">({app.alias})</span>
                             ) : null}
                             <span className="rounded bg-panel px-1.5 py-0.5 text-[11px] text-muted">

@@ -34,6 +34,7 @@ import {
 } from "../workspaces/localDatasetHost";
 import {
   discoverDatasetBoundApps,
+  type LocalFormJudgement,
   type ShareLinkPublication,
 } from "../workspaces/datasetBoundApps";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
@@ -69,7 +70,7 @@ import {
 } from "../workspaces/datasetAddress";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { LocalAppRow } from "../workspaces/localAppStore";
-import { intakeAppId } from "../workspaces/localIntakes";
+import { intakeAppId, intakeLocalCompatibilityRefusal } from "../workspaces/localIntakes";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
 import { collectionHistoryAuthors, type CollectionHistoryNames } from "./collectionHistoryAuthors";
@@ -797,6 +798,56 @@ export function createDatasetHandler<
               return null;
             }
           };
+          // A form published from a List kept here follows the List's changes by itself. Its own
+          // rule says whether a change would stop it; the List's migration applies the same rule as it commits.
+          const judgeLocalForms = async (
+            datasetId: string,
+            ids: readonly string[],
+            target: DatasetRevision,
+            sources: { schemaSql: string; operationSource: string } | undefined,
+          ): Promise<Map<string, LocalFormJudgement> | null> => {
+            const judged = new Map<string, LocalFormJudgement>();
+            if (shared || !ids.some((id) => id.startsWith(intakeAppId("")))) return judged;
+            try {
+              const place = await dependencies.collectionPlace?.(
+                operation.workspace,
+                datasetId,
+                operation.signal,
+              );
+              current();
+              if (place?.kind !== "here") return judged;
+              const forms = (await localHost()).intakes
+                .list()
+                .filter(
+                  (record) =>
+                    record.local.datasetId === datasetId &&
+                    ids.includes(intakeAppId(record.deploymentId)),
+                );
+              if (forms.length === 0) return judged;
+              let next = sources;
+              if (!next) {
+                const approved = await data.approvedArtifacts(datasetId);
+                current();
+                if (approved.revision.revisionSha256 !== target.revisionSha256) return null;
+                next = { schemaSql: approved.schemaSql, operationSource: approved.operationSource };
+              }
+              for (const record of forms)
+                judged.set(intakeAppId(record.deploymentId), {
+                  appRoot: record.appRoot,
+                  binding: record.local,
+                  refusal: intakeLocalCompatibilityRefusal(
+                    record,
+                    target,
+                    next.schemaSql,
+                    next.operationSource,
+                  ),
+                });
+              return judged;
+            } catch (error) {
+              if (operation.signal.aborted) throw error;
+              return null;
+            }
+          };
           const discoverBoundApps = async (
             datasetId: string,
             targetRevision: DatasetRevision | (() => Promise<DatasetRevision>),
@@ -805,7 +856,6 @@ export function createDatasetHandler<
               previousRevision?: DatasetRevision;
               previousSources?: { schemaSql: string; operationSource: string };
               initialPermissionsPage?: DatasetPermissionsPage;
-              checkedHere?: ReadonlySet<string>;
             } = {},
           ) => {
             const found = await discoverDatasetBoundApps({
@@ -827,6 +877,8 @@ export function createDatasetHandler<
                   ? async (revisionSha256) => data.historyRevision!({ datasetId, revisionSha256 })
                   : undefined,
               lookupLocalApps,
+              judgeLocalForms: (ids, target, sources) =>
+                judgeLocalForms(datasetId, ids, target, sources),
               readShareLinkPublication: dependencies.readShareLinkPublication
                 ? (pubId, sig) =>
                     dependencies.readShareLinkPublication!(operation.workspace, pubId, sig)
@@ -839,10 +891,7 @@ export function createDatasetHandler<
               ...(found.boundAppsIncomplete ? { boundAppsIncomplete: true as const } : {}),
             };
           };
-          const preparedWithBoundApps = async (
-            prepared: LocalDatasetMigrationPreparation,
-            checkedHere?: ReadonlySet<string>,
-          ) => {
+          const preparedWithBoundApps = async (prepared: LocalDatasetMigrationPreparation) => {
             const approved = await Promise.resolve()
               .then(() => data.approvedArtifacts(prepared.revision.datasetId))
               .catch(() => null);
@@ -874,44 +923,10 @@ export function createDatasetHandler<
                   targetSources,
                   previousRevision: prepared.previousRevision,
                   previousSources,
-                  checkedHere,
                 })),
                 ...tablesWithoutReadWarnings(prepared.revision.definition),
               }),
             };
-          };
-          // A form published from a list kept here is checked by the list's own migration, which
-          // refuses a change that would stop it, here and again as it commits. An optional field
-          // leaves what the form sends valid, so its links need no review. If this can't be told, review.
-          const formLinksCheckedHere = async (
-            datasetId: string,
-            next: DatasetRevision,
-            sources: { schemaSql: string; operationSource: string },
-          ): Promise<ReadonlySet<string> | undefined> => {
-            if (shared) return undefined;
-            try {
-              const place = await dependencies.collectionPlace?.(
-                operation.workspace,
-                datasetId,
-                operation.signal,
-              );
-              current();
-              if (place?.kind !== "here") return undefined;
-              const { intakes } = await localHost();
-              if (
-                intakes.changeRefusal(datasetId, next, sources.schemaSql, sources.operationSource)
-              )
-                return undefined;
-              return new Set(
-                intakes
-                  .list()
-                  .filter((record) => record.local.datasetId === datasetId)
-                  .map((record) => intakeAppId(record.deploymentId)),
-              );
-            } catch (error) {
-              if (operation.signal.aborted) throw error;
-              return undefined;
-            }
           };
           const textsAt = async (paths: string[]) => {
             const files = await withSourceAdapter(async (adapter) =>
@@ -1649,14 +1664,7 @@ export function createDatasetHandler<
                 "The Collection change differs from this review. Refresh the Collection and prepare it again.",
               );
             }
-            return await preparedWithBoundApps(
-              prepared,
-              input.action === "prepareSchemaChange" &&
-                input.change.kind === "addField" &&
-                !input.change.field.required
-                ? await formLinksCheckedHere(input.datasetId, expected, generated)
-                : undefined,
-            );
+            return await preparedWithBoundApps(prepared);
           }
           if (input.action === "prepareMigration") {
             if (request.action !== "prepareMigration")

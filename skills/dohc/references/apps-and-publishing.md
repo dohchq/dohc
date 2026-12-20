@@ -231,7 +231,8 @@ Apps reach other devices in three distinct ways:
 ## Re-approving apps after a standalone Collection migration
 
 1. Inspect `boundApps` returned by `prepareSchemaChange`, `prepareMigration`, `prepareRelationChoices`, `prepareHistoryRestore`, or `dataset permissions`.
-2. Each entry reports `scope` (`"local"`, `"link"`, `"workspace"`, or `"owner"`), `appRoot`, `shareId`/`grantId` (for share links), `status` (`"compatible"`, `"needs-refresh"`, or `"incompatible"`), and plain-English `reasons` when incompatible. If `boundAppsIncomplete` is `true`, check `dataset permissions` after applying the change.
+2. Each entry reports `scope` (`"local"`, `"link"`, `"workspace"`, `"owner"`, or `"form"`), `appRoot`, `shareId`/`grantId` (for share links), `status` (`"compatible"`, `"needs-refresh"`, or `"incompatible"`), and plain-English `reasons` when incompatible. If `boundAppsIncomplete` is `true`, check `dataset permissions` after applying the change.
+   A `"form"` entry is a form published from a List kept on this computer. It follows the List's changes by itself, so there is nothing to re-approve, and it has no `authorityRevision`. An `"incompatible"` form means the change would stop it and is refused when applied: keep what the form uses, or end its link in Settings → Published apps first.
 3. For `"incompatible"` apps, update the app's source or `app.publish.json` to match the changed actions or fields first.
 4. For older apps whose `app.publish.json` still pins `revision` and `revisionSha256`, remove those two fields once.
 5. Re-approve each affected local app with `prepareLocal` + `approve` (or `stage` + `approveStaged`), and each affected share-link app with `prepare` + `approve` using its `shareId` and `grantId`. Re-publishing a share-link app returns a new `appQuery` (`?app=<newPublicationId>`); withdraw the previous `publicationId` explicitly when ready.

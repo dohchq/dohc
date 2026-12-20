@@ -2223,7 +2223,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Show where a Collection lives, its workspace defaults, grants, and bound apps.",
     notes: [
       'place is { kind: "here" } on this computer or { kind: "server", host } on the workspace\'s server.',
-      "defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps with their compatibility status.",
+      "defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps, and forms published from a List kept on this computer, with their compatibility status.",
     ],
   },
   setGrant: {

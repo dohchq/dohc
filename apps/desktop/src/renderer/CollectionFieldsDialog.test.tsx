@@ -208,6 +208,63 @@ it("still opens review for destructive field removal and non-owner safe changes"
   expect(removed.props.onApprove).not.toHaveBeenCalled();
 });
 
+it("applies a safe change at once beside a working form, and reviews a form that would stop or an app it couldn't check", async () => {
+  const form = {
+    scope: "form" as const,
+    publicationId: `intake:${id(50)}`,
+    appRoot: "Forms/People",
+    pinnedRevision: 1,
+    pinnedRevisionSha256: dataset.revisionSha256,
+    operationIds: [id(12)],
+  };
+  const addNote = () => {
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add field" }));
+  };
+  const working = setup({
+    onPrepare: vi.fn(async () => ({
+      ...preparation(),
+      preservesAccess: true,
+      boundApps: [{ ...form, status: "compatible" as const }],
+    })),
+  });
+  addNote();
+  await waitFor(() => expect(working.props.onApprove).toHaveBeenCalledOnce());
+  working.unmount();
+
+  const unchecked = setup({
+    onPrepare: vi.fn(async () => ({
+      ...preparation(),
+      preservesAccess: true,
+      boundAppsIncomplete: true as const,
+    })),
+  });
+  addNote();
+  await screen.findByText(/Some connected apps could not be checked right now/);
+  expect(unchecked.props.onApprove).not.toHaveBeenCalled();
+  unchecked.unmount();
+
+  const stopping = setup({
+    onPrepare: vi.fn(async () => ({
+      ...preparation(),
+      preservesAccess: true,
+      boundApps: [
+        {
+          ...form,
+          status: "incompatible" as const,
+          reasons: ["Cannot change Note's type while Forms/People collects it."],
+        },
+      ],
+    })),
+  });
+  addNote();
+  const apps = await screen.findByRole("region", { name: "Connected apps" });
+  expect(apps.textContent).toContain("Connected apps (1)");
+  expect(apps.textContent).toContain("Form");
+  expect(apps.textContent).toContain("Cannot change Note's type while Forms/People collects it.");
+  expect(stopping.props.onApprove).not.toHaveBeenCalled();
+});
+
 it("edits select options losslessly, preserving commas inside options", async () => {
   const selectDataset = {
     ...dataset,

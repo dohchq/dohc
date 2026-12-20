@@ -525,7 +525,7 @@ function Permissions({
                       </span>
                       <div className="truncate font-mono text-muted" title={permission.principal}>
                         {app
-                          ? app.alias
+                          ? app.scope !== "form" && app.alias
                             ? `${app.appRoot} (${app.alias})`
                             : app.appRoot
                           : permission.principal}
