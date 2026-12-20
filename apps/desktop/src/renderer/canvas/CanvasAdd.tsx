@@ -508,7 +508,7 @@ export function CanvasAdd({
         limit: 50,
       }),
   });
-  const canRecall = !!phrase && phrase.length <= 512 && !!onOpenConversation;
+  const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
@@ -712,7 +712,11 @@ export function CanvasAdd({
           ranked.push({
             title: hit.snippet || hit.title,
             detail: room ? "Room · " + room : "Comment · " + comment,
-            conversation: { thread: hit.threadId, message: hit.messageId, room: hit.channelWireId },
+            conversation: {
+              thread: hit.threadId,
+              message: hit.messageId,
+              room: room ? hit.channelWireId : undefined,
+            },
           });
         }
       }

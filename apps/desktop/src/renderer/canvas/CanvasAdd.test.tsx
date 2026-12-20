@@ -841,6 +841,21 @@ it("groups content-only source matches even when the parent name does not match"
   expect(screen.getByText("dataset.json")).toBeTruthy();
 });
 
+it.each(["---", "🌱"])("searches files for %s without requesting a word search", async (value) => {
+  const ctx = context();
+  ctx.files = [{ kind: "file", path: value + ".md" }];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} onOpenConversation={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalled());
+  expect(screen.getByText(value + ".md")).toBeTruthy();
+  expect(api.workspaceSearch).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("opens only Rooms on known canvases, comments on visible files and listed records", async () => {
   const ctx = context();
   const layout = { ...newCanvas("Spring fair"), roomId: "fair-room" };

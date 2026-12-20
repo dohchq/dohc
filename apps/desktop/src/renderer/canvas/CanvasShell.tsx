@@ -1753,7 +1753,7 @@ function Desk({
             }
           : null,
       );
-      return;
+      return roomCard;
     }
     show("earlier");
     setEarlierTarget({
@@ -2570,8 +2570,7 @@ function Desk({
                 }
                 const record = records.find((r) => r.layout.roomId === room);
                 if (!record) return ctx.notice("This Room is no longer available.");
-                const card = record.layout.cards.find((c) => c.reference === "room");
-                flushSync(() =>
+                const card = flushSync(() =>
                   openChatTarget({
                     channelId: record.channel.id,
                     threadId: thread,
