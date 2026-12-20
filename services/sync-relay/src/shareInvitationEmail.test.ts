@@ -8,10 +8,13 @@ import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { SHARE_INVITATION_EMAILS } from "./storage/shareInvitationEmails";
 import {
+  appendLog,
+  chatChannelCreate,
   claimWorkspace,
   closeTestStorages,
   json,
   jsonBody,
+  logOp,
   request,
   testHandler,
   testStorage,
@@ -206,4 +209,84 @@ it("stops emailing at 50 invitations in 24 hours, and deleting shares gives none
     invitationEmail: "limit",
     invitationEmailLimit: LIMIT,
   });
+});
+
+it("leads a canvas invitation with the dohc app, and gives its browser link second at Edit", async () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const { handler, sent, clock } = await fixture({
+    lookupUserDisplayName: (userId) => (userId === "owner" ? "Sam Rivera" : null),
+  });
+  await appendLog(
+    handler,
+    "owner",
+    "workspace",
+    [chatChannelCreate("room-wire", { folderPath: CANVAS })].map((op) =>
+      logOp(op.opKind, op.payload),
+    ),
+  );
+  const shared = await json(
+    await handler(
+      request(
+        "owner",
+        "/sync/workspace/canvas-shares",
+        jsonBody({
+          canvasFolder: CANVAS,
+          channelWireId: "room-wire",
+          recipientEmail: "friend@dohc.test",
+          subjectName: "Print fair",
+          access: "edit",
+        }),
+      ),
+    ),
+  );
+  expect(shared).toMatchObject({
+    invitationEmail: "sent",
+    browserInvitationUrl: `${SHARE_WEB_ORIGIN}/s/edit/${shared.grantId as string}`,
+  });
+  const link = shared.browserInvitationUrl as string;
+  const code = `dohc-share:${shared.shareId as string}:${RELAY_ORIGIN}`;
+  const atEdit = [
+    'Sam Rivera (owner@dohc.test) shared "Print fair" with you. You can edit it.',
+    "",
+    "Open in the dohc app: Sign in with friend@dohc.test. Choose Sharing, then Shared with me. Or choose Open a share and paste this code:",
+    code,
+    "",
+    "Or open its files in a browser:",
+    link,
+    "This shows the canvas's files only, without its layout or Room. Sign in or create an account with friend@dohc.test.",
+    "",
+    "You got this because Sam Rivera (owner@dohc.test) invited friend@dohc.test. If you do not know them, ignore this email. Nothing happens if you do.",
+    "",
+  ].join("\n");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.text).toBe(atEdit);
+  // The app comes first in the page too; the browser button follows the share code.
+  const html = sent[0]!.html;
+  expect(html.indexOf("Open in the dohc app")).toBeGreaterThan(-1);
+  expect(html.indexOf("Open in the dohc app")).toBeLessThan(html.indexOf(code));
+  expect(html.indexOf(code)).toBeLessThan(html.indexOf("Open files in browser"));
+  expect(html).not.toContain("Using the dohc app?");
+  expect(html).toContain("Open it in the dohc app.");
+
+  const grant = `/sync/shares/${shared.shareId as string}/grants/${shared.grantId as string}`;
+  const resend = async () => {
+    clock.nowMs += 61_000;
+    const resent = await handler(
+      request("owner", `${grant}/invitation-email`, jsonBody({ workspaceId: "workspace" })),
+    );
+    expect(await json(resent)).toMatchObject({ invitationEmail: "sent" });
+    return sent.at(-1)!;
+  };
+  // A resend says the same.
+  expect((await resend()).text).toBe(atEdit);
+  // At View there is no browser link to give.
+  const retuned = await handler(
+    request("owner", `${grant}/retune`, jsonBody({ workspaceId: "workspace", access: "view" })),
+  );
+  expect(retuned.status, await retuned.clone().text()).toBe(200);
+  const atView = await resend();
+  expect(atView.text).toContain("You can view it.");
+  expect(atView.text).toContain("Open in the dohc app:");
+  expect(atView.text).not.toContain(link);
+  expect(atView.html).not.toContain("Open files in browser");
 });

@@ -76,6 +76,8 @@ export function shareInvitationMessage(input: {
   access: string;
   browserInvitationUrl: string | null;
   shareCode: string | null;
+  /** A canvas opens in the dohc app; its browser link, second, opens its files only. */
+  canvas?: boolean;
 }): EmailMessage {
   const recipient = input.recipientEmail;
   const inviterEmail = oneLine(input.inviterEmail, ADDRESS_MAX_CHARS);
@@ -91,22 +93,29 @@ export function shareInvitationMessage(input: {
   const subject = `${inviter} ${invited}`;
   const role = ROLES.get(input.access);
   const browserUrl = input.browserInvitationUrl && webUrl(input.browserInvitationUrl);
+  const browserFirst = browserUrl && !input.canvas;
+  const filesOnly = "This shows the canvas's files only, without its layout or Room.";
   const code = input.shareCode;
 
   const text = [
     `${inviterWithAddress} ${invited}.${role ? ` ${role.sentence}` : ""}`,
-    ...(browserUrl
+    ...(browserFirst
       ? [`Open in browser:\n${browserUrl}\nSign in or create an account with ${recipient}.`]
       : []),
     [
-      browserUrl ? "Using the dohc app?" : "Open in the dohc app:",
+      browserFirst ? "Using the dohc app?" : "Open in the dohc app:",
       `Sign in with ${recipient}. Choose Sharing, then Shared with me.`,
       ...(code ? [`Or choose Open a share and paste this code:\n${code}`] : []),
     ].join(" "),
+    ...(browserUrl && !browserFirst
+      ? [
+          `Or open its files in a browser:\n${browserUrl}\n${filesOnly} Sign in or create an account with ${recipient}.`,
+        ]
+      : []),
     `You got this because ${inviterWithAddress} invited ${recipient}. If you do not know them, ignore this email. Nothing happens if you do.`,
   ].join("\n\n");
 
-  const browser = browserUrl
+  const browser = browserFirst
     ? [
         button(browserUrl, "Open in browser"),
         gap(12),
@@ -123,11 +132,30 @@ export function shareInvitationMessage(input: {
         rule(),
       ]
     : [];
+  const filesInBrowser =
+    browserUrl && !browserFirst
+      ? [
+          rule(),
+          subheading("Or open its files in a browser"),
+          note(
+            [
+              `${filesOnly} Opens `,
+              literal(new URL(browserUrl).host),
+              ". Sign in or create an account with ",
+              literal(recipient),
+              ".",
+            ],
+            "below",
+          ),
+          gap(12),
+          button(browserUrl, "Open files in browser"),
+        ]
+      : [];
   const html = emailHtml({
     title: subject,
     preheader: [
       role?.sentence,
-      browserUrl ? "Open it in your browser or the dohc app." : "Open it in the dohc app.",
+      browserFirst ? "Open it in your browser or the dohc app." : "Open it in the dohc app.",
     ]
       .filter(Boolean)
       .join(" "),
@@ -137,7 +165,7 @@ export function shareInvitationMessage(input: {
       item(name || (input.workspace ? "Workspace" : "Shared work"), role?.label ?? null),
       gap(24),
       ...browser,
-      subheading(browserUrl ? "Using the dohc app?" : "Open in the dohc app"),
+      subheading(browserFirst ? "Using the dohc app?" : "Open in the dohc app"),
       steps([
         "Sign in with ",
         literal(recipient),
@@ -149,6 +177,7 @@ export function shareInvitationMessage(input: {
         ...(code ? [" Or choose ", strong("Open a share"), " and paste this code:"] : []),
       ]),
       ...(code ? [codeBox(code)] : []),
+      ...filesInBrowser,
     ],
     footer: [
       "You got this because ",
