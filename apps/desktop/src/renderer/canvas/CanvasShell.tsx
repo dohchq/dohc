@@ -31,7 +31,7 @@ import {
   History,
   KeyRound,
   LayoutGrid,
-  LockKeyhole,
+  FileQuestion,
   MessageCircle,
   Minus,
   Moon,
@@ -136,7 +136,7 @@ import {
   newCanvas,
   referenceFor,
   activityMovesSources,
-  resolveCards,
+  resolveCardsReporting,
   OccupiedFolder,
   Layout,
   workReferences,
@@ -782,17 +782,17 @@ function Desk({
   const sources = useRef(new Map<string, Source>());
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
-    load: () => resolveCards(workspaceId, references, sources.current),
+    load: () => resolveCardsReporting(workspaceId, references, sources.current),
   });
   const opening = useSourcesOpening(references.join(","), lookup);
+  const resolved = lookup.value?.sources;
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
-    if (lookup.value) sources.current = new Map(lookup.value);
-  }, [lookup.value]);
+    if (resolved) sources.current = new Map(resolved);
+  }, [resolved]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
-  const resolved = lookup.value;
   const unresolved =
     !!resolved &&
     !!current &&
@@ -807,7 +807,7 @@ function Desk({
       ? browserCardSource(card)
       : card.reference === "room"
         ? { kind: "room" }
-        : (lookup.value ?? sources.current).get(card.reference);
+        : (resolved ?? sources.current).get(card.reference);
   useEffect(() => {
     if (lookup.error)
       report(
@@ -818,10 +818,10 @@ function Desk({
   }, [lookup.error]);
   const limit = Math.min(8, bridge().keptAppViews);
   useEffect(() => {
-    if (!lookup.value) return;
+    if (!resolved) return;
     const apps = visited.flatMap(({ layout }) =>
       layout.cards.flatMap((c) => {
-        const source = lookup.value?.get(c.reference);
+        const source = resolved.get(c.reference);
         const canvas = layout.id;
         return source?.kind === "app"
           ? [{ canvas, key: appKey(canvas, c.id), title: sourceName(source), kind: "app" as const }]
@@ -852,7 +852,7 @@ function Desk({
         ? before
         : next;
     });
-  }, [lookup.value, records, id, limit]);
+  }, [resolved, records, id, limit]);
   function startRunning(target: View) {
     const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
     setRunning((before) => startView(before, target, limit, inUse));
@@ -2084,7 +2084,7 @@ function Desk({
                 if (!source)
                   return (
                     <span className="cv-heading">
-                      <LockKeyhole size={16} />
+                      <FileQuestion size={16} />
                       <span>{opening ? "Opening…" : "Unavailable"}</span>
                     </span>
                   );
@@ -2119,18 +2119,21 @@ function Desk({
               }}
               renderBody={(p) => {
                 const { source } = p;
-                if (!source)
+                if (!source) {
+                  const card = cards.find((c) => c.id === p.id);
+                  const unread =
+                    lookup.error !== null || (card && lookup.value?.unread.has(card.reference));
                   return (
                     <div className="cv-empty">
                       {opening ? (
                         "Opening…"
                       ) : (
                         <>
-                          <LockKeyhole />
+                          <FileQuestion />
                           <p>
-                            This item is unavailable. Check its location and access, then try again.
-                            If it was renamed or moved, choose it again. Removing this widget leaves
-                            the source in place.
+                            {unread
+                              ? "Couldn’t check this widget’s source. Try again to reload it."
+                              : "This item is unavailable. If you moved or renamed it, choose it again in the Library."}
                           </p>
                           <button className="cv-btn" onClick={lookup.retry}>
                             Try again
@@ -2148,6 +2151,7 @@ function Desk({
                       )}
                     </div>
                   );
+                }
                 const key = keyOf(p);
                 if (source.kind === "app" && !running.some((v) => v.key === key))
                   return (

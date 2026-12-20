@@ -273,6 +273,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
       join(workspace.rootPath, "Prices.txt"),
     );
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+    await expect(widget).toContainText("If you moved or renamed it, choose it again");
     // A second rename while the canvas still looks for the first file's new
     // name. This gap made the PDF show a read error before turning Unavailable.
     await page.waitForTimeout(1800);

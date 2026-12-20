@@ -1018,6 +1018,11 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             readOnlyRefreshPending={awaitingReadOnlyRead}
             levelMark={props.levelMark}
             liveEditingPaused={receivedShare ? undefined : liveEditingPaused}
+            onRetryRefused={
+              !receivedShare && host?.retryablePages.has(props.path)
+                ? () => host.retryRefused(props.path)
+                : undefined
+            }
             pendingShare={!receivedShare && !!host?.pendingShare.has(props.path)}
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}

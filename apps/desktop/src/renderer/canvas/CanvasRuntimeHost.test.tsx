@@ -1674,13 +1674,32 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITS_WAITING_REASON));
     expect(chip().dataset.state).toBe("read-only");
     expect(editable()).toBe("false");
+    expect(screen.queryByTestId("markdown-save-state-action")).toBeNull();
 
     // The server refused the note's edits and holds them.
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
+    const other = kept({ path: "draft.md", objectId: "object-2", incident: "incident-2" });
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
     act(() => emitActivity([]));
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
+    // The open page can retry just its own edits.
+    const retry = screen.getByTestId("markdown-save-state-action");
+    expect(retry.textContent).toBe("Try again");
+    fireEvent.click(retry);
+    expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: WORKSPACE.workspaceId,
+      objectId: "object-1",
+      incident: "incident-1",
+    });
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({ recovery: "retrying" }), other] };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(screen.queryByTestId("markdown-save-state-action")).toBeNull());
+    expect(editable()).toBe("false");
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
+    act(() => emitActivity([]));
+    await screen.findByTestId("markdown-save-state-action");
     // Its Notice's Try again sends the kept edits again.
     fireEvent.click(await screen.findByTestId("owner-live-refused-edits-toast-action"));
+    await waitFor(() => expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledWith({
         workspaceId: WORKSPACE.workspaceId,

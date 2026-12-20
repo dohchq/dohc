@@ -365,6 +365,7 @@ export async function resolveCardsReporting<S = Source>(
   toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
 ) {
   const sources = new Map<string, S>();
+  const unread = new Set<string>();
   let failure: { error: unknown } | null = null;
   let answered = false;
   for (let i = 0; i < references.length; i += 64) {
@@ -376,6 +377,7 @@ export async function resolveCardsReporting<S = Source>(
     } catch (error) {
       failure ??= { error };
       for (const reference of batch) {
+        unread.add(reference);
         const source = kept.get(reference);
         if (source) sources.set(reference, source);
       }
@@ -387,5 +389,5 @@ export async function resolveCardsReporting<S = Source>(
     }
   }
   if (failure && !answered) throw failure.error;
-  return { sources, missed: failure !== null };
+  return { sources, unread, missed: unread.size > 0 };
 }

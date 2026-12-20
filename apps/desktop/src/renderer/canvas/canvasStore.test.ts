@@ -270,6 +270,7 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
   const reported = await resolveCardsReporting(home, references);
   expect(reported.sources.size).toBe(64);
   expect(reported.missed).toBe(true);
+  expect(reported.unread).toEqual(new Set([references[64]]));
   expect((await resolveCardsReporting(home, references.slice(0, 64))).missed).toBe(false);
   const running = { kind: "app", path: "apps/stock" } as never;
   const kept = new Map([[references[64]!, running]]);
