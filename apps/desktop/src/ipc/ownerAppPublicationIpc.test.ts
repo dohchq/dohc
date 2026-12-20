@@ -230,6 +230,23 @@ function harness() {
 
 const canvas = { reference: "A".repeat(43), generation: 7, expectedCurrentPublicationId: null };
 
+it("refuses files outside the app folder before preparing a canvas review", async () => {
+  const h = harness();
+  h.source.set(
+    "app/app.publish.json",
+    Buffer.from(
+      JSON.stringify({
+        entryPath: "../other.js",
+        inputs: ["../other.js"],
+        packageMap: {},
+      }),
+    ),
+  );
+  h.source.set("other.js", Buffer.from("document.title = 'other';"));
+  await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow("inside its folder");
+  expect(h.compile).not.toHaveBeenCalled();
+});
+
 it.each([
   [404, "That share is no longer available."],
   [409, "conflict"],
@@ -248,6 +265,16 @@ it.each([
       candidateDigest: preview.candidateDigest,
     }),
   ).rejects.toThrow("Check that the app has synced");
+});
+
+it("asks for a server update when the relay rejects the canvas inventory query", async () => {
+  const h = harness();
+  h.relayOrUnavailable.mockRejectedValueOnce(
+    Object.assign(Error("Invalid publication list query."), { status: 400 }),
+  );
+  await expect(h.invoke({ action: "list", workspaceId: "w", canvasGrantId: "g" })).rejects.toThrow(
+    "Update the sharing server",
+  );
 });
 
 it("publishes the reviewed Main build for one named canvas grant without making a link", async () => {

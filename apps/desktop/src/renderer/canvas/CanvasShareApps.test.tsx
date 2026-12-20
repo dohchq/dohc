@@ -52,9 +52,38 @@ beforeEach(() => {
     sources: new Map([[reference, { kind: "app", path: "Tally" }]]),
     missed: false,
   });
-  api.publishOwnerApp.mockResolvedValueOnce(inventory);
+  api.publishOwnerApp.mockResolvedValueOnce(inventory).mockResolvedValue({ kind: "cancelled" });
 });
 afterEach(cleanup);
+
+it("releases a pending review when the panel closes", async () => {
+  api.publishOwnerApp.mockResolvedValueOnce(review);
+  const view = render(panel());
+  await click("Review");
+  await screen.findByRole("button", { name: "Update app" });
+  view.unmount();
+  expect(api.publishOwnerApp).toHaveBeenLastCalledWith({
+    action: "cancel",
+    workspaceId: "ws",
+    approvalId: "one",
+  });
+});
+
+it("discards a review that arrives after switching recipients", async () => {
+  const held = Promise.withResolvers<typeof review>();
+  api.publishOwnerApp.mockReturnValueOnce(held.promise);
+  const view = render(panel());
+  await click("Review");
+  view.unmount();
+  held.resolve(review);
+  await waitFor(() =>
+    expect(api.publishOwnerApp).toHaveBeenLastCalledWith({
+      action: "cancel",
+      workspaceId: "ws",
+      approvalId: "one",
+    }),
+  );
+});
 
 it("shows list actions and reviews a new generation after a stale update", async () => {
   api.publishOwnerApp

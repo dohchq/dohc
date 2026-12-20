@@ -798,11 +798,22 @@ export function createOwnerAppPublicationHandler<
         if (input.cursor) query.set("cursor", input.cursor);
         const search = query.toString();
         const answer = await session.run(() =>
-          dependencies.relayJsonOrUnavailable(
-            remote.credentials,
-            `/sync/${encodeURIComponent(input.workspaceId)}/app-publications${search ? `?${search}` : ""}`,
-            { signal: operation.signal },
-          ),
+          dependencies
+            .relayJsonOrUnavailable(
+              remote.credentials,
+              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications${search ? `?${search}` : ""}`,
+              { signal: operation.signal },
+            )
+            .catch((error: unknown) => {
+              if (
+                input.canvasGrantId &&
+                error instanceof Error &&
+                "status" in error &&
+                error.status === 400
+              )
+                throw new Error("Update the sharing server to include canvas apps.");
+              throw error;
+            }),
         );
         // The server does not publish apps for this workspace and account.
         if (answer.kind === "unavailable")
@@ -1696,6 +1707,12 @@ export function createOwnerAppPublicationHandler<
               adapter,
               signal: operation.signal,
               assertCurrent: assertPreparing,
+              onSelected(paths) {
+                if (input.canvas && paths.some((path) => !path.startsWith(input.appRoot + "/")))
+                  throw new Error(
+                    `Keep every file of ${input.appRoot} inside its folder to share it.`,
+                  );
+              },
               compile: dependencies.compile,
               resolveDatasetRevision,
               deferredWrites: capture.deferredWrites,

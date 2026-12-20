@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { workReferences } from "../../canvasLayout";
 import type { OwnerAppPublicationResult } from "../../ipc/ownerAppPublicationContract";
@@ -30,6 +30,17 @@ export function CanvasShareApps({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [review, setReview] = useState<Approval | null>(null);
+  const pending = useRef<string | null>(null);
+  const discard = (approvalId: string) =>
+    bridge()
+      .publishOwnerApp({ action: "cancel", workspaceId, approvalId })
+      .catch(() => {});
+  useEffect(
+    () => () => {
+      if (pending.current) void discard(pending.current);
+    },
+    [workspaceId],
+  );
   const inventory = useWorkspaceQuery(useWorkspaceSession(), {
     key: `canvas-apps:${canvasId}:${grantId}:${person.generation}`,
     load: async () => {
@@ -38,7 +49,10 @@ export function CanvasShareApps({
         workspaceId,
         canvasGrantId: grantId,
       });
-      if (current.kind !== "canvasApps") throw Error("Update the sharing server to include apps.");
+      if (current.kind !== "canvasApps")
+        throw Error(
+          "Check that this person still has access and the sharing server supports canvas apps.",
+        );
       const roots = new Map<string, string>();
       const layout = await readLayout(workspaceId, canvasId).catch(() => null);
       const placed = new Set(layout ? workReferences(layout.layout.cards) : []);
@@ -65,12 +79,19 @@ export function CanvasShareApps({
     const token = requests.next();
     setBusy(true);
     setProblem(null);
+    pending.current = null;
     setReview(null);
     try {
       const result = await work();
-      if (!requests.isCurrent(token)) return;
-      if (result.kind === "canvasPrepared") setReview(result);
-      else if (result.kind === "published" || result.kind === "withdrawn") await inventory.retry();
+      if (!requests.isCurrent(token)) {
+        if (result.kind === "canvasPrepared") void discard(result.approvalId);
+        return;
+      }
+      if (result.kind === "canvasPrepared") {
+        pending.current = result.approvalId;
+        setReview(result);
+      } else if (result.kind === "published" || result.kind === "withdrawn")
+        await inventory.retry();
       else if (result.kind !== "cancelled") throw Error("Reopen the share and try again.");
     } catch (error) {
       if (requests.isCurrent(token)) {

@@ -276,6 +276,7 @@ export function RelayShareDialog(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
+  const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
   const [removedHere, setRemovedHere] = useState<GrantsOfScope>({ scope, grantIds: [] });
@@ -435,6 +436,8 @@ export function RelayShareDialog(props: {
                   return (
                     <InvitedPersonRow
                       key={person.grantId}
+                      appsOpen={appsGrantId === person.grantId}
+                      setAppsOpen={(open) => setAppsGrantId(open ? person.grantId : null)}
                       workspaceId={props.workspaceId}
                       target={props.target}
                       person={person}
@@ -511,6 +514,8 @@ function ShareTitle(props: { target: RelayShareTarget }) {
 }
 
 function InvitedPersonRow(props: {
+  appsOpen: boolean;
+  setAppsOpen: (open: boolean) => void;
   workspaceId: string;
   target: RelayShareTarget;
   person: ListedPerson;
@@ -524,7 +529,7 @@ function InvitedPersonRow(props: {
 }) {
   const { person, workspaceId, shareRemovals } = props;
   const appCanvas = props.target.kind === "paths" && props.target.canvas;
-  const [appsOpen, setAppsOpen] = useState(false);
+  const { appsOpen, setAppsOpen } = props;
   const canvas = props.target.kind === "paths" && sharesCanvas(props.target.paths);
   const second: InvitationPart = canvas ? "browser" : "code";
   const invitation = useInvitation(person, canvas, props.onEnded, props.onCodeOnly);

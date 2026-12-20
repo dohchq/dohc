@@ -102,14 +102,14 @@ test("a canvas owner includes, updates and removes one Library app for one perso
     await expect(button("Include app")).toBeVisible({ timeout: 30_000 });
     await sheet.screenshot({ path: info.outputPath("include.png") });
     await button("Include app").click();
-    await expect(button("Remove")).toBeVisible({ timeout: 30_000 });
+    await expect(button("Remove")).toBeEnabled({ timeout: 30_000 });
     const first = await inventory();
     expect(first).toHaveLength(1);
     await button("Done").click();
     await manage();
     await button("Review").click();
     await button("Update app").click();
-    await expect(button("Remove")).toBeVisible({ timeout: 30_000 });
+    await expect(button("Remove")).toBeEnabled({ timeout: 30_000 });
     const next = await inventory();
     expect(next).toHaveLength(1);
     expect(next[0]!.reference).toBe(first[0]!.reference);
