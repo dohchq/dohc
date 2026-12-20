@@ -28,7 +28,9 @@ export function CanvasHomeHistoryModal(props: {
   onRestored: (momentId?: string) => void;
   onOpenFile: (path: string) => void;
   onStopAndRestore: (target: StopTarget) => void;
-  // Opens Undo restore for an agent run's undo that History shows.
+  // Opens Undo run for an agent run History shows, and Undo restore for an
+  // undo of one. Absent while History can't undo.
+  onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
   onUndoRestoreBatch?: (correlationId: string) => void;
   onError: (
     fallback: string,
@@ -233,6 +235,7 @@ export function CanvasHomeHistoryModal(props: {
             restoreRequested={selected.restoreRequested === true}
             onRestoreRequestTaken={handleRestoreRequestTaken}
             onOpenMoment={handleOpenMoment}
+            onUndoAgentRun={props.onUndoAgentRun}
             onUndoRestoreBatch={props.onUndoRestoreBatch}
           />
         ) : history.policyError ? (
@@ -255,6 +258,7 @@ export function CanvasHomeHistoryModal(props: {
               });
             }}
             onOpenMoment={handleOpenMoment}
+            {...(props.onUndoAgentRun ? { onUndoAgentRun: props.onUndoAgentRun } : {})}
             {...(props.onUndoRestoreBatch ? { onUndoRestoreBatch: props.onUndoRestoreBatch } : {})}
             unavailableSources={history.page.unavailableSources}
             omittedSources={history.page.omittedSources}

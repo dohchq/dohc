@@ -47,6 +47,26 @@ vi.hoisted(() => {
   });
 });
 
+// jsdom has no layout, so the virtualized History list would render no rows.
+// history-virtualization.spec.ts covers the real virtualizer.
+vi.mock("@legendapp/list/react", async () => {
+  const { Fragment } = await import("react");
+  return {
+    LegendList: (props: {
+      data: unknown[];
+      renderItem: (props: { item: unknown; index: number }) => ReactNode;
+      ListFooterComponent?: ReactNode;
+    }) => (
+      <>
+        {props.data.map((item, index) => (
+          <Fragment key={index}>{props.renderItem({ item, index })}</Fragment>
+        ))}
+        {props.ListFooterComponent}
+      </>
+    ),
+  };
+});
+
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
 // The automation each render of the home file modal was asked to show.
@@ -2139,6 +2159,65 @@ describe("CanvasRuntimeHost", () => {
       ),
     );
   });
+  it.each([
+    ["offers", SYNCED, true],
+    ["offers no", { ...SYNCED, historyCaptureFailed: true }, false],
+  ])(
+    "%s Undo run in History for an agent run's changes while History records",
+    async (_, status, offered) => {
+      const run = {
+        kind: "agent",
+        agentId: "agent-1",
+        onBehalfOf: "person-1",
+        agentRunId: "run-1",
+      };
+      const moment = (id: string, path: string, order: number) => ({
+        kind: "file",
+        moment: {
+          id,
+          versionId: "main",
+          path,
+          recordedAtMs: Date.now() - order * 1_000,
+          operation: "write",
+          origin: "api",
+          momentOrder: 100 - order,
+          authors: [run],
+          agentAuthorName: "Nova",
+        },
+      });
+      const planUndoAgentRun = vi.fn(() => new Promise(() => undefined));
+      const { api } = setupBridge({
+        getSyncStatus: vi.fn(async () => status),
+        listHistory: vi.fn(async () => ({
+          status: "ready",
+          workspaceId: WORKSPACE.workspaceId,
+          versionId: "main",
+          entries: [moment("m-2", "notes/b.md", 1), moment("m-1", "notes/a.md", 2)],
+          nextCursor: null,
+          unavailableSources: [],
+          omittedSources: 0,
+          completeness: "complete",
+        })),
+        planUndoAgentRun,
+      });
+      let runtime: CanvasRuntimeHandle | undefined;
+      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+      await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+
+      act(() => runtime!.openHomeHistory());
+      const history = await screen.findByTestId("canvas-home-history-modal");
+      fireEvent.click(await within(history).findByTestId("engine-moment-group-toggle"));
+      if (!offered) {
+        expect(within(history).queryByTestId("engine-moment-undo-run")).toBeNull();
+        return;
+      }
+      fireEvent.click(within(history).getByTestId("engine-moment-undo-run"));
+      await screen.findByTestId("agent-run-undo-dialog");
+      expect(planUndoAgentRun).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: WORKSPACE.workspaceId, agentRunId: "run-1" }),
+      );
+    },
+  );
   it.each([
     ["can't record", { historyRecordingUnavailable: true }],
     ["has paused", { historyCaptureFailed: true }],

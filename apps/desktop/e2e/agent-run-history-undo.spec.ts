@@ -99,7 +99,7 @@ async function shot(page: Page, name: string): Promise<void> {
     await page.screenshot({ path: join(shotDir, `${name}.png`), animations: "disabled" });
 }
 
-test("Undo run in a Room run's details undoes only the files nothing changed since, and its Notice puts them back", async () => {
+test("Undo run, from a Room run's details or from History, undoes only the files nothing changed since, and its Notice puts them back", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -151,11 +151,25 @@ test("Undo run in a Room run's details undoes only the files nothing changed sin
     ).toHaveText("Changed on disk");
     await closeHistory(history);
 
+    // Run details offers Undo run. History offers the same, with the same preview.
     const details = await openRunDetails(page, reply);
     await shot(page, "run-details");
     await details.getByTestId("chats-run-undo").click();
     const dialog = page.getByTestId("agent-run-undo-dialog");
+    const preview = dialog.locator(
+      '[data-testid="agent-run-undo-restorable-item"], [data-testid="agent-run-undo-skipped-item"]',
+    );
+    await expect(dialog.getByTestId("agent-run-undo-confirm")).toBeVisible();
+    const fromRoom = await preview.allTextContents();
+    expect(fromRoom).toHaveLength(3);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+
+    history = await openHomeHistory(page);
+    await novaRun.getByTestId("engine-moment-group-toggle").click();
+    await novaRun.getByTestId("engine-moment-undo-run").click();
     await expect(dialog).toContainText("Undo changes from Nova");
+    await expect(preview).toHaveText(fromRoom);
     await expect(dialog).toContainText("Files saved while Nova was running on the active version.");
     await expect(
       dialog.locator(
@@ -177,6 +191,7 @@ test("Undo run in a Room run's details undoes only the files nothing changed sin
     await shot(page, "undo-dialog");
     await confirm.click();
     await expect(dialog).toBeHidden();
+    await closeHistory(history);
 
     await expect
       .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
