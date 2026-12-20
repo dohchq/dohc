@@ -193,6 +193,7 @@ pub use store::{
     capture_ingest_in_tx, capture_ingest_with_admission_in_tx, capture_manifest_seed,
     capture_recoveries_in, capture_retire_absent_in_tx, capture_retire_in_tx,
     capture_retire_respelled_in_tx, clear_capture_recovery_in, decode_binary_rollback_job_identity,
+    record_head_observed_in_tx,
     delete_text_in_tx, delete_text_in_tx_checked, derive_capture_moment_id,
     derive_capture_object_id, derive_capture_retire_moment_id, ensure_capture_object_in_tx,
     ensure_main_version_in_tx, finish_checked_delete_in_tx, is_capture_recovery_origin,

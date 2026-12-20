@@ -1329,6 +1329,9 @@ fn versioned_text_rename_on_store(
                 .map_err(search_domain)?;
             }
             enqueue_binary_rename(tx, result)?;
+            if !result.deduped && result.moment.after_content_kind == "text" {
+                record_moved_text_on_disk(tx, root_dir, input, &result.after.path)?;
+            }
             journal_moment_outbound_in_tx(
                 tx,
                 &input.workspace_id,
@@ -1363,6 +1366,28 @@ fn versioned_text_rename_on_store(
         }
     }
     Ok(result)
+}
+
+/// A text rename moves no bytes itself: the caller moved the file first, or
+/// will. When the file already sits at `path`, under exactly that spelling,
+/// holding the head, record that so capture tracks it from the next start.
+fn record_moved_text_on_disk(
+    tx: &rusqlite::Transaction<'_>,
+    root_dir: &std::path::Path,
+    input: &RenameTextFile,
+    path: &str,
+) -> Result<(), DomainError> {
+    let stored = dohc_engine_files::disk_spelling(root_dir, path);
+    if !matches!(stored, Ok(Some(stored)) if stored == path) {
+        return Ok(());
+    }
+    let Ok(Some(sha)) = dohc_engine_files::materialize::write_precondition_sha256(root_dir, path)
+    else {
+        return Ok(());
+    };
+    let (workspace, version) = (&input.workspace_id, &input.version_id);
+    dohc_engine_domain::record_head_observed_in_tx(tx, workspace, version, path, &sha, input.now_ms)
+        .map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
