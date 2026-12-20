@@ -666,6 +666,9 @@ export function createIncomingWebhookRoutes(options: {
             ok: true,
             webhooks,
             limit: MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
+            // The folders a canvas share leaves out, including ones that once held a
+            // list, so the owner's desktop can tell which webhooks a share would pause.
+            canvasListFolders: options.storage.canvasListFolders(route.workspaceId),
           },
           200,
         );

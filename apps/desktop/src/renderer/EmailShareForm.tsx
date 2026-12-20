@@ -19,7 +19,7 @@ import {
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
-import { FieldError, PrimaryButton } from "./ui/controls";
+import { FieldError, PrimaryButton, RetryRow } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { nextInvitationCopy } from "./invitationCopy";
 import { SHARE_ACCESS_DESCRIPTIONS, ShareAccessMenu } from "./shareAccess";
@@ -32,7 +32,10 @@ const NO_LISTS: CanvasListsRead = {
   lists: [],
   missed: false,
   retry: () => undefined,
+  pending: false,
   room: null,
+  roomFailed: false,
+  retryRoom: () => undefined,
   readRoom: async () => null,
 };
 const NO_ROOM = "This canvas's Room isn't on your server yet. Share turns on when it arrives.";
@@ -83,8 +86,8 @@ export function EmailShareForm(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const lists = props.canvasLists ?? NO_LISTS;
   const [picked, setPicked] = useState<Picked>({});
-  // Picks belong to one invite: after the relay refused it, a new address starts over.
-  const [refused, setRefused] = useState(false);
+  // Picks belong to one invite: once one is tried and doesn't go through, a new address starts over.
+  const [tried, setTried] = useState(false);
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
   const [error, setError] = useState<{ words: string; address: boolean } | null>(null);
   const [made, setInvited] = useState<{
@@ -109,6 +112,10 @@ export function EmailShareForm(props: {
   useEffect(() => {
     setPicked((now) => pickedAt(lists.lists, now, access));
   }, [lists.lists, access]);
+  // The Room arrived, so the line saying it hadn't no longer holds.
+  useEffect(() => {
+    if (lists.room) setError((now) => (now?.words === NO_ROOM ? null : now));
+  }, [lists.room]);
   useLayoutEffect(() => {
     const focused = document.activeElement;
     const free = focused === null || focused === document.body;
@@ -117,6 +124,8 @@ export function EmailShareForm(props: {
 
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
+  // Lists read again after a refusal hold Share, so it can't send the rules they replace.
+  const waiting = noRoom || (!!canvas && lists.pending);
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -133,11 +142,12 @@ export function EmailShareForm(props: {
   }
 
   async function createShare() {
-    if (busy) return;
+    if (busy || waiting) return;
     if (!isEmail(share.recipientEmail)) {
       setError({ words: "Enter an email address, like name@example.com.", address: true });
       return;
     }
+    setTried(true);
     const token = requests.next();
     const current = () => requests.isCurrent(token);
     const asked = { ...share };
@@ -149,11 +159,14 @@ export function EmailShareForm(props: {
         if (current()) setPhase("idle");
         return;
       }
+      if (!current()) return;
     }
     setPhase("creating");
     let sent = false;
     try {
       const room = canvas ? await lists.readRoom() : null;
+      // A sheet closed or changed while the Room was read sends nothing.
+      if (!current()) return;
       if (canvas && !room) throw new Error(NO_ROOM);
       const payload: CreateRelaySharePayload = {
         workspaceId: props.workspaceId,
@@ -178,7 +191,7 @@ export function EmailShareForm(props: {
         setInvited({ result, share: asked });
         setEmail("");
         setPicked({});
-        setRefused(false);
+        setTried(false);
         props.onCreated?.({
           shareId: result.shareId,
           grantId: result.grantId,
@@ -191,10 +204,7 @@ export function EmailShareForm(props: {
       if (!current()) return;
       setError({ words: ipcErrorMessage(cause), address: false });
       // A refusal can mean a list's rules changed: read them again, so the owner picks anew.
-      if (canvas && sent) {
-        setRefused(true);
-        lists.retry();
-      }
+      if (canvas && sent) lists.retry();
     } finally {
       if (current()) setPhase("idle");
     }
@@ -221,9 +231,9 @@ export function EmailShareForm(props: {
               edit(() => {
                 setEmail(next);
                 setError(null);
-                if (refused) {
+                if (tried) {
                   setPicked({});
-                  setRefused(false);
+                  setTried(false);
                 }
               });
             }}
@@ -253,7 +263,7 @@ export function EmailShareForm(props: {
             type="button"
             className="shrink-0"
             data-testid="share-create"
-            disabled={busy || noRoom}
+            disabled={busy || waiting}
             onClick={() => void createShare()}
           >
             {phase === "checking"
@@ -273,6 +283,11 @@ export function EmailShareForm(props: {
             <p data-testid="canvas-share-no-room" className="m-0 text-[12px] leading-4 text-muted">
               {NO_ROOM}
             </p>
+          ) : null}
+          {lists.roomFailed && lists.room === undefined ? (
+            <RetryRow testId="canvas-share-room-failed" onRetry={lists.retryRoom}>
+              dohc couldn't read this canvas's Room.
+            </RetryRow>
           ) : null}
           <CanvasShareLists
             lists={lists.lists}

@@ -414,7 +414,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { listFolderOnDisk, webhooksAShareReaches } from "./ipc/incomingWebhookShareReach";
+import { webhooksAShareReaches } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -462,7 +462,7 @@ import { listCloudSyncedHomes } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
-import { createLocalChangeAuthor, stripWindowsAliasSuffix } from "@dohc/workspace-core";
+import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { CreateCollectionRecordPayload } from "./ipc/bridgeContract";
 import {
   collectionRecordWrites,
@@ -510,7 +510,7 @@ import {
 } from "./workspaces/relayShareJson";
 import { movedCollectionRemote } from "./workspaces/movedCollectionRemote";
 import {
-  listIncomingWebhooks,
+  readIncomingWebhooks,
   parseIncomingWebhooksList,
   relayErrorMessage,
 } from "./workspaces/incomingWebhooksRelay";
@@ -6426,9 +6426,13 @@ async function resolveIncomingWebhooksRelay(workspaceId: string, requireWritable
 }
 
 async function listIncomingWebhooksState(workspaceId: string): Promise<IncomingWebhooksState> {
+  return (await readIncomingWebhooksState(workspaceId)).state;
+}
+
+async function readIncomingWebhooksState(workspaceId: string) {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, false);
-  if (connection.kind !== "connected") return connection;
-  return listIncomingWebhooks(
+  if (connection.kind !== "connected") return { state: connection, canvasListFolders: null };
+  return readIncomingWebhooks(
     { workspaceId, ...connection },
     {
       relay: relayShareResponses,
@@ -6583,31 +6587,18 @@ async function deleteIncomingWebhookState(
   };
 }
 
-function looseSharePathKey(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replaceAll("\\", "/")
-    .replace(/^\/+|\/+$/gu, "")
-    .normalize("NFC")
-    .split("/")
-    .map((segment) =>
-      stripWindowsAliasSuffix(segment).toLowerCase().toUpperCase().toLowerCase().normalize("NFC"),
-    )
-    .join("/");
-}
-
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }>> {
-  const state = await listIncomingWebhooksState(workspaceId).catch(() => null);
-  if (!state || state.kind !== "ready") return [];
-  // The list folders of this home, read from disk as the relay reads them from its log.
-  const reached = await webhooksAShareReaches(
-    state.webhooks,
+  const listed = await readIncomingWebhooksState(workspaceId).catch(() => null);
+  if (!listed || listed.state.kind !== "ready") return [];
+  // The server's own list folders, which a canvas share leaves out. Without
+  // them every webhook within a shared path counts.
+  const reached = webhooksAShareReaches(
+    listed.state.webhooks,
     sharePaths,
-    looseSharePathKey,
-    listFolderOnDisk(findWorkspace(workspaceId)?.rootPath),
+    listed.canvasListFolders,
   );
   return reached.map((webhook) => ({
     webhookId: webhook.webhookId,

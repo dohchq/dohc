@@ -32,8 +32,28 @@ export function relayErrorMessage(body: unknown, fallback: string): string {
     : fallback;
 }
 
+/**
+ * The list folders the server counts inside canvas folders, which a canvas
+ * share leaves out, or null when the server doesn't say.
+ */
+export function parseCanvasListFolders(body: unknown): string[] | null {
+  const folders = (body as { canvasListFolders?: unknown } | undefined)?.canvasListFolders;
+  return Array.isArray(folders) && folders.every((folder) => typeof folder === "string")
+    ? folders
+    : null;
+}
+
 // A synced workspace's incoming webhooks, as its server lists them.
 export async function listIncomingWebhooks(
+  connection: Parameters<typeof readIncomingWebhooks>[0],
+  dependencies: Parameters<typeof readIncomingWebhooks>[1],
+): Promise<IncomingWebhooksState> {
+  return (await readIncomingWebhooks(connection, dependencies)).state;
+}
+
+// The incoming webhooks with the server's canvas list folders, which say
+// which of them a canvas share would leave running.
+export async function readIncomingWebhooks(
   connection: {
     workspaceId: string;
     credentials: RelayShareCredentials;
@@ -41,7 +61,7 @@ export async function listIncomingWebhooks(
     serverOrigin: string;
   },
   dependencies: { relay: RelayShareResponses; currentGeneration(): number; timeoutMs: number },
-): Promise<IncomingWebhooksState> {
+): Promise<{ state: IncomingWebhooksState; canvasListFolders: string[] | null }> {
   const { credentials, credentialGeneration, serverOrigin } = connection;
   const listed = await dependencies.relay
     .response(credentials, `/sync/${encodeURIComponent(connection.workspaceId)}/webhooks`, {
@@ -59,8 +79,11 @@ export async function listIncomingWebhooks(
     });
   if (listed === null) {
     return {
-      kind: "unavailable",
-      message: "dohc could not reach your server to load incoming webhooks.",
+      state: {
+        kind: "unavailable",
+        message: "dohc could not reach your server to load incoming webhooks.",
+      },
+      canvasListFolders: null,
     };
   }
   dependencies.relay.throwIfEnded(listed.response);
@@ -69,11 +92,14 @@ export async function listIncomingWebhooks(
   }
   if (listed.status === 503) {
     return {
-      kind: "unavailable",
-      message: relayErrorMessage(
-        listed.body,
-        "This server is not configured for incoming webhooks.",
-      ),
+      state: {
+        kind: "unavailable",
+        message: relayErrorMessage(
+          listed.body,
+          "This server is not configured for incoming webhooks.",
+        ),
+      },
+      canvasListFolders: null,
     };
   }
   if (listed.status !== 200) {
@@ -81,5 +107,8 @@ export async function listIncomingWebhooks(
       relayErrorMessage(listed.body, "dohc could not load this workspace's incoming webhooks."),
     );
   }
-  return parseIncomingWebhooksList(listed.body, serverOrigin);
+  return {
+    state: parseIncomingWebhooksList(listed.body, serverOrigin),
+    canvasListFolders: parseCanvasListFolders(listed.body),
+  };
 }

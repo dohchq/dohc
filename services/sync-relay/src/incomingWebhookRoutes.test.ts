@@ -2148,6 +2148,23 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
     return { ...home, ...created, listObjectId };
   }
 
+  it("lists the canvas list folders with the webhooks, only for the owner", async () => {
+    const { handler, commit } = await canvasListWebhook();
+    commit(`${CANVAS}/Old/dataset.json`, "{}");
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "editor-1",
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const listed = await handler(request("owner", "/sync/ws-1/webhooks"));
+    expect(listed.status).toBe(200);
+    expect(
+      ((await listed.json()) as { canvasListFolders: string[] }).canvasListFolders.sort(),
+    ).toEqual([`${CANVAS}/Old`, LIST].sort());
+    // Someone the canvas is shared with can't read them.
+    expect((await handler(request("editor-1", "/sync/ws-1/webhooks"))).status).toBe(404);
+  });
+
   it("keeps running and delivering when the owner shares the canvas at Edit", async () => {
     const { storage, handler, createWebhook, paused, webhook, token, listObjectId } =
       await canvasListWebhook();

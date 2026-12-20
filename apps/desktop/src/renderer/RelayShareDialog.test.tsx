@@ -311,6 +311,8 @@ const bridgeMock = {
   revokeRelayShare: vi.fn(),
   listSites: vi.fn(),
   readWorkspaceText: vi.fn(),
+  onWorkspaceActivity: vi.fn(),
+  listChatChannels: vi.fn(),
 };
 
 vi.mock("./bridge", () => ({
@@ -526,6 +528,39 @@ describe("RelayShareDialog", () => {
       access: "edit",
     });
     expect(bridgeMock.automationShareImpact).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what a canvas link shares, and only for a canvas", async () => {
+    bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [],
+      supportedLinkAccess: ["view", "comment", "edit"],
+    });
+    const view = render(
+      <RelayShareDialog
+        workspaceId="physical-ws-1"
+        target={{
+          kind: "paths",
+          paths: ["canvas-11111111-2222-4333-8444-555555555555"],
+          label: "Print fair",
+          canvas: { id: "11111111-2222-4333-8444-555555555555" },
+        }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("canvas-share-link-terms")).textContent).toBe(
+      "A link shares the canvas files and its layout as it is, with saved searches, filters and web addresses, but not the Room or lists.",
+    );
+    view.unmount();
+    render(
+      <RelayShareDialog
+        workspaceId="physical-ws-1"
+        target={{ kind: "paths", paths: ["Trip"] }}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByTestId("share-link-create");
+    expect(screen.queryByTestId("canvas-share-link-terms")).toBeNull();
   });
 
   it("copies nothing when a fresh read says the link was reset or ended since Share opened", async () => {

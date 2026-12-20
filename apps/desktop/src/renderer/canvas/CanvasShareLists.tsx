@@ -8,7 +8,7 @@ import { OperationPicker, shareableOperations } from "../CollectionPermissionsDi
 import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { readLayout, readRoomWire, resolveCards } from "./canvasStore";
+import { markerId, readLayout, readRoomWire, resolveCardsReporting } from "./canvasStore";
 
 /** A list the owner included, under the rules they saw when they picked. */
 export type ListPick = {
@@ -22,7 +22,7 @@ export type CanvasListsRead = ReturnType<typeof useCanvasShareLists>;
 /**
  * The lists of this home with a widget on the canvas, each a Data Collection.
  * Another owner's list, received under shared-with-me, can't come with it.
- * The Room's wire id follows the canvas's chats while the sheet is open.
+ * The Room's wire id follows the canvas's chats and layout while the sheet is open.
  */
 const NO_LISTS: readonly DatasetDescription[] = [];
 
@@ -33,7 +33,10 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     manual: canvasId === null,
     load: async () => {
       const { layout } = await readLayout(workspaceId, canvasId!);
-      const sources = await resolveCards(workspaceId, workReferences(layout.cards));
+      const { sources, missed } = await resolveCardsReporting(
+        workspaceId,
+        workReferences(layout.cards),
+      );
       const paths = new Map<string, string>();
       for (const source of sources.values())
         if (source.kind === "table" && !isSharedWithMePath(source.path))
@@ -48,7 +51,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       );
       return {
         lists: read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : [])),
-        missed: read.some((answer) => answer.status === "rejected"),
+        missed: missed || read.some((answer) => answer.status === "rejected"),
       };
     },
   });
@@ -62,15 +65,24 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     if (canvasId === null) return;
     return bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (event.chatChanged || !event.paths) void reread();
+      if (
+        event.chatChanged ||
+        !event.paths ||
+        event.paths.some((path) => markerId(path) === canvasId)
+      )
+        void reread();
     });
   }, [canvasId, reread, workspaceId]);
   return {
     lists: query.value?.lists ?? NO_LISTS,
     missed: !!query.value?.missed || query.error !== null,
     retry: (): void => void query.retry(),
+    /** The lists are being read, as again after a refusal. */
+    pending: query.pending,
     /** The Room's wire id, null while it has none, undefined before the first read. */
     room: room.value,
+    roomFailed: room.error !== null,
+    retryRoom: (): void => void reread(),
     /** Reads the Room's wire id now. */
     readRoom: () =>
       canvasId === null ? Promise.resolve(null) : readRoomWire(workspaceId, canvasId),

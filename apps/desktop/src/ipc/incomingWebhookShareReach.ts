@@ -1,66 +1,62 @@
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
 import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
-import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
+import { stripWindowsAliasSuffix, validateUserWritePath } from "@dohc/workspace-core";
 
-// A list folder is one holding a Data Collection's dataset.json or a Document
-// Collection's collection.yaml, as the relay counts them (services/sync-relay/src/canvasPaths.ts).
-const LIST_MARKERS = ["dataset.json", "collection.yaml"] as const;
-
-/** Whether a folder in the home at `rootPath` holds a list marker, read from disk. */
-export function listFolderOnDisk(rootPath: string | undefined) {
-  return async (folder: string) => {
-    if (!rootPath || !isNormalizedRelativePath(folder)) return false;
-    const found = await Promise.all(
-      LIST_MARKERS.map((name) =>
-        lstat(join(rootPath, folder, name)).then(
-          (entry) => entry.isFile(),
-          () => false,
-        ),
-      ),
-    );
-    return found.includes(true);
-  };
+// A path as the relay's pause check compares it (`loosePathKey` in
+// services/sync-relay/src/storage/incomingWebhooks.ts), from any spelling.
+function looseKey(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^\/+|\/+$/gu, "")
+    .normalize("NFC")
+    .split("/")
+    .map((segment) =>
+      stripWindowsAliasSuffix(segment).toLowerCase().toUpperCase().toLowerCase().normalize("NFC"),
+    )
+    .join("/");
 }
 
 /**
- * The webhooks a new share of `sharePaths` would pause, as the relay decides.
- * A share reaching into a canvas folder leaves out each list folder inside a
- * canvas, so a webhook on such a list keeps running, unless the share names
- * that list folder itself. `key` compares paths as the relay does, and
- * `holdsList` says whether a folder holds a list marker.
+ * The webhooks a new share of `sharePaths` would pause, as the relay decides
+ * (`collectionHasAnyActiveShareGrant` in services/sync-relay/src/storage/incomingWebhooks.ts).
+ *
+ * A webhook is reached when its list is within a shared path. A share whose
+ * paths reach into a canvas folder leaves out the server's canvas list
+ * folders (`listFolders`, including folders that once held a list), so a
+ * webhook on such a list keeps running, unless the shared path is itself
+ * inside one, which still counts. Without `listFolders` every webhook within
+ * a shared path counts.
  */
-export async function webhooksAShareReaches<W extends { collectionPath: string; paused: boolean }>(
+export function webhooksAShareReaches<W extends { collectionPath: string; paused: boolean }>(
   webhooks: readonly W[],
   sharePaths: readonly string[],
-  key: (path: string) => string,
-  holdsList: (folder: string) => Promise<boolean>,
-): Promise<W[]> {
-  const leavesOut = sharePaths.some((path) => isCanvasFolder(key(path).split("/", 1)[0]!));
-  const seen = new Map<string, Promise<boolean>>();
-  const listed = async (path: string) => {
-    const segments = path.split("/");
-    if (!leavesOut || !isCanvasFolder(key(segments[0]!))) return false;
-    for (let depth = 1; depth <= segments.length; depth++) {
-      const folder = segments.slice(0, depth).join("/");
-      let held = seen.get(key(folder));
-      if (!held) seen.set(key(folder), (held = holdsList(folder).catch(() => false)));
-      if (await held) return true;
-    }
-    return false;
+  listFolders: readonly string[] | null,
+): W[] {
+  // The relay stores each shared path in this normalized form.
+  const granted = sharePaths.map((raw) => {
+    const validated = validateUserWritePath(raw);
+    return { loose: looseKey(raw), stored: validated.ok ? validated.normalized : null };
+  });
+  // As `listsLeftOut` and `leavesOutBelow` in services/sync-relay/src/shareFilter.ts.
+  const folders =
+    listFolders !== null &&
+    granted.some(({ stored }) => stored !== null && isCanvasFolder(stored.split("/", 1)[0]))
+      ? listFolders.map(pathCollisionKey)
+      : null;
+  const leftOut = (path: string) => {
+    const at = pathCollisionKey(path);
+    return folders!.some((folder) => at === folder || at.startsWith(`${folder}/`));
   };
-  const reached: W[] = [];
-  for (const webhook of webhooks) {
-    if (webhook.paused) continue;
-    const hook = key(webhook.collectionPath);
-    for (const granted of sharePaths) {
-      const path = key(granted);
-      const within = path === "" || path === "." || hook === path || hook.startsWith(`${path}/`);
-      if (!within) continue;
-      if ((await listed(webhook.collectionPath)) && !(await listed(granted))) continue;
-      reached.push(webhook);
-      break;
-    }
-  }
-  return reached;
+  return webhooks.filter((webhook) => {
+    if (webhook.paused) return false;
+    const hook = looseKey(webhook.collectionPath);
+    return granted.some(({ loose, stored }) => {
+      const within =
+        loose === "" || loose === "." || hook === loose || hook.startsWith(`${loose}/`);
+      if (!within) return false;
+      if (folders === null || stored === null) return true;
+      return !(leftOut(webhook.collectionPath) && !leftOut(stored));
+    });
+  });
 }
