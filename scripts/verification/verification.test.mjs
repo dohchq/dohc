@@ -935,8 +935,7 @@ test("a worker loads the Postgres image shared preparation handed on", async (t)
   assert.deepEqual(waited, { scope: "js", artifact: "postgres-image", minutes: 3 });
   assert.deepEqual(calls, [
     ["unzip", "-o"],
-    ["zstd", "-d"],
-    ["docker", "load"],
+    ["bash", "-o"],
     ["docker", "inspect"],
   ]);
 });
@@ -977,7 +976,7 @@ for (const [name, wait, artifact] of [
   test(`a worker pulls the Postgres image itself when ${name}`, async (t) => {
     const { calls, command, warnings } = imageTools(t, { artifact });
     assert.equal(await receivePostgresImage("out", { command, wait }), "worker pull");
-    assert.ok(!calls.some(([executable, verb]) => executable === "docker" && verb === "load"));
+    assert.ok(!calls.some(([executable]) => executable === "bash"));
     assert.match(
       warnings()[0],
       /^No Postgres image from shared preparation after [\d.]+ s, so this worker pulls it: /u,

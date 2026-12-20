@@ -124,8 +124,7 @@ export async function receivePostgresImage(output, { wait, command = run, now = 
   const startedAt = now();
   const temporary = mkdtempSync(join(tmpdir(), "dohc-postgres-image-"));
   const zip = join(temporary, "artifact.zip"),
-    archive = join(temporary, POSTGRES_IMAGE_ARCHIVE),
-    tar = join(temporary, "postgres-image.tar");
+    archive = join(temporary, POSTGRES_IMAGE_ARCHIVE);
   const seconds = () => ((now() - startedAt) / 1000).toFixed(1);
   try {
     await wait("js", {
@@ -138,11 +137,15 @@ export async function receivePostgresImage(output, { wait, command = run, now = 
     });
     const source = readFileSync(join(temporary, "source.txt"), "utf8").trim();
     if (!existsSync(archive)) throw new Error(`shared preparation had none (${source})`);
-    await command("zstd", ["-d", "-q", "-f", "--rm", archive, "-o", tar], { timeoutMs: 120_000 });
-    await command("docker", ["load", "--quiet", "--input", tar], {
-      log: join(output, "postgres-image-load.log"),
-      timeoutMs: 120_000,
-    });
+    // Streamed, so the 270 MB tar never lands on a disk the worker's other setup is busy with.
+    await command(
+      "bash",
+      ["-o", "pipefail", "-c", 'zstd -dc "$1" | docker load --quiet', "load", archive],
+      {
+        log: join(output, "postgres-image-load.log"),
+        timeoutMs: 120_000,
+      },
+    );
     const expected = readFileSync(join(temporary, "id.txt"), "utf8").trim();
     const loaded = await imageId(command);
     if (loaded !== expected) {
