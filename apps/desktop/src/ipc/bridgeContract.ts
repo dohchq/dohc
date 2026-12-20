@@ -145,6 +145,7 @@ export {
   UpdateCheckResult,
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
+import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { OperationBridge, OperationTable } from "./operationTable";
 import type { OperationTablesBridge } from "./operationTables";
 import type { WindowEventBridge, WindowEventTable } from "./windowEventTable";
@@ -7253,6 +7254,63 @@ export const McpConfigResult = z.union([
   }),
 ]);
 export type McpConfigResult = z.infer<typeof McpConfigResult>;
+
+const PrivateAskSource = z.strictObject({
+  workspaceId: WORKSPACE_ID,
+  canvasFolder: CanvasFolder,
+  origin: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("message"), threadId: OPAQUE_ID, messageId: OPAQUE_ID }),
+    z.strictObject({ kind: z.literal("history"), momentIds: z.array(OPAQUE_ID).min(1) }),
+  ]),
+});
+export type PrivateAskSource = z.infer<typeof PrivateAskSource>;
+const PrivateAskDraft = z.strictObject({
+  preview: z.string(),
+  evidence: z.string(),
+  work: z.array(
+    z.strictObject({ name: z.string(), kind: z.enum(["page", "list"]), canEdit: z.boolean() }),
+  ),
+  canEdit: z.boolean(),
+  revision: z.string(),
+  agents: z.array(
+    z.strictObject({ id: z.string(), name: z.string(), reason: z.string().optional() }),
+  ),
+});
+export type PrivateAskDraft = z.infer<typeof PrivateAskDraft>;
+const privateAskGuard = {
+  guard: "active-workspace",
+  scope: "workspace",
+  inactiveMessage: "The private request stopped because this window changed workspaces.",
+} as const;
+export const privateAskOperations = {
+  preparePrivateAsk: {
+    ...privateAskGuard,
+    capabilityId: "agent.ask.prepare",
+    channel: "desktop:prepare-private-ask",
+    reads: true,
+    payload: PrivateAskSource,
+    result: PrivateAskDraft,
+  },
+  askPrivately: {
+    ...privateAskGuard,
+    capabilityId: "agent.ask.send",
+    channel: "desktop:ask-privately",
+    payload: PrivateAskSource.extend({
+      revision: z.string().min(1),
+      requestId: z.uuid(),
+      agentId: OPAQUE_ID,
+      allowEdits: z.boolean(),
+      question: z.string().trim().min(1, "Enter a question for your agent."),
+    }),
+    result: z.strictObject({ answer: z.string().min(1) }),
+  },
+  stopPrivateAsk: {
+    ...privateAskGuard,
+    capabilityId: "agent.ask.stop",
+    channel: "desktop:stop-private-ask",
+    payload: z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() }),
+  },
+} as const satisfies OperationTable;
 
 export const RunnerSelfTestPayload = z
   .object({

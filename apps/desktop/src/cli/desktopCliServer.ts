@@ -206,6 +206,7 @@ interface DesktopCliServerDependencies<State> {
   receivedFiles?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
   ): Promise<{ paths: string[]; access: string }>;
+  privateAsk?: CliServerOptions["privateAsk"];
   // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
   canvasBuildCheck?: CanvasBuildCheck;
   receivedCanvas?(
@@ -559,7 +560,10 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
   // chatWrites module renderer sends use. The client can claim only the
   // behavior-bearing human/agent kind; it never supplies the user id or
   // display identity.
-  async function openCliWorkspace(requested: CliRegistryWorkspace): Promise<CliOpenedWorkspace> {
+  async function openCliWorkspace(
+    requested: CliRegistryWorkspace,
+    ask?: import("../agents/privateAsk").AskCaller,
+  ): Promise<CliOpenedWorkspace> {
     const workspace = findWorkspace(requested.workspaceId);
     if (!workspace || resolve(workspace.rootPath) !== resolve(requested.rootPath)) {
       throw new Error("dohc: not inside a dohc workspace");
@@ -651,6 +655,17 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) => {
         if (operation.signal !== publicationAttachment || publicationAttachment.aborted)
           throw new Error("This workspace changed while this ran. Try again.");
+        if (ask) {
+          ask.assertCurrent();
+          return work({
+            ...operation,
+            signal: AbortSignal.any([operation.signal, ask.signal]),
+            assertCurrent() {
+              operation.assertCurrent();
+              ask.assertCurrent();
+            },
+          });
+        }
         return work(operation);
       });
     const attached =
@@ -851,12 +866,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               request: import("@dohc/cli/dataset").CliDatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
-              withAttachment((operation) => {
+              withAttachment(async (operation) => {
                 if (request.workspaceId !== workspace.workspaceId)
                   throw new Error("This workspace changed while this ran. Try again.");
                 if (request.action === "prepareRecovery" && !request.sourcePath)
                   throw new Error("Collection recovery requires an explicit sourcePath.");
-                return dependencies.dataset!(operation, request, agent);
+                const result = await dependencies.dataset!(operation, request, agent);
+                if (!ask || result.kind !== "description") return result;
+                ask.assertCurrent();
+                return { kind: result.kind, dataset: ask.project(result.dataset) };
               }),
           }
         : {}),
@@ -1138,6 +1156,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             path,
           });
           if (shareId && path !== live.path) throw new Error("Reopen this shared page.");
+          ask?.assertCurrent();
+          if (ask && live.path !== path) throw Error("This page moved. Select it again.");
           // A lossy note reads as its file, not as the editor's canonical
           // Markdown, which leaves out the parts dohc can't show.
           const file = await lossyNoteText(workspace.rootPath, live.path);
@@ -1191,12 +1211,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 if (resolved !== path || files.access !== "edit" || !files.paths.includes(resolved))
                   throw new Error("Check your Edit access to this shared page.");
               }
+              ask?.assertCurrent();
+              if (ask && resolved !== path) throw Error("This page moved. Select it again.");
               // An existing page takes the level at its current path.
               if (view?.membership === true) {
                 const level = shareViewWriteLevel(view, { path: resolved });
                 if (level !== "edit") throw new Error(needsEdit("Editing a page", view, level));
               }
               const source = await lossyNoteText(workspace.rootPath, resolved);
+              ask?.assertCurrent();
               if (
                 source !== null &&
                 createHash("sha256").update(source).digest("hex") !== allowLossySourceSha256
@@ -1756,6 +1779,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
 
   async function startDesktopCliServer(): Promise<CliServerHandle> {
     return startCliServer({
+      privateAsk: dependencies.privateAsk,
       recordSuccess: dependencies.recordSuccess,
       onToolInvoked: dependencies.onToolInvoked,
       serverAccount: dependencies.serverAccount,

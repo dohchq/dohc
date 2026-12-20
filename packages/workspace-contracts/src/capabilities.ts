@@ -481,6 +481,9 @@ const LISTED_CAPABILITIES = {
   "chat.wakes.retry": capability(
     "Try again to start this computer's agents for messages from your phone.",
   ),
+  "agent.ask.prepare": capability("Preview selected evidence for a private question."),
+  "agent.ask.send": capability("Ask your own agent a private question about a canvas."),
+  "agent.ask.stop": capability("Stop your private request."),
   "agent.run.retry": capability(
     "Run an agent's stopped request in a conversation again, as Try again does.",
   ),

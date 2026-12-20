@@ -32,11 +32,15 @@ export const RUNNER_KILL_GRACE_MS = 10_000;
 // workspace, or only the reply tool. A reply-only run also gets none of the
 // agent's own tools that write (claudeCodeTool.ts, codexRunConfig.ts,
 // openCodeDriver.ts).
-export type RunDohcTools = "all" | "reply";
+export type RunDohcTools =
+  | "all"
+  | "reply"
+  | { ask: string; access: "owner" | "view" | "comment" | "edit"; allowEdits: boolean };
 
 export const APP_QUIT_KILL_GRACE_MS = 1_500;
 
 export interface RunnerProcess {
+  readonly stdout?: ChildProcess["stdout"];
   readonly pid: number | undefined;
   hasExited(): boolean;
   onExit(listener: (exitCode: number | null, signal: NodeJS.Signals | null) => void): void;
@@ -51,7 +55,7 @@ export interface RunnerSpawnOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   detached: boolean;
-  stdio: ["pipe", number, number];
+  stdio: ["pipe", number, number] | ["pipe", "pipe", "ignore"];
   windowsHide: true;
   windowsVerbatimArguments?: boolean;
   // The prompt. It rides stdin rather than argv because it carries the
@@ -91,6 +95,7 @@ function defaultSpawnRunner(
 
 function runnerProcess(child: ChildProcess, stop?: RunnerProcess["stop"]): RunnerProcess {
   return {
+    stdout: child.stdout,
     get pid() {
       return child.pid;
     },
@@ -261,6 +266,7 @@ type ReplyServerInput = {
 };
 
 function replyServer(input: ReplyServerInput): { command: string; args: string[] } {
+  const tools = input.dohcTools;
   return {
     command: join(input.cliBin, input.platform === "win32" ? "dohc-mcp.cmd" : "dohc-mcp"),
     args: [
@@ -269,6 +275,20 @@ function replyServer(input: ReplyServerInput): { command: string; args: string[]
       "--home",
       input.stateDir,
       ...(input.dohcTools === "reply" ? ["--tool", "dohc_reply_to_chat"] : []),
+      ...(typeof tools === "object"
+        ? [
+            "--private-ask",
+            tools.ask,
+            ...(tools.access === "owner" ? [] : ["--share-access", tools.access]),
+            "--tool",
+            "dohc_read_document",
+            ...(tools.allowEdits && (tools.access === "owner" || tools.access === "edit")
+              ? ["--tool", "dohc_edit_document"]
+              : []),
+            "--tool",
+            tools.access !== "owner" ? "dohc_collection_access" : "dohc_dataset",
+          ]
+        : []),
     ],
   };
 }
@@ -423,7 +443,14 @@ export function createChatRunnerProcess(
     // Throws unless the runner may still start, such as when the workspace
     // lost its trust. Nothing awaits between it and spawn.
     assertMayStart: () => void;
+    beforePrivateAsk?: () => Promise<void>;
   }): Promise<RunnerProcess> {
+    if (typeof input.dohcTools === "object") {
+      if (input.profile?.tool !== "claude" && input.profile?.tool !== "codex")
+        throw new Error("Choose Claude Code or Codex for this question.");
+      mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
+      return startRunner(input, null);
+    }
     const logFd = prepareLog(input.logPath);
     try {
       return await startRunner(input, logFd);
@@ -440,7 +467,7 @@ export function createChatRunnerProcess(
 
   async function startRunner(
     input: Parameters<typeof spawnConfiguredRunner>[0],
-    logFd: number,
+    logFd: number | null,
   ): Promise<RunnerProcess> {
     const problem = input.profile ? ownFlagsProblem(input.profile) : null;
     if (problem)
@@ -476,7 +503,7 @@ export function createChatRunnerProcess(
       runSecret: input.runSecret,
       profile: input.profile,
     });
-    const readOnly = input.dohcTools === "reply";
+    const readOnly = input.dohcTools !== "all";
     const profile = input.profile;
     // What the tool adds: its refusals, environment, files, and arguments.
     const launch: ToolLaunch = profile
@@ -488,6 +515,7 @@ export function createChatRunnerProcess(
           logPath: input.logPath,
           platform,
           readOnly,
+          privateAsk: typeof input.dohcTools === "object",
           chained: input.chained === true,
           room: input.room === true,
           shell: input.shell === true,
@@ -543,13 +571,15 @@ export function createChatRunnerProcess(
       );
     }
     if (launch.confirm) env = await launch.confirm();
-    try {
-      const runtime: ReplyRuntimeAvailability =
-        bundledNode !== null
-          ? { source: "bundled", available: true }
-          : { source: "path", available: runnerNodeAvailable(env, platform) };
-      writeFileSync(`${input.logPath}.node`, `${JSON.stringify(runtime)}\n`, { mode: 0o600 });
-    } catch {}
+    if (logFd !== null)
+      try {
+        const runtime: ReplyRuntimeAvailability =
+          bundledNode !== null
+            ? { source: "bundled", available: true }
+            : { source: "path", available: runnerNodeAvailable(env, platform) };
+        writeFileSync(`${input.logPath}.node`, `${JSON.stringify(runtime)}\n`, { mode: 0o600 });
+      } catch {}
+    if (input.beforePrivateAsk) await input.beforePrivateAsk();
     input.assertMayStart();
     launch.beforeSpawn?.();
     const child = spawnRunner(resolved.command, resolved.args, {
@@ -558,7 +588,7 @@ export function createChatRunnerProcess(
       // Detached cmd.exe shims can leave their child waiting for stdin on Windows.
       // Windows cleanup uses taskkill; only POSIX needs a separate process group.
       detached: platform !== "win32",
-      stdio: ["pipe", logFd, logFd],
+      stdio: logFd === null ? ["pipe", "pipe", "ignore"] : ["pipe", logFd, logFd],
       windowsHide: true,
       ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       input: input.prompt,

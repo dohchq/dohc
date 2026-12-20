@@ -45,7 +45,7 @@ export const claudeCodeTool = {
   // dohc server. --restricted drops the person's settings files too, and with
   // them their hooks and plugins; --disable-slash-commands drops their skills.
   // On Windows, Claude Code runs commands through a separate PowerShell tool.
-  arguments: ({ own, runArguments, readOnly, shell, memory }) => [
+  arguments: ({ own, runArguments, readOnly, shell, memory, privateAsk }) => [
     "-p",
     ...own,
     // If the person's last flag needs a value, it takes this one, which dohc
@@ -65,7 +65,7 @@ export const claudeCodeTool = {
           "--restricted",
           "--disable-slash-commands",
           "--tools",
-          "Read,Grep,Glob",
+          privateAsk ? "" : "Read,Grep,Glob",
           "--allowedTools",
           "mcp__dohc",
         ]

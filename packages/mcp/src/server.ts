@@ -184,10 +184,15 @@ export function parseArgs(argv: string[]): ToolContext {
   let agentId: string | undefined;
   const tools = new Set<McpToolName>();
   let toolsNamed = false;
+  let privateAsk: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
     if (flag === "--workspace") root = pathArg(argv[++i], "--workspace");
-    else if (flag === "--home") home = pathArg(argv[++i], "--home");
+    else if (flag === "--private-ask") {
+      privateAsk = pathArg(argv[++i], flag);
+      if (!/^ask-[a-f0-9]{64}$/u.test(process.env.DOHC_RUN_SECRET ?? ""))
+        throw new Error("The private request has no run proof.");
+    } else if (flag === "--home") home = pathArg(argv[++i], "--home");
     else if (flag === "--share-access") shareAccess = shareAccessArg(argv[++i]);
     else if (flag === "--tool") {
       const name = argv[++i];
@@ -218,6 +223,7 @@ export function parseArgs(argv: string[]): ToolContext {
     home,
     ...(shareAccess ? { shareAccess } : {}),
     ...(tools.size > 0 ? { tools } : {}),
+    ...(privateAsk ? { privateAsk } : {}),
     ...(runId ? { runId } : {}),
     ...(agentId ? { agentId } : {}),
   };
@@ -384,8 +390,13 @@ const SAID_IN_TOOL_DESCRIPTION = new Set(["datasetPath", "expectedDatasetId"]);
 
 function forServedWorkspace<
   Union extends z.ZodDiscriminatedUnion<readonly z.ZodObject<z.ZodRawShape, z.core.$strict>[]>,
->(union: Union): Union {
-  const options = union.options.map((option) =>
+>(union: Union, privateAsk?: string): Union {
+  const actions = privateAsk
+    ? union.options.filter((option) =>
+        ["describe", "invoke"].some((action) => z.safeParse(option.shape.action!, action).success),
+      )
+    : union.options;
+  const options = actions.map((option) =>
     option.safeExtend(
       Object.fromEntries(
         Object.entries(option.shape as Record<string, z.ZodType>).flatMap(([key, field]) =>
@@ -409,6 +420,7 @@ async function inServedWorkspace<Result>(
   run: (request: Record<string, unknown>) => Promise<Result>,
 ) {
   if (request.workspaceId !== undefined) return run(request);
+  if (ctx.privateAsk) return run({ ...request, workspaceId: ctx.privateAsk });
   const { workspaceId } = await servedWorkspace(ctx);
   if (workspaceId === null)
     return {
@@ -425,13 +437,7 @@ function toolExposure(ctx: ToolContext) {
     MCP_TOOL_LEVELS[name].includes(level) && (ctx.tools?.has(name) ?? true);
 }
 
-export function createDohcMcpServer(ctx: ToolContext): McpServer {
-  const exposes = toolExposure(ctx);
-  const server = new McpServer(
-    { name: "dohc", version: "0.4.0" },
-    { instructions: buildInstructions(exposes) },
-  );
-
+function registerWorkspaceResources(server: McpServer, ctx: ToolContext) {
   for (const [name, { description }] of Object.entries(GUIDES) as [
     keyof typeof GUIDES,
     (typeof GUIDES)[keyof typeof GUIDES],
@@ -463,6 +469,19 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       ],
     }),
   );
+}
+
+export function createDohcMcpServer(ctx: ToolContext): McpServer {
+  const exposes = toolExposure(ctx);
+  const server = new McpServer(
+    { name: "dohc", version: "0.4.0" },
+    {
+      instructions: ctx.privateAsk
+        ? "Work only with the pages and lists named in this private request. Use only describe and invoke for lists."
+        : buildInstructions(exposes),
+    },
+  );
+  if (!ctx.privateAsk) registerWorkspaceResources(server, ctx);
 
   let waits = 0;
   function register<InputArgs extends z.ZodRawShape>(
@@ -609,7 +628,11 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
-      inputSchema: { request: forServedWorkspace(DatasetRequest) },
+      ...(ctx.privateAsk && {
+        description:
+          "Describe a listed Collection by datasetPath or invoke an approved operation using its revision, revisionSha256, operationId, input and a stable idempotencyKey.",
+      }),
+      inputSchema: { request: forServedWorkspace(DatasetRequest, ctx.privateAsk) },
       annotations: CHANGE_SERVER,
     },
     async ({ request }, extra) =>
@@ -621,11 +644,17 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     {
       description:
         "In a received canvas, use describe or invoke with datasetId from dohc_links_work. Invoke takes operationId, revision, revisionSha256, input and a stable idempotencyKey. Changes require Edit and the granted operation. As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
+      ...(ctx.privateAsk && {
+        description:
+          "Describe a granted list by datasetId or invoke one of its granted operations with the described revision and a stable idempotencyKey.",
+      }),
       inputSchema: {
-        request: z.union([
-          ...forServedWorkspace(DatasetAdminRequest).options,
-          ...forServedWorkspace(ReceivedListRequest).options,
-        ]),
+        request: ctx.privateAsk
+          ? forServedWorkspace(ReceivedListRequest)
+          : z.union([
+              ...forServedWorkspace(DatasetAdminRequest).options,
+              ...forServedWorkspace(ReceivedListRequest).options,
+            ]),
       },
       annotations: CHANGE_SERVER,
     },

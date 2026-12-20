@@ -818,6 +818,7 @@ export interface CliToolInvocationEvent {
 }
 
 export interface CliServerOptions {
+  privateAsk?(secret: string): import("../agents/privateAsk").AskCaller | undefined;
   recordSuccess?(invocation: CliUsageInvocation): unknown;
   onToolInvoked?(event: CliToolInvocationEvent): unknown;
   // The server account this computer is connected to. Its verbs need no
@@ -828,7 +829,10 @@ export interface CliServerOptions {
   >;
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
-  openWorkspace(workspace: CliRegistryWorkspace): Promise<CliOpenedWorkspace>;
+  openWorkspace(
+    workspace: CliRegistryWorkspace,
+    ask?: import("../agents/privateAsk").AskCaller,
+  ): Promise<CliOpenedWorkspace>;
   readWorkspaceStatus?(
     workspace: CliRegistryWorkspace,
     scope: { mountedShare: boolean },
