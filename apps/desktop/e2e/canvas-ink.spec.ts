@@ -164,8 +164,7 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await button("Create folder").click();
-    await button("New canvas").click();
+    await button("Create folder and canvas").click();
     const composer = page.getByTestId("chats-lane-composer");
     await expect(composer).toBeFocused();
     await expect(button("Room agent, Nova")).toBeVisible();

@@ -14,7 +14,6 @@ const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-ca
 const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-composer");
 
 async function ask(page: Page, name: string, prompt: string) {
-  await createCanvas(page);
   const box = composer(page);
   await expect(box).toBeFocused();
   const agent = currentRoom(page).getByRole("button", { name: "Room agent, Nova", exact: true });
@@ -62,7 +61,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await page.getByLabel("Folder name").fill("Garden");
     await page.getByRole("button", { name: "Save changes" }).click();
     await expect(page.getByRole("button", { name: /Change/ })).toContainText("Garden");
-    await page.getByRole("button", { name: "Create folder" }).click();
+    await page.getByRole("button", { name: "Create folder and canvas" }).click();
     await expect(page.getByRole("button", { name: "New canvas", exact: true })).toBeVisible();
     const root = await page.evaluate(async () => {
       const api = (
@@ -201,6 +200,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await page.keyboard.type("Unfinished");
     await page.getByRole("button", { name: "Fit to canvas" }).click();
     await writeFile(join(root, "headline.txt"), "Garden requests");
+    await createCanvas(page);
     await ask(page, "River", second);
     await waitForReply();
     await expect(active(page)).toHaveText("Form Revision");

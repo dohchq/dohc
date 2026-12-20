@@ -105,8 +105,10 @@ test("canvas lists share edits across canvases and keep the source after removal
   try {
     desktop = await launch(workspace);
     let { page } = desktop;
-    await button(page, "Create folder").click();
-    const firstTab = await createCanvas(page);
+    await button(page, "Create folder and canvas").click();
+    await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
+    await expect(page.locator(".cv-tabs button")).toHaveCount(1);
+    const firstTab = (await page.locator("[data-current-canvas]").getAttribute("aria-label"))!;
     await page.getByTestId("chats-lane-composer").fill("Pack the display");
     const board = await createList(page, "Board", "Orders");
     await addCard(board, "New record in Doing", "Blue print");
@@ -314,8 +316,7 @@ test("canvas lists all load after reopening a canvas with twelve lists", async (
   try {
     desktop = await launch(workspace);
     let { page } = desktop;
-    await button(page, "Create folder").click();
-    await createCanvas(page);
+    await button(page, "Create folder and canvas").click();
     for (const name of names) await createList(page, "Table", name);
     await allLoad(page);
     await expect(page.locator(".cv-saving")).toBeEmpty();
@@ -338,8 +339,7 @@ test("canvas Undo brings back a removed table beside another table of the same l
   try {
     desktop = await launch(workspace);
     let { page } = desktop;
-    await button(page, "Create folder").click();
-    await createCanvas(page);
+    await button(page, "Create folder and canvas").click();
     const searched = await createList(page, "Table", "Stock");
     await createRecord(searched, "Blue shirt");
     await page.keyboard.press("Escape");
