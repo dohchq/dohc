@@ -71,4 +71,30 @@ describe("listCloudSyncedHomes", () => {
       listCloudSyncedHomes({ relay: relay(401, {}), localWorkspaceIds: new Set() }),
     ).rejects.toBeInstanceOf(RelayUnauthorizedError);
   });
+
+  it("offers unfinished downloads only alongside an openable owned home", async () => {
+    const homes = await listCloudSyncedHomes({
+      relay: relay(200, {
+        workspaces: [
+          { workspaceId: "studio", name: "Studio", role: "owner", canOpen: true },
+          { workspaceId: "team", name: "Team", role: "member", canOpen: true },
+          { workspaceId: "old", name: "Old", role: "owner", canOpen: false },
+        ],
+      }),
+      localWorkspaceIds: new Set(["studio", "team", "old"]),
+      pendingRoots: new Map([
+        ["studio", "/home/sam/Studio"],
+        ["team", "/home/sam/Team"],
+        ["old", "/home/sam/Old"],
+      ]),
+    });
+    expect(homes).toEqual([
+      {
+        workspaceId: "studio",
+        name: "Studio",
+        relayUrl: `${RELAY}/`,
+        pendingRoot: "/home/sam/Studio",
+      },
+    ]);
+  });
 });

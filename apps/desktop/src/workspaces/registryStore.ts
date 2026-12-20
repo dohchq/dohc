@@ -343,6 +343,13 @@ export interface RegistryEntry extends CreatedWorkspace {
   // Durable join gate: true from registration until the first pull has
   // materialized and committed. Boot-time local writers must skip the entry.
   joinBootstrapPending?: true;
+  joinRecovery?: {
+    sessionKey: string;
+    folder: string;
+    identity: import("@dohc/workspace-contracts/relay").RelayWorkspaceIdentity;
+  };
+  // The destination picked on a second computer doesn't name the home on the server.
+  joinedCopy?: true;
   shareView?: ShareViewIdentity;
   // Shared channels joined into this workspace's chat store.
   sharedChannels?: JoinedSharedChannel[];
@@ -622,6 +629,7 @@ export function createRegistryStore(
         if (entry.joinBootstrapPending !== true) return undefined;
         const updated = { ...entry };
         delete updated.joinBootstrapPending;
+        delete updated.joinRecovery;
         return updated;
       });
     },

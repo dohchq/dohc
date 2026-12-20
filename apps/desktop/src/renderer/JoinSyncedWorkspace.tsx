@@ -9,7 +9,7 @@ import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
 import { CloudAccountRow } from "./settings/CloudAccountRow";
 import { SyncedHomesList } from "./settings/SyncedHomesList";
-import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
+import type { CloudSyncedHomesResult, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
 import { FolderChip, Step } from "./ui/Step";
@@ -25,10 +25,9 @@ type Gate =
 
 // Each field's error as of its last check, when focus left it or the person
 // pressed Join. Editing a field clears its own.
-type FieldErrors = { code?: string; folder?: string; passphrase?: string };
+type FieldErrors = { code?: string; passphrase?: string };
 
 const CODE_ERROR = "Choose a home or enter a workspace code.";
-const FOLDER_ERROR = "Choose an empty folder.";
 const PASSPHRASE_ERROR = "Enter the protected-file passphrase.";
 const WRONG_PASSPHRASE_ERROR = "That passphrase did not unlock the protected files.";
 
@@ -50,11 +49,10 @@ export function JoinSyncedWorkspace(
   const [gate, setGate] = useState<Gate>({ kind: "checking" });
   const [code, setCode] = useState("");
   const [manual, setManual] = useState(false);
+  const [home, setHome] = useState<CloudSyncedHomesResult["homes"][number] | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
-  // The folder a passphrase-less attempt already filled. Its files stay
-  // there, so the join needs another empty folder.
-  const [usedFolder, setUsedFolder] = useState<string | null>(null);
+  const [recoveryNote, setRecoveryNote] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [joining, setJoining] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -64,7 +62,6 @@ export function JoinSyncedWorkspace(
   const [error, setError] = useState<string | null>(null);
   useMouseBackButton(joining ? undefined : props.onBack);
   const codeField = useRef<HTMLInputElement>(null);
-  const folderChip = useRef<HTMLButtonElement>(null);
   const passphraseField = useRef<HTMLInputElement>(null);
   const sessionRef = useRequestSequence();
   // Guards the async join against unmount: if the parent swaps this view
@@ -173,8 +170,9 @@ export function JoinSyncedWorkspace(
   // A code edit invalidates the passphrase but keeps the folder choice.
   function selectCode(nextCode: string) {
     setCode(nextCode);
+    setHome(null);
     setNeedsPassphrase(false);
-    setUsedFolder(null);
+    setRecoveryNote(null);
     setPassphrase("");
     setPassphraseTouched(false);
     setFieldErrors({});
@@ -188,7 +186,7 @@ export function JoinSyncedWorkspace(
       const picked = await bridge().pickWorkspaceRoot();
       if (actionRequests.isCurrent(request) && picked) {
         setFolder(picked);
-        setFieldError("folder", undefined);
+        setError(null);
       }
     } catch (cause) {
       if (actionRequests.isCurrent(request)) setError(ipcErrorMessage(cause));
@@ -203,14 +201,12 @@ export function JoinSyncedWorkspace(
     if (needsPassphrase) setPassphraseTouched(true);
     const found: FieldErrors = {
       code: code.trim() ? undefined : CODE_ERROR,
-      folder: folder ? undefined : FOLDER_ERROR,
       passphrase: !needsPassphrase || passphrase ? undefined : PASSPHRASE_ERROR,
     };
     setFieldErrors(found);
-    if (found.code || found.passphrase || found.folder || !folder) {
+    if (found.code || found.passphrase) {
       if (found.code) codeField.current?.focus();
-      else if (found.passphrase) passphraseField.current?.focus();
-      else folderChip.current?.focus();
+      else passphraseField.current?.focus();
       return;
     }
     const actionRequest = actionRequests.next();
@@ -220,7 +216,13 @@ export function JoinSyncedWorkspace(
       const result = await bridge().cloudJoinWorkspace({
         sessionKey: gate.account,
         syncCode: code.trim(),
-        rootPath: folder,
+        ...(home?.pendingRoot
+          ? { resume: true }
+          : folder
+            ? { rootPath: folder }
+            : home?.name
+              ? { preferredName: home.name }
+              : {}),
         ...(needsPassphrase ? { passphrase } : {}),
       });
       if (!actionRequests.isCurrent(actionRequest)) return;
@@ -229,16 +231,15 @@ export function JoinSyncedWorkspace(
       if (!actionRequests.isCurrent(actionRequest)) return;
       if (isCloudSyncFolderCancelled(cause)) return;
       const message = ipcErrorMessage(cause, "dohc could not join this workspace.");
+      const files = message.indexOf("Files stay in ");
+      if (files >= 0) setFolder(null);
       const required = /passphrase required to unlock synced secrets/i.test(message);
       const wrong = /^Passphrase could not\b/u.test(message);
       if (required || wrong) {
         // Pre-flight checks run before any file is written, so the user retries
         // in the same folder. Only a post-mkdir race leaves files behind.
         setNeedsPassphrase(true);
-        if (/Files stay in /u.test(message)) {
-          setUsedFolder(folder);
-          setFolder(null);
-        }
+        if (files >= 0) setRecoveryNote(message.slice(files));
         setFieldErrors({ passphrase: wrong ? WRONG_PASSPHRASE_ERROR : PASSPHRASE_ERROR });
         // Selected, so typing replaces the passphrase that failed.
         passphraseField.current?.focus();
@@ -253,8 +254,6 @@ export function JoinSyncedWorkspace(
 
   function onEnter(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter" || isComposingKey(event)) return;
-    // Join may move focus to the folder chip; without this, the same Enter
-    // then presses the chip and opens the picker.
     event.preventDefault();
     void join();
   }
@@ -322,10 +321,11 @@ export function JoinSyncedWorkspace(
               selected={manual ? "" : code}
               disabled={joining || picking}
               onPick={(picked) => {
-                if (!manual && picked === code) return;
+                if (!manual && picked.code === code) return;
                 setManual(false);
                 setFolder(null);
-                selectCode(picked);
+                selectCode(picked.code);
+                setHome(picked);
               }}
             />
           ) : null}
@@ -409,22 +409,23 @@ export function JoinSyncedWorkspace(
           ) : null}
         </Step>
 
-        <Step number={3} title="Choose an empty folder on this computer" state={fieldState} last>
-          <FolderChip
-            ref={folderChip}
-            folder={folder ? displayPath(folder) : null}
-            placeholder={usedFolder ? "Choose another empty folder" : "Choose an empty folder"}
-            testId="join-choose-folder"
-            errorId={fieldErrors.folder ? "join-choose-folder-error" : undefined}
-            disabled={joining || picking}
-            onClick={() => void chooseFolder()}
-          />
-          {fieldErrors.folder ? (
-            <FieldError id="join-choose-folder-error">{fieldErrors.folder}</FieldError>
-          ) : null}
-          {usedFolder ? (
-            <p data-testid="join-used-folder" className="m-0 text-xs text-muted">
-              Files from the last attempt stay in {displayPath(usedFolder)}.
+        <Step number={3} title="Location on this computer" state={fieldState} last>
+          {home?.pendingRoot ? (
+            <p className="m-0 break-all text-xs text-muted">
+              Continue in {displayPath(home.pendingRoot)}
+            </p>
+          ) : (
+            <FolderChip
+              folder={folder ? displayPath(folder) : null}
+              placeholder="New folder in dohc"
+              testId="join-choose-folder"
+              disabled={joining || picking}
+              onClick={() => void chooseFolder()}
+            />
+          )}
+          {recoveryNote ? (
+            <p data-testid="join-used-folder" className="m-0 break-words text-xs text-muted">
+              {recoveryNote}
             </p>
           ) : null}
 
@@ -444,7 +445,7 @@ export function JoinSyncedWorkspace(
             disabled={joining || picking || (!manual && !code)}
             className="mt-2"
           >
-            {joining ? "Joining…" : "Join workspace"}
+            {joining ? "Downloading…" : home?.pendingRoot ? "Finish download" : "Join workspace"}
           </PrimaryButton>
         </Step>
       </div>

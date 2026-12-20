@@ -16,6 +16,7 @@ import { DISK_ROOT_REFUSAL, stateFolderRefusal } from "@dohc/workspace-core";
 import {
   canonicalWorkspaceRoot,
   createWorkspaceFolder,
+  joinFolderIdentity,
   DOHC_FOLDER_REFUSAL,
 } from "./createWorkspaceFolder";
 import {
@@ -143,6 +144,29 @@ describe("createWorkspaceFolder", () => {
       if (hasManifest) expect(await readFile(manifestPath, "utf8")).toBe(manifest);
     },
   );
+
+  it("recognizes a pending download by its physical folder and manifest without recreating missing metadata", async () => {
+    const root = join(base, "Studio");
+    const input = {
+      rootPath: root,
+      homeDir,
+      stateDir,
+      computer,
+      kind: "personal" as const,
+      workspaceId: "studio",
+      newFolderOnly: true,
+    };
+    const created = await createWorkspaceFolder(input);
+    const original = await joinFolderIdentity(created);
+    expect(original).toBeTruthy();
+    expect(await joinFolderIdentity({ ...created, workspaceId: "other" })).toBeNull();
+    await rename(root, join(base, "prior"));
+    await mkdir(root);
+    expect(await joinFolderIdentity(created)).toBeNull();
+    expect(await readdir(root)).toEqual([]);
+    await createWorkspaceFolder(input);
+    expect(await joinFolderIdentity(created)).not.toBe(original);
+  });
 
   it("creates a fresh workspace with its manifest and nothing else in the folder", async () => {
     const root = join(base, "personal");

@@ -176,6 +176,7 @@ async function harness() {
   const mkdir = vi.fn(async () => {
     steps.push("mkdir");
   });
+  const joinFolderIdentity = vi.fn(async () => "folder-a");
   const bindRelay = vi.fn<Dependencies["relayClientForWorkspace"]>(() => relay);
   const setRemote = vi.fn<Dependencies["setWorkspaceRemote"]>(async (id, remote) => {
     steps.push("remote");
@@ -354,6 +355,11 @@ async function harness() {
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
     usableRoot: roots.usableRoot,
+    defaultJoinRoot: () => {
+      roots.approveRoot(`${home}/dohc`);
+      return `${home}/dohc`;
+    },
+    joinFolderIdentity,
     confirmAccountSwitch,
     confirmNewWorkspaceFolder: confirmFolder,
     readdir,
@@ -399,6 +405,7 @@ async function harness() {
     uploadKeyEnvelope,
     joinPayload,
     roots,
+    joinFolderIdentity,
     workspace,
     registry,
     authorities,
@@ -701,6 +708,59 @@ describe("registered cloud handlers", () => {
       /session changed/,
     );
     expect(h.mkdir).not.toHaveBeenCalled();
+  });
+
+  it("chooses a new folder after preflight and skips a folder taken during confirmation", async () => {
+    const h = await harness();
+    const input = { ...h.joinPayload, rootPath: undefined, preferredName: "Studio" };
+    h.mkdir
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error(), { code: "EEXIST" }));
+    const result = await h.invoke(CHANNELS.cloudJoinWorkspace, input);
+    expect(result).toMatchObject({
+      workspace: { rootPath: expect.stringMatching(/\/dohc\/Studio 2$/) },
+    });
+    expect(h.mkdir).toHaveBeenCalledWith(expect.stringMatching(/\/dohc\/Studio$/), {
+      recursive: false,
+    });
+    expect(h.steps.indexOf("probe")).toBeLessThan(h.steps.indexOf("confirm-folder"));
+    expect(h.createFolder).toHaveBeenCalledWith(expect.objectContaining({ newFolderOnly: true }));
+  });
+
+  it("retries a registered interruption only in the original folder for the same account and stream", async () => {
+    const h = await harness();
+    let pending: RegistryEntry | undefined;
+    h.enable.mockImplementationOnce(async () => {
+      pending = h.registry.get("joined");
+      throw new Error("offline");
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      "Files stay in",
+    );
+    // A crash leaves the exact registered entry the rollback would have removed.
+    h.registry.set("joined", pending!);
+    const retry = { ...h.joinPayload, rootPath: undefined, resume: true };
+    const other = { ...credentials, userId: "someone-else" };
+    h.login.credentials.mockResolvedValueOnce(other);
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, { ...retry, sessionKey: chatShareSessionKey(other) }),
+    ).rejects.toThrow();
+    h.joinFolderIdentity.mockResolvedValueOnce("moved");
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).rejects.toThrow(/Remove from list/);
+    h.probe.mockResolvedValueOnce({
+      hasContent: true,
+      identity: { replicationEpoch: "changed", streamIdentity: "stream" },
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).rejects.toThrow(/Remove from list/);
+    expect(h.enable).toHaveBeenCalledOnce();
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).resolves.toMatchObject({
+      workspace: { rootPath: h.joinPayload.rootPath },
+    });
+    expect(h.enable).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceId: "joined" }), {
+      joinBootstrap: true,
+    });
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBeUndefined();
+    expect(h.createFolder).toHaveBeenCalledOnce();
   });
 
   it("stops a join when the account changes during folder confirmation", async () => {

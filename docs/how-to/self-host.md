@@ -182,7 +182,9 @@ A dohc Drive account is not required.
 The connection applies to this dohc installation; workspace permissions still determine what it can access.
 
 On another computer, choose **Join a synced workspace** and sign in to the same account on your server.
-Choose the home by name, pick an empty folder and select **Join workspace**.
+Choose the home by name and select **Join workspace**.
+dohc creates a new folder inside your dohc folder. To use a different empty folder, choose **Browse** before joining.
+If a download was interrupted, choose **Finish download** when it appears beside the home.
 If you already have a code from **Settings → Sync and sharing**, choose **Use a workspace code** to enter it instead.
 
 ## Share work

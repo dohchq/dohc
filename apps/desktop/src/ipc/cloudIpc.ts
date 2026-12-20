@@ -31,6 +31,9 @@ import {
 } from "../workspaces/chatRelayIdentity";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
 import { parseSyncCode, relayUrlsMatch } from "../workspaces/syncCode";
+import { pendingJoinFor } from "../workspaces/cloudSyncedHomes";
+import { folderSegment } from "./workspaceRegistryIpc";
+import { firstFreeFolderName } from "./workspaceFolderNameIpc";
 import {
   RelayUnauthorizedError,
   RelayWorkspaceUnavailableError,
@@ -138,10 +141,12 @@ export function registerCloudIpcHandlers<
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
   sendCollectionsUpLater(workspace: RegistryEntry): void;
   usableRoot(rootPath: string): string;
+  defaultJoinRoot(): string;
+  joinFolderIdentity(workspace: CreatedWorkspace): Promise<string | null>;
   confirmAccountSwitch?(credentials: CloudCredentials, event: Event): Promise<boolean>;
   confirmNewWorkspaceFolder?(rootPath: string, event: Event): Promise<boolean>;
   readdir(rootPath: string): Promise<string[]>;
-  mkdir(rootPath: string, options: { recursive: true }): Promise<unknown>;
+  mkdir(rootPath: string, options: { recursive: boolean }): Promise<unknown>;
   probeRelayWorkspace: typeof probeRelayWorkspace;
   fetchRelayKeyEnvelope: typeof fetchRelayKeyEnvelope;
   createJoinedWorkspace: ReturnType<typeof createJoinedWorkspaceRunner>;
@@ -459,6 +464,7 @@ export function registerCloudIpcHandlers<
   // is validated before any local state is created, so a mistyped code can
   // never mint an empty workspace; the first pull brings files, history,
   // and chats through the same engine sync path every later pull uses.
+  const joining = new Set<string>();
   registerHandler(CHANNELS.cloudJoinWorkspace, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudJoinWorkspacePayload.parse(payload);
@@ -468,6 +474,20 @@ export function registerCloudIpcHandlers<
         "That does not look like a workspace code. Copy it again from the other computer.",
       );
     }
+    if (joining.has(parsed.workspaceId)) throw new Error("This home is already downloading.");
+    joining.add(parsed.workspaceId);
+    try {
+      return await download(event, input, parsed);
+    } finally {
+      joining.delete(parsed.workspaceId);
+    }
+  });
+
+  async function download(
+    event: Event,
+    input: CloudJoinWorkspacePayload,
+    parsed: NonNullable<ReturnType<typeof parseSyncCode>>,
+  ) {
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
     function assertJoinSession() {
       const current = currentCredentials();
@@ -490,14 +510,30 @@ export function registerCloudIpcHandlers<
           "Connect to the server that hosts this workspace, then join again.",
       );
     }
-    if (findWorkspace(parsed.workspaceId)) {
+    const existing = findWorkspace(parsed.workspaceId);
+    const recovery = existing && pendingJoinFor(existing, input.sessionKey);
+    const unsafeRetry =
+      "dohc could not verify this unfinished download. In Manage workspaces, choose Remove from list for this home, then join again. Its files stay in their folder.";
+    if (
+      input.resume &&
+      (!existing ||
+        !recovery ||
+        input.rootPath ||
+        (existing.remote && !workspaceRemoteMatchesCredentials(existing.remote, credentials)))
+    ) {
+      throw new Error(unsafeRetry);
+    }
+    if (existing && !input.resume) {
+      if (existing.joinBootstrapPending) throw new Error(unsafeRetry);
       throw new Error("This workspace is already on this computer.");
     }
-    const rootPath = usableRoot(input.rootPath);
-    const existingEntries = await readdir(rootPath).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    });
+    const custom = input.rootPath ? usableRoot(input.rootPath) : null;
+    const existingEntries = custom
+      ? await readdir(custom).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        })
+      : [];
     if (existingEntries.length > 0) {
       throw new Error(
         "Choose an empty folder. The synced workspace's files will be placed inside it.",
@@ -536,21 +572,88 @@ export function registerCloudIpcHandlers<
       throw error;
     }
     assertJoinSession();
-    if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
-      throw cloudSyncFolderCancelledError();
-    }
-
     // The bootstrap binds the engine's relay client, and a join can start
     // before the daemon handshake now that the window loads during it.
     await engineDaemonStartup();
     assertJoinSession();
-    await mkdir(rootPath, { recursive: true });
+
+    const populate = async (created: CreatedWorkspace) => {
+      await openWorkspaceActivity(created, {
+        afterActivityOpen: () =>
+          withWorkspaceSyncTransition(created.workspaceId, async () => {
+            assertJoinSession();
+            const current = findWorkspace(created.workspaceId);
+            if (
+              !current?.joinBootstrapPending ||
+              current.rootPath !== created.rootPath ||
+              (recovery && pendingJoinFor(current, input.sessionKey)?.folder !== recovery.folder)
+            )
+              throw new Error(unsafeRetry);
+            await setWorkspaceRemote(created.workspaceId, {
+              serverUrl: credentials.serverUrl,
+              ownerUserId: credentials.userId,
+            });
+            assertJoinSession();
+            // The first successful pull materializes files and commits its cursor
+            // before this engine may push. A restart keeps the same ordering.
+            await activity.enableCloud(created, { joinBootstrap: true });
+            assertJoinSession();
+            completeWorkspaceJoinBootstrap(created.workspaceId);
+          }),
+      });
+    };
+
+    if (existing && recovery) {
+      if (
+        !probe.identity ||
+        probe.identity.replicationEpoch !== recovery.identity?.replicationEpoch ||
+        probe.identity.streamIdentity !== recovery.identity.streamIdentity ||
+        !recovery.folder ||
+        (await dependencies.joinFolderIdentity(existing).catch(() => null)) !== recovery.folder
+      )
+        throw new Error(unsafeRetry);
+      assertJoinSession();
+      await populate(existing);
+      notifyRenderer();
+      return CloudJoinWorkspaceResult.parse({ workspace: findWorkspace(existing.workspaceId) });
+    }
+
+    const confirm = async (path: string) => {
+      if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(path, event))) {
+        throw cloudSyncFolderCancelledError();
+      }
+      assertJoinSession();
+    };
+    const reserveDefault = async () => {
+      const base = dependencies.defaultJoinRoot();
+      const name =
+        folderSegment(input.preferredName ?? "") ?? folderSegment(parsed.workspaceId) ?? "Home";
+      const first = await firstFreeFolderName(base, name, usableRoot);
+      for (let n = 1; n <= 99; n++) {
+        const path = usableRoot(`${base}/${n === 1 ? first : name + " " + n}`);
+        await confirm(path);
+        if (n === 1) await mkdir(base, { recursive: true });
+        try {
+          await mkdir(path, { recursive: false });
+          return path;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      throw new Error("All 99 suggested folder names are in use. Choose an empty folder.");
+    };
+    const rootPath = custom ?? (await reserveDefault());
+    if (custom) {
+      await confirm(custom);
+      await mkdir(custom, { recursive: true });
+    }
     assertJoinSession();
     let summary!: ReturnType<typeof WorkspaceSummary.parse>;
     desktopMarks.mark("workspace-join-start");
     await createJoinedWorkspace({
       workspaceId: parsed.workspaceId,
       rootPath,
+      newFolderOnly: true,
       prepare: async (created) => {
         assertJoinSession();
         summary = WorkspaceSummary.parse(created);
@@ -575,31 +678,21 @@ export function registerCloudIpcHandlers<
             await installWorkspaceDataKey(created.rootPath, unwrapped),
         });
 
+        const folder = await dependencies.joinFolderIdentity(created);
         assertJoinSession();
-        return { ...created, joinBootstrapPending: true };
+        return {
+          ...created,
+          joinBootstrapPending: true,
+          joinedCopy: true,
+          ...(folder && probe.identity
+            ? { joinRecovery: { folder, identity: probe.identity, sessionKey: input.sessionKey } }
+            : {}),
+        };
       },
       populate: async (created) => {
         refreshNativeWorkspaceSurfaces();
 
-        // Now open capture, bind the remote, and enable the pull-first engine.
-        // joinBootstrap makes the engine PULL-FIRST:
-        // its start() is the first pull (materialize + cursor commit), and no
-        // push can reach the relay before that pull succeeds — a fresh join can
-        // never seed boilerplate into the remote or conflict against it.
-        await openWorkspaceActivity(created, {
-          afterActivityOpen: () =>
-            withWorkspaceSyncTransition(created.workspaceId, async () => {
-              assertJoinSession();
-              await setWorkspaceRemote(created.workspaceId, {
-                serverUrl: credentials.serverUrl,
-                ownerUserId: credentials.userId,
-              });
-              assertJoinSession();
-              await activity.enableCloud(created, { joinBootstrap: true });
-              assertJoinSession();
-              completeWorkspaceJoinBootstrap(created.workspaceId);
-            }),
-        });
+        await populate(created);
       },
       rollbackLabel: "join",
       cleanupFailureMessage: `dohc could not close the failed download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before joining again. Its folder stays. Then choose another empty folder.`,
@@ -614,11 +707,11 @@ export function registerCloudIpcHandlers<
           /^(?:Passphrase required|Passphrase could not)\b/u.test(error.message)
         ) {
           return new Error(
-            `${error.message} Files stay in ${rootPath}. Choose another empty folder to try again.`,
+            `${error.message} Files stay in ${rootPath}. dohc will use a new folder when you try again.`,
           );
         }
         return new Error(
-          `dohc could not download the workspace. Files stay in ${rootPath}. Check your connection, then choose another empty folder.`,
+          `dohc could not download the workspace. Files stay in ${rootPath}. Check your connection, then try again in a new folder.`,
         );
       },
     });
@@ -626,5 +719,5 @@ export function registerCloudIpcHandlers<
     // Scope-free: the join added a registry entry no window has active yet.
     notifyRenderer();
     return CloudJoinWorkspaceResult.parse({ workspace: summary });
-  });
+  }
 }

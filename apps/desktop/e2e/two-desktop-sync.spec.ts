@@ -179,6 +179,9 @@ test("@second-desktop finds an owned home after reconnect with the first compute
       data: { name: "Studio" },
     });
     expect(named.ok()).toBe(true);
+    const original = join(second.baseDir, "dohc", "Studio");
+    await mkdir(original, { recursive: true });
+    await writeFile(join(original, "draft.txt"), "Local work");
     await relay.stop();
     relay = null;
     desktop = await launchDesktopApp({ workspace: second });
@@ -203,19 +206,25 @@ test("@second-desktop finds an owned home after reconnect with the first compute
       }),
       contentType: "image/png",
     });
-    await chooseJoinFolder(page);
+    await expect(panel.getByTestId("join-choose-folder")).toContainText("New folder in dohc");
     await panel.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await waitForWorkspaceFile(page, workspaceId, "shared.md");
-    expect(await readFile(join(second.rootPath, "shared.md"), "utf8")).toContain(
+    expect(await readFile(join(second.baseDir, "dohc", "Studio 2", "shared.md"), "utf8")).toContain(
       "Starting together.",
     );
+    expect(await readdir(original)).toEqual(["draft.txt"]);
+    expect(await readFile(join(original, "draft.txt"), "utf8")).toBe("Local work");
     await desktop.close();
     desktop = null;
     desktop = await launchDesktopApp({ workspace: second });
     await waitForWorkspaceReady(desktop.page);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
+    const listing = await request.get(`${baseUrl}/sync/account/workspaces`, {
+      headers: { authorization: "Bearer test:e2e-user" },
+    });
+    expect(await listing.json()).toMatchObject({ workspaces: [{ workspaceId, name: "Studio" }] });
   } finally {
     await cleanupDesktopWorkspace(desktop, second);
     try {
