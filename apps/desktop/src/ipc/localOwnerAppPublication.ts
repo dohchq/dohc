@@ -725,10 +725,10 @@ export function createLocalOwnerAppPublicationHandler<
             )
             .catch((error: unknown) => {
               current();
-              if (opening === "inspect" && !readCollectionsRefusal(error)) {
+              if (opening === "inspect" && !newCollection && !readCollectionsRefusal(error)) {
                 const scrub = createDiagnosticScrubber(operation.workspace.rootPath ?? []);
                 throw new AppInspectionError(
-                  scrub(readError(error).words ?? "Couldn’t check this app."),
+                  scrub(readError(error).words ?? "") || "Couldn’t check this app.",
                 );
               }
               if (!newCollection || !stageable) throw error;

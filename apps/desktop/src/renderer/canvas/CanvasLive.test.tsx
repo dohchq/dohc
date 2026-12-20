@@ -161,10 +161,11 @@ it("names a placed app by its title, and by its folder only when it has none", a
   expect(await names(null)).toEqual(["orders"]);
 });
 
-it("shows the app build problem and checks again without approving anything", async () => {
+it("retries access and build failures without approving anything", async () => {
   const message = "Add <!doctype html> at the start of demo/index.html.";
   const publishOwnerApp = vi
     .fn()
+    .mockRejectedValueOnce(new Error("Could not read approvals"))
     .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
     .mockRejectedValueOnce(
       new Error(
@@ -196,12 +197,15 @@ it("shows the app build problem and checks again without approving anything", as
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
     </WorkspaceSessionProvider>,
   );
+  await screen.findByText("Couldn’t check this app’s access.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await screen.findByText(message);
   expect(screen.queryByText("Choose what this app can use before it opens.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await screen.findByRole("button", { name: "Open app" });
   expect(screen.queryByText(message)).toBeNull();
   expect(publishOwnerApp.mock.calls.map(([input]) => input.action)).toEqual([
+    "checkLocal",
     "checkLocal",
     "prepareLocal",
     "checkLocal",

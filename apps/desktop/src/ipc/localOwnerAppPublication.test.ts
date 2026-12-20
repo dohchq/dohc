@@ -524,6 +524,10 @@ describe("local app publication review", () => {
     });
     const prepareLocal = { action: "prepareLocal", workspaceId: "w", appRoot: "app" } as const;
     const rooted = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    await expect(
+      handler({ ...prepareLocal, opening: "inspect" }, "caller", rooted, null, true),
+    ).rejects.toBe(notSetUp);
+    expect(stageApp).not.toHaveBeenCalled();
     expect(await handler(prepareLocal, "caller", rooted, null, true)).toEqual({
       kind: "staged",
       stage,

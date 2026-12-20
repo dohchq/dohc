@@ -626,7 +626,7 @@ export class AppInspectionError extends Error {
 /** A problem reading or building an app, separate from a request to review its access. */
 export function readAppInspectionError(error: unknown): string | null {
   const { name, message } = parse(error);
-  return name === "AppInspectionError" ? message || "Couldn’t check this app." : null;
+  return name === "AppInspectionError" ? message : null;
 }
 
 /** The class of a save refused because an agent it adds is in the settings file by then. */
