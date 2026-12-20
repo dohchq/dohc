@@ -257,11 +257,16 @@ export function CanvasRuntimeHost(props: {
   // An unchanged poll answers with the status already shown, so it repaints
   // nothing that reads it.
   const lastSync = useRef<{ workspaceId: string; status: SyncStatusResult } | null>(null);
+  // How many status reads started, and the latest start that was answered.
+  const statusReads = useRef({ started: 0, answered: 0 });
   const syncQuery = useWorkspaceQuery(session, {
     key: `sync-status:${workspaceId}`,
     manual: true,
     load: async (signal) => {
+      const read = ++statusReads.current.started;
       const status = await bridge().getSyncStatus({ workspaceId });
+      if (!signal.aborted)
+        statusReads.current.answered = Math.max(statusReads.current.answered, read);
       const last = lastSync.current;
       if (last?.workspaceId === workspaceId && sameJson(last.status, status)) return last.status;
       if (!signal.aborted) lastSync.current = { workspaceId, status };
@@ -527,10 +532,11 @@ export function CanvasRuntimeHost(props: {
       });
   }, [workspaceId]);
   retryLiveDeliveryRef.current = retryLiveDelivery;
-  // The live-editing steps running in each workspace. A step runs once at a
-  // time: a second click before the status shows what the first did is
-  // dropped, so it cannot act on rows the first already changed.
-  const liveStepsRunning = useRef(new Set<string>());
+  // Each workspace's live-editing steps, with the last status read started
+  // before each ended. A click is dropped while its step runs and until a
+  // status read started after it is answered, so it cannot act on rows the
+  // step already changed.
+  const liveSteps = useRef(new Map<string, number>());
   // A live-editing Notice's Try again. Each document or share that fails
   // again is reported with its files.
   const tryLiveAgain = useCallback(
@@ -542,15 +548,18 @@ export function CanvasRuntimeHost(props: {
       couldNot = "dohc could not start live editing for",
     ) => {
       const running = `${workspaceId}\0${step}`;
-      if (liveStepsRunning.current.has(running)) return;
-      liveStepsRunning.current.add(running);
+      const ended = liveSteps.current.get(running);
+      if (ended !== undefined && statusReads.current.answered <= ended) return;
+      liveSteps.current.set(running, Infinity);
       const reportHere = () => {
         const notices = noticesRef.current;
         return notices?.workspaceId === workspaceId ? notices : null;
       };
       void run(workspaceId)
-        .finally(() => retrySyncStatus().catch(() => undefined))
-        .finally(() => liveStepsRunning.current.delete(running))
+        .finally(() => {
+          liveSteps.current.set(running, statusReads.current.started);
+          return retrySyncStatus();
+        })
         .then(
           ({ tried, failed, told = [] }) => {
             const notices = reportHere();

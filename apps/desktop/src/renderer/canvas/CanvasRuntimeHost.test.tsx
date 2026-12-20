@@ -1846,6 +1846,53 @@ describe("CanvasRuntimeHost", () => {
     expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
   });
 
+  it("drops a step's click until a status read started after the step is answered", async () => {
+    const row: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-1",
+      recovery: "cannot-write",
+    };
+    const status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
+    // Reads answer only when the test says so, the first one at once.
+    const answers: ((value: SyncStatusResult) => void)[] = [];
+    const getSyncStatus = vi.fn(() => {
+      if (getSyncStatus.mock.calls.length === 1) return Promise.resolve(status);
+      return new Promise<SyncStatusResult>((resolve) => answers.push(resolve));
+    });
+    const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
+      copyPath: "notes (kept edits).md",
+      packagePath: ".dohc/local/kept/notes.dohc-kept",
+      notInNote: 0,
+      storedOn: "this-computer" as const,
+      keptEdits: "kept" as const,
+    }));
+    const { emitActivity } = setupBridge({ getSyncStatus, saveOwnerLiveRecoveryCopy });
+    renderHost(vi.fn());
+    const action = () => screen.getByTestId("owner-live-unwritten-edits-toast-action");
+    await waitFor(() => expect(action().textContent).toBe("Save a copy"));
+
+    fireEvent.click(action());
+    // The step's own read starts, then a newer read takes its place.
+    await waitFor(() => expect(getSyncStatus).toHaveBeenCalledTimes(2));
+    act(() => emitActivity([]));
+    await waitFor(() => expect(getSyncStatus).toHaveBeenCalledTimes(3));
+    // The step's read answers, but only the newer read's answer is used.
+    await act(async () => answers[0]!(status));
+    expect(
+      await screen.findByText(/Saved a recovery copy of notes\.md in the workspace folder\./),
+    ).toBeTruthy();
+    fireEvent.click(action());
+    expect(saveOwnerLiveRecoveryCopy).toHaveBeenCalledTimes(1);
+
+    // Once that read is answered, the step can run again.
+    await act(async () => answers[1]!(status));
+    fireEvent.click(action());
+    await waitFor(() => expect(saveOwnerLiveRecoveryCopy).toHaveBeenCalledTimes(2));
+  });
+
   it("hands open pages the same paused list when a status read changes nothing about it", async () => {
     let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
     const { api, emitActivity } = setupBridge({ getSyncStatus: vi.fn(async () => status) });
