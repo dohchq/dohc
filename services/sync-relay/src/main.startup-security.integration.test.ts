@@ -133,6 +133,29 @@ describe("sync relay startup guards", () => {
     expect(stderr).toContain("DOHC_RELAY_LINK_KEY must be set");
   });
 
+  // Without the exchange key, the routes only share-web may call would accept any caller.
+  it.each([
+    ["production", "unset", "production", undefined],
+    ["production", "empty", "production", ""],
+    ["no NODE_ENV", "unset", undefined, undefined],
+  ])(
+    "refuses to start in %s when DOHC_RELAY_EXCHANGE_KEY is %s",
+    async (label, keyState, nodeEnv, exchangeKey) => {
+      const dbPath = join(
+        await tempRoot(`no-exchange-key-${label.replaceAll(" ", "-")}-${keyState}`),
+        "relay.sqlite",
+      );
+      const { code, stderr } = await spawnRelayExpectExit({
+        ...productionEnv,
+        NODE_ENV: nodeEnv,
+        DOHC_RELAY_EXCHANGE_KEY: exchangeKey,
+        SYNC_RELAY_DB_PATH: dbPath,
+      });
+      expect(code).toBe(1);
+      expect(stderr).toBe("FATAL: DOHC_RELAY_EXCHANGE_KEY must be set outside development/test.\n");
+    },
+  );
+
   it("refuses to start when DOHC_RELAY_PUBLICATION_FEED_KEY is shorter than 32 characters", async () => {
     const dbPath = join(await tempRoot("short-publication-feed-key"), "relay.sqlite");
     const { code, stderr } = await spawnRelayExpectExit({
