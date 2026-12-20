@@ -70,7 +70,7 @@ test("a Search match in a note's text opens the note at the match, placed or not
 
     // On the canvas: its widget shows the match.
     const note = page.locator("[data-current-canvas] .cv-file").filter({ hasText: "Garden notes" });
-    await expect(note.getByText("Garden notes")).toBeInViewport();
+    await expect(note.getByRole("heading", { name: "Garden notes" })).toBeInViewport();
     await expect(note.getByText("Water the beans.")).not.toBeInViewport();
     await (await find("water the beans")).click();
     await expect(search).toHaveCount(0);
