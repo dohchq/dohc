@@ -27,9 +27,8 @@ import type { Report } from "./types";
 
 // A file's comments, read the way the agent's `fileChats` and `chat` read them:
 // each Comment is a chat linked to the file, its first message the comment and
-// the rest replies.
+// the rest replies. A ✅ on the latest message resolves it.
 
-// A ✅ on the latest message resolves a comment, as the agent's `fileChats` reads it.
 const RESOLVED = COMMENT_RESOLVED_EMOJI;
 type Comment = {
   thread: ChatThreadRecord;
@@ -56,29 +55,21 @@ export function useFileCommentThreads(props: {
     key: JSON.stringify([workspaceId, path, enabled]),
     load: async () => {
       if (!enabled) return null;
-      const listed = await bridge().listFileChats({ workspaceId, path });
+      const listed = await bridge().listFileComments({ workspaceId, path });
       if ("status" in listed) return { kind: "updating" };
-      const comments = await Promise.all(
-        listed.threads.map(async (thread) => {
-          const [{ messages }, { reactions, viewerAuthorId }] = await Promise.all([
-            bridge().listChatMessages({ workspaceId, threadId: thread.id }),
-            bridge().listChatReactions({ workspaceId, threadId: thread.id }),
-          ]);
-          const last = messages.at(-1);
-          const marks = reactions.filter(
-            (each) => each.messageId === last?.id && each.emoji === RESOLVED,
-          );
+      const comments = listed.comments.map(
+        ({ thread, messages, resolvedMarks, viewerAuthorId }) => {
           // Your agent's ✅ is its own reaction, so you take it back by replying.
-          const mine = (each: (typeof marks)[number]) =>
+          const mine = (each: (typeof resolvedMarks)[number]) =>
             each.authorId === viewerAuthorId && each.authorKind === "human";
           return {
             thread,
             messages,
-            resolvedBy: marks.map((each) => each.authorDisplayName),
-            resolvedByMe: marks.some(mine),
-            resolvedByOthers: marks.some((each) => !mine(each)),
+            resolvedBy: resolvedMarks.map((each) => each.authorDisplayName),
+            resolvedByMe: resolvedMarks.some(mine),
+            resolvedByOthers: resolvedMarks.some((each) => !mine(each)),
           };
-        }),
+        },
       );
       // A comment whose first message never posted has nothing to show.
       return {

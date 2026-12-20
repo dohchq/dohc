@@ -1,6 +1,7 @@
 import {
   ListFileChatsPayload,
   ListFileChatsResponse,
+  ListFileCommentsResponse,
   ListChatBookmarksPayload,
   ListChatBookmarksResult,
   SaveChatBookmarkPayload,
@@ -68,6 +69,16 @@ const listedChatOperations = {
     inactiveMessage: "This workspace is no longer active.",
     payload: ListFileChatsPayload,
     result: ListFileChatsResponse,
+  },
+  listFileComments: {
+    capabilityId: "file.chats.list",
+    channel: "desktop:list-file-comments",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "This workspace is no longer active.",
+    payload: ListFileChatsPayload,
+    result: ListFileCommentsResponse,
   },
   listChatBookmarks: {
     capabilityId: "chat.bookmarks.list",

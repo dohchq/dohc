@@ -32,6 +32,8 @@ import {
   StartChannelThreadResult,
   MarkChatThreadReadResult,
   ListChatReactionsResult,
+  ListFileChatsResponse,
+  ListFileCommentsResponse,
   SetChatReactionResult,
   ChatThreadRecord,
   ChatMessageRecord,
@@ -42,7 +44,7 @@ import {
 import { chatFileLinkScope } from "../workspaces/chatFileLinkScope";
 import { registerOperations, type OperationHandlers } from "./operationTable";
 import { ipcWireError } from "./errorWords";
-import { listFileChatsForIpc } from "./fileChatsIpc";
+import { fileChatsReadForIpc } from "./fileChatsIpc";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import {
   accountReadReplicationOwner,
@@ -59,6 +61,7 @@ import {
   replyInThread,
   sendToStream,
 } from "@dohc/workspace-operations/chat-writes";
+import { readFileComments } from "@dohc/workspace-operations/chats";
 import { chatViewerAuthorId, reactionsForViewer } from "../mainChatIpcHandlers";
 import type {
   ChannelThreadSummary,
@@ -396,7 +399,7 @@ export function registerChatsIpcHandlers<
     // is one the share already served, and an out-of-selector thread was
     // never served by the relay nor applied by the engine boundary — there is
     // no superset here to filter.
-    return listFileChatsForIpc(async () => {
+    return fileChatsReadForIpc(ListFileChatsResponse, async () => {
       const scope = await requireChatScope(input.workspaceId);
       const { workspace, store } = scope;
       const fileObjectId = await chatFileObjectId(scope, input.path);
@@ -415,6 +418,51 @@ export function registerChatsIpcHandlers<
       };
     });
   };
+
+  // The comments column's read: every comment on the file with its messages
+  // and the ✅ on its latest message, through the reader agents use.
+  const listFileComments: ChatHandler<"listFileComments"> = async (input, { operation }) =>
+    // Reachable from a share view at every level, as listFileChats,
+    // listChatMessages and listChatReactions are.
+    fileChatsReadForIpc(ListFileCommentsResponse, async () => {
+      const scope = await requireChatScope(input.workspaceId);
+      const { workspace, store } = scope;
+      const fileObjectId = await chatFileObjectId(scope, input.path);
+      const comments = await readFileComments(store, workspace.workspaceId, fileObjectId);
+      if (comments.length === 0) return { fileObjectId, comments: [] };
+      const presentation = await presentationRequest(workspace, store, operation.assertCurrent);
+      return {
+        fileObjectId,
+        comments: await Promise.all(
+          comments.map(async ({ thread, messages, resolvedMarks }) => {
+            const viewerAuthorId = await viewerAuthorIdFor(workspace, thread.id, store);
+            return {
+              thread: {
+                ...chatThreadForIpc(thread),
+                ...(thread.quote ? { quote: thread.quote } : {}),
+              },
+              messages: await Promise.all(
+                messages.map(async (message) =>
+                  namedForViewer(
+                    scope,
+                    chatMessageForIpc(
+                      message,
+                      automationCollectionOf(workspace.workspaceId),
+                      await presentation(message, message.threadId),
+                    ),
+                  ),
+                ),
+              ),
+              resolvedMarks: reactionsForViewer(resolvedMarks.map(chatReactionForIpc), {
+                viewerAuthorId,
+                localFallbackAuthorId: localInstallationId(),
+              }),
+              viewerAuthorId,
+            };
+          }),
+        ),
+      };
+    });
 
   const chatFileMentionsPage: ChatHandler<"chatFileMentionsPage"> = async (
     { workspaceId, ...input },
@@ -1463,24 +1511,25 @@ export function registerChatsIpcHandlers<
     };
   }
 
+  // The viewer's own reactor id in one chat.
+  async function viewerAuthorIdFor(
+    workspace: RegistryEntry,
+    threadId: string,
+    store: DesktopLinkedChatStore,
+  ): Promise<string> {
+    return await chatViewerAuthorId({
+      localFallbackAuthorId: localInstallationId(),
+      resolveReplicationAuthorId: async () =>
+        (await chatRelayIdentityFor(workspace.workspaceId, { threadId }, store)).authorUserId,
+    });
+  }
+
   const listChatReactions: ChatHandler<"listChatReactions"> = async (input) => {
     // Reachable from a share view at every level. The panel loads
     // messages and reactions together, so a capture gate here refuses the
     // whole thread open, not just its reactions.
     const { workspace, store } = await requireChatScope(input.workspaceId);
-    const viewerAuthorId = await chatViewerAuthorId({
-      localFallbackAuthorId: localInstallationId(),
-      resolveReplicationAuthorId: async () =>
-        (
-          await chatRelayIdentityFor(
-            workspace.workspaceId,
-            {
-              threadId: input.threadId,
-            },
-            store,
-          )
-        ).authorUserId,
-    });
+    const viewerAuthorId = await viewerAuthorIdFor(workspace, input.threadId, store);
     const reactions = await store.listReactions({
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
@@ -1522,6 +1571,7 @@ export function registerChatsIpcHandlers<
     chatOperations,
     {
       listFileChats,
+      listFileComments,
       listChatBookmarks,
       saveChatBookmark,
       archiveChatBookmark,

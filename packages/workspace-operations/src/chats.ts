@@ -600,6 +600,42 @@ export async function listGroupsWithThreads(
   }
 }
 
+interface FileComment {
+  thread: Awaited<ReturnType<ChatReadStore["listThreadsForFile"]>>[number];
+  messages: ChatMessage[];
+  // The ✅ marks on the latest message. Any one of them resolves the comment,
+  // so a reply opens it again.
+  resolvedMarks: ChatReaction[];
+}
+
+// Each chat linked to the file, with its messages and the ✅ on its latest
+// message. A file without an object id has none.
+export async function readFileComments(
+  store: Pick<ChatReadStore, "listThreadsForFile" | "listMessages" | "listReactions">,
+  workspaceId: string,
+  fileObjectId: string | null,
+): Promise<FileComment[]> {
+  const threads = fileObjectId
+    ? await store.listThreadsForFile({ workspaceId, objectId: fileObjectId })
+    : [];
+  return await Promise.all(
+    threads.map(async (thread) => {
+      const [messages, reactions] = await Promise.all([
+        store.listMessages({ workspaceId, threadId: thread.id }),
+        store.listReactions({ workspaceId, threadId: thread.id }),
+      ]);
+      const latest = messages.at(-1);
+      return {
+        thread,
+        messages,
+        resolvedMarks: reactions.filter(
+          (each) => each.messageId === latest?.id && each.emoji === COMMENT_RESOLVED_EMOJI,
+        ),
+      };
+    }),
+  );
+}
+
 // `path` is workspace-relative. `platform` is the one whose path rules apply.
 export async function listFileChats(
   host: ChatsHost,
@@ -610,32 +646,16 @@ export async function listFileChats(
   if (!validated.ok) return pathRejected(validated.reason, path);
   try {
     const fileObjectId = await host.fileObjectId(validated.normalized);
-    const threads = fileObjectId
-      ? await host.store.listThreadsForFile({
-          workspaceId: host.workspaceId,
-          objectId: fileObjectId,
-        })
-      : [];
+    const comments = await readFileComments(host.store, host.workspaceId, fileObjectId);
     return {
       ok: true as const,
       path: validated.normalized,
       fileObjectId,
-      threads: await Promise.all(
-        threads.map(async (thread) => {
-          const [messages, reactions] = await Promise.all([
-            host.store.listMessages({ workspaceId: host.workspaceId, threadId: thread.id }),
-            host.store.listReactions({ workspaceId: host.workspaceId, threadId: thread.id }),
-          ]);
-          const latest = messages.at(-1);
-          return {
-            ...rawChatThread(thread),
-            ...(thread.quote ? { quote: thread.quote } : {}),
-            resolved: reactions.some(
-              (each) => each.messageId === latest?.id && each.emoji === COMMENT_RESOLVED_EMOJI,
-            ),
-          };
-        }),
-      ),
+      threads: comments.map(({ thread, resolvedMarks }) => ({
+        ...rawChatThread(thread),
+        ...(thread.quote ? { quote: thread.quote } : {}),
+        resolved: resolvedMarks.length > 0,
+      })),
     };
   } catch (error) {
     return failure(error, `failed to list chats for: ${path}`, host.errorDetail);

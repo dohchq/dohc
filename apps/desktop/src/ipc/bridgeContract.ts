@@ -3367,6 +3367,35 @@ export const ListChatReactionsResult = z.object({
 });
 export type ListChatReactionsResult = z.infer<typeof ListChatReactionsResult>;
 
+// A file's comments in one read: each chat linked to the file, its messages,
+// and the ✅ marks on its latest message, which resolve it.
+export const FileCommentRecord = z.object({
+  thread: ChatThreadRecord,
+  messages: z.array(ChatMessageRecord),
+  resolvedMarks: z.array(ChatReactionRecord),
+  // The viewer's own reactor id for this chat (main-derived), as
+  // listChatReactions gives it.
+  viewerAuthorId: OPAQUE_ID,
+});
+export type FileCommentRecord = z.infer<typeof FileCommentRecord>;
+
+export const ListFileCommentsResult = z.object({
+  fileObjectId: OPAQUE_ID.nullable(),
+  comments: z.array(FileCommentRecord),
+});
+export type ListFileCommentsResult = z.infer<typeof ListFileCommentsResult>;
+
+export const ListFileCommentsResponse = z.union([
+  ListFileCommentsResult,
+  z
+    .object({
+      status: z.literal("refused"),
+      code: z.literal("workspace-updating"),
+    })
+    .strict(),
+]);
+export type ListFileCommentsResponse = z.infer<typeof ListFileCommentsResponse>;
+
 export const SetChatReactionPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
