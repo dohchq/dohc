@@ -1893,6 +1893,68 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(saveOwnerLiveRecoveryCopy).toHaveBeenCalledTimes(2));
   });
 
+  it("drops a live editing step's failure that lands after a switch to another home", async () => {
+    const other: WorkspaceSummary = {
+      workspaceId: "ws-canvas-2",
+      rootPath: "/tmp/other",
+      kind: "personal",
+      mode: "local-first",
+    };
+    const row: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "incident-1",
+      recovery: "paused",
+    };
+    let fail: (error: Error) => void = () => undefined;
+    const retryOwnerLiveQuarantine = vi.fn(
+      () => new Promise((_, reject) => (fail = reject as (error: Error) => void)),
+    );
+    setupBridge({
+      getSyncStatus: vi.fn(async ({ workspaceId }: { workspaceId: string }) =>
+        workspaceId === WORKSPACE.workspaceId ? { ...SYNCED, ownerLiveQuarantines: [row] } : SYNCED,
+      ),
+      retryOwnerLiveQuarantine,
+    });
+    const accountDeletion = {
+      start: vi.fn(),
+      reviewing: () => false,
+      attach: () => () => undefined,
+    };
+    const openCanvasSettings = vi.fn();
+    const host = (workspace: WorkspaceSummary) => (
+      <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
+        <CanvasRuntimeHost
+          workspace={workspace}
+          workspaces={[WORKSPACE, other]}
+          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
+          accountDeletion={accountDeletion}
+          refreshWorkspaceRegistry={async () => [WORKSPACE, other]}
+          ready
+        >
+          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openCanvasSettings} />}
+        </CanvasRuntimeHost>
+      </WorkspaceSessionProvider>
+    );
+    const view = render(host(WORKSPACE));
+    const action = () => screen.getByTestId("owner-live-refused-edits-toast-action");
+    await waitFor(() => expect(action().textContent).toBe("Try again"));
+    fireEvent.click(action());
+    await waitFor(() => expect(retryOwnerLiveQuarantine).toHaveBeenCalledTimes(1));
+
+    // The person switches homes before the Try again fails. The host stays
+    // mounted, so only the step's own check keeps A's failure out of B.
+    view.rerender(host(other));
+    await waitFor(() =>
+      expect(screen.queryByTestId("owner-live-refused-edits-toast-action")).toBeNull(),
+    );
+    await act(async () => fail(new Error("server refused")));
+    await act(async () => undefined);
+    expect(screen.queryByText(/could not start live editing for "notes\.md"/)).toBeNull();
+  });
+
   it("hands open pages the same paused list when a status read changes nothing about it", async () => {
     let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
     const { api, emitActivity } = setupBridge({ getSyncStatus: vi.fn(async () => status) });
