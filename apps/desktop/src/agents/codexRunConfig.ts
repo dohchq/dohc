@@ -10,14 +10,11 @@ import {
 import { homedir, userInfo } from "node:os";
 import { posix, win32 } from "node:path";
 import { parse } from "smol-toml";
+import { CODEX_RUN_NAME } from "./codexTool";
 import { runsDohcMcp } from "./ownerDohcServers";
 
 type Table = Record<string, unknown>;
 type ConfigTable = { file: string; table: Table };
-
-// The run's own dohc MCP server, named apart from the person's own servers so
-// Codex keeps their settings separate.
-export const CODEX_RUN_NAME = "dohc-run";
 
 const isTable = (value: unknown): value is Table =>
   typeof value === "object" && value !== null && !Array.isArray(value);

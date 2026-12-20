@@ -1,5 +1,8 @@
 import type { ProfileToolCard } from "./agentToolCatalog";
-import { CODEX_RUN_NAME } from "./codexRunConfig";
+
+// The run's own dohc MCP server, named apart from the person's own servers so
+// Codex keeps their settings separate.
+export const CODEX_RUN_NAME = "dohc-run";
 
 const setsCodexFolder = (flag: string) => /^(-C|--cd)(=|$)|^-C./u.test(flag);
 

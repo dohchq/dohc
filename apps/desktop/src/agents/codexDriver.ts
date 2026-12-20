@@ -16,11 +16,11 @@ import {
   type ToolThread,
 } from "./agentToolThreads";
 import {
-  CODEX_RUN_NAME,
   codexConfigFiles,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
 } from "./codexRunConfig";
+import { CODEX_RUN_NAME } from "./codexTool";
 
 // Codex files its conversations by day, not by folder, so a list reads at
 // most this many of the newest.

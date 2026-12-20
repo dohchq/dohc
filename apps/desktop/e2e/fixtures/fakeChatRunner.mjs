@@ -444,10 +444,12 @@ function forgetSession(args) {
 if (profileTool) {
   const args = forgetSession(process.argv.slice(3));
   const body = selfTestMarker ?? "# Done\n\ndone: checked the exports";
-  // A profile's self-test asks for the same reply form as its runs.
+  // A profile's self-test asks for the same reply form as its runs, naming
+  // the server the launch does.
+  const server = profileTool === "codex" ? "dohc-run" : "dohc";
   if (
     !prompt.includes(
-      `the \`dohc_reply_to_chat\` tool of the \`dohc\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``,
+      `the \`dohc_reply_to_chat\` tool of the \`${server}\` MCP server with \`threadId\` \`${threadId}\` and \`runId\` \`${runId}\``,
     )
   ) {
     console.error("Unexpected reply form in the prompt");
