@@ -1,3 +1,4 @@
+import { DatasetResult } from "@dohc/cli/dataset";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,14 +81,42 @@ it.each(["view", "comment", "edit"] as const)(
         null,
       ]);
       const datasetId = randomUUID();
-      const tables = references.map(() => ({ tableId: randomUUID() }));
+      const ids = references.map(() => ({ tableId: randomUUID(), fieldId: randomUUID() }));
+      const relation = { datasetId, ...ids[1]!, many: false };
+      const tables = ids.map(({ tableId, fieldId }, i) => ({
+        tableId,
+        name: "Table " + i,
+        fields: [
+          i === 0
+            ? {
+                fieldId,
+                name: "Related",
+                type: "relation",
+                required: false,
+                unique: false,
+                relation,
+              }
+            : { fieldId, name: "ID", type: "text", required: true, unique: true },
+        ],
+      }));
       const list = {
         datasetId,
+        name: "Stock",
+        revision: 1,
+        revisionSha256: "a".repeat(64),
         tables,
-        operations: tables.flatMap(({ tableId }) => [
-          { tableId, kind: "read", readOnly: true },
-          { tableId, kind: "edit", readOnly: false },
-        ]),
+        operations: ids.flatMap(({ tableId, fieldId }, i) =>
+          ["read", "edit"].map((kind) => ({
+            tableId,
+            kind,
+            name: kind + i,
+            label: kind,
+            access: "helper",
+            operationId: randomUUID(),
+            readOnly: kind === "read",
+            fieldIds: [fieldId],
+          })),
+        ),
       };
       const lists = {
         ...session,
@@ -112,6 +141,14 @@ it.each(["view", "comment", "edit"] as const)(
         tables: tables.slice(0, 2),
         operations: list.operations.slice(0, 4).filter((op) => op.readOnly || access === "edit"),
       });
+      for (const count of [1, 2]) {
+        const { lists: visible } = await readReceivedCanvas(lists, references.slice(0, count));
+        const dataset = { ...visible.get(datasetId), datasetPath: null };
+        DatasetResult.parse({ kind: "description", dataset });
+        const field = dataset.tables![0]!.fields[0]!;
+        if (count === 1) expect(field).not.toHaveProperty("relation");
+        else expect(field).toMatchObject({ relation });
+      }
       for (const rejected of [
         { ...list, archived: true },
         { ...list, operations: list.operations.filter((op) => !op.readOnly) },

@@ -20,6 +20,47 @@ interface ReceivedCanvasSession {
   describeList(id: string): Promise<DatasetDescription>;
 }
 
+// Restrict a live description to the tables on these widgets. A relation
+// can name a field only if this description includes its target.
+export function projectCanvasList(
+  list: DatasetDescription,
+  tableIds: ReadonlySet<string>,
+  allowEdits: boolean,
+): DatasetDescription {
+  const operations = list.operations.filter(
+    (op) => tableIds.has(op.tableId) && (allowEdits || op.readOnly),
+  );
+  const fields = new Set(operations.flatMap((op) => op.fieldIds));
+  const tables = list.tables
+    .filter((table) => operations.some((op) => op.tableId === table.tableId))
+    .map((table) => {
+      const projected = {
+        ...table,
+        fields: table.fields
+          .filter((field) => field.type === "button" || fields.has(field.fieldId))
+          .map((field) => {
+            if (field.type === "button" || !field.relation || fields.has(field.relation.fieldId))
+              return field;
+            const { relation: _, ...column } = field;
+            return column;
+          }),
+      };
+      if (projected.primaryKeyFieldId && !fields.has(projected.primaryKeyFieldId))
+        delete projected.primaryKeyFieldId;
+      return projected;
+    });
+  return {
+    ...list,
+    tables,
+    operations: operations.map((op) => {
+      const visible = { ...op };
+      if (visible.rowFilter && !fields.has(visible.rowFilter.fieldId)) delete visible.rowFilter;
+      if (visible.rowStamp && !fields.has(visible.rowStamp.fieldId)) delete visible.rowStamp;
+      return visible;
+    }),
+  };
+}
+
 // A local projection can outlive access. Check the same recipient and grant
 // the engine pulled, including its generation, before returning any results.
 export async function readReceivedCanvas(session: ReceivedCanvasSession, requested?: string[]) {
@@ -59,7 +100,7 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
   const { title, cards } = record.layout;
   const visible = new Map<string, WorkReferenceView>();
   const descriptions = new Map<string, DatasetDescription | null>();
-  const lists = new Map<string, DatasetDescription>();
+  const included = new Map<string, Set<string>>();
   const references = [...new Set(workReferences(cards))].filter(
     (ref) => !requested || requested.includes(ref),
   );
@@ -87,7 +128,6 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
         const list = descriptions.get(datasetId);
         if (
           !list ||
-          list.datasetId !== datasetId ||
           list.archived ||
           !list.tables.some((table) => table.tableId === tableId) ||
           !list.operations.some(
@@ -96,20 +136,15 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
         )
           continue;
         // A grant may cover more tables than the widgets in this request.
-        const included = lists.get(datasetId) ?? { ...list, tables: [], operations: [] };
-        if (!included.tables.some((table) => table.tableId === tableId)) {
-          included.tables.push(...list.tables.filter((table) => table.tableId === tableId));
-          included.operations.push(
-            ...list.operations.filter(
-              (op) => op.tableId === tableId && (op.readOnly || selector.access === "edit"),
-            ),
-          );
-          lists.set(datasetId, included);
-        }
+        const tables = included.get(datasetId) ?? new Set<string>();
+        included.set(datasetId, tables.add(tableId));
       } else if (source?.kind !== "file" || !(await availableFile(source.path))) continue;
       visible.set(link.reference, link);
     }
   }
+  const lists = new Map<string, DatasetDescription>();
+  for (const [id, tables] of included)
+    lists.set(id, projectCanvasList(descriptions.get(id)!, tables, selector.access === "edit"));
   const widgets = cards.flatMap((card) =>
     isWorkCard(card) && visible.has(card.reference)
       ? [{ id: card.id, bounds: card.bounds, reference: card.reference }]

@@ -52,6 +52,7 @@ export async function withReceivedCanvas(
     reference: string;
     shared: { shareId: string };
     grantId: string;
+    invokeAtRelay(input: object): Promise<Response>;
     stock: List;
     prices: List;
     dataset<T>(input: Record<string, unknown>): Promise<T>;
@@ -254,6 +255,18 @@ export async function withReceivedCanvas(
       reference,
       shared,
       grantId,
+      invokeAtRelay: (input) =>
+        fetch(
+          `${relay!.baseUrl}/sync/shares/${encodeURIComponent(shared.shareId)}/datasets/${stock.datasetId}/invoke`,
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer test:${RECIPIENT}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(input),
+          },
+        ),
       stock,
       prices,
       dataset,
