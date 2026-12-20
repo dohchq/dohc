@@ -11,7 +11,7 @@ vi.mock("@dohc/workspace-contracts/capabilities", async (importOriginal) => {
       ...actual.CAPABILITIES,
       "file.write": {
         ...fileWrite,
-        mcp: { ...fileWrite.mcp, edit: [...fileWrite.mcp.edit, "dohc_write_file"] },
+        mcp: { ...fileWrite.mcp, edit: [] },
       },
       "workspace.list": {
         ...workspaceList,
@@ -25,6 +25,7 @@ it.each(["owner", "view", "comment", "edit"] as const)(
   "uses table exposure even for previously unconditional registrations at %s",
   async (level) => {
     const tools = await advertisedCapabilityTools(level === "owner" ? undefined : level);
+    expect(tools.some((tool) => tool.name === "dohc_write_file")).toBe(level === "owner");
     expect(tools.some((tool) => tool.name === "dohc_list_workspaces")).toBe(level === "view");
   },
 );

@@ -1177,7 +1177,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_write_file",
     {
       description:
-        "Write an ordinary workspace file. Markdown documents are created with dohc_create_document and changed with dohc_edit_document, and .excalidraw drawings with dohc_create_drawing and dohc_edit_drawing; this tool refuses both. Requires dohc open. History records the write under your agent name. Refuses secret or excluded paths and content over 10 MiB.",
+        "Write an ordinary workspace file. Markdown documents are created with dohc_create_document and changed with dohc_edit_document, and .excalidraw drawings with dohc_create_drawing and dohc_edit_drawing; this tool refuses both. Requires dohc open. In your own workspace, History records the agent name. At Edit in a received canvas, pass the current expectedSha256 from dohc_read_file to save one existing text file in the recipient copy. Tell the recipient to use Send changes for review. The owner has not received the change yet. Refuses secret or excluded paths and content over 10 MiB.",
       inputSchema: {
         path: z.string().min(1).max(4096),
         content: z.string(),

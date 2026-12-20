@@ -190,6 +190,7 @@ const OPTIONAL_CONTEXT = new Set([
   "makeWorkReference",
   "canvasLink",
   "receivedFiles",
+  "saveReceivedFile",
   "receivedCanvas",
   "heldChange",
   "createGroup",
@@ -375,7 +376,8 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     readOnly: situation.view !== undefined,
     joined: situation.view === "joined",
     canvasShareId:
-      situation.view === "read-only" && ["documentRead", "documentEdit", "fileList"].includes(verb)
+      situation.view === "read-only" &&
+      ["documentRead", "documentEdit", "fileList", "fileWrite"].includes(verb)
         ? "share-1"
         : undefined,
   };

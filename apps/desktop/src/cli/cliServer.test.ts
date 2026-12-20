@@ -1045,6 +1045,33 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasList", reader)).rejects.toThrow(/ended/);
   });
 
+  it("keeps a received save off the owner file writer and refuses create, batch and unpinned requests", async () => {
+    callerRunSecret = undefined;
+    registryWorkspace.readOnly = context.readOnly = true;
+    registryWorkspace.canvasShareId = context.canvasShareId = "received";
+    const save = vi.fn(async () => ({
+      ok: true as const,
+      written: ["stock.txt"],
+      recipientCopy: "Send changes",
+    }));
+    const owner = vi.fn();
+    context.saveReceivedFile = save;
+    context.writeFiles = owner;
+    const file = { path: "stock.txt", contentBase64: "eA==", expectedSha256: "a".repeat(64) };
+    const write = (files: ArgsFor<"fileWrite">["files"]) =>
+      invokeAny("fileWrite", { cwd: workspaceRoot, actor: "agent", files, requestId: "shared" });
+    for (const request of [
+      [file, file],
+      [{ ...file, createOnly: true }],
+      [{ ...file, expectedSha256: undefined }],
+    ])
+      await expect(write(request)).resolves.toMatchObject({ ok: false });
+    expect(save).not.toHaveBeenCalled();
+    await expect(write([file])).resolves.toMatchObject({ ok: true, recipientCopy: "Send changes" });
+    expect(save).toHaveBeenCalledWith(file);
+    expect(owner).not.toHaveBeenCalled();
+  });
+
   it("checks the live canvas, page and Edit level before serving a document request again", async () => {
     callerRunSecret = undefined;
     registryWorkspace.readOnly = context.readOnly = true;

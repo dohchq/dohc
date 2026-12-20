@@ -52,9 +52,9 @@ const DOCUMENT_WRITE_TOOLS = [
 ];
 
 const CHAT_WRITE_TOOLS = ["dohc_start_group_chat", "dohc_start_file_chat", "dohc_reply_to_chat"];
-// Tools a joined workspace reaches through its share profile. The socket
-// refuses them in any other share view, and the relay decides each one.
-const JOINED_TOOLS = {
+// Some tools apply only to joined workspaces or only to received canvases.
+// The socket checks which view is open.
+const PROFILE_TOOLS = {
   view: ["dohc_members", "dohc_collection_access", "dohc_publish_app"],
   comment: [
     "dohc_members",
@@ -73,6 +73,7 @@ const JOINED_TOOLS = {
     "dohc_start_file_chat",
     "dohc_create_document",
     "dohc_edit_document",
+    "dohc_write_file",
     "dohc_set_record_fields",
     "dohc_create_record",
     "dohc_create_group",
@@ -521,10 +522,10 @@ describe("share-level tool profiles", () => {
   });
 
   it.each(["view", "comment", "edit"] as const)(
-    "offers the %s profile the read tools and only its joined-workspace tools",
+    "offers the %s profile the read tools and only its permitted changes",
     async (shareAccess) => {
       const { names } = await connectedToolNames({ ...base, shareAccess });
-      const joined: readonly string[] = JOINED_TOOLS[shareAccess];
+      const joined: readonly string[] = PROFILE_TOOLS[shareAccess];
       for (const tool of [
         ...DOCUMENT_WRITE_TOOLS,
         ...CHAT_WRITE_TOOLS,

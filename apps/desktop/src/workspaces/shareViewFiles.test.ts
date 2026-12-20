@@ -278,6 +278,50 @@ const unusedReconcilePorts: Pick<
 };
 
 describe("ShareViewFiles", () => {
+  it("rechecks the recipient session after save preparation and before journaling", async () => {
+    const rootPath = await workspaceRoot();
+    const path = "notes/stock.txt";
+    const text = "Original";
+    await mkdir(join(rootPath, "notes"), { recursive: true });
+    await writeFile(join(rootPath, path), text);
+    let current = true;
+    const store = mutableTextStore({
+      initial: [{ path, text }],
+      afterMetadataRead: () => {
+        current = false;
+      },
+    });
+    const view = {
+      ...target(rootPath),
+      grantedSelector: { paths: ["notes"], access: "edit" as const, versionId: null },
+    };
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => view,
+      openStore: () => store,
+    });
+    const assertCurrent = () => {
+      if (!current) throw new Error("The shared file session changed.");
+    };
+    await expect(
+      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: "workspace-a" },
+          {
+            kind: "save",
+            path,
+            text: "After",
+            expectedContentHash: createHash("sha256").update(text).digest("hex"),
+          },
+          assertCurrent,
+        ),
+      ),
+    ).rejects.toThrow("session changed");
+    expect(store.writeTextFile).not.toHaveBeenCalled();
+    expect(await readFile(join(rootPath, path), "utf8")).toBe(text);
+  });
+
   it("refuses automation saves on mounted shares", async () => {
     const rootPath = await workspaceRoot();
     const initial = "version: 1\nautomations: []\n";

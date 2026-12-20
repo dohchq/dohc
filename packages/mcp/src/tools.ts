@@ -1060,6 +1060,7 @@ export async function writeWorkspaceFile(
     path: resolved.normalized,
     bytes: bytes.byteLength,
     sha256: sha256Hex(bytes),
+    ...(result.recipientCopy ? { recipientCopy: result.recipientCopy } : {}),
   };
 }
 

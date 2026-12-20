@@ -34,7 +34,7 @@ import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "@dohc/cli/app-publication";
-import type { CliResultByVerb } from "@dohc/cli/protocol";
+import type { CliFileWrite, CliResultByVerb } from "@dohc/cli/protocol";
 import {
   CHATS_METHOD,
   WORKSPACE_METHOD,
@@ -203,6 +203,10 @@ function canvasShareId({ shareView }: Pick<RegistryEntry, "shareView">) {
 }
 
 interface DesktopCliServerDependencies<State> {
+  saveReceivedFile?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+    file: CliFileWrite,
+  ): Promise<CliResultByVerb["fileWrite"]>;
   receivedFiles?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
   ): Promise<{ paths: string[]; access: string }>;
@@ -921,6 +925,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
       ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
+      ...(shareId && dependencies.saveReceivedFile
+        ? {
+            saveReceivedFile: attached(async (operation, file: CliFileWrite) => {
+              if (canvasShareId(operation.workspace) !== shareId)
+                throw new Error("Reopen this shared canvas.");
+              return dependencies.saveReceivedFile!(operation, file);
+            }),
+          }
+        : {}),
       ...(shareView && dependencies.receivedCanvas
         ? { receivedCanvas: () => withAttachment(dependencies.receivedCanvas!) }
         : {}),

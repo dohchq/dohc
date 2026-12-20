@@ -2940,7 +2940,13 @@ const automationRetryResultSchema = z.union([
 ]);
 
 const fileWriteResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), written: z.array(z.string()) }).strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      written: z.array(z.string()),
+      recipientCopy: z.string().optional(),
+    })
+    .strict(),
   z
     .object({
       ok: z.literal(false),

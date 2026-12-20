@@ -239,6 +239,7 @@ export interface ShareViewFiles {
     lease: WorkspaceOperationLease,
     target: ShareViewFilesTarget,
     change: ShareViewFileChange,
+    assertCurrent?: () => void,
   ): Promise<ShareViewFileChangeOutcome>;
   read(
     target: ShareViewFilesTarget,
@@ -1289,7 +1290,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       });
     },
 
-    async change(lease, requested, change) {
+    async change(lease, requested, change, assertCurrent) {
       assertLease(lease);
       return withCurrentTarget(requested, async (target) => {
         assertLease(lease, target);
@@ -1304,9 +1305,11 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             target,
             joined ? shareViewWriterOf(target, dependencies.signedInAccount.current()) : undefined,
           );
+        assertCurrent?.();
         const selector = admitted();
         return withOwnerCapability(lease, target, (owner) =>
           applyChange(lease, target, change, selector, owner, () => {
+            assertCurrent?.();
             admitted();
           }),
         );

@@ -53,6 +53,7 @@ export async function withReceivedCanvas(
   check: (share: {
     owner: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
+    ownerRoot: string;
     page: LaunchedDesktopApp["page"];
     title: string;
     folder: string;
@@ -70,7 +71,7 @@ export async function withReceivedCanvas(
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
-  options: { live?: boolean; handoff?: boolean } = {},
+  options: { live?: boolean; handoff?: boolean; textFile?: boolean } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -208,6 +209,7 @@ export async function withReceivedCanvas(
       ? "Avoid backorders. Check the draft against available stock."
       : "Bring the float to the fair.";
     await writeWorkspaceFiles(ownerTemp, [
+      ...(options.textFile ? [{ path: folder + "/Notes.txt", contents: "Original" }] : []),
       { path: pagePath, contents: "# Plan\n\n" + plan + "\n" },
     ]);
     await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
@@ -280,7 +282,8 @@ export async function withReceivedCanvas(
             workReferences?: Array<{ reference: string }>;
           };
           const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-          return paths.has(pagePath) &&
+          return (!options.textFile || paths.has(folder + "/Notes.txt")) &&
+            paths.has(pagePath) &&
             paths.has(`${folder}/canvas.dohc.json`) &&
             workReferences.some((mapping) => mapping.reference === reference) &&
             workReferences.length === 2
@@ -327,9 +330,10 @@ export async function withReceivedCanvas(
       return config;
     };
     await check({
+      ownerRoot: ownerTemp.rootPath,
       workspaceId,
       profileAt: async (level) => {
-        if (level !== "edit") {
+        if ((await profile()).args.at(-1) !== level) {
           await cli("share", "level", shared.shareId, grantId, level);
           await page.getByRole("button", { name: "Refresh", exact: true }).click();
         }

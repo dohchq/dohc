@@ -353,7 +353,13 @@ export const SOCKET_SAMPLES: {
   collectionCreateRecord: [{ collectionPath: "people", name: "ada", fields: {} }],
 
   // Files and documents.
-  fileWrite: [{ files: [{ path: "a.md", contentBase64: "aGk=" }], requestId: REQUEST_ID }],
+  fileWrite: [
+    { files: [{ path: "a.md", contentBase64: "aGk=" }], requestId: REQUEST_ID },
+    {
+      files: [{ path: "notes.txt", contentBase64: "aGk=", expectedSha256: "a".repeat(64) }],
+      requestId: REQUEST_ID,
+    },
+  ],
   fileDuplicate: [{ path: "a.md", requestId: REQUEST_ID }],
   fileMove: [{ fromPath: "a.md", toPath: "notes/b.md", requestId: REQUEST_ID }],
   fileDelete: [{ path: "a.md", requestId: REQUEST_ID }],
