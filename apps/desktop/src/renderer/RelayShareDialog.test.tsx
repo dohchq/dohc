@@ -1178,6 +1178,56 @@ codex mcp login dohc-share`);
 describe("people and links on one surface", () => {
   const PLAN: RelayShareTarget = { kind: "paths", paths: ["docs/plan.md"] };
 
+  it("copies a canvas invitation as its share code and gives its browser link second; a file's leads with the link", async () => {
+    bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
+    const code = "dohc-share:share-ana:http://relay.test";
+    const browser = "https://share.dohc.test/s/edit/ana";
+    const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+    bridgeMock.getShareCopyDetails.mockResolvedValue({
+      status: "active",
+      shareCode: code,
+      browserInvitationUrl: browser,
+    });
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([
+        invitedRow("ana", "ana@dohc.test", {
+          access: "edit",
+          selector: { paths: [canvas], versionId: null },
+        }),
+      ]),
+    );
+    const user = userEvent.setup();
+    const view = render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{
+          kind: "paths",
+          paths: [canvas],
+          label: "Print fair",
+          canvas: { id: "11111111-2222-4333-8444-555555555555" },
+        }}
+        onClose={() => {}}
+      />,
+    );
+    const row = await screen.findByTestId("share-invited-ana");
+    await choosePersonOption(user, row, "Copy invitation");
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(code));
+    await choosePersonOption(user, row, "Copy browser link");
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(browser));
+    expect(screen.queryByRole("menuitem", { name: "Copy share code", hidden: true })).toBeNull();
+    view.unmount();
+
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([invitedRow("ana", "ana@dohc.test", { access: "edit" })]),
+    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const fileRow = await screen.findByTestId("share-invited-ana");
+    await choosePersonOption(user, fileRow, "Copy invitation");
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(browser));
+    await choosePersonOption(user, fileRow, "Copy share code");
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(code));
+  });
+
   it("removes a person's access from their menu, and hands Undo to the shell", async () => {
     const both = sharingAccess([
       invitedRow("ana", "ana@dohc.test"),
