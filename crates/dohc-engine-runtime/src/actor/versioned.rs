@@ -1190,8 +1190,8 @@ fn take_in_named_disk(
     };
     let ahead: bool = store.read_with(|conn| {
         conn.query_row(
-            "SELECT ?2=COALESCE((SELECT version_id FROM active_versions WHERE workspace_id=?1),
-                 'main')
+            "SELECT ?2 IS COALESCE((SELECT version_id FROM active_versions WHERE workspace_id=?1),
+                 (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))
                AND NOT EXISTS(SELECT 1 FROM path_aliases a
                  JOIN snapshots s USING (workspace_id, version_id, object_id)
                  WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3
