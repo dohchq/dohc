@@ -250,7 +250,6 @@ export function CanvasFooter({
     };
   });
   function renderStrip() {
-    if (tabs.length < 2) return null;
     return (
       <div
         ref={strip}

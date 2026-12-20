@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ArrowRight, Bot, ChevronDown, MessageCircle, Settings2 } from "lucide-react";
+import { Bot, ChevronDown, FileText, FileUp, MessageCircle, Settings2, Table2 } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import {
@@ -46,6 +46,8 @@ import {
 import type { TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
+import { createMarkdown } from "./CanvasFooter";
+import { importCanvasFiles } from "./canvasImport";
 import "./room.css";
 
 function read(key: string) {
@@ -315,6 +317,7 @@ function RoomAgent(props: {
 
 type RoomProps = {
   ctx: CanvasContext;
+  onNewList: () => void;
   focusComposer?: () => void;
   focusMessageId?: string;
   focusThreadId?: string;
@@ -327,6 +330,7 @@ export function CanvasRoom(props: RoomProps) {
 
 function Room({
   ctx,
+  onNewList,
   scope,
   focusComposer,
   focusMessageId,
@@ -430,6 +434,26 @@ function Room({
             canvasTitles: ctx.canvasTitles,
             picker,
             replyDraft,
+            emptyAction: !shared && (
+              <div className="cv-room-setup">
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    // The new editor takes focus only if the person hasn't moved elsewhere.
+                    event.currentTarget.blur();
+                    void createMarkdown(ctx);
+                  }}
+                >
+                  <FileText size={15} /> New note
+                </button>
+                <button type="button" onClick={onNewList}>
+                  <Table2 size={15} /> New list
+                </button>
+                <button type="button" onClick={() => void importCanvasFiles(ctx)}>
+                  <FileUp size={15} /> Import files
+                </button>
+              </div>
+            ),
             picture: (
               <svg
                 className="cv-room-mark"
@@ -459,7 +483,6 @@ function Room({
                   <button type="button" onClick={openAgents} data-setup="true">
                     <Bot size={15} aria-hidden />
                     Set up an agent
-                    <ArrowRight size={14} aria-hidden />
                   </button>
                 )}
               </div>

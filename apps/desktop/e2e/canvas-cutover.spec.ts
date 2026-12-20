@@ -450,7 +450,7 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
     await button("Add").click();
     await expect(page.getByLabel("Search library")).toBeVisible();
     await writeFile(marker, JSON.stringify({ ...renamed, deleted: true }));
-    await expect(page.locator(".cv-single-title")).toHaveText("Canvas");
+    await expect(page.locator(".cv-tabs [aria-current=page]")).toHaveText("Canvas");
     await expect(page.getByLabel("Search library")).toHaveCount(0, { timeout: 3000 });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
@@ -520,9 +520,9 @@ test("@canvas-cutover-home @canvas-tab-actions delete and restore canvases witho
     await expect(reopened.getByRole("button", { name: "Restore Fair" })).toBeVisible();
     await reopened.screenshot({ path: test.info().outputPath("canvas-deleted.png") });
     await reopened.getByRole("button", { name: "Restore Fair" }).click();
-    await expect(reopened.locator(".cv-single-title")).toHaveText("Fair");
+    await expect(reopened.locator(".cv-tabs [aria-current=page]")).toHaveText("Fair");
     await expect(reopened.getByTestId("chats-lane-composer")).toHaveValue("Bring this back");
-    await expect(reopened.locator(".cv-tabs")).toHaveCount(0);
+    await expect(reopened.locator(".cv-tabs button")).toHaveCount(1);
     expect(await readFile(join(workspace.rootPath, "notes.md"), "utf8")).toBe("Keep me");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

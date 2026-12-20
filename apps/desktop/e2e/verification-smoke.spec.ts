@@ -91,6 +91,30 @@ test("@verification-smoke the canvas desktop opens a local folder and remembers 
   }
 });
 
+test("@verification-smoke an empty Room can start a list and note without losing its draft", async () => {
+  const workspace = await createTempWorkspace();
+  const desktop = await launchDesktopApp({ workspace });
+  try {
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    const draft = page.getByTestId("chats-lane-composer");
+    await expect(draft).toBeFocused();
+    await draft.fill("Pack the display");
+    await button("New list").click();
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await expect(name).toHaveValue("Tasks");
+    await name.press("Enter");
+    await expect(page.getByRole("article", { name: "Tasks", exact: true })).toBeVisible();
+    await button("New note").click();
+    await expect(page.getByTestId("markdown-editor")).toBeFocused();
+    await expect(draft).toHaveValue("Pack the display");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@verification-smoke New canvas starts a focused Room and keeps each conversation separate", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
@@ -201,7 +225,7 @@ test("@verification-smoke canvas tabs manage the chosen layout without switching
     await button("Open an existing folder").click();
     await button("New canvas").click();
     await expect(button("Add")).toBeVisible();
-    await expect(tabs).toHaveCount(0);
+    await expect(active).toHaveText("Canvas");
     await expect(page.locator(".cv-top").getByRole("button", { name: "Canvases" })).toHaveCount(0);
     await button("Add").click();
     await page.getByLabel("Search library").fill("proof.md");
@@ -237,7 +261,7 @@ test("@verification-smoke canvas tabs manage the chosen layout without switching
       await item("Settle canvas").click();
       await expect(page.locator("[data-current-canvas]")).toHaveAccessibleName("Canvas 2");
     }
-    await expect(tabs).toHaveCount(0);
+    await expect(active).toHaveText("Canvas 2");
     await button("Workspace menu").click();
     await item("Settled canvases").click();
     await page.locator(".cv-option").getByRole("button", { name: "Studio", exact: true }).click();

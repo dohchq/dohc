@@ -614,7 +614,7 @@ function Desk({
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
     setSheet(null);
-  const [quick, setQuick] = useState<QuickSection>();
+  const [quick, setQuick] = useState<QuickSection | "New list">();
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
   const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
@@ -1456,8 +1456,9 @@ function Desk({
     return [...alsoOn].filter(([, item]) => item.canvases.length);
   }
   const multiple = tabs.length > 1;
-  // The list moves between the top bar and the tab strip, and its dismiss listeners stay behind.
-  useEffect(() => setList(false), [multiple]);
+  // Without an open canvas the list moves from the tab strip to the top bar.
+  const hasCanvas = !!current;
+  useEffect(() => setList(false), [hasCanvas]);
   if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
@@ -1769,7 +1770,7 @@ function Desk({
   const canvasList = list && (
     <div className="cv-pop cv-glass" ref={picker} tabIndex={-1} role="group" aria-label={listTitle}>
       <div className="cv-list-heading">
-        {archive && multiple && (
+        {archive && current && (
           <button
             className="cv-icon"
             aria-label="Back to open canvases"
@@ -2173,6 +2174,10 @@ function Desk({
                     (!expanded || expanded === p.id) ? (
                     <CanvasRoom
                       ctx={contextForCard}
+                      onNewList={() => {
+                        show("add");
+                        setQuick("New list");
+                      }}
                       focusComposer={focusRoom === canvas ? focused : undefined}
                       focusMessageId={
                         roomFocus?.canvasId === canvas ? roomFocus.messageId : undefined
@@ -2330,13 +2335,8 @@ function Desk({
               dohc
             </span>
           )}
-          {!multiple && current && (
-            <span className="cv-single-title" title={current.layout.title}>
-              {current.layout.title}
-            </span>
-          )}
         </div>
-        {!multiple && canvasList}
+        {!current && canvasList}
         <span className="cv-saving" role="status">
           {creating ? "Creating…" : saving ? "Saving…" : ""}
           {recovery && later === review && (

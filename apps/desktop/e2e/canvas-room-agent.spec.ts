@@ -77,7 +77,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     expect(relative(await realpath(workspace.baseDir), await realpath(root))).not.toMatch(
       /^(?:\.\.|[a-z]:)/i,
     );
-    const active = (p: Page) => p.locator(".cv-single-title, .cv-tabs [aria-current=page] span");
+    const active = (p: Page) => p.locator(".cv-tabs [aria-current=page] span");
     await ask(page, "Nova", first);
     const box = composer(page);
     await box.fill("Hold this thought");

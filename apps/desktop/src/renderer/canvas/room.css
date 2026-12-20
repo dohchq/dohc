@@ -7,6 +7,8 @@
 
 .cv-room-setup {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-content: center;
   & button {
     display: inline-flex;
@@ -19,13 +21,14 @@
     border-radius: 9px;
     cursor: pointer;
     &:hover {background: var(--cv-hover)}
-    &[data-setup="true"] {
+    &:not([data-setup]) {
       padding: 7px 12px;
       border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
       background: color-mix(in srgb, currentColor 6%, var(--cv-card));
       border-radius: 12px;
       &:hover {background: color-mix(in srgb, currentColor 12%, var(--cv-card))}
     }
+    &[data-setup] {color:var(--cv-muted);font-weight:500}
     &:focus-visible {outline: 2px solid currentColor}
   }
 }
