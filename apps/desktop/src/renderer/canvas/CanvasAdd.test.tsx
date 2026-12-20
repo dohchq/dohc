@@ -324,6 +324,144 @@ it("offers the live apps and addressed tables, hiding shared apps, sites that bu
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("opens a named board draft from Add and keeps the query on Back", async () => {
+  const { ctx } = emptyHome();
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "new board Spring Fair" } });
+  await screen.findByRole("button", { name: "New board, Spring Fair" });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(screen.queryByLabelText("Name")).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Spring Fair");
+  expect(screen.getByLabelText("Columns")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("new board Spring Fair");
+  expect(ctx.open).not.toHaveBeenCalled();
+  expect(api.dataset.mock.calls.some(([input]) => input.action === "create")).toBe(false);
+});
+
+it("reuses a named list or note before creating another one", async () => {
+  const { ctx } = picker();
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "list Items" } });
+  expect(screen.queryByText("New table")).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith(expect.objectContaining({ tableId: "item" }));
+  fireEvent.change(input, { target: { value: "note Intro" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "orders/intro.md" });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["board Items", "board", "status"],
+  ["Items calendar", "calendar", "due"],
+])("reuses the requested view for %s on Enter", async (value, kind, field) => {
+  const { ctx } = picker();
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ tableId: "item", view: { kind, field } }),
+  );
+});
+
+it.each([
+  ["Task board", "Task", "board"],
+  ["Tasks calendar", "Tasks", "calendar"],
+])("prefers the explicit view in %s", async (value, name, kind) => {
+  emptyHome();
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value } });
+  await screen.findByText(/^New (board|calendar|table)$/);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole("heading").textContent).toBe("New " + kind);
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(name);
+});
+
+it("offers familiar names and takes a web address only as far as the editable form", async () => {
+  const { ctx } = picker();
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  for (const [value, label] of [
+    ["notes", "Note"],
+    ["lists", "New table"],
+    ["kanban", "New board"],
+    ["calendars", "New calendar"],
+    ["Groceries board", "New board"],
+    ["files", "From device"],
+    ["plan.md", "No matches"],
+  ] as const) {
+    fireEvent.change(input, { target: { value } });
+    expect(screen.getByText(label)).toBeTruthy();
+  }
+  const address = "https://example.org/March";
+  fireEvent.change(input, { target: { value: address } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByLabelText<HTMLInputElement>("Web address").value).toBe(address);
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("Back"));
+  expect(screen.getByLabelText<HTMLInputElement>("Search library").value).toBe(address);
+});
+
+it("keeps a failed lookup from turning Enter into a write", async () => {
+  api.dataset.mockRejectedValueOnce(new Error("offline"));
+  picker();
+  await screen.findByRole("alert");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "notes" } });
+  expect(screen.getByText("Note")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "list" } });
+  expect(screen.queryByText("New table")).toBeNull();
+});
+
+it("doesn't turn a named note into a match from a deleted canvas or a fallback file name", async () => {
+  const ctx = context();
+  ctx.files = [
+    { path: "canvas-old/Receipts.md", kind: "file" },
+    { path: "Untitled.md", kind: "file" },
+    { path: "Q1 Budget.md", kind: "file" },
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} deletedFolders={new Set(["canvas-old"])} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note Receipts" } });
+  expect(screen.queryByText("Receipts.md")).toBeNull();
+  fireEvent.change(input, { target: { value: "note ..." } });
+  expect(screen.queryByText("Untitled.md")).toBeNull();
+  fireEvent.change(input, { target: { value: "note Untitled" } });
+  expect(screen.getByText("Untitled.md")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "note Q1: Budget" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "Q1 Budget.md" });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
+it("keeps creation shortcuts out of Find and widget replacement", async () => {
+  for (const mode of [{ search: true }, { noRoom: true }]) {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={context()} close={vi.fn()} {...mode} />
+      </WorkspaceSessionProvider>,
+    );
+    await screen.findByText("Items");
+    if ("noRoom" in mode) expect(screen.getByText("Note")).toBeTruthy();
+    for (const value of ["notes", "calendar", "website", "plan.md"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+      expect(screen.getByText("No matches")).toBeTruthy();
+    }
+    cleanup();
+  }
+});
+
 it("places an existing note before offering a new Markdown file in search", async () => {
   const ctx = context();
   const path = "Shop/Market notes.md";
@@ -339,7 +477,7 @@ it("places an existing note before offering a new Markdown file in search", asyn
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(document.activeElement).toBe(screen.getByText("Market notes.md").closest("button"));
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(screen.getByText("Markdown").closest("button"));
+  expect(document.activeElement).toBe(screen.getByText("Note").closest("button"));
   input.focus();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
@@ -423,8 +561,16 @@ it("lets a person choose when several choice fields are readable", async () => {
     ],
   });
   const { ctx } = picker();
-  fireEvent.click(screen.getByRole("button", { name: "Board" }));
-  fireEvent.click(await screen.findByText("Tasks"));
+  await screen.findByText("Tasks");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "Tasks board" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText("Priority")).toBeTruthy();
+  expect(screen.queryByText("Note")).toBeNull();
+  fireEvent.click(screen.getByLabelText("Back"));
+  const restored = screen.getByLabelText<HTMLInputElement>("Search library");
+  expect(restored.value).toBe("Tasks board");
+  fireEvent.keyDown(restored, { key: "Enter" });
   expect(ctx.open).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Priority"));
   expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
@@ -465,7 +611,7 @@ it("creates a Markdown file without replacing an existing file or folder", async
     </WorkspaceSessionProvider>,
   );
   fireEvent.change(screen.getByLabelText("Search library"), { target: { value: "markdown" } });
-  fireEvent.click(screen.getByText("Markdown"));
+  fireEvent.click(screen.getByText("Note"));
   await waitFor(() =>
     expect(ctx.open).toHaveBeenCalledWith(
       {

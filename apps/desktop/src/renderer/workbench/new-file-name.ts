@@ -7,8 +7,9 @@ const PAGE_NAME_LIMIT = 120;
 // hold on Windows, macOS or Linux become spaces, runs of spaces close up, and
 // leading dots (a hidden file) and trailing dots and spaces (which Windows
 // drops) go. A title that still names no file this computer can write, such
-// as CON, or names nothing at all, is Untitled.
-export function pageFileStem(title: string, platform: string): string {
+// as CON, or names nothing at all, uses the fallback. Search passes an empty
+// string so an invalid name never selects an unrelated Untitled.md.
+export function pageFileStem(title: string, platform: string, fallback = "Untitled"): string {
   const cleaned = title
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
@@ -17,7 +18,7 @@ export function pageFileStem(title: string, platform: string): string {
     .slice(0, PAGE_NAME_LIMIT)
     .join("")
     .replace(/[. ]+$/, "");
-  return stem && validateUserMaterializePath(`${stem}.md`, { platform }).ok ? stem : "Untitled";
+  return stem && validateUserMaterializePath(`${stem}.md`, { platform }).ok ? stem : fallback;
 }
 
 // The engine takes paths of up to 1,024 bytes.

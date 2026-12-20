@@ -1,5 +1,6 @@
 import {
   AppWindow,
+  CalendarDays,
   Check,
   ChevronDown,
   Eye,
@@ -10,6 +11,7 @@ import {
   ScanEye,
   FileText,
   Globe,
+  SquareKanban,
   Table2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -26,7 +28,7 @@ import type { CanvasContext, Point } from "./types";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
-export type QuickSection = "Apps" | "Table" | "Browser";
+export type QuickSection = "Apps" | "Table" | "Board" | "Calendar" | "Browser";
 
 export function CanvasStyle({
   current,
@@ -107,11 +109,7 @@ export async function createMarkdown(
       }
       takeTypeAhead(hold);
       ctx.refresh();
-      ctx.report(
-        "Couldn’t create a Markdown file.",
-        cause,
-        () => void createMarkdown(ctx, options),
-      );
+      ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }
   }
@@ -215,10 +213,12 @@ export function CanvasFooter({
     moved.current = null;
   }, [tabs]);
   const actions = [
-    { label: "Markdown", icon: FileText, run: () => void createMarkdown(ctx) },
+    { label: "Note", icon: FileText, run: () => void createMarkdown(ctx) },
     { label: "Room", icon: MessageCircle, run: () => ctx.open({ kind: "room" }) },
     { label: "Apps", icon: AppWindow, run: () => add("Apps") },
     { label: "Table", icon: Table2, run: () => add("Table") },
+    { label: "Board", icon: SquareKanban, run: () => add("Board") },
+    { label: "Calendar", icon: CalendarDays, run: () => add("Calendar") },
     { label: "Browser", icon: Globe, run: () => add("Browser") },
     { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
