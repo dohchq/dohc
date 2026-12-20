@@ -1714,7 +1714,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
           (candidate) => candidate.objectId === objectId && serverIncident(candidate) === incident,
         );
         if (!row || row.recovery === "retrying")
-          throw new Error("This document changed. Open Live documents to check it.");
+          throw new Error("This document changed. Check where it stands now, then try again.");
         if (row.earlier) throw new ServerKeptEditsConflict(true);
         await serverKeptEditsAction(workspace.workspaceId, row, () =>
           withServerSession(workspace.workspaceId, (session, signal) =>
@@ -1756,7 +1756,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
             "These edits were kept after a restore and cannot be sent again. Save a recovery copy using this path and incident.",
           );
         if (!row || row.outboxId === null || row.recovery !== "paused") {
-          throw new Error("This document changed. Open Live documents to check it.");
+          throw new Error("This document changed. Check where it stands now, then try again.");
         }
         const outboxId = row.outboxId;
         await outbox.retryQuarantine({ ...row, outboxId });
@@ -1795,7 +1795,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         );
         const { binding, snapshot } = record ?? {};
         if (!binding || !snapshot)
-          throw new Error("This document changed. Open Live documents to check it.");
+          throw new Error("This document changed. Check where it stands now, then try again.");
         try {
           const released = await client.ownerYDocRelease(
             { id: 0, workspace: handle, deadlineMs: 30_000 },
@@ -1847,7 +1847,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
       const recovery = await import("./ownerLiveRecoveryCopy");
       const releases = dependencies.ownerLiveReleases;
       const records = await releases.list(workspace.workspaceId);
-      const changed = () => new Error("This document changed. Open Live documents to check it.");
+      const changed = () =>
+        new Error("This document changed. Check where it stands now, then try again.");
       const named =
         incident === undefined
           ? undefined
@@ -1992,7 +1993,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         };
       const record = read.record;
       if (!record)
-        throw new Error("dohc has no kept edits for this file. Open Live documents to check it.");
+        throw new Error("dohc has no kept edits for this file now, so there is nothing to save.");
       // Ends the record it saved, never a later one that replaced it.
       const end = async () => {
         await releases.remove(workspace.workspaceId, record.objectId, record);

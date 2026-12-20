@@ -45,7 +45,7 @@ export const LIVE_NOTE_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["document", "resume"],
-      summary: "Resume live editing for a document, as Resume does in Live documents.",
+      summary: "Resume live editing for a document.",
       operands: "<path>",
       notes: [
         "Accepts a document whose canResume is true in live. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it.",
@@ -57,7 +57,7 @@ export const LIVE_NOTE_WRITE_DECLARATIONS = {
     mcp: {
       tool: "dohc_resume_live_editing",
       description:
-        "Resume live editing for a document, as Resume does in Live documents. Accepts a row whose `canResume` is true in dohc_list_live_documents. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it; `already: true` means it was already live, and dohc records no one. `ended: true` means its file was moved, deleted or replaced: the server's pause of it ended and live editing stays off. Then read dohc_list_live_documents: `preparing` until the server starts the document, then `ready`. Owner workspace only.",
+        "Resume live editing for a document. Accepts a row whose `canResume` is true in dohc_list_live_documents. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it; `already: true` means it was already live, and dohc records no one. `ended: true` means its file was moved, deleted or replaced: the server's pause of it ended and live editing stays off. Then read dohc_list_live_documents: `preparing` until the server starts the document, then `ready`. Owner workspace only.",
       levels: ["owner"],
       hints: "change",
       group: "sync-and-recovery",

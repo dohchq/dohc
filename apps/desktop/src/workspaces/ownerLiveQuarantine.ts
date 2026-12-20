@@ -42,7 +42,7 @@ export class ServerKeptEditsConflict extends Error {
     super(
       earlier
         ? "The server kept these edits in an earlier copy of this workspace. Save a recovery copy to get them back."
-        : "This document changed. Open Live documents to check it.",
+        : "This document changed. Check where it stands now, then try again.",
     );
   }
 }
@@ -464,7 +464,7 @@ export async function readOwnerLiveQueue(
   try {
     const pending = await outbox.readRecovery(record.outboxId);
     if (pending.state !== "quarantined" || !sameGeneration(pending.binding, record.binding)) {
-      throw new Error("This document changed. Open Live documents to check it.");
+      throw new Error("This document changed. Check where it stands now, then try again.");
     }
     return pending;
   } finally {

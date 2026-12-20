@@ -746,8 +746,9 @@ const keepOutsideChangeArgsSchema = z.object({ ...argsBase, path: documentPathAr
 // its step in the help and the reference.
 export const LIVE_DOCUMENT_REASON_STEPS = {
   "document-unavailable":
-    "The file moved or was removed on this computer. Review it in Live documents.",
-  "workspace-changed": "The workspace changed while live editing ran. Review it in Live documents.",
+    "The file moved or was removed on this computer. Put it back, then Resume, or Stop it with its objectId.",
+  "workspace-changed":
+    "The workspace changed while live editing ran. Open the document in dohc again to start live editing.",
   "session-host-refused":
     "The server stopped live editing. The file and its history are unchanged. Resume tries again.",
   "session-host-diverged":

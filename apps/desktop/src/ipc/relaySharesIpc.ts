@@ -309,7 +309,8 @@ export function createOwnerLiveDocumentActions<
     remoteForWorkspace,
     credentialGeneration: currentCredentialGeneration,
   });
-  const changed = () => new Error("This document changed. Open Live documents to check it.");
+  const changed = () =>
+    new Error("This document changed. Check where it stands now, then try again.");
   const tooLarge = async (workspace: Workspace, path: string) =>
     ((await dependencies.noteBytes(workspace, path)) ?? 0) > WYSIWYG_MARKDOWN_THRESHOLD_BYTES;
   // A Stop reports "recovered" only when the engine says settlement wrote the
