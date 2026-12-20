@@ -1523,7 +1523,8 @@ fn head_placed(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainErr
         placed_head_sql()
     );
     let args = params![input.workspace_id, input.version_id, input.path];
-    tx.query_row(&sql, args, |row| row.get(0)).map_err(DomainError::sql_corrupt)
+    tx.query_row(&sql, args, |row| row.get(0))
+        .map_err(DomainError::sql_corrupt)
 }
 
 /// The id of a version switch's job that projects `content_sha256` to `path`
