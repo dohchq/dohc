@@ -327,6 +327,38 @@ describe("the change feed", () => {
   });
 });
 
+describe("what the feed says changed", () => {
+  it("reaches a screen whose reads are not a view once the store has applied it, and is null when every view reads again", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/listFiles", () =>
+      ops(files(["tasks/a.md", "object-a"]), "0.5.2"),
+    );
+    const first = deferred<Answer>();
+    const second = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.5.2"), () => first.promise);
+    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
+    server.on("GET", feedPath("ws-a", "1.0.0"), held);
+    const { data } = open(server);
+    data.subscribe(views.files, () => {});
+    const heard: unknown[] = [];
+    const filesThen: unknown[] = [];
+    const stop = data.subscribeChanges((changed) => {
+      heard.push(changed);
+      filesThen.push(data.state(views.files).value?.map((file) => file.path));
+    });
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
+    // A field edit: the file keeps its path and its object, so the listing reads the same.
+    first.resolve(feed({ cursor: "0.6.2", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() => expect(heard).toEqual([{ files: ["object-a"] }]));
+    expect(filesThen).toEqual([["tasks/a.md"]]);
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
+    second.resolve(feed({ cursor: "1.0.0", replace: true }));
+    await vi.waitFor(() => expect(heard).toEqual([{ files: ["object-a"] }, null]));
+    stop();
+    data.stop();
+  });
+});
+
 describe("the Collections list", () => {
   const D = "00000000-0000-4000-8000-000000000001";
   const listed = (...collections: [string, string][]) => ({

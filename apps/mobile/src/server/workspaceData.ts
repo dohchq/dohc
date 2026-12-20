@@ -813,6 +813,11 @@ export interface WorkspaceData {
   invalidate(view: View<unknown>, drop?: boolean): void;
   feed(): FeedState;
   subscribeFeed(listener: () => void): () => void;
+  /**
+   * Tells the listener what each feed answer says changed, once the store has applied it, for a screen whose reads are
+   * not a view. Null when the server can't say, and every open view reads again.
+   */
+  subscribeChanges(listener: (changed: FeedChanges | null) => void): () => void;
   /** Starts the feed again at once, with its backoff from the start. */
   retryFeed(): void;
   /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
@@ -895,6 +900,7 @@ export function createWorkspaceData(options: {
   const entries = new Map<string, Entry>();
   let stopped = false;
   let running = false;
+  const changeListeners = new Set<(changed: FeedChanges | null) => void>();
   let feed: AbortController | null = null;
   // Where the feed reads from next: the oldest cursor among what the store shows.
   let cursor: string | null = null;
@@ -1454,6 +1460,7 @@ export function createWorkspaceData(options: {
       if (feedState.problem !== null) setFeed({ ...feedState, problem: null });
       cursor = answer.cursor;
       apply(answer);
+      for (const listener of changeListeners) listener(answer.replace ? null : answer.changed);
       if (recovered) options.onMessages?.([]);
     }
   }
@@ -1652,6 +1659,10 @@ export function createWorkspaceData(options: {
     subscribeFeed(listener) {
       feedListeners.add(listener);
       return () => void feedListeners.delete(listener);
+    },
+    subscribeChanges(listener) {
+      changeListeners.add(listener);
+      return () => void changeListeners.delete(listener);
     },
     retryFeed() {
       if (hasGone) return options.reopen?.();

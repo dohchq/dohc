@@ -8,6 +8,7 @@ import { ArrowUpDown, Ellipsis, Plus } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Platform,
   Pressable,
@@ -56,6 +57,8 @@ import {
   filterFields,
   filterRecords,
   phoneViews,
+  recordFiles,
+  recordsChanged,
   shownType,
   sampleNotice,
   SORT_SCAN_LIMIT,
@@ -271,14 +274,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const collectionFilesKey = useMemo(() => {
     const list = filesState.value;
     if (!list) return null;
-    const prefix = `${collectionPath}/`;
-    return list
-      .filter(
-        (f) =>
-          f.path.startsWith(prefix) &&
-          !f.path.slice(prefix.length).includes("/") &&
-          /\.md$/iu.test(f.path),
-      )
+    return recordFiles(list, collectionPath)
       .map((f) => `${f.path}\0${f.objectId}`)
       .join("\n");
   }, [collectionPath, filesState.value]);
@@ -293,6 +289,32 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     prevFilesKeyRef.current = collectionFilesKey;
     if (focused && loadedRef.current) void load("refresh");
   }, [collectionFilesKey, focused, load]);
+  // A field edited elsewhere keeps every path and object, so the key above stays the same: the feed says which files
+  // changed. The app coming back to the front reads again too, as the feed stops while it is away.
+  const shownRef = useLatest(focused);
+  const filesRef = useLatest(filesState.value);
+  useEffect(() => {
+    if (!data) return;
+    return data.subscribeChanges((changed) => {
+      if (
+        shownRef.current &&
+        loadedRef.current &&
+        recordsChanged(changed, filesRef.current, collectionPath)
+      )
+        void load("refresh");
+    });
+  }, [collectionPath, data, filesRef, load, shownRef]);
+  useEffect(() => {
+    let away = false;
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") away = true;
+      else if (next === "active" && away) {
+        away = false;
+        if (shownRef.current && loadedRef.current) void load("refresh");
+      }
+    });
+    return () => subscription.remove();
+  }, [load, shownRef]);
 
   const applySearch = useCallback(
     (raw: string) => {

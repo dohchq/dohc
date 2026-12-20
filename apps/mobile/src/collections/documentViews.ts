@@ -9,10 +9,37 @@ import type {
   DocumentCollectionRecord,
   DocumentCollectionSummary,
 } from "../server/phoneDocumentCollections";
+import type { FeedChanges, WorkspaceFile } from "../server/workspaceReads";
 import { dateOf, dayOf, rowText, shownValue } from "./collectionFields";
 
 // How a document Collection's records show on the phone: its views, the filter, and the groups a board or a calendar
 // puts them in. Everything here reads only the records the phone has read.
+
+/** The Markdown files directly in a Document Collection's folder: its records. */
+export const recordFiles = (files: readonly WorkspaceFile[], collectionPath: string) => {
+  const prefix = `${collectionPath}/`;
+  return files.filter(
+    ({ path }) =>
+      path.startsWith(prefix) && !path.slice(prefix.length).includes("/") && /\.md$/iu.test(path),
+  );
+};
+
+/**
+ * Whether what the feed says changed can touch an open Collection's records: it names one of them, or can't say which
+ * files changed. A field edited elsewhere keeps the record's path and object, so the listing reads the same and only
+ * the feed tells. A record added or removed changes the listing instead.
+ */
+export function recordsChanged(
+  changed: FeedChanges | null,
+  files: readonly WorkspaceFile[] | null,
+  collectionPath: string,
+) {
+  if (!changed) return true;
+  if (!changed.files) return false;
+  if (!files || changed.files.length === 0) return true;
+  const named = new Set(changed.files);
+  return recordFiles(files, collectionPath).some((file) => named.has(file.objectId));
+}
 
 /** How many records the phone reads across pages before it sorts, filters or groups them, as the relay's search scans. */
 export const SORT_SCAN_LIMIT = 200;
