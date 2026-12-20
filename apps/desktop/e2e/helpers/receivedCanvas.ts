@@ -8,6 +8,7 @@ import type { DohcDesktopBridge, McpConfigResult } from "../../src/ipc/bridgeCon
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { startServerProxy } from "./selfHostOnboarding";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
+import { installPrivateAgent } from "./agentTools";
 import { runDohcCli, waitForCliEndpoint } from "./dohcCli";
 import { claimRelayWorkspace } from "./relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./syncRelay";
@@ -48,6 +49,7 @@ type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha25
 export async function withReceivedCanvas(
   check: (share: {
     owner: LaunchedDesktopApp;
+    whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
     page: LaunchedDesktopApp["page"];
     title: string;
     folder: string;
@@ -65,7 +67,7 @@ export async function withReceivedCanvas(
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
-  options: { live?: boolean } = {},
+  options: { live?: boolean; personalAgent?: boolean } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -264,7 +266,10 @@ export async function withReceivedCanvas(
       userId: RECIPIENT,
       token: `test:${RECIPIENT}`,
     });
-    recipient = await launchDesktopApp({ workspace: recipientTemp, env });
+    recipient = await launchDesktopApp({
+      workspace: recipientTemp,
+      env: options.personalAgent ? { ...env, ...await installPrivateAgent(recipientTemp) } : env,
+    });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(shared.shareCode);
@@ -302,6 +307,15 @@ export async function withReceivedCanvas(
         return profile();
       },
       owner,
+      async whileOwnerOffline(work) {
+        await owner!.close();
+        owner = null;
+        await work();
+        owner = await launchDesktopApp({ workspace: ownerTemp, env });
+        await openWorkspaceFromFirstRun(owner.page, ownerTemp);
+        await waitForCliEndpoint(ownerTemp.homeDir);
+        return owner;
+      },
       page,
       title,
       folder,

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { runDohcCli } from "./helpers/dohcCli";
+import { canvasWidget } from "./helpers/workspace";
 import { withReceivedCanvas } from "./helpers/receivedCanvas";
 
 test("@canvas-cutover-shares a recipient's agent reads granted records at View and Comment, edits at Edit and stops on revocation", async () => {
@@ -128,5 +129,89 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
         }
       }
     },
+  );
+});
+
+test("@canvas-cutover-shares a private question can update a granted list while the owner is offline", async () => {
+  test.setTimeout(300_000);
+  await withReceivedCanvas(
+    async ({ page, stock, dataset, whileOwnerOffline, cli, shared, grantId }) => {
+      const { revision, revisionSha256, datasetId } = stock;
+      const read = () =>
+        dataset<{
+          result: { rows: { id: string; version: number; values: Record<string, string> }[] };
+        }>({
+          action: "invoke",
+          datasetPath: stock.datasetPath,
+          revision,
+          revisionSha256,
+          operationId: stock.op("read").operationId,
+          input: { limit: 10 },
+          idempotencyKey: crypto.randomUUID(),
+        });
+      const { id, version } = (await read()).result.rows[0]!;
+      const grid = canvasWidget(page, "Stock").getByRole("grid");
+      await expect(grid).toContainText("Lanterns", { timeout: 60_000 });
+      const history = page.getByRole("dialog", { name: "History", exact: true });
+      const ask = page.getByRole("dialog", { name: "Ask my agent" });
+      const openQuestion = async () => {
+        await page.getByRole("button", { name: "History", exact: true }).click();
+        await history
+          .getByRole("button", { name: "Ask my agent about Plan.md", exact: true })
+          .first()
+          .click();
+        await expect(ask.locator("blockquote")).toContainText("Plan.md");
+      };
+      const question = ask.getByRole("textbox", { name: "Question" });
+      const allow = ask.getByRole("checkbox", { name: /Allow edits/ });
+      const send = ask.getByRole("button", { name: "Ask Nova" });
+      await whileOwnerOffline(async () => {
+        await openQuestion();
+        await ask.getByText("Review quoted details").click();
+        await expect(ask.locator("details")).toContainText("Bring the float");
+        await expect(ask).not.toContainText("Secret price");
+        await expect(allow).not.toBeChecked();
+        await question.fill("What did we agree to bring?");
+        await send.click();
+        await expect(ask).toContainText("Private answer from claude", { timeout: 30_000 });
+        await ask.getByRole("button", { name: "Close private question" }).click();
+        await history.getByRole("button", { name: "Close", exact: true }).click();
+        await openQuestion();
+        // The test runner makes the supplied call through the desktop's real MCP connection.
+        const request = {
+          action: "invoke",
+          datasetId,
+          operationId: stock.op("edit").operationId,
+          revision,
+          revisionSha256,
+          idempotencyKey: crypto.randomUUID(),
+          input: { id, expectedVersion: version, values: { [stock.field]: "Paper lanterns · 18" } },
+        };
+        await question.fill(
+          "Ask MCP " + JSON.stringify({ name: "dohc_collection_access", arguments: { request } }),
+        );
+        await allow.check();
+        await send.click();
+        await expect(ask).toContainText('"kind":"invoked"', { timeout: 45_000 });
+        await ask.getByRole("button", { name: "Close private question" }).click();
+        await history.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(grid).toContainText("Paper lanterns · 18", { timeout: 30_000 });
+      });
+      await expect
+        .poll(async () => (await read()).result.rows[0]?.values[stock.field], { timeout: 30_000 })
+        .toBe("Paper lanterns · 18");
+      await openQuestion();
+      await expect(allow).not.toBeChecked();
+      await question.fill("Read it again");
+      await cli("share", "end", shared.shareId, grantId);
+      if (await send.isVisible()) await send.click();
+      await expect
+        .poll(async () => !(await ask.isVisible()) || (await ask.getByRole("alert").isVisible()), {
+          timeout: 30_000,
+        })
+        .toBe(true);
+      await expect(ask).not.toContainText("Private answer from claude");
+    },
+    { personalAgent: true },
   );
 });

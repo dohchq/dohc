@@ -541,6 +541,34 @@ it("asks only on Send, keeps the answer private and appends an inert quote to th
   expect(chat.calls("sendChatMessage")).toEqual([]);
 });
 
+it("shows only the private editor while asking from a thread and restores the pending reply", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    ...chat.port,
+    preparePrivateAsk: vi.fn().mockResolvedValue({
+      preview: "Stock?",
+      evidence: "> Stock?",
+      canEdit: false,
+      revision: "v1",
+      agents: [{ id: "nova", name: "Nova" }],
+    }),
+  });
+  chat.addThread("shop-thread", "Shop");
+  chat.post("shop-thread", "request", "Stock?");
+  render(room("Shop", nova, undefined, true));
+  fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
+  const reply = await screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
+  fireEvent.change(reply, { target: { value: "I need to check." } });
+  fireEvent.click(screen.getAllByRole("button", { name: "Ask my agent" }).at(-1)!);
+  await screen.findByRole("textbox", { name: "Question" });
+  expect(screen.queryByTestId("chats-lane-thread-composer")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+  expect((await screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer")).value).toBe(
+    "I need to check.",
+  );
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
 it("opens a section a Room message links to at that section", async () => {
   chat.addThread("Shop-thread", "Shop");
   chat.post("Shop-thread", "message-1", "See @[Notes.md#Plan] first");
