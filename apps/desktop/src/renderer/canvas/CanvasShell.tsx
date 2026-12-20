@@ -121,7 +121,7 @@ import { WorkspaceWebhooksSettings } from "../settings/WorkspaceWebhooksSettings
 import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
-import { CanvasFile } from "./CanvasFile";
+import { CanvasFile, FileWidget } from "./CanvasFile";
 import { CanvasHistory } from "./CanvasHistory";
 import { CanvasPublish, CanvasSyncedPublishedApps, IntakeDeliveryMonitor } from "./CanvasPublish";
 import { OwnerAppReviewDialog } from "../OwnerAppPublication";
@@ -2189,7 +2189,7 @@ function Desk({
                   const path = source.path;
                   return (
                     <div className="cv-file">
-                      <CanvasFile
+                      <FileWidget
                         ctx={contextForCard}
                         path={path}
                         revision={changedFiles[path] ?? 0}

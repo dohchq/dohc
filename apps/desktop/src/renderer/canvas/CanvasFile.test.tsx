@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasFile } from "./CanvasFile";
+import { CanvasFile, FileWidget } from "./CanvasFile";
+import { WidgetFrame } from "./WidgetSettings";
 import type { CanvasContext } from "./types";
 
 const inspector = vi.hoisted(() => ({ renders: 0 }));
@@ -103,6 +104,34 @@ it("falls back to unknown appLookup when HTML site discovery fails", async () =>
     expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("unknown"),
   );
 });
+
+it.each([
+  ["darwin", "Show in Finder"],
+  ["win32", "Show in File Explorer"],
+  ["linux", "Show in file manager"],
+])(
+  "%s reveals the current file from the widget menu and skips shared mounts",
+  (platform, label) => {
+    const revealExplorerPath = vi.fn(async () => {});
+    vi.stubGlobal("dohcDesktop", { platform, revealExplorerPath });
+    const ctx = context();
+    const widget = (path: string) => (
+      <WidgetFrame title="Flyer" actions={[]}>
+        <FileWidget ctx={ctx} path={path} revision={0} />
+      </WidgetFrame>
+    );
+    const view = render(widget("Shop/Flyer.pdf"));
+    view.rerender(widget("Fair/Flyer.pdf"));
+    fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: label, hidden: true }));
+    expect(revealExplorerPath).toHaveBeenCalledWith({
+      workspaceId: "private",
+      path: "Fair/Flyer.pdf",
+    });
+    view.rerender(widget("shared-with-me/Shop/Flyer.pdf"));
+    expect(screen.queryByRole("button", { name: "Widget settings" })).toBeNull();
+  },
+);
 
 it("locates the original opaque file through the admitted workspace operation", () => {
   const revealExplorerPath = vi.fn(async () => {});
