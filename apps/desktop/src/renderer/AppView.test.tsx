@@ -28,7 +28,6 @@ type OpenRequest = {
   appRoot: string;
   viewId: string;
   colorScheme: "light" | "dark";
-  inEditorTab: boolean;
   canvasPlacementId: string;
   visitor?: "signedOut" | "a" | "b";
 };
@@ -339,7 +338,6 @@ describe("an owner app in its Widget", () => {
       versionId: "main",
       viewId: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
       colorScheme: "light",
-      inEditorTab: false,
       canvasPlacementId: "orders",
     });
     await act(async () => answer.resolve(opened(request)));

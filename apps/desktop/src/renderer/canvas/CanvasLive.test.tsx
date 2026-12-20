@@ -295,7 +295,6 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     expect.objectContaining({
       action: "open",
       canvasPlacementId: "slot",
-      inEditorTab: false,
       viewId: guest.dataset.cvView,
     }),
   );

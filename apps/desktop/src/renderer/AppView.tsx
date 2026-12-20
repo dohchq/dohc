@@ -199,7 +199,6 @@ export function useAppView(options: {
         versionId,
         viewId,
         colorScheme: readColorScheme(),
-        inEditorTab: false,
         canvasPlacementId: latest.current.canvasPlacementId,
         ...(openAgentId && { agentId: openAgentId }),
         ...(visitorRef.current && { visitor: visitorRef.current }),
