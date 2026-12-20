@@ -5,6 +5,9 @@ import {
   normalizeBrowserUrl,
   phonePageUrl,
 } from "@dohc/workspace-contracts/browser-url";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { appGroups } from "../home/homeModel";
+import { appName, type PhoneApp } from "../server/phoneApps";
 import type { CollectionDescription } from "../server/phoneCollections";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Source } from "./Widget";
@@ -78,6 +81,20 @@ export function changes(before: readonly CanvasCard[], after: Cards) {
     if (b && b.x === card.bounds.x && b.y === card.bounds.y) return [];
     return [{ before: card, to: b ? { x: b.x, y: b.y } : null }];
   });
+}
+
+/** The Apps the Library offers from a catalog: each of the person's own Apps approved for their phones, as Home shows it. */
+export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
+  const choices: Choice[] = [];
+  for (const { app } of appGroups(apps ?? [])) {
+    const { appRoot, publicationId, authorityRevision } = app;
+    if (!app.member && app.approved && app.audience === "owner" && !isSharedWithMePath(appRoot))
+      choices.push({
+        source: { kind: "app", appRoot, publicationId, authorityRevision },
+        display: { kind: "app", name: appName(app) },
+      });
+  }
+  return choices;
 }
 
 export function tableChoices({ datasetId, tables }: CollectionDescription): Choice[] {

@@ -1,8 +1,10 @@
 import { inkScene } from "@dohc/excalidraw-scene/canvas";
 import { ArrangeCanvas, arrangeCanvas, canvasFolder } from "@dohc/workspace-contracts/canvas";
 import { expect, it } from "vitest";
+import { A, B, memberVersion, version } from "../server/testApps";
 import {
   additions,
+  appChoices,
   changes,
   fit,
   magnify,
@@ -126,6 +128,26 @@ it("offers readable tables and leaves out a table that only takes submissions", 
   expect(choices.map((c) => c.source)).toEqual([
     { kind: "table", datasetId: "set", tableId: "people" },
   ]);
+});
+
+it("offers each of the person's own Apps approved for their phones, and no other", () => {
+  const offered = (apps: Parameters<typeof appChoices>[0]) =>
+    appChoices(apps).map(({ source, display }) => [
+      source.kind === "app" && source.publicationId,
+      "name" in display && display.name,
+    ]);
+  const own = version(A, true, "events/signup", "owner");
+  expect(
+    offered([
+      own,
+      version(B, false, "events/rsvp", "owner"),
+      version("c".repeat(64), true, "events/link", "link"),
+      version("d".repeat(64), true, "shared-with-me/tracker", "owner"),
+      memberVersion("e".repeat(64), "current", true),
+    ]),
+  ).toEqual([[A, "signup"]]);
+  expect(offered([{ ...own, approved: false }])).toEqual([]);
+  expect(offered(null)).toEqual([]);
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {
