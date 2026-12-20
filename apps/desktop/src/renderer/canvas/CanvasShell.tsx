@@ -2110,7 +2110,7 @@ function Desk({
                 if (!files.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
                   show("add");
                   setQuick({ address: text.trim() });
-                } else if (workspace.sync || record.channel.fileLinks?.kind === "shared") {
+                } else if (record.channel.fileLinks?.kind === "shared") {
                   show({ action: "paste", canvas, text, files });
                 } else void pasteOnCanvas(contextForCard, text, files);
               }}

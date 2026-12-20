@@ -45,6 +45,9 @@ it("pastes filenames, line breaks and formatting as plain text", async () => {
 it.each([
   "    foo.bar()",
   "Price\n===\n$15",
+  "$x$",
+  "$$x$$",
+  "$a_b$",
   "\t* apples\n    # oranges",
   "==hello==",
   "one\n\nthree",

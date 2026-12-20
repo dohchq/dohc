@@ -1311,7 +1311,7 @@ function pdfWith(pages: number) {
   );
 }
 
-test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a save made outside dohc", async () => {
+test("@canvas-cutover @canvas-synced-save a private synced home shows external saves and accepts plain text pastes", async () => {
   test.setTimeout(300_000);
   const temp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;
@@ -1388,6 +1388,14 @@ test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a
       await rename(join(temp.rootPath, ".Notes.txt.tmp"), join(temp.rootPath, "Notes.txt"));
       await expect(notes).toContainText(`Tote bag ${n}`, { timeout: 10_000 });
     }
+    await page.locator("[data-current-canvas] .cv-stage").evaluate((stage) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "Label $a_b$");
+      stage.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect(page.getByTestId("markdown-editor")).toContainText("Label $a_b$");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
     await relay?.stop();

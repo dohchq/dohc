@@ -116,7 +116,7 @@ export async function createMarkdown(
 }
 
 // A page's words show as written, never as links, images, lists or HTML.
-const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@-]/g, "\\$&");
+const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@$-]/g, "\\$&");
 
 export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
   if (files.length) return importCanvasFiles(ctx, files);
