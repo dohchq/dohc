@@ -98,6 +98,10 @@ describe("cloud device-flow login", () => {
     ["token", 521],
     ["token", 429],
     ["get-session", 521],
+    ["dohc-server", 200],
+    ["code", 200],
+    ["token", 200],
+    ["get-session", 200],
   ] as const)("reports a Drive connection failure during %s on HTTP %i", async (stage, status) => {
     const store = memoryStore();
     const origin = DRIVE_SERVER_ORIGIN;
@@ -105,7 +109,10 @@ describe("cloud device-flow login", () => {
       store,
       fetch: async (url) => {
         const step = new URL(String(url)).pathname.split("/").pop();
-        if (step === stage) return Response.json({ error: "unavailable" }, { status });
+        if (step === stage)
+          return status === 200
+            ? new Response("<html>Sign in to Wi-Fi</html>")
+            : Response.json({ error: "unavailable" }, { status });
         if (step === "dohc-server")
           return Response.json({
             version: 1,
@@ -125,6 +132,27 @@ describe("cloud device-flow login", () => {
     };
     await expect(attempt()).rejects.toThrow(/connect to dohc Drive/);
     expect(store.saved).toBeNull();
+  });
+
+  it.each([
+    ["access_denied", "denied"],
+    ["expired_token", "expired"],
+    ["authorization_pending", "pending"],
+  ])("keeps the Drive device response for %s", async (error, status) => {
+    const origin = DRIVE_SERVER_ORIGIN;
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/dohc-server"))
+          return Response.json({ version: 1, authUrl: origin, shareUrl: origin, relayUrl: origin });
+        if (path.endsWith("/code"))
+          return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+        return Response.json({ error }, { status: 400 });
+      },
+    });
+    await login.start(origin);
+    await expect(login.poll()).resolves.toMatchObject({ status });
   });
 
   it.each(["https://other.test/device?user_code=ABCD1234"])(

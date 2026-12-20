@@ -45,15 +45,17 @@ export async function discoverServer(
       "This address does not provide a dohc server connection. Check the server setup.",
     );
   }
+  const invalidDescription =
+    origin === DRIVE_SERVER_ORIGIN
+      ? DRIVE_CONNECTION_FAILED
+      : "This server returned an invalid connection description. Check the server setup.";
   if (
     response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
       "application/json" ||
     !response.body
   ) {
     await response.body?.cancel();
-    throw new Error(
-      "This server returned an invalid connection description. Check the server setup.",
-    );
+    throw new Error(invalidDescription);
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -75,17 +77,13 @@ export async function discoverServer(
     }
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
   } catch {
-    throw new Error(
-      "This server returned an invalid connection description. Check the server setup.",
-    );
+    throw new Error(invalidDescription);
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(
-      "This server returned an invalid connection description. Check the server setup.",
-    );
+    throw new Error(invalidDescription);
   }
   const descriptor = value as Record<string, unknown>;
   const authUrl = typeof descriptor.authUrl === "string" ? canonical(descriptor.authUrl) : null;

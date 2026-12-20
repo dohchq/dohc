@@ -400,6 +400,15 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     return response;
   }
 
+  async function loginBody(response: Response, origin: string): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch (cause) {
+      if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
+      throw cause;
+    }
+  }
+
   function postJson(url: string, body: unknown): Promise<Response> {
     return loginRequest(url, {
       method: "POST",
@@ -422,7 +431,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       client_id: CLIENT_ID,
     });
     assertCurrentAttempt(attempt);
-    const data = (await response.json()) as {
+    const data = (await loginBody(response, serverUrl)) as {
       access_token?: string;
       error?: string;
     };
@@ -437,7 +446,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       });
       assertCurrentAttempt(attempt);
       if (!session.ok) failCloudLoginIdentity(attempt);
-      const body = (await session.json()) as {
+      const body = (await loginBody(session, serverUrl)) as {
         user?: { email?: unknown; id?: unknown };
       } | null;
       assertCurrentAttempt(attempt);
@@ -520,7 +529,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
           "This server could not start sign-in. Try again or contact its administrator.",
         );
       }
-      const data = (await response.json()) as {
+      const data = (await loginBody(response, descriptor.authUrl)) as {
         device_code: string;
         user_code: string;
         verification_uri: string;
