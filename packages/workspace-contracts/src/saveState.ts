@@ -17,9 +17,12 @@ export function saveStateEqual(a: SaveState, b: SaveState): boolean {
 }
 
 export function saveProblem(
-  kind: "error" | "file-locked" | "changed-on-disk",
+  kind: "error" | "file-locked" | "changed-on-disk" | "kept-in-history",
   reason: string,
   issueId: string | null = null,
 ): SaveState {
   return { kind, reason, issueId };
 }
+
+// History saved the text, and the file changed before the text reached it.
+export const KEPT_IN_HISTORY = saveProblem("kept-in-history", "The file changed on disk.");

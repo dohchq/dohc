@@ -36,6 +36,7 @@ export type SaveStateKey =
   | "pending-share"
   | "file-locked"
   | "changed-on-disk"
+  | "kept-in-history"
   | "deleted"
   | "object-changed"
   | "read-only"
@@ -101,6 +102,11 @@ export const SAVE_STATE: Record<SaveStateKey, StatePresentation> = {
     label: "Changed outside dohc",
     mark: "attention",
     title: "This file changed outside dohc.",
+  },
+  "kept-in-history": {
+    label: "Kept in History",
+    mark: "attention",
+    title: "The file changed while dohc saved it. Your text is saved in History.",
   },
   deleted: {
     label: "Deleted",

@@ -1,4 +1,5 @@
 import {
+  KEPT_IN_HISTORY,
   SAVED_HERE,
   SAVING,
   saveProblem,
@@ -113,6 +114,8 @@ export function useAutosavedTextDraft(props: {
   const staleBaseline = useRef(false);
   const flushConflict = useRef(false);
   const conflictContentHash = useRef<string | null>(null);
+  // History saved the text the conflicting write sent.
+  const keptInHistory = useRef(false);
   const conflictRequestId = useRef(0);
   const conflictRefreshRequestId = useRef<number | null>(null);
   const verifyAfterRequestId = useRef<number | null>(null);
@@ -214,12 +217,14 @@ export function useAutosavedTextDraft(props: {
     if (pendingDraftOwner !== null && disabledRef.current !== true) setSaveState(SAVING);
   }, [pendingDraftOwner, props.disabled]);
 
-  function captureLatestConflictDraft(text?: string) {
-    const captured =
-      text ??
-      (unmounted.current
-        ? latestDraft.current
-        : (props.localBuffer.takePendingDraft(localSource.current) ?? latestDraft.current));
+  // The newest text typed here, a lazy draft's included.
+  function latestConflictDraft() {
+    return unmounted.current
+      ? latestDraft.current
+      : (props.localBuffer.takePendingDraft(localSource.current) ?? latestDraft.current);
+  }
+
+  function captureLatestConflictDraft(captured = latestConflictDraft()) {
     if (capturedConflictDraft.current === captured) return;
     conflictDraftId.current = captureOrphanedDraft(props.workspaceId, props.path, captured);
     capturedConflictDraft.current = captured;
@@ -258,7 +263,7 @@ export function useAutosavedTextDraft(props: {
         snapshot.body,
         snapshot.contentHash,
         localSource.current,
-        state.kind === "error",
+        state.kind === "error" || state.kind === "kept-in-history",
         snapshot.readTicket,
       )
     ) {
@@ -317,7 +322,9 @@ export function useAutosavedTextDraft(props: {
     }
     return acceptSnapshot(
       snapshot,
-      saveProblem("error", "dohc could not confirm the file was saved."),
+      keptInHistory.current
+        ? KEPT_IN_HISTORY
+        : saveProblem("error", "dohc could not confirm the file was saved."),
     );
   }
 
@@ -598,7 +605,7 @@ export function useAutosavedTextDraft(props: {
             saveTimer.current = null;
           }
           staleBaseline.current = true;
-          flushConflict.current = true;
+          keptInHistory.current = result.keptInHistory === true;
           conflictContentHash.current = result.currentContentHash;
           conflictRequestId.current = latestSnapshot.current.requestId;
           blockedEditGeneration.current = Math.max(
@@ -606,12 +613,22 @@ export function useAutosavedTextDraft(props: {
             editGeneration.current,
           );
           unsavedDraft.current = false;
-          captureLatestConflictDraft();
+          // History has the text this write sent. Only typing after it is set aside.
+          const newest = latestConflictDraft();
+          const setAside = !keptInHistory.current || newest !== text;
+          if (setAside) {
+            flushConflict.current = true;
+            captureLatestConflictDraft(newest);
+          }
           if (!unmounted.current) {
-            setSaveState(saveProblem("error", "The file changed on disk."));
+            setSaveState(
+              keptInHistory.current
+                ? KEPT_IN_HISTORY
+                : saveProblem("error", "The file changed on disk."),
+            );
             reconcileConflictSnapshot();
           }
-          if (options.rejectOnError) {
+          if (options.rejectOnError && setAside) {
             throw new Error("The file changed on disk while dohc saved it.");
           }
           return;

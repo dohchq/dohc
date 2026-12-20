@@ -10,5 +10,6 @@ export const SaveStateSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pending-share") }),
   z.object({ kind: z.literal("file-locked"), ...problem }),
   z.object({ kind: z.literal("changed-on-disk"), ...problem }),
+  z.object({ kind: z.literal("kept-in-history"), ...problem }),
   z.object({ kind: z.literal("error"), ...problem }),
 ]);

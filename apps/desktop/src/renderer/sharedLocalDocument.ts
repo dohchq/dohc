@@ -19,7 +19,7 @@ export type LocalDocumentSnapshot = {
 
 type WorkspaceTextWriteResult =
   | { status: "written"; contentHash: string }
-  | { status: "conflict"; currentContentHash: string | null };
+  | { status: "conflict"; currentContentHash: string | null; keptInHistory?: true };
 
 export type LocalDocumentWriteResult =
   | { status: "skipped"; body: string; contentHash: string | null }
@@ -215,12 +215,12 @@ export class SharedLocalDocument {
     return true;
   }
 
-  markError(reason = "dohc could not confirm the file was saved."): void {
+  markError(reason = "dohc could not confirm the file was saved.", kept?: true): void {
     this.replace(
       { body: this.snapshot.body, contentHash: this.snapshot.contentHash },
       this.snapshot.source,
       this.snapshot.dirty,
-      saveProblem("error", reason),
+      saveProblem(kept ? "kept-in-history" : "error", reason),
     );
   }
 
@@ -254,7 +254,7 @@ export class SharedLocalDocument {
       try {
         const written = await writer(body, expectedContentHash);
         if (written.status === "conflict") {
-          this.markError("The file changed on disk.");
+          this.markError("The file changed on disk.", written.keptInHistory);
           return { ...written, body, expectedContentHash };
         }
         // A read that started before this write still carries the old body and

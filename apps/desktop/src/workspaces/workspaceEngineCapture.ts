@@ -1260,7 +1260,7 @@ export class RestorePolicyRefusalError extends Error {
 
 export function requirePublishedWrite(path: string, result: { materializeOutcome?: string }): void {
   if (result.materializeOutcome === "conflict" || result.materializeOutcome === "superseded") {
-    throw new AuthoredTextChangedError(path);
+    throw new AuthoredTextChangedError(path, true);
   }
   if (result.materializeOutcome !== "applied") {
     throw new VersionedTextStoreError(
@@ -1271,8 +1271,12 @@ export function requirePublishedWrite(path: string, result: { materializeOutcome
 }
 
 // A guarded restore found the file changed since its caller checked it.
+// `keptInHistory`: History saved the text before the file changed.
 export class AuthoredTextChangedError extends Error {
-  constructor(readonly path: string) {
+  constructor(
+    readonly path: string,
+    readonly keptInHistory = false,
+  ) {
     super(`${path} changed since dohc read it.`);
     this.name = "AuthoredTextChangedError";
   }
