@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   HELD_COLLECTIONS_REFUSALS,
   KEEPABLE_COLLECTIONS_REFUSALS,
@@ -43,11 +45,16 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
 import {
   containingFolder,
+  findContent,
+  widgetLocations,
+  sourceKey,
+  type WidgetLocation,
   isCanvasFolder,
   readApps,
   readTables,
   type LibraryItem,
 } from "./canvasLibrary";
+import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
 import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
 import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
@@ -143,6 +150,8 @@ type PickerProps = {
   search?: boolean;
   initialSection?: Section;
   onOpenCanvas?: (folder: string) => void;
+  findCanvases?: readonly Layout[];
+  onOpenWidget?: (location: WidgetLocation) => void;
   deletedFolders?: ReadonlySet<string>;
   onBrowseFiles?: () => void;
   filePath?: string;
@@ -415,6 +424,8 @@ export function CanvasAdd({
   search: spotlight,
   initialSection,
   onOpenCanvas,
+  findCanvases,
+  onOpenWidget,
   deletedFolders,
   noRoom,
 }: PickerProps) {
@@ -422,7 +433,10 @@ export function CanvasAdd({
     filePath ? "Files" : (initialSection ?? "Library"),
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
-  const [selected, select] = useState(filePath);
+  const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
+  const info = typeof selection === "object" ? selection : undefined;
+  const selected = typeof selection === "string" ? selection : info?.source.path;
+  const [expandedSources, expandSources] = useState(false);
   const [choosing, choose] = useState<{
     source: Extract<Source, { kind: "table" }>;
     query: string;
@@ -448,18 +462,57 @@ export function CanvasAdd({
   const readRevision = useRef(ctx.revision);
   const { retry: retryApps } = apps;
   const { retry: retryTables } = tables;
-  useEffect(() => {
-    if (readRevision.current === ctx.revision) return;
-    readRevision.current = ctx.revision;
-    void retryApps();
-    void retryTables();
-  }, [ctx.revision, retryApps, retryTables]);
   const covers = useMemo(
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
   );
   const query = filter.trim();
   const needle = foldCase(query);
+  const references = useMemo(
+    () =>
+      [...new Set(workReferences(findCanvases?.flatMap((layout) => layout.cards) ?? []))].sort(),
+    [findCanvases],
+  );
+  const places = useWorkspaceQuery(session, {
+    key: JSON.stringify(references),
+    manual: !references.length,
+    load: () => resolveCardsReporting(ctx.workspaceId, references),
+  });
+  const locating = places.pending && !places.value;
+  const { retry: retryPlaces } = places;
+  useEffect(() => {
+    if (readRevision.current === ctx.revision) return;
+    readRevision.current = ctx.revision;
+    void retryApps();
+    void retryTables();
+    if (references.length) void retryPlaces();
+  }, [ctx.revision, retryApps, retryTables, references.length, retryPlaces]);
+  const locations = useMemo(
+    () => widgetLocations(findCanvases ?? [], places.value?.sources),
+    [findCanvases, places.value],
+  );
+  const phrase = spotlight ? query : "";
+  const content = useWorkspaceQuery(session, {
+    key: phrase,
+    manual: true,
+    load: (signal) => findContent(ctx.workspaceId, phrase, signal),
+  });
+  useEffect(() => {
+    if (!phrase || phrase.length > 1000) return;
+    const timer = setTimeout(() => void content.retry(), 150);
+    // A note can settle after the first search has already finished.
+    const refresh = createActivityCoalescer(() => void content.retry());
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
+      if (activityAffectsFiles(event)) refresh.schedule();
+    });
+    return () => {
+      clearTimeout(timer);
+      refresh.cancel();
+      stop();
+    };
+  }, [phrase, content.retry, ctx.workspaceId]);
+  const searching = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
@@ -517,8 +570,11 @@ export function CanvasAdd({
       }),
     [ctx.files, ctx.canvasTitles, ctx.folder, ctx.title, deletedFolders],
   );
-  const list = useMemo(() => {
+  const { list, sourceCount } = useMemo(() => {
     const items: (LibraryItem | { folder: string; title: string; canvas?: boolean })[] = [];
+    const implementation = new Set<string>();
+    const grouped: LibraryItem[] = [];
+    const excerpts: LibraryItem[] = [];
     // A deleted canvas stays out of Search, with everything in its folder.
     const hidden = (path: string) => insideFolders(deletedFolders, path);
     const inScope = (path: string) =>
@@ -526,7 +582,11 @@ export function CanvasAdd({
     const matches = (path: string, label: string) =>
       inScope(path) && (!needle || foldCase(`${label} ${path}`).includes(needle));
     if (spotlight && onOpenCanvas) {
-      for (const [path, title] of ctx.canvasTitles ?? []) {
+      const canvases =
+        findCanvases?.map((layout) => [canvasFolder(layout.id), layout.title] as const) ??
+        ctx.canvasTitles ??
+        [];
+      for (const [path, title] of canvases) {
         if (!hidden(path) && matches(path, title))
           items.push({ folder: path, title, canvas: true });
       }
@@ -545,6 +605,7 @@ export function CanvasAdd({
     }
     for (const item of [...(apps.value ?? []), ...(tables.value ?? [])]) {
       if (library && hidden(item.source.path)) continue;
+      if (library) for (const path of item.sourceFiles ?? []) implementation.add(path);
       if (section === "Apps" && item.source.kind !== "app") continue;
       if ((section === "Table" || layout) && item.source.kind !== "table") continue;
       const namedTable =
@@ -596,20 +657,51 @@ export function CanvasAdd({
       items.push(item);
     }
     if (browsing || library) {
+      const requested = noteTitle && (noteTitle + ".md").normalize();
+      const literalName = requested?.toLowerCase();
+      const literalNotes: LibraryItem[] = [];
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const namedNote = noteName && foldCase(title) === foldCase(noteName + ".md");
-        if (!inScope(path) || (needle && !namedNote && !folded.includes(needle))) continue;
-        items.push({
-          title,
+        const literalNote = literalName && title.normalize().toLowerCase() === literalName;
+        const namedNote =
+          literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
+        if (!inScope(path)) continue;
+        const excerpt = content.value?.files.get(path);
+        const byName = !needle || namedNote || folded.includes(needle);
+        if (!byName && !excerpt) continue;
+        const group = implementation.has(path) && !(needle && foldCase(title).includes(needle));
+        const bucket = literalNote ? literalNotes : group ? grouped : byName ? items : excerpts;
+        const untitled = excerpt && /^Untitled(?: \d+)?\.md$/i.test(title);
+        bucket.push({
+          title: untitled ? excerpt : title,
+          excerpt: untitled ? title : excerpt,
           detail,
           source: { kind: "file", path },
         });
       }
+      if (requested)
+        literalNotes.sort(
+          (a, b) =>
+            Number(b.title.normalize() === requested) - Number(a.title.normalize() === requested),
+        );
+      items.unshift(...literalNotes);
     }
-    return items;
+    items.push(...excerpts);
+    if (expandedSources) items.push(...grouped);
+    const list: typeof items = [];
+    for (const item of items) {
+      const hits = spotlight && "source" in item && locations.get(sourceKey(item.source));
+      if (hits && "source" in item) {
+        for (const location of hits) list.push({ ...item, location });
+      } else list.push(item);
+    }
+    return { list, sourceCount: grouped.length };
   }, [
+    content.value,
+    expandedSources,
+    locations,
+    findCanvases,
     apps.value,
     tables.value,
     spotlight,
@@ -622,6 +714,7 @@ export function CanvasAdd({
     browsing,
     library,
     needle,
+    noteTitle,
     noteName,
     suggestion?.kind,
     suggestion?.name,
@@ -647,7 +740,7 @@ export function CanvasAdd({
   }, [section, folder, selected, creating, choosing, drafted]);
 
   function add(source: Source) {
-    if (source.kind === "table" && source.view && !source.view.field) {
+    if (!spotlight && source.kind === "table" && source.view && !source.view.field) {
       choose({ source, query: filter });
       setFilter("");
       setLimit(60);
@@ -752,7 +845,7 @@ export function CanvasAdd({
         ? `Group ${choosingFor.title} by`
         : `Date for ${choosingFor.title}`
       : selected
-        ? basenameOf(selected)
+        ? (info?.title ?? basenameOf(selected))
         : spotlight
           ? "Search"
           : library
@@ -823,12 +916,27 @@ export function CanvasAdd({
       )}
       {selected ? (
         <>
-          <div className="cv-add-preview" key={selected}>
-            {preview?.(selected) ?? selected}
-          </div>
+          {info ? (
+            <div className="cv-find-info">
+              {info.source.kind === "app" ? <AppWindow /> : <Table2 />}
+              <span>
+                {info.source.kind === "app" ? "App" : "Table"} · {info.detail}
+              </span>
+              {info.fields?.length ? (
+                <p>{info.fields.map((field) => field.name).join(" · ")}</p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="cv-add-preview" key={selected}>
+              {preview?.(selected) ?? selected}
+            </div>
+          )}
           <div className="cv-add-footer">
             <span title={selected}>{selected}</span>
-            <button autoFocus onClick={() => add({ kind: "file", path: selected })}>
+            <button
+              autoFocus={!spotlight}
+              onClick={() => add(info?.source ?? { kind: "file", path: selected })}
+            >
               <Plus size={15} />
               Add to canvas
             </button>
@@ -862,6 +970,7 @@ export function CanvasAdd({
                 placeholder={placeholder}
                 value={filter}
                 onChange={(event) => {
+                  expandSources(false);
                   setFilter(event.target.value);
                   setLimit(60);
                 }}
@@ -889,6 +998,7 @@ export function CanvasAdd({
                   aria-label="Clear search"
                   onClick={() => {
                     setFilter("");
+                    expandSources(false);
                     search.current?.focus();
                   }}
                 >
@@ -983,21 +1093,40 @@ export function CanvasAdd({
                       {item.canvas ? <small>Canvas</small> : <ChevronRight size={14} />}
                     </button>
                   );
-                const { source, title, detail } = item;
-                const showPreview = spotlight && source.kind === "file" && preview;
+                const { source, title, detail, location, excerpt } = item;
+                const kind = location?.view?.kind ?? source.kind;
+                const label = location
+                  ? [kind === "file" ? "" : kind[0]!.toUpperCase() + kind.slice(1), location.title]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : detail;
+                const action = location ? "Open" : spotlight ? "Preview" : "Add";
                 return (
-                  <div key={JSON.stringify(source)} className="cv-add-row">
+                  <div
+                    key={
+                      location
+                        ? JSON.stringify([location.canvas, location.card])
+                        : JSON.stringify(source)
+                    }
+                    className="cv-add-row"
+                  >
                     <button
                       className="cv-add-entry"
+                      disabled={spotlight && locating}
                       title={source.path}
                       aria-label={[
-                        `${showPreview ? "Preview" : "Add"} ${title}`,
-                        source.kind,
-                        detail,
+                        `${action} ${title}`,
+                        location ? undefined : source.kind,
+                        label,
+                        excerpt,
                       ]
                         .filter(Boolean)
                         .join(", ")}
-                      onClick={() => (showPreview ? select(source.path) : add(source))}
+                      onClick={() => {
+                        if (!spotlight) add(source);
+                        else if (location) onOpenWidget?.(location);
+                        else select(source.kind === "file" ? source.path : item);
+                      }}
                     >
                       {!spotlight ? (
                         <CanvasArtwork
@@ -1011,19 +1140,22 @@ export function CanvasAdd({
                         />
                       ) : source.kind === "app" ? (
                         <AppWindow size={17} />
-                      ) : layout === "board" ? (
+                      ) : kind === "board" ? (
                         <SquareKanban size={17} />
-                      ) : layout === "calendar" ? (
+                      ) : kind === "calendar" ? (
                         <CalendarDays size={17} />
                       ) : source.kind === "table" ? (
                         <Table2 size={17} />
                       ) : (
                         <CanvasFileIcon path={source.path} />
                       )}
-                      <span>{title}</span>
+                      <span>
+                        {title}
+                        {excerpt && <span className="cv-find-excerpt">{excerpt}</span>}
+                      </span>
                       <small>
                         {spotlight || choosingFor
-                          ? detail
+                          ? label
                           : source.kind === "app"
                             ? "App"
                             : source.kind === "table"
@@ -1037,6 +1169,17 @@ export function CanvasAdd({
                               : detail}
                       </small>
                     </button>
+                    {location && canvasFolder(location.canvas) !== ctx.folder && (
+                      <button
+                        aria-label={`Add ${title} from ${location.title} to this canvas`}
+                        title="Add to this canvas"
+                        onClick={() =>
+                          add(source.kind === "table" ? { ...source, view: location.view } : source)
+                        }
+                      >
+                        <Plus size={16} />
+                      </button>
+                    )}
                     {source.kind === "file" && preview && !spotlight && (
                       <button
                         aria-label={`Preview ${title}`}
@@ -1053,7 +1196,34 @@ export function CanvasAdd({
                 <button onClick={() => setLimit(limit + 60)}>Show more</button>
               )}
               {needle && creation}
-              {pending && <p role="status">Loading…</p>}
+              {sourceCount > 0 && (
+                <button
+                  aria-expanded={expandedSources}
+                  onClick={() => expandSources(!expandedSources)}
+                >
+                  {expandedSources ? "Hide" : "Show"} source files ({sourceCount})
+                </button>
+              )}
+              {(pending || locating) && <p role="status">Loading…</p>}
+              {searching && !list.length && <p role="status">Searching…</p>}
+              {(places.error !== null || places.value?.missed) && (
+                <p role="alert">
+                  Some canvas locations couldn’t load.{" "}
+                  <button onClick={() => void places.retry()}>Try again</button>
+                </p>
+              )}
+              {content.error !== null && (
+                <p role="alert">
+                  {ipcErrorMessage(content.error, "Couldn’t search file contents.")}{" "}
+                  <button onClick={() => void content.retry()}>Try again</button>
+                </p>
+              )}
+              {content.value?.notice && <p role="status">{content.value.notice}</p>}
+              {phrase.length > 1000 && (
+                <p role="status">
+                  Content search accepts 1,000 characters. You entered {phrase.length}.
+                </p>
+              )}
               {queries.map(
                 (query, i) =>
                   query.error !== null && (
@@ -1078,11 +1248,16 @@ export function CanvasAdd({
                   ),
               )}
               {!list.length &&
+                !sourceCount &&
                 !showMarkdown &&
                 !showRoom &&
                 !fresh &&
                 !showBrowser &&
                 !showImport &&
+                !searching &&
+                !content.value?.notice &&
+                !content.error &&
+                phrase.length <= 1000 &&
                 !pending &&
                 queries.every((query) => !query.error) && (
                   <p role="status">
