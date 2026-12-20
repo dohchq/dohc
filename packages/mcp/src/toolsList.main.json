@@ -1063,7 +1063,9 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
                 },
-                "input": {},
+                "input": {
+                  "description": "For a generated edit operation, pass { id, expectedVersion, values }. Use the row's id and version from the latest read and key values by field ID."
+                },
                 "idempotencyKey": {
                   "type": "string",
                   "pattern": "^[A-Za-z0-9._:-]{1,128}$"
@@ -4112,7 +4114,9 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
                 },
-                "input": {},
+                "input": {
+                  "description": "For a generated edit operation, pass { id, expectedVersion, values }. Use the row's id and version from the latest read and key values by field ID."
+                },
                 "idempotencyKey": {
                   "type": "string",
                   "pattern": "^[A-Za-z0-9._:-]{1,128}$"

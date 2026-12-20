@@ -499,6 +499,39 @@ describe("share-level tool profiles", () => {
     },
   );
 
+  it("shows the edit input and flags a refused list operation as an MCP error", async () => {
+    const refusal = {
+      kind: "refused",
+      code: "invalid_input",
+      message: "Check the fields and try again.",
+    };
+    const { client } = await connectedToolNames({
+      ...base,
+      shareAccess: "edit",
+      request: async () => refusal,
+    });
+    const name = "dohc_collection_access";
+    const tool = (await client.listTools()).tools.find((entry) => entry.name === name);
+    expect.soft(JSON.stringify(tool?.inputSchema)).toContain("{ id, expectedVersion, values }");
+    const result = await client.callTool({
+      name,
+      arguments: {
+        request: {
+          workspaceId: "ws",
+          datasetPath: "stock/dataset.json",
+          action: "invoke",
+          operationId: "00000000-0000-4000-8000-000000000001",
+          revision: 1,
+          revisionSha256: "a".repeat(64),
+          input: { recordId: "M", expectedVersion: 1, values: { draft: 18 } },
+          idempotencyKey: "edit-medium",
+        },
+      },
+    });
+    expect(result.structuredContent).toEqual(refusal);
+    expect(result.isError).toBe(true);
+  });
+
   it("sends an Admin's Collection defaults and reads from a joined workspace to the desktop, and no other dataset action", async () => {
     const sent: Array<{ verb: string; args: unknown }> = [];
     const { client } = await connectedToolNames({
