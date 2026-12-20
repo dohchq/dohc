@@ -373,4 +373,44 @@ describe("markdown editor unmount flush", () => {
     expect(screen.getByTestId("view-text-save-state").getAttribute("data-state")).toBe("saved");
     view.unmount();
   });
+  it("sets a plain-text draft aside once when the app exits during a write the file's change refuses", async () => {
+    useAutoAdvancingFakeTimers();
+    const externalHash = "5".repeat(64);
+    bridgeMock.readWorkspaceText
+      .mockResolvedValueOnce({ text: "Base", truncated: false, contentHash: "4".repeat(64) })
+      .mockResolvedValue({ text: "External", truncated: false, contentHash: externalHash });
+    const write = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
+    bridgeMock.writeWorkspaceText.mockImplementationOnce(() => write.promise);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const view = render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="notes/plain.txt"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
+      />,
+    );
+    const content = await findTextEditorContent();
+    await user.click(content);
+    await user.keyboard("{End} One");
+    await advanceAutosaveDebounce();
+    await waitFor(() => expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
+    // Someone else's change to the file arrives while the write waits.
+    view.rerender(
+      <FileInspector
+        workspaceId="ws-1"
+        path="notes/plain.txt"
+        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 2 }}
+      />,
+    );
+    await waitFor(() => expect(bridgeMock.readWorkspaceText).toHaveBeenCalledTimes(2));
+
+    // Quitting waits for the write, which the change refuses.
+    const exit = settlePendingEditorDrafts();
+    await act(async () => {
+      write.resolve({ status: "conflict", currentContentHash: externalHash });
+      await exit;
+    });
+    await waitFor(() => expect(content.textContent).toBe("External"));
+    expect(loadStoredDrafts(Date.now()).map((draft) => draft.text)).toEqual(["Base One"]);
+  });
 });
