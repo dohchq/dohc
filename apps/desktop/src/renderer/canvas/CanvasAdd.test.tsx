@@ -2,16 +2,27 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
-import type { ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
+import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd, insideFolders } from "./CanvasAdd";
+import { newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
 
 const api = vi.hoisted(() => ({
+  onWorkspaceActivity: vi.fn<
+    (listener: (event: { workspaceId: string; paths: string[] }) => void) => () => void
+  >(() => vi.fn()),
+  onSearchResults: vi.fn<(listener: (batch: SearchResultsEvent) => void) => () => void>(() =>
+    vi.fn(),
+  ),
+  searchWorkspace:
+    vi.fn<(input: { searchId: string; query: string }) => Promise<{ status: string }>>(),
+  cancelWorkspaceSearch: vi.fn(async () => {}),
+  describeWorkReferences: vi.fn(),
   listSites: vi.fn(async () => ({
     sites: [
       {
@@ -100,6 +111,10 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("../bridge", () => ({ bridge: () => api }));
 const listed = api.dataset.getMockImplementation()!;
+api.searchWorkspace.mockImplementation(async ({ searchId }) => {
+  api.onSearchResults.mock.calls.at(-1)![0]({ searchId, done: true, limitHit: false, entries: [] });
+  return { status: "accepted" };
+});
 
 const folder = "canvas-f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 function context() {
@@ -425,6 +440,7 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
     { path: "canvas-old/Receipts.md", kind: "file" },
     { path: "Untitled.md", kind: "file" },
     { path: "Q1 Budget.md", kind: "file" },
+    { path: "Q1  Budget.md", kind: "file" },
   ];
   render(
     <WorkspaceSessionProvider workspaceId="home">
@@ -442,6 +458,9 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
   fireEvent.change(input, { target: { value: "note Q1: Budget" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "Q1 Budget.md" });
+  fireEvent.change(input, { target: { value: "note Q1  Budget" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenLastCalledWith({ kind: "file", path: "Q1  Budget.md" });
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
 });
 
@@ -456,7 +475,7 @@ it("keeps creation shortcuts out of Find and widget replacement", async () => {
     if ("noRoom" in mode) expect(screen.getByText("Note")).toBeTruthy();
     for (const value of ["notes", "calendar", "website", "plan.md"]) {
       fireEvent.change(screen.getByRole("textbox"), { target: { value } });
-      expect(screen.getByText("No matches")).toBeTruthy();
+      expect(await screen.findByText("No matches")).toBeTruthy();
     }
     cleanup();
   }
@@ -641,6 +660,208 @@ it("dismisses on Escape without placing anything", async () => {
   await screen.findByText("Place order");
   fireEvent.keyDown(document, { key: "Escape" });
   expect(close).toHaveBeenCalledOnce();
+  expect(ctx.open).not.toHaveBeenCalled();
+});
+
+it("Find distinguishes each saved view of a list and leaves Enter inert during lookup", async () => {
+  const ctx = context();
+  const request = deferred<unknown>();
+  api.describeWorkReferences.mockReturnValueOnce(request.promise);
+  const reference = "a".repeat(43);
+  function canvas(title: string, kind: "board" | "calendar") {
+    const layout = newCanvas(title);
+    layout.cards.push({
+      reference,
+      id: crypto.randomUUID(),
+      view: { kind, field: crypto.randomUUID(), search: "Blue" },
+      z: 1,
+      bounds: { x: 0, y: 0, width: 400, height: 400 },
+    });
+    return layout;
+  }
+  const shop = canvas("Shop", "board");
+  const fair = canvas("Fair", "calendar");
+  const jump = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} findCanvases={[shop, fair]} onOpenWidget={jump} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "Items" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).not.toHaveBeenCalled();
+  expect(jump).not.toHaveBeenCalled();
+  request.resolve({
+    links: [
+      {
+        reference,
+        open: {
+          to: "data",
+          datasetPath: "orders/dataset.json",
+          datasetId: "stock",
+          tableId: "item",
+        },
+      },
+    ],
+  });
+  await screen.findByText("Board · Shop");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(jump).toHaveBeenCalledWith(
+    expect.objectContaining({ canvas: shop.id, card: shop.cards[0]!.id }),
+  );
+  fireEvent.click(screen.getByText("Calendar · Fair"));
+  expect(jump).toHaveBeenLastCalledWith(
+    expect.objectContaining({ canvas: fair.id, card: fair.cards[0]!.id }),
+  );
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Add Items from Fair to this canvas" }));
+  expect(ctx.open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "table",
+      view: expect.objectContaining({ kind: "calendar", search: "Blue" }),
+    }),
+  );
+});
+
+it("Find previews an unplaced app or list and adds only on request", async () => {
+  const ctx = context();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  for (const title of ["Place order", "Items"]) {
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: title } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(ctx.open).not.toHaveBeenCalled();
+    if (title === "Items") {
+      expect(screen.getByText(/Status · Due/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Add to canvas" }));
+      expect(ctx.open).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "table", tableId: "item" }),
+      );
+    } else {
+      fireEvent.click(screen.getByLabelText("Back"));
+      expect(screen.getByRole("textbox")).toHaveProperty("value", title);
+    }
+  }
+});
+
+it("groups implementation files while keeping direct filename matches and ordinary notes", async () => {
+  const ctx = context();
+  ctx.files = [
+    ...ctx.files,
+    ...["dataset.json", "schema.sql", "operations.js", "app.publish.json"].map((name) => ({
+      kind: "file" as const,
+      path: "orders/" + name,
+    })),
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "orders" } });
+  expect(screen.queryByText("dataset.json")).toBeNull();
+  expect(screen.getByText("intro.md")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Show source files/ }));
+  expect(screen.getByText("operations.js")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "schema.sql" } });
+  expect(screen.getByText("schema.sql")).toBeTruthy();
+});
+
+it("updates a search that finished before the note was saved, without typing again", async () => {
+  const ctx = context();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "awning" } });
+  await screen.findByText("No matches");
+  api.searchWorkspace.mockImplementationOnce(async ({ searchId }) => {
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId,
+      done: true,
+      limitHit: false,
+      entries: [
+        {
+          path: "orders/intro.md",
+          preview: "Blue awning",
+          matchStart: 5,
+          matchEnd: 11,
+          line: 1,
+          column: 6,
+        },
+      ],
+    });
+    return { status: "accepted" };
+  });
+  const notify = api.onWorkspaceActivity.mock.calls.at(-1)![0];
+  notify({ workspaceId: "home", paths: ["orders/intro.md"] });
+  notify({ workspaceId: "home", paths: ["orders/intro.md"] });
+  await screen.findByText("Blue awning");
+  expect(api.searchWorkspace).toHaveBeenCalledTimes(2);
+  expect(ctx.open).not.toHaveBeenCalled();
+});
+
+it("uses only the current Find excerpt for a listed file outside deleted canvases", async () => {
+  api.searchWorkspace
+    .mockResolvedValueOnce({ status: "accepted" })
+    .mockResolvedValueOnce({ status: "accepted" });
+  const ctx = context();
+  ctx.files = [
+    ...ctx.files,
+    { kind: "file", path: "Untitled.md" },
+    { kind: "file", path: "gone/private.md" },
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        deletedFolders={new Set(["gone"])}
+        preview={(path) => <p>Viewing {path}</p>}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "old" } });
+  await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalledTimes(1));
+  fireEvent.change(input, { target: { value: "awning" } });
+  await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalledTimes(2));
+  expect(api.cancelWorkspaceSearch).toHaveBeenCalledTimes(1);
+  const send = api.onSearchResults.mock.calls[1]![0];
+  const batch = (n: number, preview: string) =>
+    send({
+      searchId: api.searchWorkspace.mock.calls[n]![0].searchId,
+      done: true,
+      limitHit: false,
+      entries: ["Untitled.md", "gone/private.md", "missing.md"].map((path) => ({
+        path,
+        line: 1,
+        column: 1,
+        matchStart: 0,
+        matchEnd: 3,
+        preview,
+      })),
+    });
+  batch(0, "old result");
+  batch(1, "Blue awning for Saturday");
+  await screen.findByText("Blue awning for Saturday");
+  expect(screen.queryByText("old result")).toBeNull();
+  expect(screen.queryByText("private.md")).toBeNull();
+  expect(screen.queryByText("missing.md")).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText("Viewing Untitled.md")).toBeTruthy();
   expect(ctx.open).not.toHaveBeenCalled();
 });
 
@@ -932,7 +1153,7 @@ it("opens nothing on Enter in an empty search and hides what a deleted canvas he
   expect(ctx.open).not.toHaveBeenCalled();
   expect(screen.queryByText(/^Viewing/)).toBeNull();
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "receipts" } });
-  expect(screen.getByText("No matches")).toBeTruthy();
+  expect(await screen.findByText("No matches")).toBeTruthy();
 });
 
 it("treats a path as deleted exactly when it is a deleted folder or inside one", () => {

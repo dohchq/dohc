@@ -762,6 +762,14 @@ function Desk({
     id,
     (canvas) => !settledSet.has(canvas) && records.some((r) => r.layout.id === canvas),
   );
+  const findCanvases = useMemo(() => {
+    if (sheet !== "find") return;
+    const rank = (layout: Layout) => {
+      const index = warmCanvases.indexOf(layout.id);
+      return index === -1 ? warmCanvases.length : index;
+    };
+    return records.map((r) => r.layout).sort((a, b) => rank(a) - rank(b));
+  }, [sheet, records, warmCanvases]);
   const visited = records.filter(
     (r) =>
       r.layout.id === id ||
@@ -2554,6 +2562,21 @@ function Desk({
               close={close}
               initialSection={quick}
               search={sheet === "find"}
+              findCanvases={findCanvases}
+              onOpenWidget={({ canvas, card, reference }) => {
+                const target = records
+                  .find((r) => r.layout.id === canvas)
+                  ?.layout.cards.find((c) => c.id === card && c.reference === reference);
+                if (!target) {
+                  ctx.notice("That widget is no longer on the canvas.");
+                  return;
+                }
+                flushSync(() => {
+                  select(canvas);
+                  setActive(card);
+                });
+                stage.current?.centerOn(target.bounds);
+              }}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               {...(relink ? {} : { onBrowseFiles: browseFiles })}

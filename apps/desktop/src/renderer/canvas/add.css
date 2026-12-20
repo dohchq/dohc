@@ -160,6 +160,26 @@
 .cv-add-entry small {
   max-width: 45%;
 }
+.cv-find-excerpt {
+  display: block;
+  color: var(--cv-muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.cv-find-info {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 28px 12px;
+  border-radius: 12px;
+  background: var(--cv-card);
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.cv-find-info p {
+  color: var(--cv-muted);
+  margin: 0;
+}
 .cv-add-device {
   gap: 12px;
 }
