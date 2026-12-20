@@ -47,7 +47,7 @@ type Props = {
 export default function Arrange(props: Props) {
   const { canvas, writable, checking, sources, adding, refresh, close } = props;
   const { layout, id, objectId, roomId } = canvas;
-  const { data, signIn } = useAccountStores();
+  const { data, signIn, apps } = useAccountStores();
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
   const [library, showLibrary] = useState(adding);
@@ -153,7 +153,7 @@ export default function Arrange(props: Props) {
   async function save() {
     if (!data?.isOpen() || !signIn?.isCurrent()) return;
     if (busy.current || !canSave.current || !alive.current) return;
-    const requestId = (pending.current ??= randomUUID());
+    let requestId = (pending.current ??= randomUUID());
     const valid = () =>
       alive.current && pending.current === requestId && data.isOpen() && signIn.isCurrent();
     busy.current = true;
@@ -161,15 +161,49 @@ export default function Arrange(props: Props) {
     clear(notice);
     try {
       const ops = fileWriteOperations(signIn.client, data.workspaceId);
-      const target = { requestId, id, objectId, roomId, channelName: layout.channelName };
-      const result = drawingDraft
-        ? await ops.drawCanvas({ ...target, drawingId: drawingId.current, strokes })
-        : await ops.arrangeCanvas({
-            ...target,
-            changes: delta,
-            ...(added.length ? { additions: added } : {}),
-          });
+      const send = (cards: Cards) => {
+        const target = { requestId, id, objectId, roomId, channelName: layout.channelName };
+        if (drawingDraft)
+          return ops.drawCanvas({ ...target, drawingId: drawingId.current, strokes });
+        const added = arrangement.additions(cards);
+        return ops.arrangeCanvas({
+          ...target,
+          changes: arrangement.changes(original, cards),
+          ...(added.length ? { additions: added } : {}),
+        });
+      };
+      let cards: Cards = draft;
+      let left: readonly string[] = [];
+      let result = await send(cards);
       if (!valid()) return;
+      // The server refuses the whole save for an added App that is no longer approved as it was when added. Read the
+      // catalog again, and save once more with each added App as it is now and one no longer approved left out.
+      if (!result.ok && !drawingDraft && apps && added.some((a) => a.source.kind === "app")) {
+        await apps.refresh();
+        if (!valid()) return;
+        const { apps: catalog, problem } = apps.state();
+        const now =
+          problem || !catalog
+            ? null
+            : arrangement.approvedNow(cards, arrangement.appChoices(catalog));
+        if (now) {
+          ({ cards, left } = now);
+          requestId = pending.current = randomUUID();
+          setHistory((h) => [...h.slice(-49), now.cards]);
+          // The left-off Apps were the only moves: nothing is left to save.
+          if (
+            !arrangement.changes(original, cards).length &&
+            !arrangement.additions(cards).length
+          ) {
+            for (const name of left)
+              report(`${notice}-left:${name}`, words.leftOff(name), undefined);
+            close();
+            return;
+          }
+          result = await send(cards);
+          if (!valid()) return;
+        }
+      }
       if (!result.ok) {
         setStale(true);
         report(notice, words.outdated, undefined, () => void leave(true));
@@ -191,20 +225,23 @@ export default function Arrange(props: Props) {
       const { value, problem, stale } = data.state(view);
       if (problem || stale) void refresh();
       const saved = !problem && !stale && value?.status === "ready" ? value.layout.cards : [];
-      if (!arrangement.placedAll(saved, added))
+      for (const name of left) report(`${notice}-left:${name}`, words.leftOff(name), undefined);
+      if (!arrangement.placedAll(saved, arrangement.additions(cards)))
         report(notice + "-placement", words.checkPlacement, undefined);
-      else haptics.tick();
+      else if (!left.length) haptics.tick();
       close();
     } catch {
       if (valid())
+        // The latest save, which sends the draft as it is now: a save may have changed it.
         report(notice, words.saveFailed, undefined, () => {
-          if (valid()) void save();
+          if (valid()) void saveLatest.current();
         });
     } finally {
       busy.current = false;
       if (valid()) setSaving(false);
     }
   }
+  const saveLatest = useLatest(save);
   const ordered = useMemo(
     () => [...cards].sort((a, b) => (a.id === selection ? 1 : b.id === selection ? -1 : a.z - b.z)),
     [cards, selection],

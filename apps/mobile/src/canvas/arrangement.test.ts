@@ -5,6 +5,7 @@ import { A, B, memberVersion, version } from "../server/testApps";
 import {
   additions,
   appChoices,
+  approvedNow,
   changes,
   fit,
   magnify,
@@ -148,6 +149,39 @@ it("offers each of the person's own Apps approved for their phones, and no other
   ).toEqual([[A, "signup"]]);
   expect(offered([{ ...own, approved: false }])).toEqual([]);
   expect(offered(null)).toEqual([]);
+});
+
+it("after a refused save, takes each added App as the catalog has it now, and leaves out one no longer approved", () => {
+  const signup = version(A, true, "events/signup", "owner");
+  const rsvp = version(B, true, "events/rsvp", "owner");
+  const [signupChoice, rsvpChoice] = appChoices([signup, rsvp]);
+  const room = { id: "room", reference: "room", bounds: { x: 0, y: 0, width: 1, height: 1 }, z: 1 };
+  const people = { kind: "table", datasetId: "set", tableId: "people" } as const;
+  const note = place([room], { source: people, display: { kind: "list", name: "People" } }, "note");
+  const draft = [
+    room,
+    note,
+    place([room], signupChoice!, "signup"),
+    place([room], rsvpChoice!, "rsvp"),
+  ];
+  // Every added App is approved as it was: the refusal was for something else.
+  expect(approvedNow(draft, [signupChoice!, rsvpChoice!])).toBeNull();
+  // rsvp was revoked, and signup approved again as a new version.
+  const newer = { ...signup, publicationId: "c".repeat(64), authorityRevision: 2 };
+  const now = approvedNow(draft, appChoices([newer]));
+  expect(now?.left).toEqual(["rsvp"]);
+  expect(now?.cards.map((card) => card.id)).toEqual(["room", "note", "signup"]);
+  expect(now?.cards[2]?.choice?.source).toEqual({
+    kind: "app",
+    appRoot: "events/signup",
+    publicationId: "c".repeat(64),
+    authorityRevision: 2,
+  });
+  expect(now?.cards[2]?.bounds).toEqual(draft[2]!.bounds);
+  // With the revoked App the only addition, nothing is left to save.
+  const only = approvedNow([room, place([room], rsvpChoice!, "rsvp")], appChoices([newer]));
+  expect(only?.left).toEqual(["rsvp"]);
+  expect(additions(only!.cards)).toEqual([]);
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {
