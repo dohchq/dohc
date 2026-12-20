@@ -8499,7 +8499,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     } = await receivedCanvasForAgent(operation, []);
     const { files } = await createShareViewFilesForOperation(operation).list(
       { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-      { under: folder },
+      { under: folder, projectedOnly: true },
     );
     assertCurrent();
     operation.assertCurrent();

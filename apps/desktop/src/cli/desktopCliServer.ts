@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { encodeStateAsUpdate } from "yjs";
 import type { AgentNotice } from "../notices/agentNotices";
 import { duplicateWorkspaceFile } from "../workspaces/workspaceDuplicate";
 import {
@@ -196,14 +197,9 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
   return read.text;
 }
 
-function canvasShareId(workspace: RegistryEntry) {
-  const selector = recordedShareSelector(workspace.shareView?.grantedSelector);
-  return selector &&
-    !selector.wholeWorkspace &&
-    selector.paths.length === 1 &&
-    isCanvasFolder(selector.paths[0])
-    ? workspace.shareView?.shareId
-    : undefined;
+function canvasShareId({ shareView }: Pick<RegistryEntry, "shareView">) {
+  const paths = recordedShareSelector(shareView?.grantedSelector)?.paths;
+  return paths?.length === 1 && isCanvasFolder(paths[0]) ? shareView?.shareId : undefined;
 }
 
 interface DesktopCliServerDependencies<State> {
@@ -670,11 +666,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     if (shareId !== requested.canvasShareId) throw new Error("Reopen this shared canvas.");
     const receivedFiles = () =>
       withAttachment(async (operation) => {
-        if (
-          !shareId ||
-          canvasShareId(operation.workspace) !== shareId ||
-          !dependencies.receivedFiles
-        )
+        if (!dependencies.receivedFiles || canvasShareId(operation.workspace) !== shareId)
           throw new Error("Reopen this shared canvas.");
         return dependencies.receivedFiles(operation);
       });
@@ -1150,6 +1142,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // Markdown, which leaves out the parts dohc can't show.
           const file = await lossyNoteText(workspace.rootPath, live.path);
           if (file !== null) return { path: live.path, markdown: file };
+          // The recipient's file can lag an acknowledged edit until the next pull.
+          if (shareId && workspace.shareView?.grantedSelector.access === "edit") {
+            const session = await liveDocuments.openSharedDocument(workspace.workspaceId, path);
+            try {
+              live.state = encodeStateAsUpdate(session.doc);
+            } finally {
+              await session.close();
+            }
+          }
           // An old-format note reads as its file, which the engine rebuilds it from when it opens.
           const markdown =
             (live.state
@@ -1751,12 +1752,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       serverAccount: dependencies.serverAccount,
       stateDir: stateDir(),
       listWorkspaces: () =>
-        listWorkspaces().map((entry) => ({
-          workspaceId: entry.workspaceId,
-          rootPath: entry.rootPath,
-          canvasShareId: canvasShareId(entry),
-          readOnly: Boolean(sharedViewOf(entry.workspaceId)),
-          joined: sharedViewOf(entry.workspaceId)?.membership === true,
+        listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({
+          workspaceId,
+          rootPath,
+          canvasShareId: canvasShareId({ shareView }),
+          readOnly: Boolean(sharedViewOf(workspaceId)),
+          joined: sharedViewOf(workspaceId)?.membership === true,
         })),
       openWorkspace: openCliWorkspace,
       readWorkspaceStatus,

@@ -138,6 +138,8 @@ describe("mcp tool path containment", () => {
       const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
       const path = folder + "/Plan.md";
       const extra = folder + "/other.md";
+      const blocked = folder + "/notes";
+      const paths = [path];
       await mkdir(join(ctx.root, folder));
       for (const file of [path, extra, "outside.md"])
         await writeFile(join(ctx.root, file), "plans");
@@ -150,7 +152,7 @@ describe("mcp tool path containment", () => {
         request: async (request) => {
           calls.push(request);
           if (!active) throw new Error("Access ended.");
-          return { paths: [path] };
+          return { paths };
         },
       };
       expect((await readWorkspaceFile(shared, { path })).ok).toBe(false);
@@ -181,11 +183,17 @@ describe("mcp tool path containment", () => {
         false,
       );
       expect((await listWorkspaceFiles(shared, { path: extra })).ok).toBe(false);
+      await writeFile(join(ctx.root, blocked), "private plans");
+      paths.push(blocked + "/shared.md");
+      expect((await searchWorkspaceFiles(shared, { path: blocked, query: "private" })).ok).toBe(
+        false,
+      );
+      expect((await listWorkspaceFiles(shared, { path: blocked })).ok).toBe(false);
       active = false;
       expect((await readWorkspaceFile(shared, { path })).ok).toBe(false);
       expect((await listWorkspaceFiles(shared)).ok).toBe(false);
       expect((await searchWorkspaceFiles(shared, { query: "plans" })).ok).toBe(false);
-      expect(calls).toHaveLength(9);
+      expect(calls).toHaveLength(11);
       for (const call of calls)
         expect(call).toMatchObject({
           verb: "fileList",

@@ -441,6 +441,16 @@ describe("ShareViewFiles", () => {
       files: [{ path: "notes/a.md", kind: "file" }],
       folders: ["notes"],
     });
+    const records = join(rootPath, ".dohc", "local", "share-refresh");
+    await mkdir(records, { mode: 0o700 });
+    await writeFile(
+      join(records, "share-collision-record.json"),
+      JSON.stringify({ shareId: "share-a", paths: ["notes/a.md"] }),
+      { mode: 0o600 },
+    );
+    const view = { kind: "standalone", workspaceId: "workspace-a" } as const;
+    expect((await files.list(view, { projectedOnly: true })).files).toEqual([]);
+    expect((await files.list(view)).files).toHaveLength(1);
   });
 
   it("refuses a dynamically chosen import path outside the pinned grant", async () => {

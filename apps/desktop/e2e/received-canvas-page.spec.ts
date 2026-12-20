@@ -51,11 +51,15 @@ test("@canvas-cutover-shares a recipient's agent reads files, edits a live page 
               changed: true,
               path,
             });
+            expect((await call("dohc_read_document", { path })).structuredContent).toMatchObject({
+              markdown: expect.stringContaining("Bring the till"),
+            });
             await expect(canvasWidget(owner.page, "Plan")).toContainText("Bring the till", {
               timeout: 60_000,
             });
           } else {
             expect(result.isError).toBe(true);
+            expect(JSON.stringify(result.content)).toContain("Edit access");
             await expect(viaCli("edit", path, "--text", "Forbidden")).rejects.toThrow(
               /Edit access/,
             );

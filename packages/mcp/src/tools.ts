@@ -599,30 +599,28 @@ async function canvasFileScope(ctx: ToolContext) {
   if ("ok" in answer) return answer;
   const paths = new Set(answer.paths);
   const folders = new Set([""]);
-  for (const path of paths) {
-    const parts = path.split("/");
-    while (parts.length > 1) {
-      parts.pop();
-      folders.add(parts.join("/"));
-    }
-  }
+  for (const path of paths)
+    for (let end = path.indexOf("/"); end > 0; end = path.indexOf("/", end + 1))
+      folders.add(path.slice(0, end));
   return { ok: true as const, paths, folders };
 }
 
-async function fileReadRoot(ctx: ToolContext, path?: string) {
+async function fileReadRoot(ctx: ToolContext, path?: string, fileOnly = false) {
   const scope = await canvasFileScope(ctx);
   if (scope && !scope.ok) return scope;
   const root =
-    path && path.trim().length > 0
+    path !== undefined && (fileOnly || path.trim().length > 0)
       ? await safeResolve(ctx, path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "" };
-  if (!root.ok) return { ok: false as const, reason: root.reason };
-  if (
-    scope &&
-    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
-      ("realRelative" in root && root.realRelative !== root.normalized))
-  )
-    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+      : { ok: true as const, absolute: ctx.root, normalized: "", realRelative: "" };
+  if (!root.ok) return root;
+  if (scope) {
+    const dir = !fileOnly && (await lstat(root.absolute).catch(() => null))?.isDirectory();
+    if (
+      root.realRelative !== root.normalized ||
+      !(dir ? scope.folders : scope.paths).has(root.normalized)
+    )
+      return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+  }
   return { ...root, scope };
 }
 
@@ -741,18 +739,11 @@ export async function readWorkspaceFile(
     offsetBytes?: number;
   },
 ) {
-  const resolved = await safeResolve(ctx, args.path, "read");
-  if (!resolved.ok) return { ok: false as const, reason: resolved.reason };
+  const resolved = await fileReadRoot(ctx, args.path, true);
+  if (!resolved.ok) return resolved;
   if (isSecretResolvedPath(resolved)) {
     return { ok: false as const, reason: SECRET_READ_DENIED_REASON };
   }
-  const scope = await canvasFileScope(ctx);
-  if (scope && !scope.ok) return scope;
-  if (
-    scope &&
-    (resolved.normalized !== resolved.realRelative || !scope.paths.has(resolved.normalized))
-  )
-    return { ok: false as const, reason: "This file isn't part of the shared canvas." };
   // Only a note can wait for the server, so only a note's read asks the app,
   // which answers from what it already knows. No answer adds no warning.
   const kept =
