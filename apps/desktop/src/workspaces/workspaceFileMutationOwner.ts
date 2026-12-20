@@ -753,7 +753,11 @@ async function saveTextAs(
     return { status: "written", contentHash };
   } catch (error) {
     if (!(error instanceof AuthoredTextChangedError)) throw error;
-    return { status: "conflict", currentContentHash: await readCurrentContentHash(realTarget) };
+    return {
+      status: "conflict",
+      currentContentHash: await readCurrentContentHash(realTarget),
+      ...(error.keptInHistory && { keptInHistory: true as const }),
+    };
   }
 }
 

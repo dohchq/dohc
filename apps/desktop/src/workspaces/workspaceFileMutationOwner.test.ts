@@ -790,6 +790,40 @@ describe("a person's own file writes", () => {
     expect(await readFile(join(test.rootPath, "notes/plan.txt"), "utf8")).toBe("second\n");
   });
 
+  it("tells the window History kept a save the disk had changed under", async () => {
+    const test = await harness();
+    await mkdir(join(test.rootPath, "notes"), { recursive: true });
+    // History took the text, then found the file changed before it reached disk.
+    for (const materializeOutcome of ["conflict", "superseded"]) {
+      test.setCapture({
+        vacate: async () => () => undefined,
+        writeAuthoredFile: async (absolutePath) => {
+          await writeFile(absolutePath, "theirs\n");
+          return {
+            resolvedAbsolutePath: absolutePath,
+            materializeOutcome,
+            objectId: "object",
+            momentId: "moment",
+            deduped: false,
+          };
+        },
+      });
+      await writeFile(join(test.rootPath, "notes/plan.txt"), "first\n");
+      await expect(
+        test.owner.writeText(trustedEvent, {
+          workspaceId: test.workspace.workspaceId,
+          relativePath: "notes/plan.txt",
+          text: "mine\n",
+          expectedContentHash: hash("first\n"),
+        }),
+      ).resolves.toEqual({
+        status: "conflict",
+        currentContentHash: hash("theirs\n"),
+        keptInHistory: true,
+      });
+    }
+  });
+
   it("writes nothing for a save of the text the file already holds", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);

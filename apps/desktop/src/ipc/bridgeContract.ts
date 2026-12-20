@@ -1498,6 +1498,8 @@ export const WriteWorkspaceTextResult = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("conflict"),
     currentContentHash: WORKSPACE_TEXT_CONTENT_HASH.nullable(),
+    // History saved the text before the file changed.
+    keptInHistory: z.literal(true).optional(),
   }),
 ]);
 export type WriteWorkspaceTextResult = z.infer<typeof WriteWorkspaceTextResult>;
