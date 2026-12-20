@@ -540,6 +540,20 @@ describe("records read alongside the schema", () => {
     nextCursor: null,
   });
 
+  it("keeps a pending record refresh when the file window rerenders", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")]);
+    const page = renderPage(bridge);
+    await screen.findByText("Plan");
+    vi.useFakeTimers();
+    bridge.queryCollectionRecords.mockResolvedValue(result("Updated"));
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", namedPaths: ["tasks/Plan.md"] });
+    // CanvasFileModal supplies a new error reporter when the shell renders after sync.
+    page.rerender(pageWithHost(undefined, undefined, { onError: vi.fn() }));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByText("Updated")).toBeTruthy();
+    expect(screen.queryByText("Plan")).toBeNull();
+  });
+
   it("never shows records read for the workspace the page showed before", async () => {
     const bridge = makeBridge([]);
     const first = deferred<QueryCollectionRecordsResult>();
