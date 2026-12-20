@@ -615,6 +615,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     invalidate: nothing,
     feed: () => FEED,
     subscribeFeed: () => nothing,
+    subscribeChanges: () => nothing,
     retryFeed: nothing,
     retryFailed: nothing,
     suspect: () => false,

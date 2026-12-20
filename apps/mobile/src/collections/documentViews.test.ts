@@ -11,6 +11,7 @@ import {
   chosenView,
   filterRecords,
   phoneViews,
+  recordsChanged,
   sortRecords,
   sortViewRecords,
   viewReadsAll,
@@ -243,5 +244,29 @@ describe("calendarSections", () => {
     expect(todayIndex).toBe(1);
     expect(sections[1]?.title.startsWith("Today, ")).toBe(true);
     expect(sections[3]?.title).toBe("No date");
+  });
+});
+
+describe("recordsChanged", () => {
+  const listing = [
+    { path: "tasks/a.md", objectId: "object-a", page: true },
+    { path: "tasks/notes.txt", objectId: "object-t", page: false },
+    { path: "tasks/older/c.md", objectId: "object-c", page: true },
+    { path: "notes/d.md", objectId: "object-d", page: true },
+    { path: "tasks/collection.yaml", objectId: "object-s", page: false },
+  ];
+  it("reads the records again when the feed names one or the settings, or can't say what changed", () => {
+    // A field edited elsewhere keeps the record's path and object, so only the feed tells.
+    expect(recordsChanged({ files: ["object-a"] }, listing, "tasks")).toBe(true);
+    expect(recordsChanged({ files: ["object-s"] }, listing, "tasks")).toBe(true);
+    expect(recordsChanged({ files: [] }, listing, "tasks")).toBe(true);
+    expect(recordsChanged(null, listing, "tasks")).toBe(true);
+    expect(recordsChanged({ files: ["object-a"] }, null, "tasks")).toBe(true);
+    // Not a record of this Collection: another folder, a folder inside it, a file that isn't Markdown, a chat.
+    expect(recordsChanged({ files: ["object-d"] }, listing, "tasks")).toBe(false);
+    expect(recordsChanged({ files: ["object-c"] }, listing, "tasks")).toBe(false);
+    expect(recordsChanged({ files: ["object-t"] }, listing, "tasks")).toBe(false);
+    expect(recordsChanged({ chats: ["thread-1"] }, listing, "tasks")).toBe(false);
+    expect(recordsChanged({ chats: ["thread-1"] }, null, "tasks")).toBe(false);
   });
 });

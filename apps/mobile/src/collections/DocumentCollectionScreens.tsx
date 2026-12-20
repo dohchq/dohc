@@ -56,6 +56,8 @@ import {
   filterFields,
   filterRecords,
   phoneViews,
+  recordFiles,
+  recordsChanged,
   shownType,
   sampleNotice,
   SORT_SCAN_LIMIT,
@@ -136,7 +138,13 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const nextPathRef = useRef(nextPath);
   nextPathRef.current = nextPath;
   const [missing, setMissing] = useState(false);
-  const [reading, setReading] = useState<"first" | "refresh" | "more" | null>("first");
+  const [reading, setReading] = useState<"first" | "refresh" | "changed" | "more" | null>("first");
+  // The read on its way, as soon as it starts: a change from the feed can come before the screen draws it.
+  const readingNow = useRef(reading);
+  const showReading = useCallback((next: typeof reading) => {
+    readingNow.current = next;
+    setReading(next);
+  }, []);
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -168,7 +176,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const load = useCallback(
     // Gives back the records and relation names it read, so a caller can use them before they show.
     async (
-      mode: "first" | "refresh" | "more",
+      // "changed": a refresh for a change made elsewhere, which shows no spinner.
+      mode: "first" | "refresh" | "changed" | "more",
       after?: string,
       readAll = false,
     ): Promise<
@@ -179,7 +188,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       abortRef.current?.abort();
       const abort = new AbortController();
       abortRef.current = abort;
-      setReading(mode);
+      showReading(mode);
       setProblem(null);
       const lands = () =>
         mounted.current && !abort.signal.aborted && signIn.isCurrent() && active.isOpen();
@@ -202,12 +211,12 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         if (!lands()) return;
         if (value.kind === "missing") {
           setMissing(true);
-          setReading(null);
+          showReading(null);
           return;
         }
         // A refresh reads again as many records as show, and a sort, a filter, a board or a calendar reads up to
         // SORT_SCAN_LIMIT records so they cover later pages instead of only the first 50.
-        const shown = mode === "refresh" ? recordsRef.current.length : 0;
+        const shown = mode === "refresh" || mode === "changed" ? recordsRef.current.length : 0;
         const readsAll =
           readAll ||
           sortRef.current !== null ||
@@ -224,7 +233,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           if (!lands()) return;
           if (page.kind === "missing") {
             setMissing(true);
-            setReading(null);
+            showReading(null);
             return;
           }
           for (const record of page.records) {
@@ -253,17 +262,17 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           const held = new Set(cur.map((r) => r.path));
           return [...cur, ...found.filter((r) => !held.has(r.path))];
         });
-        setReading(null);
+        showReading(null);
         return { records: found, labels };
       } catch (error) {
         if (!mounted.current || abort.signal.aborted || !signIn.isCurrent() || !active.isOpen())
           return;
         const cause = shownProblem(error);
         if (cause) setProblem({ cause, more: Boolean(after) });
-        setReading(null);
+        showReading(null);
       }
     },
-    [collectionPath, data, mounted, signIn],
+    [collectionPath, data, mounted, showReading, signIn],
   );
 
   const focused = useIsFocused();
@@ -271,14 +280,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const collectionFilesKey = useMemo(() => {
     const list = filesState.value;
     if (!list) return null;
-    const prefix = `${collectionPath}/`;
-    return list
-      .filter(
-        (f) =>
-          f.path.startsWith(prefix) &&
-          !f.path.slice(prefix.length).includes("/") &&
-          /\.md$/iu.test(f.path),
-      )
+    return recordFiles(list, collectionPath)
       .map((f) => `${f.path}\0${f.objectId}`)
       .join("\n");
   }, [collectionPath, filesState.value]);
@@ -288,11 +290,35 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       void load(loadedRef.current ? "refresh" : "first");
     }, [load]),
   );
+  // A record added or removed changes the key; a field edited elsewhere keeps every path and object, so the feed says
+  // which files changed, including on a return to the front, where it goes on from where it stopped. Either reads the
+  // records again without a spinner. A read on its way is left to finish, as a filter or the next page may wait on it,
+  // and one more read follows it however many changes came.
+  const changedAgain = useRef(false);
+  const follow = useCallback(() => {
+    if (readingNow.current !== null) changedAgain.current = true;
+    else void load("changed");
+  }, [load]);
   useEffect(() => {
     if (prevFilesKeyRef.current === collectionFilesKey) return;
     prevFilesKeyRef.current = collectionFilesKey;
-    if (focused && loadedRef.current) void load("refresh");
-  }, [collectionFilesKey, focused, load]);
+    if (focused && loadedRef.current) follow();
+  }, [collectionFilesKey, focused, follow]);
+  const shownRef = useLatest(focused);
+  const filesRef = useLatest(filesState.value);
+  useEffect(() => {
+    if (!data) return;
+    return data.subscribeChanges((changed) => {
+      if (shownRef.current && loadedRef.current) {
+        if (recordsChanged(changed, filesRef.current, collectionPath)) follow();
+      }
+    });
+  }, [collectionPath, data, filesRef, follow, shownRef]);
+  useEffect(() => {
+    if (reading !== null || !changedAgain.current) return;
+    changedAgain.current = false;
+    if (focused && loadedRef.current) void load("changed");
+  }, [focused, load, reading]);
 
   const applySearch = useCallback(
     (raw: string) => {
@@ -553,7 +579,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   );
   const sorted = sort !== null;
   const sample =
-    reading === null
+    reading === null || reading === "changed"
       ? sampleNotice({
           truncated,
           readsAll,
