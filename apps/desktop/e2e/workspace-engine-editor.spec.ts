@@ -1,7 +1,7 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { DOCUMENT_END } from "./helpers/keys";
 import { test, expect, type Page } from "@playwright/test";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { engineDaemonPids, hardKillPid, waitForFreshEngineDaemon } from "./helpers/daemonKill";
@@ -10,6 +10,7 @@ import {
   momentTextsForPath,
   replicationOpKindCount,
   replicationOpKindsMentioning,
+  textFileTrackedByEngine,
   withEngineDb,
   ydocUpdateCount,
 } from "./helpers/engineDb";
@@ -866,3 +867,60 @@ test("a save that puts a text file back as it was adds no History row", async ()
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
+
+for (const outside of [
+  "changed while dohc was closed",
+  "deleted",
+  "deleted while dohc was closed",
+]) {
+  test(`a note saved in dohc and ${outside} shows that in History`, async () => {
+    test.setTimeout(180_000);
+    const temp = await createTempWorkspace();
+    let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+    const path = "notes/plan.txt";
+    const rows = () => momentTextsForPath(temp.rootPath, path);
+    try {
+      await writeWorkspaceFiles(temp, [{ path, contents: "Plan\n" }]);
+      desktop = await launchDesktopApp({ workspace: temp });
+      const { page } = desktop;
+      const workspace = await openWorkspaceFromFirstRun(page, temp);
+      await waitForWorkspaceFile(page, workspace.workspaceId, path);
+      await expect.poll(() => rows().length, { timeout: 60_000 }).toBeGreaterThan(0);
+      await openHomeFile(page, path);
+      const content = page.getByTestId("view-text-editor").locator(".cm-content");
+      await expect(content).toHaveAttribute("contenteditable", "true");
+      await content.click();
+      await page.keyboard.press(DOCUMENT_END);
+      await page.keyboard.insertText("Saved in dohc.");
+      await page.keyboard.press("ControlOrMeta+s");
+      await expect
+        .poll(() => rows().some((text) => text.includes("Saved in dohc.")), { timeout: 15_000 })
+        .toBe(true);
+      await closeHomeFile(page);
+
+      if (outside === "deleted") {
+        await rm(join(temp.rootPath, path));
+      } else {
+        await quitDesktop(desktop);
+        desktop = null;
+        if (outside === "deleted while dohc was closed") await rm(join(temp.rootPath, path));
+        else await writeWorkspaceFiles(temp, [{ path, contents: "Changed while closed.\n" }]);
+        desktop = await launchDesktopApp({ workspace: temp });
+        await openWorkspaceFromFirstRun(desktop.page, temp);
+      }
+      if (outside === "changed while dohc was closed") {
+        await expect
+          .poll(() => rows().some((text) => text.includes("Changed while closed.")), {
+            timeout: 20_000,
+          })
+          .toBe(true);
+      } else {
+        await expect
+          .poll(() => textFileTrackedByEngine(temp.rootPath, path), { timeout: 20_000 })
+          .toBe(false);
+      }
+    } finally {
+      await cleanupDesktopWorkspace(desktop, temp);
+    }
+  });
+}

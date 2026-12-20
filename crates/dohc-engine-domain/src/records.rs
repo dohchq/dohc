@@ -424,7 +424,7 @@ pub struct CaptureRetire {
     /// retire. A foreign-origin head is a no-op, not an error, unless
     /// `capture_retire_absent_in_tx` proves the missing file held its bytes.
     pub only_if_capture_origin: bool,
-    /// May this retire destroy a materialized Y.DOC head?
+    /// May this retire destroy a materialized Y.DOC head or one dohc placed itself?
     ///
     /// True for the DELETE reasons: a file removed while the daemon was down
     /// must retire its head rather than leave a stale snapshot readable

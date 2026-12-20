@@ -705,8 +705,9 @@ pub fn capture_retire_absent_in_tx(
 /// Matching request replay returns the recorded deletion or recorded no-op.
 /// A missing path returns `retired: None`. `only_if_text_head` excludes binary
 /// heads. With `only_if_capture_origin`, only capture heads qualify unless
-/// `allow_ydoc_origin` also permits Y.Doc heads. Excluded heads return the same
-/// no-op shape. The caller chooses these filters for the observed absence.
+/// `allow_ydoc_origin` also permits Y.Doc heads and heads dohc placed itself.
+/// Excluded heads return the same no-op shape. The caller chooses these
+/// filters for the observed absence.
 ///
 /// The deletion uses the existing domain delete path. The caller owns related
 /// effects and transaction completion. Roll back the transaction or savepoint on error.
@@ -849,14 +850,15 @@ pub fn capture_retire_in_tx(
             },
         )?;
         // A head this caller does not own (written by RPC/replication) is
-        // never destroyed by a disk-driven retire. DISK-OWNED origins pass:
-        // capture heads, and materialized Y.Doc heads — the manifest seeds
-        // 'ydoc' rows precisely so the baseline scanner tracks their files,
+        // never destroyed by a disk-driven retire. DISK-OWNED heads pass:
+        // capture heads, materialized Y.Doc heads and heads dohc placed — the manifest seeds
+        // those rows precisely so the baseline scanner tracks their files,
         // and a file deleted while the daemon was down must retire the head
         // rather than leave a stale snapshot readable forever.
         if input.only_if_capture_origin
             && head.metadata_origin != CAPTURE_ORIGIN
-            && !(input.allow_ydoc_origin && head.metadata_origin == YDOC_ORIGIN)
+            && !(input.allow_ydoc_origin
+                && (head.metadata_origin == YDOC_ORIGIN || head_placed(tx, &input)?))
         {
             record_request(
                 tx,
@@ -1300,9 +1302,9 @@ pub const SECRET_SEED_SENTINEL_SHA: &str = "rehydrated-secret";
 
 /// Read the initial scan manifest for one workspace and version.
 ///
-/// Includes capture heads, eligible Y.Doc heads, placed folder markers, and
-/// capture-owned secret tips. Other origins are excluded because their content
-/// may never have reached disk.
+/// Includes capture heads, eligible Y.Doc heads, heads dohc placed itself (see
+/// [`placed_head_sql`]), placed folder markers, and capture-owned secret tips.
+/// Other heads are excluded because their content may never have reached disk.
 /// A Y.Doc head is excluded while its matching producer write remains pending.
 /// Matching pending rollback restores also exclude their destination heads,
 /// and so do this version's pending plaintext switch writes with no file to
@@ -1325,7 +1327,7 @@ pub fn capture_manifest_seed(
     store.read_with(move |conn| {
         let mut entries = Vec::new();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT a.path, COALESCE(s.content_kind, 'text'), \
                         s.blob_sha256, tb.byte_length, \
                         s.binary_sha256, bb.byte_length, 1 \
@@ -1354,7 +1356,8 @@ pub fn capture_manifest_seed(
                                   AND j.content_sha256 = \
                                       CASE COALESCE(s.content_kind, 'text') \
                                       WHEN 'binary' THEN s.binary_sha256 \
-                                      ELSE s.blob_sha256 END))) \
+                                      ELSE s.blob_sha256 END)) \
+                        OR {placed}) \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM materialization_jobs j \
                         WHERE j.status = 'pending' AND j.operation = 'write' \
@@ -1382,7 +1385,8 @@ pub fn capture_manifest_seed(
                         WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
                          AND a.path = j.target_path) \
                  ORDER BY 1",
-            )
+                placed = placed_head_sql(),
+            ))
             .map_err(DomainError::sql_corrupt)?;
         let unwritten = unwritten_switch_writes(conn, &ws, &version)?;
         let rows = stmt
@@ -1487,6 +1491,40 @@ pub fn capture_manifest_seed(
         }
         Ok(entries)
     })
+}
+
+/// SQL that holds when dohc placed head `s` at alias `a` itself: its write
+/// moment's own publication job completed there with the head's content, and
+/// no job there is pending or newer (a superseded job also reads complete).
+fn placed_head_sql() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM moments m JOIN materialization_jobs j ON j.job_id = {job} \
+           AND j.workspace_id = m.workspace_id AND j.target_generation = m.moment_order \
+         WHERE m.workspace_id = a.workspace_id AND m.moment_id = s.latest_moment_id \
+           AND m.version_id = a.version_id AND m.object_id = a.object_id \
+           AND m.operation = 'write' AND j.operation = 'write' AND j.status = 'complete' \
+           AND j.target_path = a.path AND j.content_sha256 = CASE COALESCE(s.content_kind, \
+               'text') WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
+           AND NOT EXISTS (SELECT 1 FROM materialization_jobs k WHERE k.target_path = a.path \
+                AND (k.workspace_id = a.workspace_id OR k.workspace_id = '') \
+                AND (k.status = 'pending' OR (k.status <> 'cancelled' \
+                     AND k.target_generation > j.target_generation \
+                     AND k.job_id NOT LIKE 'version-switch-%'))))",
+        job = dohc_engine_storage::materialize::MOMENT_PUBLICATION_JOB_SQL,
+    )
+}
+
+/// Whether dohc itself placed the head at the retired path, see [`placed_head_sql`].
+fn head_placed(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM path_aliases a JOIN snapshots s \
+           USING (workspace_id, version_id, object_id) \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 AND {})",
+        placed_head_sql()
+    );
+    let args = params![input.workspace_id, input.version_id, input.path];
+    tx.query_row(&sql, args, |row| row.get(0))
+        .map_err(DomainError::sql_corrupt)
 }
 
 /// The id of a version switch's job that projects `content_sha256` to `path`
