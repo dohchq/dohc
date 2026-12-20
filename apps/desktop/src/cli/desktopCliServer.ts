@@ -308,7 +308,7 @@ interface DesktopCliServerDependencies<State> {
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: OwnerAppPublicationRequest,
     agent: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
-    room?: import("./canvas").RoomBuild | { room: true },
+    room?: import("./canvas").RoomBuild,
   ): Promise<OwnerAppPublicationResult>;
   /** The executor calls the Automations panel makes, for one workspace. */
   automations(workspace: RegistryEntry): CliAutomationsPort;
@@ -320,7 +320,7 @@ interface DesktopCliServerDependencies<State> {
   /** The agent you run with this id in this computer's settings, or null. */
   agentYouRun(agentId: string): Promise<{ name: string } | null>;
   // The SHA-256s of the secrets this agent you run proves itself with.
-  agentSecretHashes(agentId: string): Promise<readonly string[]>;
+  agentSecretHashes: CliServerOptions["agentSecretHashes"];
   agentWaiting?: CliServerOptions["agentWaiting"];
   listWorkspaces(): RegistryEntry[];
   openWorkspaceActivity(workspace: RegistryEntry): Promise<unknown>;
@@ -863,7 +863,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               agent:
                 | import("@dohc/security-contract/approval-provenance").ApprovalAgent
                 | null = null,
-              room?: import("./canvas").RoomBuild | { room: true },
+              room?: import("./canvas").RoomBuild,
             ) =>
               withAttachment((operation) => {
                 if (request.workspaceId !== workspace.workspaceId)

@@ -39,7 +39,6 @@ import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity"
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import type {
-  CliConnectedAgent,
   CliRegistryWorkspace,
   CliRunCaller,
   CliServerOptions,
@@ -222,6 +221,7 @@ const OWNER_ONLY_DATASET = new Set([
   "removeGrant",
   "delete",
   "claimRecovery",
+  "confirmApproval",
   // It writes records out of the workspace, to any path.
   "export",
 ]);
@@ -236,6 +236,7 @@ const OWNER_ONLY_APP = new Set([
   "prepare",
   "approve",
   "approveStaged",
+  "discardStaged",
   "reviewReactivation",
   "updateIsland",
 ]);
@@ -332,7 +333,8 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   react: { share: "chat", readOnly: chatWrite },
   chatDelete: { share: "chat", readOnly: chatWrite },
   fileChatStart: { share: "chat", readOnly: chatWrite },
-  export: { share: "chat", readOnly: { refuse: "chat", joined: "export" } },
+  // It writes the chat out of the workspace, to any folder.
+  export: { share: "chat", ownerOnly: true, readOnly: { refuse: "chat", joined: "export" } },
   watch: {
     share: "chat",
     agentsOnly: "Chat watch is for agents. Use chat inbox for your unread threads.",
@@ -634,25 +636,33 @@ export function refuseOwnerOnlyIn(context: CliWorkspaceContext, options: CliServ
 }
 
 // An agent you run proves who it is with the secret Settings › Agents gave it.
-async function proveAgentYouRun(
+// A caller naming an agent you run is an agent, not a run. `find` looks the
+// agent up before its secret is checked, and its result is returned.
+async function proveAgentYouRun<Found>(
   request: CliRequest,
   agentSecret: string | undefined,
   options: CliServerOptions,
-): Promise<void> {
+  find?: (agentId: string) => Promise<Found>,
+): Promise<Found | undefined> {
   const { agentId } = request.args;
-  if (agentId === undefined) return;
+  if (agentId === undefined) return undefined;
   if (request.args.actor !== "agent")
     throw new CliCommandError(
       'Only an agent works as an agent you run. Send actor "agent" with its id.',
     );
   if ("runId" in request.args && request.args.runId)
     throw new CliCommandError("An agent you run is not a run. Send its id without a run id.");
+  const found = await find?.(agentId);
   const given = agentSecret === undefined ? null : secretHash(agentSecret);
-  const expected = await options.agentSecretHashes(agentId);
-  if (given === null || !expected.some((hash) => tokenMatches(hash, given)))
+  const { hashes, thread } = await options.agentSecretHashes(agentId);
+  if (given === null || !hashes.some((hash) => tokenMatches(hash, given)))
     throw new CliCommandError(
-      "dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents.",
+      // A thread's secret lasts until dohc quits.
+      thread && given !== null
+        ? "dohc restarted. Ask again in the thread."
+        : "dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents.",
     );
+  return found;
 }
 
 async function openForCaller(
@@ -666,23 +676,16 @@ async function openForCaller(
   const { runSecret } = caller;
   // An agent you run is named once, here. A person is never one, and a run
   // never names one.
-  const { agentId } = request.args;
-  let connected: CliConnectedAgent | null = null;
-  if (agentId !== undefined) {
-    if (request.args.actor !== "agent")
-      throw new CliCommandError(
-        'Only an agent works as an agent you run. Send actor "agent" with its id.',
-      );
-    if ("runId" in request.args && request.args.runId)
-      throw new CliCommandError("An agent you run is not a run. Send its id without a run id.");
-    connected = await options.connectedAgent(workspace.workspaceId, agentId);
-    if (!connected) throw new CliCommandError("No agent you run has this id in Settings › Agents.");
-    await proveAgentYouRun(request, caller.agentSecret, options);
-    if (!connected.handle)
-      throw new CliCommandError(
-        "Give this agent a name with a letter or digit in Settings › Agents, so @ can reach it.",
-      );
-  }
+  const connected =
+    (await proveAgentYouRun(request, caller.agentSecret, options, async (agentId) => {
+      const agent = await options.connectedAgent(workspace.workspaceId, agentId);
+      if (!agent) throw new CliCommandError("No agent you run has this id in Settings › Agents.");
+      return agent;
+    })) ?? null;
+  if (connected && !connected.handle)
+    throw new CliCommandError(
+      "Give this agent a name with a letter or digit in Settings › Agents, so @ can reach it.",
+    );
   // The run slot is read once: the request writes as the run it was
   // admitted in, even if the run ends before it finishes.
   const slot = options.agentRunSlot(workspace.workspaceId);

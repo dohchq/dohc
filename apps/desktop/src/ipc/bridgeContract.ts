@@ -8700,7 +8700,8 @@ export const PersonalAgentChangeResult = z.discriminatedUnion("ok", [
 ]);
 export type PersonalAgentChangeResult = z.infer<typeof PersonalAgentChangeResult>;
 // A new secret for an agent you run, which its config carries. Main keeps
-// only its hash, so the renderer shows it once; the agent's old one stops working.
+// only its hash, so the renderer shows it once. Its earlier ones keep working,
+// up to the last 20 (settings/agentSecrets.ts).
 export const agentSecretOperations = {
   issueAgentSecret: {
     capabilityId: "agent.secret.issue",

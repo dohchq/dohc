@@ -164,10 +164,26 @@ describe("a dohc Codex run", () => {
     expect(entries.filter((entry) => entry.includes(".enabled="))).toEqual([
       "mcp_servers.mine.enabled=false",
       "mcp_servers.secret.enabled=false",
+      "mcp_servers.dohc.enabled=false",
     ]);
     expect(() => room("[mcp_servers.'my.dohc']\ncommand = 'dohc-mcp'\n")).toThrow(
       "dohc can't leave `my.dohc` out of a Room's run.",
     );
+    // The run's own server has its own name, which no entry of the person's may take.
+    expect(() => room("[mcp_servers.dohc-run]\ncommand = 'x'\n")).toThrow(
+      "Your Codex config.toml names a server `dohc-run`",
+    );
+    // A config dohc can't read is one it can't check.
+    expect(() => room("[mcp_servers.dohc\n")).toThrow("dohc can't read your Codex config.toml");
+    expect(() =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: null,
+        room: true,
+      }),
+    ).toThrow("dohc can't read your Codex config.toml");
   });
 
   it("only reads the workspace when read-only, starts none of the person's own tools, and still doesn't trust the workspace", () => {
@@ -197,6 +213,8 @@ describe("a dohc Codex run", () => {
       "mcp_servers.org-docs.enabled=false",
       "--config",
       "mcp_servers.github.enabled=false",
+      "--config",
+      "mcp_servers.dohc.enabled=false",
       "--config",
       "web_search='disabled'",
       "--config",

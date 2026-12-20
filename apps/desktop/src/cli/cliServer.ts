@@ -316,6 +316,11 @@ type CliUnreadFileThread = Pick<
   "threadId" | "messageCount" | "lastReadSequence"
 >;
 
+export interface AgentSecretHashes {
+  hashes: readonly string[];
+  thread?: boolean;
+}
+
 export interface CliRegistryWorkspace {
   workspaceId: string;
   rootPath: string;
@@ -676,7 +681,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   appPublication?(
     request: OwnerAppPublicationRequest,
     agent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null,
-    room?: RoomBuild | { room: true },
+    room?: RoomBuild,
   ): Promise<OwnerAppPublicationResult>;
   store: LinkedChatStore;
   // Main's answer to whose account a person's read of this thread journals
@@ -893,8 +898,9 @@ export interface CliServerOptions {
   // and writes in the workspace, or null when no agent you run has the id.
   connectedAgent(workspaceId: string, agentId: string): Promise<CliConnectedAgent | null>;
   // The SHA-256s of the secrets Settings › Agents gave this agent you run, or
-  // none, such as for one set up before agents had secrets.
-  agentSecretHashes(agentId: string): Promise<readonly string[]>;
+  // none, such as for one set up before agents had secrets. `thread` is set
+  // for an agent with a thread, whose secret lasts until dohc quits.
+  agentSecretHashes(agentId: string): Promise<AgentSecretHashes>;
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
@@ -2981,9 +2987,7 @@ async function dispatchWorkspace(
           check();
           return { result };
         });
-      return context.inRoomRun
-        ? publish(appRequest, agent, { room: true })
-        : publish(appRequest, agent);
+      return publish(appRequest, agent);
     }
     case "dataset": {
       if (request.args.request.action === "export" && !request.args.request.savePath)
@@ -4438,8 +4442,8 @@ async function dispatchWorkspace(
       if (selfTestReplyId !== null)
         return { threadId: request.args.thread, messageId: selfTestReplyId };
       const { threadId, messages } = await readReplyThread(context, chats, request.args.thread);
-      // dohc binds the run's thread when it starts the run.
-      if (context.chainedRun && threadId !== context.callerRun?.threadId)
+      // dohc binds the run's thread when it starts the run, in its home.
+      if (context.chainedRun && (!context.run || threadId !== context.callerRun?.threadId))
         throw new CliCommandError("An automation's agent replies only in the thread that woke it.");
       const parent = request.args.to
         ? resolveMessageInThread(request.args.to, messages)

@@ -1058,7 +1058,7 @@ import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliSer
 import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
 import { type DeclaredReadHandlers, windowReads } from "./ipc/declaredReads";
 import { createWorkspaceVersionActions } from "./ipc/workspaceVersionActions";
-import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
+import { startCliServer, type AgentSecretHashes, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
 import {
   adoptLoginShellPath,
@@ -1190,9 +1190,11 @@ const forgottenShareViews = createForgottenShareViews({
 // The secrets agents you run prove themselves with (settings/agentSecrets.ts).
 const agentSecrets = createAgentSecrets(join(stateDir(), "agent-secrets.json"));
 // The hashes an agent you run in settings proves itself against.
-async function agentSecretHashes(agentId: string): Promise<readonly string[]> {
+async function agentSecretHashes(agentId: string): Promise<AgentSecretHashes> {
   const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
-  return agent ? agentSecrets.hashes(agent) : [];
+  return agent
+    ? { hashes: await agentSecrets.hashes(agent), thread: !!agent.thread }
+    : { hashes: [] };
 }
 
 // A preview left by a dohc that ended while its dialog was open goes now.
@@ -3046,8 +3048,6 @@ function withPhysicalWorkspaceOperation<Result>(
 type AgentCaller = {
   readonly key: string;
   readonly operation: DesktopWorkspaceOperation;
-  /** A Room agent's call. */
-  readonly room?: true;
 };
 
 // An agent's call runs in its admitted operation, never in another workspace.
@@ -12728,7 +12728,6 @@ function registerIpcHandlers(): AgentDoors {
     resolveDatasetRevision,
     resolveDatasetArtifacts,
     callerKey: (caller) => localOwnerCliCaller(caller.key),
-    inRoom: (caller) => caller.room === true,
     withWorkspaceOperation: inAdmittedOperation,
   });
   const agentAppPublication: AgentDoors["ownerAppPublication"] = async (
@@ -12737,12 +12736,8 @@ function registerIpcHandlers(): AgentDoors {
     agent,
     room,
   ) => {
-    if (!room || "room" in room)
-      return cliOwnerPublication(
-        { key: operation.workspace.workspaceId, operation, ...(room ? { room: true } : {}) },
-        input,
-        agent,
-      );
+    if (!room)
+      return cliOwnerPublication({ key: operation.workspace.workspaceId, operation }, input, agent);
     const result = await localPublication(
       input,
       "room:" + room.runId,

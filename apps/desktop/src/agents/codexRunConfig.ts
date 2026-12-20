@@ -15,6 +15,10 @@ import { runsDohcMcp } from "./ownerDohcServers";
 type Table = Record<string, unknown>;
 type ConfigTable = { file: string; table: Table };
 
+// The run's own dohc MCP server, named apart from the person's own servers so
+// Codex keeps their settings separate.
+export const CODEX_RUN_NAME = "dohc-run";
+
 const isTable = (value: unknown): value is Table =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -482,6 +486,16 @@ export function codexRunConfig(input: {
     listFolder: input.listFolder ?? ((path: string) => readdirSync(path)),
   };
   const tables = input.files && readConfigTables(input.files.config, read);
+  if (input.room && !tables)
+    throw new Error(
+      "dohc can't read your Codex config.toml, so it didn't start this Room's run. Run `codex mcp list` to see why.",
+    );
+  if (
+    tables?.some(({ table }) => isTable(table.mcp_servers) && CODEX_RUN_NAME in table.mcp_servers)
+  )
+    throw new Error(
+      `Your Codex config.toml names a server \`${CODEX_RUN_NAME}\`, which dohc uses for its runs. Rename it, then try again.`,
+    );
   const requirements =
     input.platform === "win32" && input.files && tables
       ? readConfigTables(input.files.requirements, read)
@@ -562,12 +576,12 @@ export const READ_ONLY_DISABLED_FEATURES = [
 
 export const REPLY_ONLY_DISABLED_FEATURES = ["shell_tool", "unified_exec", "view_image"] as const;
 
-// The person's own entries that run dohc's MCP server, other than the run's.
+// The person's own entries that run dohc's MCP server.
 function ownerDohcServers(tables: readonly ConfigTable[]): string[] {
   const names = tables.flatMap(({ table }) =>
     isTable(table.mcp_servers)
       ? Object.entries(table.mcp_servers).flatMap(([name, entry]) =>
-          name !== "dohc" && runsDohcMcp(entry) ? [name] : [],
+          name === "dohc" || runsDohcMcp(entry) ? [name] : [],
         )
       : [],
   );
@@ -579,12 +593,12 @@ function ownerDohcServers(tables: readonly ConfigTable[]): string[] {
   return [...new Set(names)];
 }
 
-// The MCP servers the person's config names, other than dohc's. A --config
+// The MCP servers the person's config names. A --config
 // key splits at each dot, so a name with other characters stays on, and the
 // check before a read-only run refuses it (codexDriver.ts).
 function ownerServers(tables: readonly ConfigTable[]): string[] {
   const names = tables.flatMap(({ table }) =>
     isTable(table.mcp_servers) ? Object.keys(table.mcp_servers) : [],
   );
-  return [...new Set(names)].filter((name) => name !== "dohc" && /^[A-Za-z0-9_-]+$/u.test(name));
+  return [...new Set(names)].filter((name) => /^[A-Za-z0-9_-]+$/u.test(name));
 }

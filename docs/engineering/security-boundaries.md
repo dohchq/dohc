@@ -1239,9 +1239,11 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   keyed `HMAC-SHA256(DOHC_RELAY_LINK_KEY, ...)` digests compared in constant time.
 - **Agent setup doors.** You and the agents you run can read the automation host, move it to the
   server, and list, create, rename, pause, resume, rotate, and delete incoming webhooks through the
-  CLI and MCP. These are owner-only commands, so the socket refuses a Room's agent and an automation
-  in any home. An agent you run proves who it is with its own secret from Settings › Agents, and
-  while a Room run or an automation works on this computer, a caller must prove it is neither. The
+  CLI and MCP. Creating, renaming, pausing, resuming, rotating, and deleting a webhook are
+  owner-only commands, so the socket refuses a Room's agent and an automation in any home. An
+  automation's run can't move the host. An agent you run proves who it is with its own secret from
+  Settings › Agents, and while a Room run or an automation works on this computer, a caller of an
+  owner-only command must prove it is neither. The
   MCP tools are owner-level only, and the socket refuses a received share. The desktop handler then
   refuses a shared view and a workspace the caller doesn't own. The relay checks stay the same:
   these doors use the desktop owner session.

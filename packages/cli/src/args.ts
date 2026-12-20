@@ -4053,7 +4053,7 @@ export function parseCliArguments(
     global.agentId !== undefined ||
     (commandName === "chat" && (verbName === "watch" || env.DOHC_CHAT_ACTOR === "agent"));
   const body = verb.parse({ ...readVerbInput(`${commandName} ${verbName}`, verb, tokens), env });
-  // Arguments stay readable while a process runs.
+  // A watch that keeps running takes its secret from the environment.
   if (global.agentSecret !== undefined && body.verb === "watch" && !body.once)
     fail("A watch keeps running, so set DOHC_AGENT_SECRET instead of --agent-secret");
   return {

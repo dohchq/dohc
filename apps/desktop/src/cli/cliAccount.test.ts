@@ -28,7 +28,7 @@ function options(serverAccount?: CliServerOptions["serverAccount"]) {
     chatWrites: {} as CliServerOptions["chatWrites"],
     localUserDisplayName: () => "Ice",
     localPersonId: () => "person",
-    agentSecretHashes: async () => [],
+    agentSecretHashes: async () => ({ hashes: [] }),
     agentRunSlot: () => null,
     anyAgentRun: () => false,
     anyRoomOrAutomationRun: () => false,

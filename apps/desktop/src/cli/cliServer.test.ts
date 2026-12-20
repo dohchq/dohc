@@ -606,8 +606,9 @@ describe("CLI socket server", () => {
           : undefined,
       agentRunBySecret: (secret) =>
         agentRunSlot && agentRunSlot.secret === secret ? agentRunSlot : null,
-      agentSecretHashes: async (agentId) =>
-        agentYouRun(agentSettings, agentId) ? [secretHash(AGENT_SECRET)] : [],
+      agentSecretHashes: async (agentId) => ({
+        hashes: agentYouRun(agentSettings, agentId) ? [secretHash(AGENT_SECRET)] : [],
+      }),
       // As the desktop finds one: an agent you run in these settings, with
       // the accounts the fixture workspace records for its person.
       async connectedAgent(workspaceId, agentId) {
@@ -4512,6 +4513,32 @@ describe("CLI socket server", () => {
         expectNoRelayCall();
       });
 
+      it("asks an agent with a thread to ask again there once dohc restarts", async () => {
+        const hashes = serverOptions.agentSecretHashes;
+        serverOptions.agentSecretHashes = async () => ({
+          hashes: [secretHash(AGENT_SECRET)],
+          thread: true,
+        });
+        try {
+          const [verb, verbArgs] = requests({ agentId: "terminal" })[0]!;
+          await expect(
+            rawRequest({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb,
+              args: verbArgs,
+              agentSecret: "e".repeat(64),
+            }),
+          ).resolves.toMatchObject({
+            ok: false,
+            error: expect.stringContaining("dohc restarted. Ask again in the thread."),
+          });
+        } finally {
+          serverOptions.agentSecretHashes = hashes;
+        }
+        expectNoRelayCall();
+      });
+
       it("lets a person share with no Room run or automation", async () => {
         for (const run of verbs({ actor: "human" })) await expect(run()).resolves.toBeTruthy();
         expectEachShared();
@@ -4856,6 +4883,17 @@ describe("CLI socket server", () => {
       "An automation's agent replies only in the thread that woke it.",
     );
     await expect(reply(woke.threadId)).resolves.toMatchObject({ messageId: expect.any(String) });
+
+    // A run in another home doesn't reply here, even in a thread of the same id.
+    const here = serverOptions.agentRunSlot;
+    serverOptions.agentRunSlot = () => null;
+    try {
+      await expect(reply(woke.threadId)).rejects.toThrow(
+        "An automation's agent replies only in the thread that woke it.",
+      );
+    } finally {
+      serverOptions.agentRunSlot = here;
+    }
   });
 
   it("attributes a live run's reply to the agent and refuses its nested writable workspace", async () => {

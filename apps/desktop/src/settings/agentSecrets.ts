@@ -10,8 +10,8 @@ import type { Agent } from "./userSettings";
 // settings file keeps only their SHA-256s, by agent id. It keeps the last
 // SECRETS_PER_AGENT, so configs copied into several workspaces keep working,
 // and removing the agent drops them all. An older dohc never reads it.
-// An agent with a thread gets its secret from this session's key instead:
-// dohc puts it in each command it forwards there, and a restart replaces it.
+// An agent with a thread proves itself with a secret dohc derives for this
+// session instead, so it lasts until dohc quits.
 export const SECRETS_PER_AGENT = 20;
 const Hash = z.string().regex(/^[a-f0-9]{64}$/);
 const Hashes = z.record(z.string(), z.array(Hash).max(SECRETS_PER_AGENT));
@@ -19,7 +19,8 @@ type Hashes = Readonly<Record<string, readonly string[]>>;
 
 export function createAgentSecrets(path: string) {
   const sessionKey = randomBytes(32);
-  // The file as last read or written. Every change goes through `change`.
+  // The file as last read or written. Every change goes through `change`,
+  // which writes nothing when `edit` returns the hashes unchanged.
   let cached: Promise<Hashes> | null = null;
   let saving: Promise<unknown> = Promise.resolve();
   const read = async (): Promise<Hashes> => {
@@ -41,7 +42,9 @@ export function createAgentSecrets(path: string) {
     }));
   const change = (edit: (hashes: Hashes) => Hashes) => {
     const save = saving.then(async () => {
-      const next = edit(await load());
+      const current = await load();
+      const next = edit(current);
+      if (next === current) return;
       await atomicWriteFile(path, JSON.stringify(next, null, 2));
       cached = Promise.resolve(next);
     });
@@ -69,9 +72,10 @@ export function createAgentSecrets(path: string) {
     },
     /** Drops the secrets of every agent not in `agentIds`. */
     async keepOnly(agentIds: ReadonlySet<string>): Promise<void> {
-      if (Object.keys(await load()).every((id) => agentIds.has(id))) return;
       await change((hashes) =>
-        Object.fromEntries(Object.entries(hashes).filter(([id]) => agentIds.has(id))),
+        Object.keys(hashes).every((id) => agentIds.has(id))
+          ? hashes
+          : Object.fromEntries(Object.entries(hashes).filter(([id]) => agentIds.has(id))),
       );
     },
     /** The hashes an agent you run proves itself against; none when it has no secret. */

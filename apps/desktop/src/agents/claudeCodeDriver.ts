@@ -94,9 +94,8 @@ async function claudeFiles(
   return files.flat().sort((a, b) => b.mtime - a.mtime);
 }
 
-// Claude Code also starts the person's own MCP servers, for this folder and
-// everywhere, and can't leave one out. So a Room's run is denied the tools of
-// each that runs dohc's MCP server.
+// A Room's run uses only the run's own dohc server, so it is denied the tools
+// of the person's user-level servers that run dohc's MCP server.
 function ownerDohcTools(run: ToolRun): string[] {
   const dir = run.env.CLAUDE_CONFIG_DIR;
   const path = join(dir && isAbsolute(dir) ? dir : homedir(), ".claude.json");
@@ -106,17 +105,9 @@ function ownerDohcTools(run: ToolRun): string[] {
   } catch {
     return [];
   }
-  const here = resolve(run.rootPath).toLowerCase();
-  const projects = Object.entries((field(config, "projects") as object | undefined) ?? {});
-  return [
-    field(config, "mcpServers"),
-    ...projects.flatMap(([folder, project]) =>
-      resolve(folder).toLowerCase() === here ? [field(project, "mcpServers")] : [],
-    ),
-  ].flatMap((servers) =>
-    Object.entries((servers as object | undefined) ?? {}).flatMap(([name, entry]) =>
+  return Object.entries((field(config, "mcpServers") as object | undefined) ?? {}).flatMap(
+    ([name, entry]) =>
       name !== "dohc" && runsDohcMcp(entry) ? [`mcp__${name.replace(/[^\w-]/gu, "_")}`] : [],
-    ),
   );
 }
 

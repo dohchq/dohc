@@ -385,6 +385,8 @@ export function createChatRunnerProcess(
       // Proves a request comes from this run. dohc keeps it in memory and
       // forgets it when the run ends.
       DOHC_RUN_SECRET: input.runSecret,
+      // A run proves itself with its run secret alone.
+      DOHC_AGENT_SECRET: undefined,
       DOHC_STATE_DIR: options.stateDir(),
       PATH: runnerSearchPath(cliBin, process.env.PATH, platform, skipAppAliases),
       ...(process.env.Path
@@ -604,9 +606,8 @@ export function createChatRunnerProcess(
     }
   }
 
-  // What a run left running ends when the run exits, before its slot frees, as
-  // Windows's job ends it there. A process that left the run's group is not
-  // reached.
+  // The run's process group ends when the run exits, before its slot frees, as
+  // Windows's job ends it there.
   function endProcessGroup(processHandle: RunnerProcess): void {
     if (platform === "win32" || !validPid(processHandle.pid)) return;
     try {

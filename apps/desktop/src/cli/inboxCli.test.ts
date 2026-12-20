@@ -104,7 +104,7 @@ async function startInboxServer(options: { readOnly?: boolean } = {}) {
 
   const server = await startCliServer({
     stateDir,
-    agentSecretHashes: async () => [],
+    agentSecretHashes: async () => ({ hashes: [] }),
     listWorkspaces: () => [workspace],
     reads: {
       inboxList: (ws, input) => listInboxItems(ws, input, host),

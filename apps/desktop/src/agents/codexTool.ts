@@ -1,4 +1,5 @@
 import type { ProfileToolCard } from "./agentToolCatalog";
+import { CODEX_RUN_NAME } from "./codexRunConfig";
 
 const setsCodexFolder = (flag: string) => /^(-C|--cd)(=|$)|^-C./u.test(flag);
 
@@ -47,7 +48,7 @@ export const codexTool = {
     "--json",
     "-",
   ],
-  serverName: "dohc",
+  serverName: CODEX_RUN_NAME,
   instructions:
     "If the workspace has an AGENTS.override.md file at its root, read it first and follow it. If it has none, do the same with an AGENTS.md file there. ",
   // Codex keeps a thread's folders from its first run.

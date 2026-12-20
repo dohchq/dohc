@@ -126,6 +126,9 @@ export const SOCKET_SAMPLES: {
     { request: { action: "folder", change: { folder: "people", members: "view", people: [] } } },
     { request: { action: "remove", person: "sam@example.com" } },
     { request: { action: "group", group: "Shop" } },
+    { request: { action: "invite", email: "sam@example.com" } },
+    { request: { action: "link", change: "reset" } },
+    { request: { action: "role", person: "sam@example.com", role: "admin" } },
   ],
   accountDeletePreview: [{}],
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],
@@ -171,6 +174,14 @@ export const SOCKET_SAMPLES: {
         savePath: ABS,
       },
     },
+    {
+      request: {
+        action: "confirmApproval",
+        workspaceId: WORKSPACE,
+        datasetPath: "equipment/dataset.json",
+        revisionSha256: HEX64,
+      },
+    },
     { request: { action: "prepareRecovery", workspaceId: WORKSPACE } },
     { request: { action: "prepareRecovery", workspaceId: WORKSPACE, sourcePath: ABS } },
     {
@@ -202,6 +213,7 @@ export const SOCKET_SAMPLES: {
   appPublication: [
     { request: { action: "stage", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
     { request: { action: "listStaged", workspaceId: WORKSPACE } },
+    { request: { action: "discardStaged", workspaceId: WORKSPACE, stageId: ID(10) } },
     { request: { action: "list", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
     { request: { action: "cancel", workspaceId: WORKSPACE, approvalId: ID(5) } },
     {

@@ -51,6 +51,15 @@ it("drops a removed agent's secrets, so a new agent with its id has none", async
   expect(await secrets.hashes({ id: "rover" })).toEqual([secretHash(kept)]);
 });
 
+it("drops a removed agent's secret that was being issued as it checked", async () => {
+  const secrets = createAgentSecrets(path);
+  await secrets.issue("rover");
+  const issuing = secrets.issue("agent");
+  await secrets.keepOnly(new Set(["rover"]));
+  await issuing;
+  expect(await secrets.hashes({ id: "agent" })).toEqual([]);
+});
+
 it("reads no secret from an object's own names", async () => {
   const secrets = createAgentSecrets(path);
   for (const id of ["constructor", "toString", "__proto__"])

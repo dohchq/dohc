@@ -416,8 +416,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>
       (runHere || roomElsewhere) && secret === RUN_SECRET ? runSlot : null,
-    agentSecretHashes: async (agentId: string) =>
-      agentId === AGENT_YOU_RUN ? [secretHash(AGENT_SECRET)] : [],
+    agentSecretHashes: async (agentId: string) => ({
+      hashes: agentId === AGENT_YOU_RUN ? [secretHash(AGENT_SECRET)] : [],
+    }),
     localUserDisplayName: () => "Sam",
     localPersonId: () => "person-1",
     onRead(_context: unknown, target?: unknown) {

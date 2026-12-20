@@ -68,7 +68,7 @@ if (profileTool === "codex" && process.argv[3] === "mcp") {
     console.error("Unexpected Codex server check", args);
     process.exit(2);
   }
-  console.log(JSON.stringify([{ name: "dohc", enabled: true }]));
+  console.log(JSON.stringify([{ name: "dohc-run", enabled: true }]));
   process.exit(0);
 }
 
@@ -167,7 +167,7 @@ function codexReplyServer(args) {
     config.get(`permissions.${profile}`) ===
     "{filesystem={':workspace_roots'={'.'='read','.dohc'='deny'}}}";
   const disabled = args.flatMap((arg, index) => (args[index - 1] === "--disable" ? [arg] : []));
-  const replyOnly = tomlStrings(config.get("mcp_servers.dohc.args") ?? "").includes("--tool");
+  const replyOnly = tomlStrings(config.get("mcp_servers.dohc-run.args") ?? "").includes("--tool");
   const owners = [...config.keys()].filter((key) => /^mcp_servers\.[\w-]+\.enabled$/u.test(key));
   // Without --json, Codex repeats the prompt into the run log (startCodexOutput).
   const codexTail =
@@ -179,12 +179,12 @@ function codexReplyServer(args) {
       : [];
   const keys = [
     "approval_policy",
-    "mcp_servers.dohc.command",
-    "mcp_servers.dohc.args",
-    "mcp_servers.dohc.cwd",
-    "mcp_servers.dohc.required",
-    "mcp_servers.dohc.env_vars",
-    "mcp_servers.dohc.default_tools_approval_mode",
+    "mcp_servers.dohc-run.command",
+    "mcp_servers.dohc-run.args",
+    "mcp_servers.dohc-run.cwd",
+    "mcp_servers.dohc-run.required",
+    "mcp_servers.dohc-run.env_vars",
+    "mcp_servers.dohc-run.default_tools_approval_mode",
     `permissions.${profile}`,
     "default_permissions",
     ...(readOnly
@@ -200,7 +200,7 @@ function codexReplyServer(args) {
           ? [...READ_ONLY_DISABLED_FEATURES, ...(replyOnly ? REPLY_ONLY_DISABLED_FEATURES : [])]
           : [],
       ) ||
-    owners.some((key) => key === "mcp_servers.dohc.enabled" || config.get(key) !== "false") ||
+    owners.some((key) => key === "mcp_servers.dohc-run.enabled" || config.get(key) !== "false") ||
     (readOnly &&
       (config.get("web_search") !== "'disabled'" ||
         config.get("notify") !== "[]" ||
@@ -209,8 +209,8 @@ function codexReplyServer(args) {
   ) {
     return null;
   }
-  const [command] = tomlStrings(config.get("mcp_servers.dohc.command") ?? "");
-  const [cwd] = tomlStrings(config.get("mcp_servers.dohc.cwd") ?? "");
+  const [command] = tomlStrings(config.get("mcp_servers.dohc-run.command") ?? "");
+  const [cwd] = tomlStrings(config.get("mcp_servers.dohc-run.cwd") ?? "");
   const trust = [
     ...(config.get("projects") ?? "").matchAll(
       /('[^']*'|"(?:[^"\\]|\\.)*")=\{trust_level='untrusted'\}/gu,
@@ -232,17 +232,22 @@ function codexReplyServer(args) {
     !tomlStrings(trust.map(([, key]) => key).join(",")).includes(rootKey) ||
     (sandbox.length > 0 && config.get("windows.sandbox") !== "'unelevated'") ||
     (sandbox.length > 1 && config.get("windows.allow_mxc") !== "false") ||
-    config.get("mcp_servers.dohc.required") !== "true" ||
-    config.get("mcp_servers.dohc.env_vars") !== "['DOHC_RUN_SECRET']" ||
+    config.get("mcp_servers.dohc-run.required") !== "true" ||
+    config.get("mcp_servers.dohc-run.env_vars") !== "['DOHC_RUN_SECRET']" ||
     JSON.stringify(args.slice(0, 3)) !==
       JSON.stringify(["exec", "--config", "approval_policy=never"]) ||
     JSON.stringify(args.slice(-tail.length)) !== JSON.stringify(tail) ||
     JSON.stringify([...config.keys()]) !== JSON.stringify(keys) ||
-    config.get("mcp_servers.dohc.default_tools_approval_mode") !== "'approve'"
+    config.get("mcp_servers.dohc-run.default_tools_approval_mode") !== "'approve'"
   ) {
     return null;
   }
-  return { command, args: tomlStrings(config.get("mcp_servers.dohc.args") ?? ""), cwd, readOnly };
+  return {
+    command,
+    args: tomlStrings(config.get("mcp_servers.dohc-run.args") ?? ""),
+    cwd,
+    readOnly,
+  };
 }
 
 // The dohc MCP server a Claude Code launch names, after checking the launch.

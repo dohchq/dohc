@@ -103,6 +103,8 @@ class FakeRunnerProcess implements RunnerProcess {
 
 interface FixtureOptions {
   packaged?: boolean;
+  // The person's Codex config.toml. None when absent.
+  codexConfig?: string;
   workspaceAttachmentId?: symbol;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -623,9 +625,13 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     platform: options.platform ?? "linux",
     arch: options.arch,
     // Never this computer's own Codex config.
-    codexConfigFiles: () => ({ requirements: [], config: [], managedPreferences: [] }),
+    codexConfigFiles: () => ({
+      requirements: [],
+      config: options.codexConfig ? [options.codexConfig] : [],
+      managedPreferences: [],
+    }),
     // Never this computer's own Codex either. Its check finds only dohc's server.
-    runCodexCheck: async () => JSON.stringify([{ name: "dohc", enabled: true }]),
+    runCodexCheck: async () => JSON.stringify([{ name: "dohc-run", enabled: true }]),
     nowMs: () => now.value,
     createId: () => `self_test_id_${(nextSelfTestId += 1)}`,
     onError: (error) => errors.push(error),
@@ -1080,6 +1086,28 @@ describe("chatDispatchService", () => {
         wakeAgentIds: ["default"],
       });
     }
+
+    it.each(["codex", "claude"] as const)(
+      "leaves the person's own dohc server out of a Room's %s run",
+      async (tool) => {
+        const home = await createTestScratch("dohc-tool-home-");
+        await writeFile(join(home, "config.toml"), "[mcp_servers.mine]\ncommand = 'dohc-mcp'\n");
+        await writeFile(
+          join(home, ".claude.json"),
+          JSON.stringify({ mcpServers: { mine: { command: "dohc-mcp" } } }),
+        );
+        vi.stubEnv("CLAUDE_CONFIG_DIR", home);
+        const fixture = await memoryFixture({ codexConfig: join(home, "config.toml") }, tool);
+        await activate(fixture);
+        await askGroup(fixture, "Shop", shopFolder);
+        await fixture.service.scanWorkspace(WORKSPACE_ID);
+        await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+        expect(fixture.spawnCalls[0]!.args).toContain(
+          tool === "codex" ? "mcp_servers.mine.enabled=false" : "mcp__mine",
+        );
+        vi.unstubAllEnvs();
+      },
+    );
 
     it("resumes workspace memory for mentions in a synced Group without a share roster", async () => {
       const fixture = await memoryFixture();
@@ -1967,7 +1995,7 @@ describe("chatDispatchService", () => {
     expect(fixture.notices).toEqual([]);
   });
 
-  it("ends what a run left running when it exits, before its slot frees", async () => {
+  it("ends the run's process group when it exits, before its slot frees", async () => {
     const fixture = await createFixture();
     await createAgentThread(fixture, { body: "Start a server.", authorUserId: "user_local" });
     await activate(fixture);
