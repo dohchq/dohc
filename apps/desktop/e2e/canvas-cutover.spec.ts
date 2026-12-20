@@ -112,6 +112,12 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const saved = JSON.parse(await readFile(path("canvas.dohc.json"), "utf8"));
     expect(saved.cards).toContainEqual(newer);
     expect(saved.cards).toContainEqual(browser);
+    // The removed note stays off the canvas when it opens again.
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace });
+    await expect(desktop.page.getByText("Pick up the prints on Friday")).toBeVisible();
+    await expect(desktop.page.locator("[data-cv-id]")).toHaveCount(known);
+    await expect(desktop.page.getByText("Bring envelopes")).toBeHidden();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

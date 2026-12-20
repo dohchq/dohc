@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,7 +9,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { mockDaemonSessions } from "../testing/liveEngineSessions";
+import { mockDaemonSessions, mockLiveSessions } from "../testing/liveEngineSessions";
 import { CaptureNotReadyError, createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { createTestScratch } from "./testTemp";
 
@@ -59,6 +60,43 @@ describe("writeAuthoredFile while capture is still taking in files", () => {
         typedNotReady: true,
       });
       expect(await readFile(join(root, "plan.txt"), "utf8")).toBe("second\n");
+    } finally {
+      await capture.stop();
+    }
+  });
+
+  it("refuses with CaptureNotReadyError before sending when History does not hold the text the caller expects on disk", async () => {
+    const root = await createTestScratch("dohc-authored-write-behind-disk-");
+    const workspaceId = "authored-write-behind-disk";
+    // This capture answers settled without reading the disk, so History keeps
+    // its text while the file changes outside dohc, as it did for a canvas
+    // layout edited while dohc was closed.
+    const capture = createWorkspaceEngineCapture({
+      workspaceId,
+      rootPath: root,
+      attachmentId: Symbol(workspaceId),
+      rustEngineSessions: mockLiveSessions(new VersionedLoopbackEngine()),
+    });
+    const plan = join(root, "plan.txt");
+    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+    const save = (text: string, expected: string) =>
+      capture.writeAuthoredFile(plan, text, PERSON, {
+        typedNotReady: true,
+        expectedContentHash: hash(expected),
+      });
+    try {
+      await capture.writeAuthoredFile(plan, "first\n", PERSON);
+      await writeFile(plan, "edited outside\n");
+      const behind = save("second\n", "edited outside\n");
+      await expect(behind).rejects.toBeInstanceOf(CaptureNotReadyError);
+      await expect(behind).rejects.toThrow("History has not taken in plan.txt");
+      expect(await readFile(plan, "utf8")).toBe("edited outside\n");
+
+      // Where History holds what the disk does, the write goes through it.
+      await writeFile(plan, "first\n");
+      await expect(save("second\n", "first\n")).resolves.toMatchObject({
+        materializeOutcome: "applied",
+      });
     } finally {
       await capture.stop();
     }
