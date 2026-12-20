@@ -995,6 +995,56 @@ export function claimPendingSharesForEmail(
   });
 }
 
+/** Only the named canvas and its Room. No enrollment or unrelated email grants. */
+export function claimPendingCanvasesForEmail(
+  storage: StorageContext,
+  email: string,
+  userId: string,
+): number {
+  const address = email.trim().toLowerCase();
+  if (!address) return 0;
+  return storage.tx(() => {
+    if (accountIsFenced(storage, userId)) return 0;
+    const nowMs = Date.now();
+    const pairs = claimCanvasDataGrants(storage, address, userId, nowMs);
+    const claim = storage.db.prepare(
+      `UPDATE sync_relay_share_grants
+       SET principal_kind='user', principal_user_id=?, principal_email=NULL
+       WHERE share_id IN (?, ?) AND principal_kind='email' AND principal_email=?
+         AND status='active' AND revoked_at_ms IS NULL AND parent_grant_id IS NULL`,
+    );
+    const workspaces = new Set<string>();
+    for (const pair of pairs) {
+      const result = claim.run(userId, pair.shareId, pair.roomShareId, address);
+      // Roll back the list claim too if the Room and canvas no longer agree.
+      if (Number(result.changes) !== 2) throw relayError("conflict");
+      workspaces.add(pair.workspaceId);
+    }
+    for (const workspaceId of workspaces)
+      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, workspaceId, nowMs);
+    return pairs.length;
+  });
+}
+
+export function receivedCanvasIds(
+  storage: StorageContext,
+  userId: string,
+  after: string,
+  limit: number,
+) {
+  return storage.db
+    .prepare(
+      `SELECT c.share_id FROM sync_relay_canvas_shares c
+     JOIN sync_relay_shares s ON s.share_id = c.share_id
+     JOIN sync_relay_share_grants g ON g.share_id = c.share_id
+     WHERE g.principal_kind = 'user' AND g.principal_user_id = ? AND g.parent_grant_id IS NULL
+       AND c.share_id > ? AND ${currentShareGrantSql("g", "s")}
+     ORDER BY c.share_id LIMIT ?`,
+    )
+    .all(userId, after, limit)
+    .map((row) => String(row.share_id));
+}
+
 export function hasPendingInvite(storage: StorageContext, email: string): boolean {
   return !!storage.db
     .prepare(

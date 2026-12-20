@@ -244,6 +244,7 @@ export function claimCanvasDataGrants(
   userId: string,
   nowMs: number,
 ) {
+  const pairs: { shareId: string; roomShareId: string; workspaceId: string }[] = [];
   const grants = storage.db
     .prepare(
       `SELECT g.share_id, g.grant_id, c.workspace_id, c.chat_share_id FROM sync_relay_share_grants g
@@ -275,7 +276,9 @@ export function claimCanvasDataGrants(
       workspaceId,
       pendingCanvasDataKey(workspaceId, grantId),
     );
+    pairs.push({ shareId, roomShareId: String(row.chat_share_id), workspaceId });
   }
+  return pairs;
 }
 
 function activeGrant(storage: StorageContext, shareId: string) {

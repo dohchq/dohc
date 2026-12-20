@@ -1,6 +1,7 @@
 import { parseAccountOperationRoute, type AccountOperationRoute } from "./accountOperationRoutes";
 import { parseAccountSessionRoute, type AccountSessionRoute } from "./accountSessionRoutes";
 import { parseAccountRoute, type AccountWorkspaceRoute } from "./accountWorkspaceRoutes";
+import type { PhoneCanvasRoute } from "./phoneCanvasRoutes";
 import { parseChatRunnersRoute, parseChatWakeRoute, type ChatWakeRoute } from "./chatWakeRoutes";
 import type { AgentChatRoute } from "./agentChatRoutes";
 import type { AgentConnectionRoute } from "./agentConnectionRoutes";
@@ -47,6 +48,7 @@ export type SyncRelayRoute =
   | AccountSessionRoute
   | { route: "account-usage" }
   | AccountWorkspaceRoute
+  | PhoneCanvasRoute
   | ChatWakeRoute
   | AgentConnectionRoute
   | WorkReferenceRoute
@@ -279,6 +281,11 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   if (parts[1] === "personal-agents") return parsePersonalAgentRoute(parts);
   if (parts[1] === "account") {
+    if (parts[2] === "received-canvases") {
+      if (parts.length === 3) return { route: "phone-canvases" };
+      if (parts.length === 4) return { route: "phone-canvas", shareId: parseShareId(parts[3]) };
+      throw notFound();
+    }
     if (parts[2] === "usage" && parts.length === 3) return { route: "account-usage" };
     return parts[2] === "sessions" ? parseAccountSessionRoute(parts) : parseAccountRoute(parts);
   }

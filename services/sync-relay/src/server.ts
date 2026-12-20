@@ -132,6 +132,7 @@ import { createAccountSessionRoutes } from "./accountSessionRoutes";
 import { createAccountUsageRoute } from "./accountLimitRoutes";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 import { bearerAccountSession, createAccountWorkspaceRoutes } from "./accountWorkspaceRoutes";
+import { createPhoneCanvasRoutes } from "./phoneCanvasRoutes";
 import { createWorkspaceReplicationRoutes } from "./workspaceReplicationRoutes";
 import { createLinkResponseStreams } from "./linkResponseStreams";
 import { createLinkCredentialRoutes } from "./linkCredentialRoutes";
@@ -1007,6 +1008,17 @@ export function createSyncRelayHandler({
     stopPhoneWorkspace: (userId, workspaceId) =>
       ownerLiveSockets()?.stopPhoneWorkspace(userId, workspaceId),
   };
+  const respondToPhoneCanvas = resolvePhoneCapableAccountSession
+    ? createPhoneCanvasRoutes({
+        storage,
+        resolveAccountSession: resolvePhoneCapableAccountSession,
+        lookupVerifiedUserEmail,
+        sender: (userId) => shareSenderLabel(userId, null),
+        limiter: accountOperationRateLimiter,
+        maxFiles: linkCurrentFileLimit,
+        nowMs,
+      })
+    : undefined;
   const respondToAccountWorkspaces = resolvePhoneCapableAccountSession
     ? createAccountWorkspaceRoutes({
         storage,
@@ -2203,6 +2215,8 @@ export function createSyncRelayHandler({
       });
     },
     "account-workspaces": respondToAccountWorkspaces,
+    "phone-canvases": respondToPhoneCanvas,
+    "phone-canvas": respondToPhoneCanvas,
     "account-workspace": respondToAccountWorkspaces,
     "account-workspace-last-seen": respondToAccountWorkspaces,
     "account-sessions": respondToAccountSessions,

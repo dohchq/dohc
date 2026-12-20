@@ -75,6 +75,7 @@ describe("routes opened from a link", () => {
       expect(wrapped(route), route).toBe("sampleOnly");
     for (const route of [
       "home.tsx",
+      "received.tsx",
       "settings.tsx",
       "settings-notifications.tsx",
       "settings-sessions.tsx",

@@ -647,6 +647,23 @@ explicit viewer consent (`consent === "current"`) before launch.
 - On Android, the launch cookie lives in the app's shared cookie jar until the
   launch expires. Each launch has its own host and needs the launch's proof.
 
+## A phone opens a named canvas invitation
+
+`GET /sync/account/received-canvases` requires a phone Bearer session. The first
+page can claim invitations for the account's verified address, including the
+linked Room and the owner's chosen list operations. It leaves workspace
+invitations and unrelated shares alone. A link, membership or Room ID cannot
+open a canvas. The existing desktop and browser routes keep their session
+checks.
+
+Opening `/sync/account/received-canvases/:shareId` checks the phone session
+again after sender lookup and reads the current named grant and file index
+together. The phone receives relative file names and kinds within the grant.
+List internals, hidden files, drawings and the layout stay out of the index,
+including a layout renamed without changes. The phone keeps these results
+only on the visible screen, rechecks the open canvas every 30 seconds and
+clears results on failure or when leaving the screen.
+
 ## A Member reads a joined workspace on their phone
 
 The phone lists the workspaces its account owns and the ones it joined as a

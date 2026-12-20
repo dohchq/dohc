@@ -154,6 +154,8 @@ export const RELAY_ROUTES = {
   "personal-agent": { tier: "handler", pattern: "/sync/personal-agents/:agentId/:action" },
   "account-sessions": { tier: "handler", pattern: "/sync/account/sessions" },
   "account-usage": { tier: "handler", pattern: "/sync/account/usage" },
+  "phone-canvases": { tier: "handler", pattern: "/sync/account/received-canvases" },
+  "phone-canvas": { tier: "handler", pattern: "/sync/account/received-canvases/:shareId" },
   "account-session-revoke": {
     tier: "handler",
     pattern: "/sync/account/sessions/:sessionId/revoke",
