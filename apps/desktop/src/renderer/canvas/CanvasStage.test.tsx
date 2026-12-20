@@ -29,6 +29,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const move = vi.fn();
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
+  const onNewNote = vi.fn();
+  const onPaste = vi.fn();
   const onFocus = vi.fn();
   function Surface() {
     const [activeId, focus] = useState("room");
@@ -58,6 +60,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
           }}
           onExpand={(id) => expand(expandedId === id ? null : id)}
           onDropFiles={onDropFiles}
+          onNewNote={onNewNote}
+          onPaste={onPaste}
           dropLabel="Copy into Fair"
           onRemove={vi.fn()}
           renderTitle={(p) => p.id}
@@ -93,6 +97,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     move,
     onCamera,
     onDropFiles,
+    onNewNote,
+    onPaste,
     onFocus,
     rendered,
     stageCommits,
@@ -104,6 +110,31 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
 
 const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
 const next = { ...press, clientX: 180, clientY: 164 };
+
+it("makes a note at the double-click and leaves widget clicks and panning alone", () => {
+  const { stage, input, onNewNote } = setup();
+  fireEvent.doubleClick(input, press);
+  expect(onNewNote).not.toHaveBeenCalled();
+  fireEvent.doubleClick(stage, press);
+  expect(onNewNote).toHaveBeenCalledWith(world(initial, { x: 90, y: 180 }));
+  fireEvent.pointerDown(stage, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  fireEvent.doubleClick(stage, next);
+  expect(onNewNote).toHaveBeenCalledOnce();
+});
+
+it("pastes only on the paper, leaving the Room and gestures alone", () => {
+  const { stage, input, onPaste } = setup();
+  const clipboardData = { files: [], getData: () => "Shopping list" };
+  expect(fireEvent.paste(input, { clipboardData })).toBe(true);
+  expect(onPaste).not.toHaveBeenCalled();
+  expect(fireEvent.paste(stage, { clipboardData })).toBe(false);
+  expect(onPaste).toHaveBeenCalledWith("Shopping list", []);
+  fireEvent.pointerDown(stage, press);
+  expect(fireEvent.paste(stage, { clipboardData })).toBe(true);
+  expect(onPaste).toHaveBeenCalledOnce();
+});
 
 // A real double-click lands after two stationary presses on the same spot.
 function doubleClick(grip: HTMLElement, stage: HTMLElement) {

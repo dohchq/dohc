@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { parseRichdocMarkdown } from "@dohc/ydoc-projection";
 import { afterEach, expect, it, vi } from "vitest";
-import { CanvasFooter, clipBrowserToNote, createMarkdown } from "./CanvasFooter";
+import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
 
@@ -28,6 +28,19 @@ function context(
     report: vi.fn(),
   } as unknown as CanvasContext & { open: ReturnType<typeof vi.fn> };
 }
+
+it("pastes filenames, line breaks and formatting as plain text", async () => {
+  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+    path: relativePath,
+  }));
+  const ctx = context(create);
+  await pasteOnCanvas(ctx, "plan.md", []);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ initialText: "plan\\.md" }));
+  await pasteOnCanvas(ctx, "# Shopping\r\n* apples\r\n* milk", []);
+  const input = create.mock.lastCall![0] as { initialText?: string };
+  const body = parseRichdocMarkdown(input.initialText!);
+  expect(body.content?.[0]?.content?.filter((node) => node.type === "hardBreak")).toHaveLength(2);
+});
 
 function type(text: string) {
   for (const key of text) fireEvent.keyDown(document.body, { key });

@@ -103,6 +103,7 @@ const api = vi.hoisted(() => ({
     }),
   ),
   importWorkspaceFiles: vi.fn<() => Promise<ImportWorkspaceFilesResult>>(),
+  writeWorkspaceAsset: vi.fn(async () => {}),
   getDroppedFilePaths: ([file]: File[]) => (file.name === "virtual" ? [] : ["C:/in/" + file.name]),
   createWorkspaceFile: vi.fn(async ({ relativePath }: { relativePath: string }) => ({
     path: relativePath,
@@ -142,6 +143,25 @@ function context() {
   };
   return ctx;
 }
+
+it("pastes screenshot bytes without a file picker or a path on disk", async () => {
+  const ctx = context();
+  const image = new File(["test"], "virtual", { type: "image/png" });
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  Object.assign(image, { arrayBuffer: async () => bytes.buffer });
+  await importCanvasFiles(ctx, [image]);
+  expect(api.importWorkspaceFiles).not.toHaveBeenCalled();
+  expect(api.writeWorkspaceAsset).toHaveBeenCalledWith({
+    workspaceId: "home",
+    relativePath: expect.stringMatching(/\.png$/),
+    bytes,
+  });
+  expect(ctx.open).toHaveBeenCalledWith(
+    [{ kind: "file", path: expect.stringContaining(folder + "/") }],
+    undefined,
+  );
+  expect(ctx.report).not.toHaveBeenCalled();
+});
 
 function picker() {
   const ctx = context();
@@ -1372,6 +1392,20 @@ it("treats a path as deleted exactly when it is a deleted folder or inside one",
       expect(insideFolders(set, path), `${path} in ${[...(set ?? [])]}`).toBe(
         reference([...(set ?? [])], path),
       );
+});
+
+it("lets someone check a pasted address before opening it", async () => {
+  const ctx = context();
+  const address = "https://example.org/March";
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} initialSection={{ address }} preview={() => null} />
+    </WorkspaceSessionProvider>,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("Web address").value).toBe(address);
+  expect(ctx.open).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(ctx.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "browser", url: address }));
 });
 
 it("opens a web page on this canvas from the Browser section, refusing what it can't open", async () => {

@@ -11,10 +11,33 @@ import {
   startView,
   tableView,
 } from "./canvasPlacement";
-import { viewport } from "./stageGeometry";
+import { freeSpace, viewport } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
 const size = { width: 1400, height: 780 };
+it("finds free paper next to a double-click and keeps later pastes clear", () => {
+  const room = { bounds: { x: 483, y: 95, width: 434, height: 610 } };
+  const note = { x: 0, y: 0, width: 336, height: 244 };
+  const cards = [room];
+  const edge = { x: size.width - 40, y: size.height - 30 };
+  expect(freeSpace(cards, note, center, size, edge)).toMatchObject(edge);
+  for (const at of [{ x: 152, y: 140 }, undefined, undefined, undefined]) {
+    const bounds = freeSpace(cards, note, center, size, at);
+    for (const { bounds: b } of cards) {
+      expect(
+        bounds.x + bounds.width <= b.x ||
+          bounds.x >= b.x + b.width ||
+          bounds.y + bounds.height <= b.y ||
+          bounds.y >= b.y + b.height,
+      ).toBe(true);
+    }
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+    cards.push({ bounds });
+  }
+  expect(cards[1]!.bounds).toMatchObject({ x: 127, y: 140 });
+  expect(room.bounds).toMatchObject({ x: 483, y: 95 });
+});
 const items = [
   "schedule.docx",
   "bills.xls",

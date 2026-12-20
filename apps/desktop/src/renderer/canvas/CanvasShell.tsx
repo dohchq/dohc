@@ -97,7 +97,14 @@ import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
-import { CanvasFooter, CanvasStyle, type QuickSection, palette } from "./CanvasFooter";
+import {
+  CanvasFooter,
+  CanvasStyle,
+  createMarkdown,
+  pasteOnCanvas,
+  type QuickSection,
+  palette,
+} from "./CanvasFooter";
 import { CanvasData } from "./CanvasData";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasAdd } from "./CanvasAdd";
@@ -155,7 +162,7 @@ import {
   restoreCard,
   startView,
 } from "./canvasPlacement";
-import { beside, viewport, world } from "./stageGeometry";
+import { beside, freeSpace, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
@@ -176,6 +183,7 @@ type Props = {
   workspaces: WorkspaceSummary[];
 };
 type Sheet =
+  | { action: "paste"; canvas: string; text: string; files: File[] }
   | { action: "rename" | "style"; canvas: string }
   | "settings"
   | "agents"
@@ -614,7 +622,7 @@ function Desk({
   const [sheetOwner, setSheetOwner] = useState<string>();
   if (sheetOwner !== id && typeof sheet === "string" && sheet !== "settings" && sheet !== "earlier")
     setSheet(null);
-  const [quick, setQuick] = useState<QuickSection | "New list">();
+  const [quick, setQuick] = useState<QuickSection | "New list" | { address: string }>();
   const [list, setList] = useState(false);
   const [menu, setMenu] = useState(false);
   const [archive, setArchive] = useState<"Settled" | "Deleted" | null>(null);
@@ -622,7 +630,8 @@ function Desk({
   const [listOpenKey, setListOpenKey] = useState(0);
   const targeted = sheet && typeof sheet === "object" ? sheet : null;
   const targetLayout = targeted && records.find((r) => r.layout.id === targeted.canvas)?.layout;
-  if (targeted && !targetLayout) setSheet(null);
+  if (targeted && (!targetLayout || (targeted.action === "paste" && targeted.canvas !== id)))
+    setSheet(null);
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
   // Form delivery polls in a leaf; the desk hears only when its problem flag flips.
@@ -1538,7 +1547,16 @@ function Desk({
       const pages: View[] = [];
       const placedAll = edit(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
-        const placed = placeCards(now, items, center, size, at, match);
+        // A single new card gets its own free space below. Don't shrink it to fit a stack.
+        const single = selected.current === canvas && intent !== "background" && items.length === 1;
+        const placed = placeCards(
+          now,
+          items,
+          center,
+          size,
+          at ?? (single ? center : undefined),
+          match,
+        );
         for (const added of placed.layout.cards.slice(now.cards.length)) {
           placedHere.current.add(added.id);
           if (isBrowserCard(added)) {
@@ -1554,7 +1572,8 @@ function Desk({
           if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
-            if (target instanceof HTMLElement && target.matches(".cv-add-button")) target.blur();
+            if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
+              target.blur();
             setFocusFile(focus.id);
             focusHold.current = hold;
           }
@@ -1575,6 +1594,11 @@ function Desk({
               return { ...now, cards: [...now.cards, { ...focus, bounds }] };
             }
           }
+          if (!existing && items.length === 1) {
+            const bounds = freeSpace(now.cards, focus.bounds, center, size, at);
+            stage.current?.reveal(bounds, "nearest");
+            return { ...now, cards: [...now.cards, { ...focus, bounds }] };
+          }
           const viewLeft = center.x - size.width / 2;
           const viewRight = center.x + size.width / 2;
           const viewTop = center.y - size.height / 2;
@@ -1590,7 +1614,7 @@ function Desk({
                 b.y + b.height <= viewTop,
             );
           if (offscreenBatch) stage.current?.centerOn(added[0]!.bounds);
-          else if (existing || items.length === 1) stage.current?.reveal(focus.bounds);
+          else if (existing) stage.current?.reveal(focus.bounds);
         }
         return placed.layout;
       });
@@ -2080,6 +2104,16 @@ function Desk({
               }}
               onRoomSettings={contextForCard.openSettings}
               onDropFiles={(files, at) => void importCanvasFiles(contextForCard, files, at)}
+              onNewNote={(at) => void createMarkdown(contextForCard, { at })}
+              onPaste={(text, files) => {
+                // A filename like plan.md is also a valid bare host.
+                if (!files.length && /^https?:\/\/\S+$/i.test(text.trim())) {
+                  show("add");
+                  setQuick({ address: text.trim() });
+                } else if (workspace.sync || record.channel.fileLinks?.kind === "shared") {
+                  show({ action: "paste", canvas, text, files });
+                } else void pasteOnCanvas(contextForCard, text, files);
+              }}
               dropLabel={"Copy to " + record.layout.title}
               renderTitle={(p) => {
                 const { source } = p;
@@ -2271,7 +2305,7 @@ function Desk({
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
-                  Drop a file here or use <strong>+</strong> to get started
+                  Double-click for a note, paste, or use <strong>+</strong> to get started
                 </p>
               </div>
             )}
@@ -2487,6 +2521,28 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
+          {targeted?.action === "paste" && targeted.canvas === id && ctx && (
+            <Panel title={"Paste into " + ctx.title + "?"} close={close}>
+              <div className="cv-form">
+                <p>
+                  Anyone with access to this folder can see{" "}
+                  {targeted.files.length ? "the files" : "the new note"}.
+                </p>
+                <button className="cv-btn" autoFocus onClick={close}>
+                  Cancel
+                </button>
+                <button
+                  className="cv-primary"
+                  onClick={() => {
+                    close();
+                    void pasteOnCanvas(ctx, targeted.text, targeted.files);
+                  }}
+                >
+                  Paste
+                </button>
+              </div>
+            </Panel>
+          )}
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle

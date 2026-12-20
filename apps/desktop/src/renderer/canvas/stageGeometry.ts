@@ -43,6 +43,53 @@ export function beside(
   return { ...next, x, y };
 }
 
+// For each possible column, try the nearest gap above and below the requested
+// position. Prefer places that need less panning. Existing cards never move.
+export function freeSpace(
+  cards: readonly Pick<Placement, "bounds">[],
+  next: Bounds,
+  center: Point,
+  area: Pick<Bounds, "width" | "height">,
+  at?: Point,
+): Bounds {
+  const { width, height } = next;
+  const gap = 20;
+  const desired = at ?? { x: center.x - width / 2, y: center.y - height / 2 };
+  const left = center.x - area.width / 2;
+  const top = center.y - area.height / 2;
+  const columns = new Set([desired.x, left, left + area.width - width]);
+  const sorted = cards.map((c) => c.bounds).sort((a, b) => a.y - b.y);
+  for (const b of sorted) {
+    columns.add(b.x + b.width + gap);
+    columns.add(b.x - width - gap);
+  }
+  let best = next;
+  let cost = Infinity;
+  for (const x of columns) {
+    if (Math.abs(x) > 1_000_000 || Math.abs(x - desired.x) >= cost) continue;
+    let floor = -1_000_000;
+    const consider = (ceiling: number) => {
+      if (ceiling < floor) return;
+      const y = clamp(desired.y, floor, ceiling);
+      const panX = Math.max(0, left - x, x + width - left - area.width);
+      const panY = Math.max(0, top - y, y + height - top - area.height);
+      const score =
+        Math.hypot(x - desired.x, y - desired.y) + (at ? 0 : 2 * Math.hypot(panX, panY));
+      if (score < cost) {
+        cost = score;
+        best = { ...next, x, y };
+      }
+    };
+    for (const b of sorted) {
+      if (x >= b.x + b.width + gap || x + width + gap <= b.x) continue;
+      consider(b.y - gap - height);
+      floor = Math.max(floor, b.y + b.height + gap);
+    }
+    consider(1_000_000);
+  }
+  return best;
+}
+
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],
