@@ -3516,12 +3516,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const sinceMs = params.sinceMs;
     if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs)) throw new Error("invalid-input");
     const exempt = (run: ChatRun): boolean => {
-      if (
-        run.failureReason &&
-        state.chainDepths.has(run.triggerMessageId) &&
-        !run.triggerMessageId.startsWith("message-owner-wake-")
-      )
-        return true;
+      if (run.failureReason === "cannot-verify-automation-wake") return true;
       const trigger = state.messages.get(run.triggerMessageId);
       const thread = trigger && state.threads.get(trigger.threadId);
       return (

@@ -12,7 +12,6 @@ import type { PendingAutomationWake } from "../notices/noticeStore";
 
 export interface AutomationWakeIntent extends PendingAutomationWake {
   claimed: boolean;
-  skipped?: true;
 }
 
 export function createAutomationWakeIntents(file: string) {
@@ -126,26 +125,26 @@ export function createAutomationWakeConsumer(deps: {
           const saved = await deps.intents.list();
           if (stopped) break;
           const pending = await deps.pending();
-          const savedKeys = new Set(
-            saved.map((row) => JSON.stringify([row.account, row.noticeId])),
-          );
-          const intents: AutomationWakeIntent[] = [
-            ...saved,
-            ...pending
-              .filter((row) => !savedKeys.has(JSON.stringify([row.account, row.noticeId])))
-              .map((row) => ({ ...row, claimed: false })),
-          ];
-          for (const intent of intents) {
+          const keyOf = (row: PendingAutomationWake) => JSON.stringify([row.account, row.noticeId]);
+          const intents = new Map(saved.map((row) => [keyOf(row), row]));
+          for (const row of pending) {
+            const key = keyOf(row);
+            const old = intents.get(key);
+            // A refreshed notice replaces the entire unclaimed legacy payload.
+            // It still has to win delivery on this computer.
+            if (!old || (!old.claimed && !old.ownerStarted && row.ownerStarted === true))
+              intents.set(key, { ...row, claimed: false });
+          }
+          for (const [key, intent] of intents) {
             // Admission, and the check after pending: past it the intent runs its whole path.
             if (stopped) break;
-            const key = JSON.stringify([intent.account, intent.noticeId]);
             if (attempted.has(key)) continue;
             attempted.add(key);
             try {
-              if (intent.skipped || !(await deps.ready(intent, false))) continue;
+              if (!(await deps.ready(intent, false))) continue;
               if (intent.ownerStarted !== true) {
                 await deps.skipped(intent);
-                await deps.intents.save({ ...intent, skipped: true });
+                await deps.intents.remove(intent);
                 continue;
               }
               if (!(await deps.ready(intent, true)) && (await deps.enabledIfOpen(intent)) !== false)

@@ -489,7 +489,7 @@ describe("the relay hands an agent wake to one owner computer", () => {
       nowMs: clock,
     }).noticeId;
 
-  it("shows why a cached wake from an older relay cannot run", async () => {
+  it("waits for a fresh relay check when an older desktop stripped the wake origin", async () => {
     const server = await relay();
     postWake(server);
     const laptop = await computer(account(server, "owner"));
@@ -500,6 +500,7 @@ describe("the relay hands an agent wake to one owner computer", () => {
     );
     const cached = JSON.parse(await readFile(file, "utf8"));
     delete cached.rows[0].ownerStarted;
+    cached.rows[0].wake.body = "Old cached text";
     await writeFile(file, JSON.stringify(cached));
     const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
     expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
@@ -507,6 +508,10 @@ describe("the relay hands an agent wake to one owner computer", () => {
       kind: "automation-notify",
       body: expect.stringContaining("verify"),
     });
+    await reopened.store.sync();
+    expect(await reopened.store.pendingAutomationWakes()).toMatchObject([
+      { ownerStarted: true, wake },
+    ]);
   });
 
   it("keeps the full payload in main, executes on one computer, and never exposes it through the UI list", async () => {

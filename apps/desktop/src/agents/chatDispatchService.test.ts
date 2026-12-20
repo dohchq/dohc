@@ -2178,6 +2178,15 @@ describe("chatDispatchService", () => {
       if (order === "alone") {
         await activate(fixture);
         await vi.waitFor(() => expect(fixture.notices[0]?.body).toContain("verify"));
+        const failed = (await fixture.service.dispatchStateForThread(workspaceId, threadId))
+          .failedRun;
+        expect(failed).toMatchObject({
+          retryable: false,
+          words: expect.stringContaining("verify"),
+        });
+        expect(await fixture.service.retryStoppedRun(workspaceId, threadId, failed!.runId)).toBe(
+          false,
+        );
         expect(fixture.spawnCalls).toHaveLength(0);
         expect(
           await fixture.dispatch.recentDispatchCount({ workspaceId, threadId, sinceMs: 0 }),

@@ -652,7 +652,14 @@ fn an_old_automation_wake_cannot_consume_a_persons_request() {
     };
     assert_eq!(claim(&mut chats, "old", 23).chain_depth, 2);
     chats
-        .fail_dispatch(WS, "old", "Skipped", None, 24, &NO_FAULTS)
+        .fail_dispatch(
+            WS,
+            "old",
+            "cannot-verify-automation-wake",
+            None,
+            24,
+            &NO_FAULTS,
+        )
         .expect("skip");
     assert_eq!(
         chats.recent_dispatch_count(WS, "t1", 0.0).expect("count"),

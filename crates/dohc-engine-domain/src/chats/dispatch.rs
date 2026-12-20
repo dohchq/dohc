@@ -682,6 +682,7 @@ impl<'a> LinkedChatStore<'a> {
                 .query_row(
                     "SELECT COUNT(*) FROM agent_run_records r \
                      WHERE r.workspace_id = ?1 AND r.thread_id = ?2 AND r.started_at_ms >= ?3 \
+                       AND r.failure_reason IS NOT 'cannot-verify-automation-wake' \
                        AND NOT EXISTS ( \
                          SELECT 1 FROM chat_messages m \
                          JOIN chat_threads t ON t.workspace_id = m.workspace_id \
@@ -690,9 +691,8 @@ impl<'a> LinkedChatStore<'a> {
                            AND c.channel_id = t.channel_id \
                          WHERE m.workspace_id = r.workspace_id \
                            AND m.message_id = r.trigger_message_id \
-                           AND ((m.author_kind = 'human' AND t.lane = 'chat' AND c.kind = 'agent') \
-                             OR (m.chain_depth IS NOT NULL AND r.failure_reason IS NOT NULL \
-                                 AND m.message_id NOT GLOB 'message-owner-wake-*')))",
+                           AND m.author_kind = 'human' AND t.lane = 'chat' \
+                           AND c.kind = 'agent')",
                     params![workspace_id, thread_id, since_ms],
                     |row| row.get(0),
                 )

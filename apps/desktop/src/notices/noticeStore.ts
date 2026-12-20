@@ -492,6 +492,18 @@ export function createNoticeStore(deps: {
         read.upgraded = true;
         return empty(old.data.marks);
       });
+      // Older desktops saved the payload and cursor but dropped the relay's
+      // origin check. Refresh those rows without resetting posts or marks.
+      if (
+        file.rows.some(
+          (row) =>
+            row.kind === "automation-wake" &&
+            row.wake &&
+            !row.ownerStarted &&
+            row.dismissedAtMs === null,
+        )
+      )
+        file.cursor = null;
       accountFiles.set(name, file);
       if (pruneAccount(file) || read.upgraded) await saveAccount(account, file);
     }

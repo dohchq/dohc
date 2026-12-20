@@ -32,6 +32,24 @@ async function world() {
 }
 
 describe("durable agent wakes", () => {
+  it("claims a refreshed wake instead of using an old unclaimed intent with the same id", async () => {
+    const w = await world();
+    await w.intents.save({
+      ...pending,
+      ownerStarted: undefined,
+      claimed: false,
+      wake: { ...pending.wake, body: "Stale text" },
+    });
+    await createAutomationWakeConsumer(w.deps).resume();
+    expect(w.deps.dismiss).toHaveBeenCalledTimes(1);
+    expect(w.deps.wake).toHaveBeenCalledWith(
+      expect.objectContaining({ wake: pending.wake }),
+      expect.objectContaining({ body: pending.wake.body }),
+    );
+    expect(w.deps.skipped).not.toHaveBeenCalled();
+    expect(await w.intents.list()).toEqual([]);
+  });
+
   it.each([false, true])(
     "skips a legacy intent (claimed %s) without dropping verified work",
     async (claimed) => {
@@ -46,6 +64,7 @@ describe("durable agent wakes", () => {
       await consumer.resume();
       await createAutomationWakeConsumer({ ...w.deps, skipped, pending: async () => [] }).resume();
       expect(skipped).toHaveBeenCalledTimes(1);
+      expect(await w.intents.list()).toEqual([]);
       expect(w.deps.wake).toHaveBeenCalledTimes(1);
       expect(w.deps.wake).toHaveBeenCalledWith(
         expect.objectContaining({ noticeId: second.noticeId }),
