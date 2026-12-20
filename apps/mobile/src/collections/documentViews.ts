@@ -1,5 +1,9 @@
 import { collectionWords } from "@dohc/interface-words/collections";
-import type { FieldDefinition, ViewSort } from "@dohc/workspace-contracts/collection";
+import {
+  COLLECTION_SCHEMA_FILENAME,
+  type FieldDefinition,
+  type ViewSort,
+} from "@dohc/workspace-contracts/collection";
 import {
   compareDocumentRecords,
   documentViewShape,
@@ -25,8 +29,8 @@ export const recordFiles = (files: readonly WorkspaceFile[], collectionPath: str
 };
 
 /**
- * Whether what the feed says changed can touch an open Collection's records: it names one of them, or can't say which
- * files changed. A field edited elsewhere keeps the record's path and object, so the listing reads the same and only
+ * Whether what the feed says changed can touch an open Collection's records: it names one of them or the Collection's
+ * settings, or can't say which files changed. A field edited elsewhere keeps the record's path and object, so the listing reads the same and only
  * the feed tells. A record added or removed changes the listing instead.
  */
 export function recordsChanged(
@@ -38,7 +42,12 @@ export function recordsChanged(
   if (!changed.files) return false;
   if (!files || changed.files.length === 0) return true;
   const named = new Set(changed.files);
-  return recordFiles(files, collectionPath).some((file) => named.has(file.objectId));
+  const settings = `${collectionPath}/${COLLECTION_SCHEMA_FILENAME}`;
+  return files.some(
+    (file) =>
+      named.has(file.objectId) &&
+      (file.path === settings || recordFiles([file], collectionPath).length > 0),
+  );
 }
 
 /** How many records the phone reads across pages before it sorts, filters or groups them, as the relay's search scans. */

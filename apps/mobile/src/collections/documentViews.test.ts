@@ -253,10 +253,12 @@ describe("recordsChanged", () => {
     { path: "tasks/notes.txt", objectId: "object-t", page: false },
     { path: "tasks/older/c.md", objectId: "object-c", page: true },
     { path: "notes/d.md", objectId: "object-d", page: true },
+    { path: "tasks/collection.yaml", objectId: "object-s", page: false },
   ];
-  it("reads the records again when the feed names one, or can't say what changed", () => {
+  it("reads the records again when the feed names one or the settings, or can't say what changed", () => {
     // A field edited elsewhere keeps the record's path and object, so only the feed tells.
     expect(recordsChanged({ files: ["object-a"] }, listing, "tasks")).toBe(true);
+    expect(recordsChanged({ files: ["object-s"] }, listing, "tasks")).toBe(true);
     expect(recordsChanged({ files: [] }, listing, "tasks")).toBe(true);
     expect(recordsChanged(null, listing, "tasks")).toBe(true);
     expect(recordsChanged({ files: ["object-a"] }, null, "tasks")).toBe(true);

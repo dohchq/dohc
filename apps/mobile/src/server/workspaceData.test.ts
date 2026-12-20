@@ -328,15 +328,17 @@ describe("the change feed", () => {
 });
 
 describe("what the feed says changed", () => {
-  it("reaches a screen whose reads are not a view once the store has applied it, and is null when every view reads again", async () => {
+  it("reaches a screen whose reads are not a view once the store has applied it, after a return to the front too, and is null when every view reads again", async () => {
     const server = testServer();
     server.on("POST", "/sync/ws-a/ops/listFiles", () =>
       ops(files(["tasks/a.md", "object-a"]), "0.5.2"),
     );
     const first = deferred<Answer>();
     const second = deferred<Answer>();
+    const third = deferred<Answer>();
     server.on("GET", feedPath("ws-a", "0.5.2"), () => first.promise);
-    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
+    server.on("GET", feedPath("ws-a", "0.6.2"), held);
+    server.on("GET", feedPath("ws-a", "0.7.2"), () => third.promise);
     server.on("GET", feedPath("ws-a", "1.0.0"), held);
     const { data } = open(server);
     data.subscribe(views.files, () => {});
@@ -352,8 +354,26 @@ describe("what the feed says changed", () => {
     await vi.waitFor(() => expect(heard).toEqual([{ files: ["object-a"] }]));
     expect(filesThen).toEqual([["tasks/a.md"]]);
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(1));
-    second.resolve(feed({ cursor: "1.0.0", replace: true }));
-    await vi.waitFor(() => expect(heard).toEqual([{ files: ["object-a"] }, null]));
+    // The app goes to the background and an edit lands meanwhile: back at the front, the feed goes on from where it
+    // stopped and names it.
+    data.pause();
+    await vi.waitFor(() =>
+      expect(
+        server.calls.find((call) => call.path === feedPath("ws-a", "0.6.2"))?.signal.aborted,
+      ).toBe(true),
+    );
+    server.on("GET", feedPath("ws-a", "0.6.2"), () => second.promise);
+    data.resume();
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.6.2"))).toBe(2));
+    second.resolve(feed({ cursor: "0.7.2", changed: { files: ["object-a"] } }));
+    await vi.waitFor(() =>
+      expect(heard).toEqual([{ files: ["object-a"] }, { files: ["object-a"] }]),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.7.2"))).toBe(1));
+    third.resolve(feed({ cursor: "1.0.0", replace: true }));
+    await vi.waitFor(() =>
+      expect(heard).toEqual([{ files: ["object-a"] }, { files: ["object-a"] }, null]),
+    );
     stop();
     data.stop();
   });

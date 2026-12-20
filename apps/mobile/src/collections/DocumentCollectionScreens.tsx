@@ -8,7 +8,6 @@ import { ArrowUpDown, Ellipsis, Plus } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  AppState,
   FlatList,
   Platform,
   Pressable,
@@ -139,7 +138,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const nextPathRef = useRef(nextPath);
   nextPathRef.current = nextPath;
   const [missing, setMissing] = useState(false);
-  const [reading, setReading] = useState<"first" | "refresh" | "more" | null>("first");
+  const [reading, setReading] = useState<"first" | "refresh" | "changed" | "more" | null>("first");
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
   const [searchInput, setSearchInput] = useState("");
@@ -171,7 +170,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const load = useCallback(
     // Gives back the records and relation names it read, so a caller can use them before they show.
     async (
-      mode: "first" | "refresh" | "more",
+      // "changed": a refresh for a change made elsewhere, which shows no spinner.
+      mode: "first" | "refresh" | "changed" | "more",
       after?: string,
       readAll = false,
     ): Promise<
@@ -210,7 +210,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         }
         // A refresh reads again as many records as show, and a sort, a filter, a board or a calendar reads up to
         // SORT_SCAN_LIMIT records so they cover later pages instead of only the first 50.
-        const shown = mode === "refresh" ? recordsRef.current.length : 0;
+        const shown = mode === "refresh" || mode === "changed" ? recordsRef.current.length : 0;
         const readsAll =
           readAll ||
           sortRef.current !== null ||
@@ -290,31 +290,26 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (focused && loadedRef.current) void load("refresh");
   }, [collectionFilesKey, focused, load]);
   // A field edited elsewhere keeps every path and object, so the key above stays the same: the feed says which files
-  // changed. The app coming back to the front reads again too, as the feed stops while it is away.
+  // changed, including on a return to the front, where it goes on from where it stopped. A read on its way is left to
+  // finish, as a filter or the next page may wait on it, and one more read follows it however many changes came.
   const shownRef = useLatest(focused);
   const filesRef = useLatest(filesState.value);
+  const readingRef = useLatest(reading);
+  const changedAgain = useRef(false);
   useEffect(() => {
     if (!data) return;
     return data.subscribeChanges((changed) => {
-      if (
-        shownRef.current &&
-        loadedRef.current &&
-        recordsChanged(changed, filesRef.current, collectionPath)
-      )
-        void load("refresh");
+      if (!shownRef.current || !loadedRef.current) return;
+      if (!recordsChanged(changed, filesRef.current, collectionPath)) return;
+      if (readingRef.current !== null) changedAgain.current = true;
+      else void load("changed");
     });
-  }, [collectionPath, data, filesRef, load, shownRef]);
+  }, [collectionPath, data, filesRef, load, readingRef, shownRef]);
   useEffect(() => {
-    let away = false;
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "background") away = true;
-      else if (next === "active" && away) {
-        away = false;
-        if (shownRef.current && loadedRef.current) void load("refresh");
-      }
-    });
-    return () => subscription.remove();
-  }, [load, shownRef]);
+    if (reading !== null || !changedAgain.current) return;
+    changedAgain.current = false;
+    if (focused && loadedRef.current) void load("changed");
+  }, [focused, load, reading]);
 
   const applySearch = useCallback(
     (raw: string) => {
