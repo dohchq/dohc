@@ -1077,8 +1077,8 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
     },
     [clearKind, push],
   );
-  // One row per kind of direct-write answer. Sending the waiting changes
-  // answers every row that offered it, so it clears them.
+  // A failed or partial proposal can leave these changes waiting. Only a
+  // completed submission can clear the rows that offered it.
   const showDirectWriteNotice = useCallback(
     (notice: DirectWriteNotice) => {
       const { send } = notice;
@@ -1087,25 +1087,11 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         ...(notice.title ? { title: notice.title } : {}),
         message: notice.message,
         retry: notice.retry,
-        ...(send
-          ? {
-              action: {
-                label: send.label,
-                run: () => {
-                  clearKind(
-                    "direct-write-stale",
-                    "direct-write-refused",
-                    "direct-write-unavailable",
-                  );
-                  send.run();
-                },
-              },
-            }
-          : {}),
+        ...(send ? { action: { ...send, stays: true } } : {}),
         kind: notice.kind,
       });
     },
-    [clearKind, push],
+    [push],
   );
   const undoEnds = Math.min(...shellErrors.map((error) => error.undoUntil ?? Infinity));
   useEffect(() => {

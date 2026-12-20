@@ -208,6 +208,7 @@ type Bridge = Pick<
   | "createRelayShare"
   | "listChatChannels"
   | "listShareProposals"
+  | "readShareProposalFileContent"
   | "listRelayShares"
   | "openSharedView"
   | "mountShare"
@@ -874,10 +875,20 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       await expect(reopenedEdit.getByText("Recipient edit.")).toBeVisible({
         timeout: 15_000,
       });
-      await reopenedEdit.getByTestId("shared-view-send-changes").click();
+      const reopenedText = reopenedEdit.getByRole("textbox").first();
+      await reopenedText.click();
+      await reopenedEdit.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+      await reopenedEdit.keyboard.type(" Last detail.");
+      await reopenedEdit.getByRole("button", { name: "Send all changes" }).click();
+      await expect
+        .poll(() => readFile(join(editShareRoot, "notes/plan.txt"), "utf8"))
+        .toContain("Last detail.");
       await expect(reopenedEdit.getByText(/Sent 1 change to /iu).first()).toBeVisible({
         timeout: 20_000,
       });
+      await expect(reopenedEdit.getByTestId("shared-view-banner")).toContainText(
+        "waiting for review",
+      );
       await expect
         .poll(
           () =>
@@ -885,11 +896,21 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
               const listed = await (
                 window as unknown as { dohcDesktop: Bridge }
               ).dohcDesktop.listShareProposals({ workspaceId });
-              return listed.proposals.length;
+              const proposal = listed.proposals[0];
+              if (!proposal) return null;
+              return (
+                await (
+                  window as unknown as { dohcDesktop: Bridge }
+                ).dohcDesktop.readShareProposalFileContent({
+                  workspaceId,
+                  proposalId: proposal.proposalId,
+                  opIndex: 0,
+                })
+              ).incomingText;
             }, OWNER_WS),
           { timeout: 30_000 },
         )
-        .toBeGreaterThanOrEqual(1);
+        .toContain("Recipient edit. Last detail.");
     } finally {
       await cleanupDesktopWorkspace(editDesktop, editTemp);
     }

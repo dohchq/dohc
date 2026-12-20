@@ -106,7 +106,7 @@ async function answer(result: PushShareDirectWritesResult, workspaceId = "share-
   });
 }
 
-it("refreshes after a stale write and offers each unsent write as a proposal, with the relay's reason", async () => {
+it("refreshes after a stale write and explains the scope before proposing the whole batch", async () => {
   const { notices, refreshShareView, sendShareChanges } = await setup();
   await answer({
     status: "pushed",
@@ -137,18 +137,19 @@ it("refreshes after a stale write and offers each unsent write as a proposal, wi
     {
       kind: "direct-write-stale",
       message:
-        "The files packing/collection.yaml and 1 more changed before your update reached ana@example.com. Check the new version, or send yours as a proposal.",
+        "The files packing/collection.yaml and 1 more changed before your update reached ana@example.com. Check the new version. A proposal includes all pending file changes in this share.",
       retry: expect.any(Function),
-      label: "Send as proposal",
+      label: "Propose all changes",
     },
     {
       kind: "direct-write-refused",
       message:
-        "The server did not accept your change: trip/packing/automations.yaml changes an automation with a personal step. Send it as a proposal.",
+        "The server did not accept your change: trip/packing/automations.yaml changes an automation with a personal step. A proposal includes all pending file changes in this share.",
       retry: expect.any(Function),
-      label: "Send as proposal",
+      label: "Propose all changes",
     },
   ]);
+  expect(sendShareChanges).not.toHaveBeenCalled();
   notices[1]!.send?.run();
   expect(sendShareChanges).toHaveBeenCalledTimes(1);
 });

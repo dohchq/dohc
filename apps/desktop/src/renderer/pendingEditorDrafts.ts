@@ -66,6 +66,29 @@ export function onPendingEditorDraftSettled(listener: () => void): () => void {
 export function hasPendingEditorDrafts(): boolean {
   return [...editors].some((editor) => editor.pending());
 }
+
+// A proposal can only carry a file saved to the share. Unlike closing a
+// window, capturing a recovery draft does not finish this operation.
+export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
+  const pending = () =>
+    [...editors].filter(
+      (editor) => editor.target?.().workspaceId === workspaceId && editor.pending(),
+    );
+  const drafts = pending();
+  if (drafts.length === 0) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.all(drafts.map((draft) => draft.flush())).then(() => pending().length === 0),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), EDITOR_WRITE_STALL_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function settlePendingEditorDrafts(): Promise<boolean> {
   for (;;) {
     const pending = [...editors].filter((editor) => editor.pending());

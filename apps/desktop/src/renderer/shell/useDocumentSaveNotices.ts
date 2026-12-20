@@ -104,6 +104,7 @@ export function saveFailureNotice(
 interface TextSave {
   workspaceId: string;
   path: string;
+  written: boolean;
   failure: { cause?: unknown; retry: () => boolean } | null;
   secret?: SecretPrefix | null;
 }
@@ -122,7 +123,7 @@ export function reportTextSave(
       ? undefined
       : likelySecretPrefix(writtenText);
   for (const listener of [...textSaveListeners])
-    listener({ workspaceId, path, failure: failed, secret });
+    listener({ workspaceId, path, failure: failed, secret, written: writtenText !== undefined });
 }
 
 interface DocumentReplacement {
@@ -211,6 +212,7 @@ const shownReason = (failed: FailedFile): SaveFailureReason =>
 export function useDocumentSaveNotices(input: {
   workspaceId: string;
   openRequest?: number;
+  onTextWritten?: (path: string) => void;
   // True while dohc can't open the workspace folder. Once it can, every
   // failed save that Try again could fix saves again by itself.
   folderLocked?: boolean;
@@ -434,6 +436,7 @@ export function useDocumentSaveNotices(input: {
     });
     const textSave = (save: TextSave): void => {
       if (!current() || save.workspaceId !== owner) return;
+      if (save.written) latest.current.onTextWritten?.(save.path);
       secretSaved(save.path, save.secret);
       const failed = save.failure;
       if (!failed) {

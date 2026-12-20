@@ -13,6 +13,8 @@ import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
 import type { LevelMark } from "./workbench/membershipWords";
 import type { RefreshCauses } from "./refreshCauses";
+import { reportTextSave } from "./shell/useDocumentSaveNotices";
+import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
 import {
@@ -1218,4 +1220,158 @@ it("opens on Files for a membership or a share holding several canvases", async 
   await screen.findByRole("button", { name: "Notes.md" });
   expect(screen.queryByRole("tab", { name: "Canvas" })).toBeNull();
   expect(called("readWorkspaceText")).toEqual([]);
+});
+
+it("flushes this share's draft before proposing, leaving drafts in other homes alone", async () => {
+  const write = Promise.withResolvers<void>();
+  let dirty = true;
+  const save = vi.fn(async () => {
+    await write.promise;
+    dirty = false;
+  });
+  const elsewhere = vi.fn(async () => undefined);
+  const unregister = registerPendingEditorDraft(
+    () => dirty,
+    save,
+    () => {},
+    () => ({ workspaceId: ID, path: "Plan.txt" }),
+  );
+  const forget = registerPendingEditorDraft(
+    () => dirty,
+    elsewhere,
+    () => {},
+    () => ({ workspaceId: "elsewhere", path: "Personal.txt" }),
+  );
+  try {
+    fake("submitShareChanges").mockResolvedValue({
+      ok: true,
+      submitted: 1,
+      capturedLocalChanges: 1,
+      skippedOutsideShare: 0,
+      morePending: false,
+    });
+    render(show(withShare({ access: "edit" })));
+    await screen.findByRole("button", { name: "Notes.md" });
+    fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+    expect(save).toHaveBeenCalledOnce();
+    expect(called("submitShareChanges")).toHaveLength(0);
+    write.resolve();
+    await waitFor(() => expect(called("submitShareChanges")).toHaveLength(1));
+    expect(elsewhere).not.toHaveBeenCalled();
+  } finally {
+    dirty = false;
+    write.resolve();
+    unregister();
+    forget();
+  }
+});
+
+it("checks a lost proposal reply without resending any pending files", async () => {
+  fake("submitShareChanges").mockResolvedValue({
+    ok: false,
+    capturedLocalChanges: 1,
+    errorMessage: "Lost connection",
+  });
+  fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  const prior = called("checkSharedViewAccess").length;
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+  await waitFor(() => expect(called("checkSharedViewAccess").length).toBeGreaterThan(prior));
+  fake("listMyShareChanges").mockResolvedValue({
+    proposals: [{ proposalId: "proposal-1", state: "open", files: 1, createdAtMs: 1700000000000 }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByText(/waiting for review/i);
+  expect(called("submitShareChanges")).toHaveLength(1);
+});
+
+it("keeps a rejected draft out of a proposal without substituting a recovery copy", async () => {
+  let dirty = true;
+  const capture = vi.fn();
+  const unregister = registerPendingEditorDraft(
+    () => dirty,
+    async () => {
+      throw new Error("disk full");
+    },
+    capture,
+    () => ({ workspaceId: ID, path: "Plan.txt" }),
+  );
+  try {
+    render(show(withShare({ access: "edit" })));
+    await screen.findByRole("button", { name: "Notes.md" });
+    fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+    await waitFor(() =>
+      expect(screen.getByTestId("notices").textContent).toContain("Nothing sent"),
+    );
+    expect(capture).not.toHaveBeenCalled();
+    expect(called("submitShareChanges")).toHaveLength(0);
+  } finally {
+    dirty = false;
+    unregister();
+  }
+});
+
+it("stops before submission if access ends during the save", async () => {
+  const write = Promise.withResolvers<void>();
+  let dirty = true;
+  const unregister = registerPendingEditorDraft(
+    () => dirty,
+    async () => {
+      await write.promise;
+      dirty = false;
+    },
+    () => {},
+    () => ({ workspaceId: ID, path: "Plan.txt" }),
+  );
+  try {
+    const view = render(show(withShare({ access: "edit" })));
+    await screen.findByRole("button", { name: "Notes.md" });
+    fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+    view.rerender(show(withShare({ access: "edit", ended: true })));
+    await act(async () => write.resolve());
+    expect(called("submitShareChanges")).toHaveLength(0);
+    expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
+  } finally {
+    dirty = false;
+    write.resolve();
+    unregister();
+  }
+});
+
+it("keeps a later local save visible when the earlier proposal succeeds", async () => {
+  const reply = Promise.withResolvers<unknown>();
+  fake("submitShareChanges").mockReturnValue(reply.promise);
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+  await waitFor(() => expect(called("submitShareChanges")).toHaveLength(1));
+  act(() => reportTextSave(ID, "Plan.txt", null, "More"));
+  await act(async () =>
+    reply.resolve({
+      ok: true,
+      submitted: 1,
+      capturedLocalChanges: 0,
+      skippedOutsideShare: 0,
+      morePending: false,
+    }),
+  );
+  expect(screen.getByTestId("shared-view-banner").textContent).toContain(
+    "File saved on this computer",
+  );
+});
+
+it("shows the latest review outcome after reopening with reduced access and hides it when revoked", async () => {
+  fake("listMyShareChanges").mockResolvedValue({
+    proposals: [
+      { proposalId: "a", state: "open", files: 1, createdAtMs: 100 },
+      { proposalId: "b", state: "declined", files: 1, createdAtMs: 300 },
+      { proposalId: "c", state: "accepted", files: 1, createdAtMs: 200 },
+    ],
+  });
+  const view = render(show(withShare({ access: "view" })));
+  await screen.findByText(/Latest proposal .*declined.*1 waiting for review/i);
+  expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
+  view.rerender(show(withShare({ access: "view", ended: true })));
+  expect(screen.queryByText(/Latest proposal/i)).toBeNull();
 });

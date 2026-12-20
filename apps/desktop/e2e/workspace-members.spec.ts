@@ -1321,7 +1321,7 @@ test("@two-client a member creates a page that reaches the owner, and an admin c
       }
       await expect(unsentRow).toBeVisible({ timeout: 5_000 });
     }).toPass({ timeout: 120_000, intervals: [2_000] });
-    await expect(unsentRow.getByRole("button", { name: "Send as proposal" })).toHaveCount(0);
+    await expect(unsentRow.getByRole("button", { name: "Propose all changes" })).toHaveCount(0);
     for (const theme of ["light", "dark"] as const) {
       await sharedViewTheme(mine, theme);
       await expect(unsentRow).toBeVisible();
