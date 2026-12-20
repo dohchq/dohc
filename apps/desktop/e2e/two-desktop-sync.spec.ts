@@ -424,6 +424,12 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     relay = null;
     await expect(other).toContainText(/Offline .*changes sync when/, { timeout: 60_000 });
     await expect(list).toContainText(/Offline .*changes sync when/, { timeout: 60_000 });
+    await writeWorkspaceFiles(second, [
+      { path: "Restock.txt", contents: "Confirm order before Friday." },
+    ]);
+    const offline = right.page.getByTestId("sync-status");
+    await expect(offline).toHaveAccessibleName(/try sync again/i, { timeout: 60_000 });
+    await offline.screenshot({ path: test.info().outputPath("offline-files.png") });
     await editCell(list, names.first(), "Left draft");
     await expect(list).toContainText("1 change queued");
     await expect.poll(() => pending(left!.page)).toBe(1);
@@ -444,6 +450,10 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     left = await launchDesktopApp({ workspace: first });
     await waitForWorkspaceReady(left.page);
     const reopened = canvasWidget(left.page, "Stock");
+    await waitForWorkspaceFile(left.page, workspaceId, "Restock.txt");
+    expect(await readFile(join(first.rootPath, "Restock.txt"), "utf8")).toBe(
+      "Confirm order before Friday.",
+    );
     await expect(reopened).toContainText("Newer value", { timeout: 60_000 });
     const mark = left.page.getByTestId("sync-status");
     await expect(mark).toHaveAccessibleName(/Check list changes/, { timeout: 60_000 });
@@ -465,6 +475,7 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await expect.poll(() => pending(left!.page)).toBe(0);
     await expect(otherNames).toHaveText(["Agreed value"], { timeout: 60_000 });
     await expect(mark).toHaveAccessibleName(/Files synced as of/, { timeout: 60_000 });
+    await mark.screenshot({ path: test.info().outputPath("files-confirmed.png") });
   } finally {
     try {
       await cleanupDesktopWorkspace(right, second);

@@ -22,6 +22,7 @@ import { Menu } from "../ui/Menu";
 import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOnlyReasons";
 import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
+import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -1615,6 +1616,34 @@ describe("CanvasRuntimeHost", () => {
       reason: "person",
     });
     expect(mark.title).toMatch(/last file sync/i);
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+  });
+
+  it("offers the local save first while the server is unreachable", async () => {
+    const retryCloudSync = vi.fn(async () => SYNCED);
+    setupBridge({
+      retryCloudSync,
+      getSyncStatus: async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "sync-failed",
+        syncFailure: { cause: "server-unreachable", detail: "Offline", sinceMs: 123, attempts: 1 },
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await within(mark).findByRole("button", { name: /try sync again/i });
+    act(() =>
+      reportTextSave(WORKSPACE.workspaceId, "Stock.txt", {
+        cause: new Error("Disk full"),
+        retry: () => true,
+      }),
+    );
+    fireEvent.click(await within(mark).findByRole("button", { name: "Could not save 1 file" }));
+    const notices = await screen.findByRole("dialog", { name: "Notices" });
+    expect(notices.textContent).toContain("Stock.txt");
+    expect(retryCloudSync).not.toHaveBeenCalled();
+    act(() => reportTextSave(WORKSPACE.workspaceId, "Stock.txt", null, "saved"));
+    expect(mark.title).toMatch(/server unreachable/i);
     expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
   });
 
