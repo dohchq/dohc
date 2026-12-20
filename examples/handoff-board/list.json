@@ -1,0 +1,73 @@
+{
+  "formatVersion": 2,
+  "name": "Handoff",
+  "schemaPath": "Handoff/schema.sql",
+  "operationsPath": "Handoff/operations.js",
+  "tables": [
+    {
+      "name": "Handoff",
+      "sqlName": "items",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        { "name": "Item", "sqlColumn": "item", "type": "text", "required": true },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": ["To check", "Needs decision", "Checked"],
+          "default": "To check"
+        },
+        { "name": "Source", "sqlColumn": "source", "type": "url" },
+        { "name": "Evidence", "sqlColumn": "evidence", "type": "text" },
+        { "name": "Question", "sqlColumn": "question", "type": "text" },
+        { "name": "Checked on", "sqlColumn": "checked_on", "type": "date" }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listItems",
+      "label": "Read items",
+      "table": "items",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": ["id", "item", "status", "source", "evidence", "question", "checked_on"]
+    },
+    {
+      "name": "addItem",
+      "label": "Add an item",
+      "table": "items",
+      "kind": "create",
+      "access": "owner",
+      "readOnly": false,
+      "fields": ["item", "status", "source", "evidence", "question", "checked_on"]
+    },
+    {
+      "name": "editItem",
+      "label": "Update an item",
+      "table": "items",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": ["item", "status", "source", "evidence", "question", "checked_on"]
+    },
+    {
+      "name": "deleteItem",
+      "label": "Delete an item",
+      "table": "items",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}
