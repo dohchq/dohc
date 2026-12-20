@@ -407,6 +407,9 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
       )
       .toBe(true);
     await runNotices.evaluate((state) => state.stop());
+    // Move the view off the Room. The canvas keeps that view when the person comes back.
+    await page.locator("[data-current-canvas] .cv-stage").dispatchEvent("wheel", { deltaX: -3000 });
+    await expect(composer).not.toBeInViewport();
 
     // Ask again from another canvas, so the reply arrives as a notice.
     await createCanvas(page);
@@ -515,6 +518,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     const landed = room.locator('[data-testid="chats-lane-message"].dohc-target-flash');
     await expect(landed).toHaveCount(1);
     await expect(landed).toContainText(REPORT);
+    await expect(landed).toBeInViewport();
     await expect(landed).toBeFocused();
     await expect(landed).toHaveAttribute(
       "data-message-id",
@@ -619,6 +623,9 @@ test("a Notice about a Room message in another workspace opens that Room at the 
       }
       throw new Error("the Room has no conversation");
     }, synced);
+    // Move the view off the Room. The canvas keeps that view when the person comes back.
+    await page.locator("[data-current-canvas] .cv-stage").dispatchEvent("wheel", { deltaX: -3000 });
+    await expect(composer).not.toBeInViewport();
 
     // In the other workspace, the account's Notice names the message but not its Room.
     await app.evaluate(({ Menu }, label) => {
@@ -662,6 +669,7 @@ test("a Notice about a Room message in another workspace opens that Room at the 
     );
     await expect(landed).toHaveCount(1);
     await expect(landed).toHaveAttribute("data-message-id", message);
+    await expect(landed).toBeInViewport();
   } finally {
     // The relay's database is in the workspace's folder, so it stops first.
     await cleanupDesktopWorkspace(desktop, {
