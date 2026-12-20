@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { extractWorkspaceHeadings, findWorkspaceHeading } from "./workspaceHeadings";
+import {
+  extractWorkspaceHeadings,
+  findWorkspaceHeading,
+  resolveWorkspaceHeadingAnchorTarget,
+} from "./workspaceHeadings";
 
 describe("workspace headings", () => {
   it("extracts ATX and setext headings with deterministic duplicate anchors", () => {
@@ -58,5 +62,28 @@ describe("workspace headings", () => {
       })?.line,
     ).toBe(3);
     expect(findWorkspaceHeading(headings, { text: "Café plan", occurrence: 1 })?.line).toBe(3);
+  });
+
+  it("finds a section linked by its heading's own words", () => {
+    const headings = extractWorkspaceHeadings("# B\n## Plan\n## Next steps: Q&A\n## plan\n");
+    const line = (anchor: string) =>
+      resolveWorkspaceHeadingAnchorTarget(headings, { anchor })?.line;
+    expect(line("Plan")).toBe(2);
+    expect(line("Next steps: Q&A")).toBe(3);
+    expect(line("Next%20steps%3A%20Q%26A")).toBe(3);
+    // The anchor dohc gives a repeated heading still names that heading.
+    expect(line("plan-1")).toBe(4);
+    expect(line("Later")).toBeUndefined();
+    expect(line("")).toBeUndefined();
+  });
+
+  it("prefers the heading whose own words match over a repeat's anchor", () => {
+    const headings = extractWorkspaceHeadings("## Plan\n## Plan\n## Plan 1\n## plan\n");
+    const line = (anchor: string) =>
+      resolveWorkspaceHeadingAnchorTarget(headings, { anchor })?.line;
+    expect(line("Plan 1")).toBe(3);
+    expect(line("plan")).toBe(1);
+    const cased = extractWorkspaceHeadings("## plan\n## Plan\n");
+    expect(resolveWorkspaceHeadingAnchorTarget(cased, { anchor: "Plan" })?.line).toBe(2);
   });
 });
