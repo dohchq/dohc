@@ -622,6 +622,48 @@ async fn renamed_file_stays_in_capture_startup_list() {
     );
 }
 
+/// A rename recorded before the file moves, or while the disk still spells the
+/// path another way, claims nothing: capture lists the file only once dohc has
+/// seen its bytes at exactly that path.
+#[tokio::test]
+async fn rename_lists_only_a_file_already_at_its_new_path() {
+    let fixture = Fixture::new().await;
+    fixture.capture("first.md", "first body").await;
+    fixture.capture("Second.md", "second body").await;
+    for (from, to) in [("first.md", "moved.md"), ("Second.md", "second.md")] {
+        fixture
+            .actor
+            .versioned_text_rename(
+                RenameTextFile {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    from_path: from.into(),
+                    to_path: to.into(),
+                    moment_id: format!("rename-{to}"),
+                    request_id: Some(format!("rename-{to}")),
+                    metadata_origin: "local-file".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 30,
+                },
+                fixture.root().into(),
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+    }
+    let seed = fixture.seeded().await;
+    assert!(
+        !seed
+            .iter()
+            .any(|(path, _)| path == "moved.md" || path == "second.md"),
+        "a rename the disk has not made is listed: {seed:?}"
+    );
+}
+
 /// A text merge or conflict resolution dohc wrote to disk stays in capture's
 /// startup list.
 #[tokio::test]
