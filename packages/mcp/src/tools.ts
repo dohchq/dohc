@@ -102,6 +102,7 @@ import {
   SECRET_READ_DENIED_REASON,
   classifyEngineFilePathForRead,
 } from "@dohc/security-contract/engine-path-floor";
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 // The resolved-path rule lives in one place for every surface that decides
@@ -581,6 +582,36 @@ type WorkspaceSearchMatch =
       preview: string;
     };
 
+async function canvasFileScope(ctx: ToolContext) {
+  const entry = await enclosingWorkspaceEntry(ctx);
+  const view = entry?.shareView;
+  const selector = view?.grantedSelector;
+  const unavailable = {
+    ok: false as const,
+    reason: "Reopen the shared canvas and check your access.",
+  };
+  if (!view || !isRecord(selector)) return ctx.shareAccess ? unavailable : null;
+  if (
+    !Array.isArray(selector.paths) ||
+    selector.paths.length !== 1 ||
+    !isCanvasFolder(selector.paths[0])
+  )
+    return null;
+  if (typeof view.shareId !== "string" || entry?.rootPath !== ctx.root) return unavailable;
+  const answer = await requestCli(ctx, "fileList", { shareId: view.shareId });
+  if ("ok" in answer) return answer;
+  const paths = new Set(answer.paths);
+  const folders = new Set([""]);
+  for (const path of paths) {
+    const parts = path.split("/");
+    while (parts.length > 1) {
+      parts.pop();
+      folders.add(parts.join("/"));
+    }
+  }
+  return { ok: true as const, paths, folders };
+}
+
 export async function listWorkspaceFiles(
   ctx: ToolContext,
   args: { path?: string; recursive?: boolean } = {},
@@ -592,11 +623,19 @@ export async function listWorkspaceFiles(
     }
   | { ok: false; reason: string }
 > {
+  const scope = await canvasFileScope(ctx);
+  if (scope && !scope.ok) return scope;
   const root =
     args.path && args.path.trim().length > 0
       ? await safeResolve(ctx, args.path, "read")
       : { ok: true as const, absolute: ctx.root, normalized: "" };
   if (!root.ok) return { ok: false as const, reason: root.reason };
+  if (
+    scope &&
+    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
+      ("realRelative" in root && root.realRelative !== root.normalized))
+  )
+    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
 
   const entries: Array<{
     path: string;
@@ -616,6 +655,7 @@ export async function listWorkspaceFiles(
     for (const dirent of dirents) {
       const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
       if (dirent.isDirectory()) {
         entries.push({ path: rel, kind: "directory" });
@@ -702,6 +742,13 @@ export async function readWorkspaceFile(
   if (isSecretResolvedPath(resolved)) {
     return { ok: false as const, reason: SECRET_READ_DENIED_REASON };
   }
+  const scope = await canvasFileScope(ctx);
+  if (scope && !scope.ok) return scope;
+  if (
+    scope &&
+    (resolved.normalized !== resolved.realRelative || !scope.paths.has(resolved.normalized))
+  )
+    return { ok: false as const, reason: "This file isn't part of the shared canvas." };
   // Only a note can wait for the server, so only a note's read asks the app,
   // which answers from what it already knows. No answer adds no warning.
   const kept =
@@ -840,11 +887,19 @@ export async function searchWorkspaceFiles(
   if (args.query.length === 0) {
     return { ok: false as const, reason: "query must not be empty" };
   }
+  const scope = await canvasFileScope(ctx);
+  if (scope && !scope.ok) return scope;
   const root =
     args.path && args.path.trim().length > 0
       ? await safeResolve(ctx, args.path, "read")
       : { ok: true as const, absolute: ctx.root, normalized: "" };
   if (!root.ok) return { ok: false as const, reason: root.reason };
+  if (
+    scope &&
+    ((!scope.paths.has(root.normalized) && !scope.folders.has(root.normalized)) ||
+      ("realRelative" in root && root.realRelative !== root.normalized))
+  )
+    return { ok: false as const, reason: "This path isn't part of the shared canvas." };
 
   let regex: RegExp | null = null;
   if (args.regex) {
@@ -965,6 +1020,7 @@ export async function searchWorkspaceFiles(
     for (const dirent of dirents) {
       const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
       if (!(await walk(child, rel))) return false;
     }

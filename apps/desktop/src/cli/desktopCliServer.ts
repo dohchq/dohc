@@ -77,6 +77,8 @@ import { captureRefusal } from "../workspaces/engineCaptureGate";
 import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndoActions";
 import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersionActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
+import { isCanvasFolder } from "../canvasFolder";
+import { recordedShareSelector } from "../workspaces/shareViewRecords";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { unjournalablePathMessages } from "../workspaces/shareViewRecords";
@@ -195,7 +197,20 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
   return read.text;
 }
 
+function canvasShareId(workspace: RegistryEntry) {
+  const selector = recordedShareSelector(workspace.shareView?.grantedSelector);
+  return selector &&
+    !selector.wholeWorkspace &&
+    selector.paths.length === 1 &&
+    isCanvasFolder(selector.paths[0])
+    ? workspace.shareView?.shareId
+    : undefined;
+}
+
 interface DesktopCliServerDependencies<State> {
+  receivedFiles?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+  ): Promise<{ paths: string[]; access: string }>;
   // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
   canvasBuildCheck?: CanvasBuildCheck;
   receivedCanvas?(
@@ -652,6 +667,18 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ) =>
       (input: Input) =>
         withAttachment((operation) => action(operation, input));
+    const shareId = canvasShareId(workspace);
+    if (shareId !== requested.canvasShareId) throw new Error("Reopen this shared canvas.");
+    const receivedFiles = () =>
+      withAttachment(async (operation) => {
+        if (
+          !shareId ||
+          canvasShareId(operation.workspace) !== shareId ||
+          !dependencies.receivedFiles
+        )
+          throw new Error("Reopen this shared canvas.");
+        return dependencies.receivedFiles(operation);
+      });
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
     const asAgent = <Input, Result>(
@@ -884,6 +911,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
+      ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
       ...(shareView && dependencies.receivedCanvas
         ? { receivedCanvas: () => withAttachment(dependencies.receivedCanvas!) }
         : {}),
@@ -1118,6 +1146,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             workspaceId: workspace.workspaceId,
             path,
           });
+          if (shareId && path !== live.path) throw new Error("Reopen this shared page.");
           // A lossy note reads as its file, not as the editor's canonical
           // Markdown, which leaves out the parts dohc can't show.
           const file = await lossyNoteText(workspace.rootPath, live.path);
@@ -1148,6 +1177,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             path,
             origin,
             assertEditable: async (resolved) => {
+              if (shareId) {
+                const files = await receivedFiles();
+                if (resolved !== path || files.access !== "edit" || !files.paths.includes(resolved))
+                  throw new Error("Check your Edit access to this shared page.");
+              }
               // An existing page takes the level at its current path.
               if (view?.membership === true) {
                 const level = shareViewWriteLevel(view, { path: resolved });
@@ -1718,11 +1752,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       serverAccount: dependencies.serverAccount,
       stateDir: stateDir(),
       listWorkspaces: () =>
-        listWorkspaces().map(({ workspaceId, rootPath }) => ({
-          workspaceId,
-          rootPath,
-          readOnly: Boolean(sharedViewOf(workspaceId)),
-          joined: sharedViewOf(workspaceId)?.membership === true,
+        listWorkspaces().map((entry) => ({
+          workspaceId: entry.workspaceId,
+          rootPath: entry.rootPath,
+          canvasShareId: canvasShareId(entry),
+          readOnly: Boolean(sharedViewOf(entry.workspaceId)),
+          joined: sharedViewOf(entry.workspaceId)?.membership === true,
         })),
       openWorkspace: openCliWorkspace,
       readWorkspaceStatus,

@@ -8491,6 +8491,21 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
 const agentDoors = Promise.withResolvers<AgentDoors>();
 const cliOptions = (doors: AgentDoors): CliOptions => ({
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
+  receivedFiles: async (operation) => {
+    const {
+      canvas: { folder },
+      grant,
+    } = await receivedCanvasForAgent(operation, []);
+    const { files } = await shareViewFiles.list(
+      { kind: "standalone", workspaceId: operation.workspace.workspaceId },
+      { under: folder },
+    );
+    operation.assertCurrent();
+    return {
+      access: grant.access,
+      paths: files.map((file) => file.path).filter((path) => path.startsWith(folder + "/")),
+    };
+  },
   canvasBuildCheck,
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();

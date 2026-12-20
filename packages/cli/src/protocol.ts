@@ -1228,6 +1228,13 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
       args: collectionCreateRecordArgsSchema,
     })
     .strict(),
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal("fileList"),
+      args: z.object({ ...argsBase, shareId: z.string().min(1) }).strict(),
+    })
+    .strict(),
   z.object({ ...requestBase, verb: z.literal("fileWrite"), args: fileWriteArgsSchema }).strict(),
   z
     .object({
@@ -1452,6 +1459,7 @@ export const CLI_CAPABILITIES = distinct(
     collectionRecord: ["collection.record.read"],
     collectionSetFields: ["collection.record.edit"],
     collectionCreateRecord: ["collection.record.create"],
+    fileList: ["file.list"],
     fileWrite: ["file.write"],
     fileDuplicate: ["file.duplicate"],
     fileMove: ["file.move"],
@@ -3166,6 +3174,7 @@ export const cliResultSchemas = distinct(
     collectionRecord: collectionRecordResultSchema,
     collectionSetFields: collectionSetFieldsResultSchema,
     collectionCreateRecord: collectionCreateRecordResultSchema,
+    fileList: z.object({ paths: z.array(z.string().min(1)) }).strict(),
     documentRead: documentReadResultSchema,
     documentHeld: documentHeldResultSchema,
     versionList: versionListResultSchema,

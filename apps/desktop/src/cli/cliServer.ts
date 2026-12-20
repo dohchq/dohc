@@ -327,6 +327,7 @@ export interface CliRegistryWorkspace {
   rootPath: string;
   // A share view: the owner's surfaces refuse.
   readOnly?: boolean;
+  canvasShareId?: string;
   // A share view of a whole workspace, at the member level. Its agents post
   // in Groups and create pages as the person does there.
   joined?: boolean;
@@ -695,6 +696,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
+  receivedFiles?(): Promise<{ paths: string[]; access: string }>;
   receivedCanvas?(): Promise<CliResultByVerb["canvasRead"]>;
   canvasLink?(
     reference: string,
@@ -3699,7 +3701,18 @@ async function dispatchWorkspace(
       );
     }
 
+    case "fileList": {
+      if (!context.receivedFiles || request.args.shareId !== context.canvasShareId)
+        throw new CliCommandError("Reopen this shared canvas.");
+      const { paths } = await context.receivedFiles();
+      return { paths };
+    }
     case "documentRead":
+      if (
+        context.canvasShareId &&
+        !(await context.receivedFiles?.())?.paths.includes(request.args.path)
+      )
+        throw new CliCommandError("Check your access to this shared page.");
       if (isSecretPath(request.args.path))
         return { ok: false as const, reason: SECRET_READ_DENIED_REASON };
       try {
@@ -4085,6 +4098,11 @@ async function dispatchWorkspace(
     }
 
     case "documentEdit": {
+      if (context.canvasShareId) {
+        const scope = await context.receivedFiles?.();
+        if (scope?.access !== "edit" || !scope.paths.includes(request.args.path))
+          throw new CliCommandError("Check your Edit access to this shared page.");
+      }
       const documents = context.documents;
       if (!documents) return documentsUnavailable();
       const { actor, agent, find, replacement } = request.args;

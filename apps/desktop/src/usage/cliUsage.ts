@@ -190,6 +190,7 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   fileDuplicate: true,
   fileMove: true,
   fileDelete: true,
+  fileList: false,
   documentRead: false,
   documentHeld: false,
   versionList: false,
