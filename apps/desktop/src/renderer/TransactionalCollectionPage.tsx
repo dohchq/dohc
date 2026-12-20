@@ -41,6 +41,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Undo2,
+  X,
   Zap,
 } from "lucide-react";
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
@@ -73,6 +74,7 @@ import { readCollectionReopenWait } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu } from "./ui/Menu";
+import { isComposingKey } from "./ui/keys";
 import { PendingState } from "./ui/PendingState";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
@@ -287,7 +289,7 @@ type Query = {
   sort?: { fieldId: string; direction: "asc" | "desc" };
 };
 /** A new record open in the panel, before it exists. A record's fields change in its cells and in its panel. */
-type Editor = { operation: DatasetOperation };
+type Editor = { operation: DatasetOperation; column?: string };
 /** The key of the record the panel shows before it exists. A record's key is its id as JSON, which this is not. */
 const NEW_RECORD = "new-record";
 /** The last confirmed edit that can be reversed: its record at the version its receipt reported, and the values it replaced. */
@@ -852,7 +854,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       "[data-property-value] button:not(:disabled), [data-property-value] input:not(:disabled), [data-property-value] [tabindex='0']",
     );
     (first ?? draftPanel.current)?.focus({ preventScroll: true });
-  }, [opened]);
+  }, [opened, editor?.column]);
 
   function request(
     operation: DatasetOperation,
@@ -1129,7 +1131,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       (changed || JSON.stringify(value) !== JSON.stringify(untouched(field))),
   );
   const keeping = useRef<KeptEdit | null>(null);
-  keeping.current = editor && typed ? { editor, draft } : null;
+  keeping.current =
+    editor && typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))
+      ? { editor: { operation: editor.operation }, draft }
+      : null;
   useEffect(() => {
     keptEdits.delete(keptKey);
     // A new record whose change is with the queue is not kept: the queue has the change, and reports how it ended.
@@ -1678,7 +1683,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       view,
     );
   };
-  function submitEditor(): void {
+  function submitEditor(repeat = false): void {
     if (!editor || awaitingRef.current !== null) return;
     if (!formOperation) return;
     // An editor that holds a value it has not saved keeps the panel and takes focus, as in the table.
@@ -1705,7 +1710,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const values: Record<string, Typed> = Object.fromEntries(
       form.map(({ field, value }) => [field.fieldId, { value, under: field }]),
     );
-    if (canQueueOffline) {
+    if (canQueueOffline || repeat) {
       queue.enqueue(
         {
           kind: "create",
@@ -1716,7 +1721,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         },
         view,
       );
-      closeEditor();
+      if (repeat && editor.column) setDraft({ [editor.column]: values[editor.column]! });
+      else closeEditor();
       return;
     }
     // The panel waits from before the change is queued, since the queue can answer as it takes the change.
@@ -2538,14 +2544,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       </p>
     ) : null;
   /** Opens a new record in the panel, in place of the record, the automations or History it shows. `filled`: values it starts with, as a board column's. */
-  const openCreate = (opener: HTMLElement | null, filled: Record<string, Typed> = {}) => {
+  const openCreate = (
+    opener: HTMLElement | null,
+    filled: Record<string, Typed> = {},
+    column?: string,
+  ) => {
     if (!create) return;
     const show = () => {
       trigger.current = opener;
       setDraft(filled);
       setInvalid({});
       setFormRefusal(null);
-      setEditor({ operation: create });
+      setEditor({ operation: create, column });
     };
     if (openKeyRef.current !== null) closePanel("none");
     // One side panel shows at a time. The other panel closes first, and Automations keeps its place if the person keeps a draft there.
@@ -3029,7 +3039,83 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const cancelDraft = () => {
     if (!formDisabled) closeEditor();
   };
-  const draftPanelNode = editor ? (
+  // A board column already supplies the group. Keep the same draft for More fields,
+  // and fall back to the panel if the rules or the placement change.
+  const column = editor?.column;
+  const titleField = fields.find((field) => field.type === "text");
+  const nameEntry = form.find((entry) => entry.field.fieldId === titleField?.fieldId);
+  const groupEntry = form.find((entry) => entry.field.fieldId === column);
+  const inline =
+    editor &&
+    placement &&
+    column &&
+    shownView?.kind === "board" &&
+    column === shownView.groupBy &&
+    groupEntry?.field.type === "select" &&
+    nameEntry &&
+    isEmptyValue(initialValue(nameEntry.field)) &&
+    formOperation &&
+    !failure &&
+    !form.some(
+      (entry) => entry.changed || (entry !== nameEntry && inputProblem(entry.field, entry.value)),
+    ) &&
+    !Object.keys(invalid).length &&
+    !formRefusal;
+  const cardEntry = inline
+    ? {
+        value: groupEntry.value,
+        control: (
+          <div
+            className="flex flex-col gap-1 rounded-lg border border-line bg-panel p-2"
+            onBlur={(event) => {
+              if (!nameEntry.value && !event.currentTarget.contains(event.relatedTarget))
+                cancelDraft();
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="Card name"
+              placeholder="Card name"
+              className={inputClass}
+              value={String(nameEntry.value ?? "")}
+              onChange={(event) => changeDraft(nameEntry.field.fieldId, event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (isComposingKey(event) || !["Enter", "Escape"].includes(event.key)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.key === "Escape") cancelDraft();
+                else if (!formDisabled && event.currentTarget.value.trim()) submitEditor(true);
+              }}
+            />
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                className="text-xs whitespace-nowrap text-muted hover:text-ink"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setEditor({ operation: editor.operation })}
+              >
+                More fields
+              </button>
+              <div className="flex items-center gap-1">
+                <IconButton aria-label="Cancel" title="Cancel" onClick={cancelDraft}>
+                  <X size={14} aria-hidden />
+                </IconButton>
+                <PrimaryButton
+                  size="compact"
+                  aria-label="Add card"
+                  disabled={formDisabled || !String(nameEntry.value ?? "").trim()}
+                  onClick={() => submitEditor()}
+                >
+                  Add
+                </PrimaryButton>
+              </div>
+            </div>
+          </div>
+        ),
+      }
+    : undefined;
+  const showDraftPanel = editor && !cardEntry;
+  const draftPanelNode = showDraftPanel ? (
     <RecordPanel
       key={NEW_RECORD}
       panelRef={draftPanel}
@@ -3064,7 +3150,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             <SecondaryButton disabled={formDisabled} onClick={cancelDraft}>
               Cancel
             </SecondaryButton>
-            <PrimaryButton disabled={formDisabled || !formOperation} onClick={submitEditor}>
+            <PrimaryButton disabled={formDisabled || !formOperation} onClick={() => submitEditor()}>
               {sent ? "Saving…" : "Create record"}
             </PrimaryButton>
           </div>
@@ -3487,13 +3573,25 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                     : undefined
                 }
                 onOpen={openPanel}
-                // A column's New and a day's New record open the new record in the panel, with the column's value or the day filled in.
+                cardEntry={cardEntry}
                 canNew={(fieldId) => canCreate === true && create.fieldIds.includes(fieldId)}
                 onNew={(fieldId, value) => {
                   const field = table.fields.find((entry) => entry.fieldId === fieldId);
                   openCreate(
                     document.activeElement instanceof HTMLElement ? document.activeElement : null,
                     field ? { [fieldId]: { value, under: field } } : {},
+                    placement &&
+                      shownView.kind === "board" &&
+                      field?.type === "select" &&
+                      titleField &&
+                      create?.fieldIds.includes(titleField.fieldId) &&
+                      createFields.every(
+                        (entry) =>
+                          entry === titleField ||
+                          !inputProblem(entry, entry === field ? value : initialValue(entry)),
+                      )
+                      ? fieldId
+                      : undefined,
                   );
                 }}
                 canMove={(fieldId) => editOperation(fieldId) !== undefined}
