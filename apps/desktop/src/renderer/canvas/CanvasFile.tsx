@@ -1,7 +1,9 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import type { PageEditor } from "../MarkdownView";
@@ -15,6 +17,7 @@ import { canvasPages } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
+import { WidgetActions } from "./WidgetSettings";
 
 // What a file widget reads of its canvas. A received share's canvas has no Room or settings.
 export type FileContext = Pick<
@@ -142,12 +145,9 @@ export const CanvasFile = memo(function CanvasFile({
   );
 }, sameFile);
 
-function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {
-  const name = basenameOf(path);
-  const suffix = name.lastIndexOf(".") > 0 ? extensionOf(name) : "";
-  const Icon = retry ? (chatFileLook(path) === "video" ? Video : Headphones) : File;
+function useRevealFile(ctx: FileContext, path: string) {
   const requests = useRequestSequence([ctx.workspaceId, path]);
-  function reveal() {
+  return function reveal() {
     const token = requests.next();
     void bridge()
       .revealExplorerPath({ workspaceId: ctx.workspaceId, path })
@@ -155,7 +155,36 @@ function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry
         if (requests.isCurrent(token))
           ctx.report("Could not show this file in its folder.", error, reveal);
       });
-  }
+  };
+}
+
+// Only the home's file widgets have this menu. Previews and received canvases render CanvasFile directly.
+export function FileWidget(props: Props) {
+  const reveal = useRevealFile(props.ctx, props.path);
+  return (
+    <>
+      {!isSharedWithMePath(props.path) && (
+        <WidgetActions
+          items={[
+            {
+              id: "reveal",
+              label: revealInFileManagerLabel(window.dohcDesktop?.platform),
+              icon: <FolderOpen size={15} />,
+              onSelect: reveal,
+            },
+          ]}
+        />
+      )}
+      <CanvasFile {...props} />
+    </>
+  );
+}
+
+function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {
+  const name = basenameOf(path);
+  const suffix = name.lastIndexOf(".") > 0 ? extensionOf(name) : "";
+  const Icon = retry ? (chatFileLook(path) === "video" ? Video : Headphones) : File;
+  const reveal = useRevealFile(ctx, path);
   return (
     <div className="cv-empty overflow-auto px-4 py-3">
       <Icon size={26} strokeWidth={1.6} aria-hidden />
