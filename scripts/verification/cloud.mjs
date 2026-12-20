@@ -35,6 +35,7 @@ import {
   partitionJavascript,
 } from "./shards.mjs";
 import { runBounded } from "./js-tests.mjs";
+import { plannedTask } from "./slow-tasks.mjs";
 import { waitForPreparation } from "./wait-preparation.mjs";
 import { git, pnpm, readJson, repoRoot, run } from "./process.mjs";
 import {
@@ -403,6 +404,8 @@ export async function cloudJavascript(part, index = 0) {
       record.planned = tasks.map((task) => task.id);
       const shard = partitionJavascript(javascriptGroups(tasks))[index];
       record.assigned = shard.flatMap((group) => group.tasks.map((task) => task.id));
+      // The gate's report compares these planned times with the measured ones.
+      record.plan = shard.flatMap((group) => group.tasks.map(plannedTask));
       save();
       process.env.DOHC_QA_OUTPUT = output;
       // The desktop's unit tests ask for the binary too, in their own process.

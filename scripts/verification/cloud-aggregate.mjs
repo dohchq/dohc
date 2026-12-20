@@ -10,6 +10,7 @@ import { join, relative, sep } from "node:path";
 import { carriedOver, cloudApi } from "./cloud-api.mjs";
 import { reportFlaky } from "./flaky.mjs";
 import { JS_SHARDS, assertTaskCoverage } from "./shards.mjs";
+import { readShardTimes, slowTaskReport } from "./slow-tasks.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
@@ -318,6 +319,11 @@ export function completedGateTiming(scope, jobs, commit) {
   return requireBudget(scope, gateTiming(scope, required, jobs));
 }
 
+const annotateWarning = (message) =>
+  console.warn(
+    "::warning::" + message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A"),
+  );
+
 export async function verifyCompletedCloud(
   scope,
   {
@@ -325,8 +331,10 @@ export async function verifyCompletedCloud(
     env = process.env,
     readJobs = () => cloudApi({ env }).jobs(),
     outputDirectory = ".agent-artifacts/verification/aggregate",
+    shardTimes = readShardTimes,
   } = {},
 ) {
+  let slowTasks = null;
   const fullReport = {
     version: 1,
     scope,
@@ -351,7 +359,17 @@ export async function verifyCompletedCloud(
       throw new Error("The gate evidence does not cover the requested commit.");
     const aggregated = scope === "js" ? aggregateJavascript(records) : aggregateRust(records);
     Object.assign(fullReport, aggregated);
-    if (scope === "js") completedReport.flaky = aggregated.flaky ?? [];
+    if (scope === "js") {
+      completedReport.flaky = aggregated.flaky ?? [];
+      // A report only: it never changes the gate's verdict.
+      try {
+        slowTasks = slowTaskReport(records, shardTimes());
+        if (slowTasks)
+          fullReport.slowTasks = { slow: slowTasks.slow, prediction: slowTasks.prediction };
+      } catch (error) {
+        console.log(`[verification] slow-test report skipped: ${error.message}`);
+      }
+    }
     const timing = completedGateTiming(scope, await readJobs(), completedReport.commit);
     Object.assign(fullReport, timing);
     Object.assign(completedReport, timing);
@@ -380,15 +398,19 @@ export async function verifyCompletedCloud(
       );
     }
     if (completedReport.warning) {
-      console.warn(
-        "::warning::" +
-          completedReport.warning
-            .replaceAll("%", "%25")
-            .replaceAll("\r", "%0D")
-            .replaceAll("\n", "%0A"),
-      );
+      annotateWarning(completedReport.warning);
       if (env.GITHUB_STEP_SUMMARY)
         appendFileSync(env.GITHUB_STEP_SUMMARY, completedReport.warning + "\n");
+    }
+    if (slowTasks) {
+      for (const line of slowTasks.lines)
+        if (slowTasks.speak) annotateWarning(line);
+        else console.log(`[verification] ${line}`);
+      if (slowTasks.speak && env.GITHUB_STEP_SUMMARY)
+        appendFileSync(
+          env.GITHUB_STEP_SUMMARY,
+          slowTasks.lines.map((line) => `- ${line}\n`).join(""),
+        );
     }
     if (scope === "js")
       reportFlaky(completedReport.flaky, { summary: env.GITHUB_STEP_SUMMARY, annotate: true });
