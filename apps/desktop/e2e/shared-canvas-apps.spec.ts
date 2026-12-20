@@ -8,6 +8,7 @@ import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createCanvas,
+  createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
@@ -54,10 +55,56 @@ test("a canvas owner includes, updates and removes one Library app for one perso
       email: `${owner}@dohc.test`,
       token: `test:${owner}`,
     });
+    desktop = await launchDesktopApp({ workspace, env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150" } });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const title = await createCanvas(page);
+    await createCanvasList(page, "Stock");
+    const dataset = <T>(input: Record<string, unknown>) =>
+      page.evaluate(
+        async (request) =>
+          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.dataset(
+            request as never,
+          ) as Promise<T>,
+        { workspaceId, ...input },
+      );
+    const pathOfStock = async () =>
+      (
+        await dataset<{ datasets: { datasetPath: string; name: string }[] }>({
+          action: "list",
+        })
+      ).datasets.find((entry) => entry.name === "Stock")?.datasetPath;
+    await expect.poll(pathOfStock, { timeout: 30_000 }).toBeTruthy();
+    const datasetPath = (await pathOfStock())!;
+    const { dataset: stock } = await dataset<{
+      dataset: {
+        revision: number;
+        revisionSha256: string;
+        operations: { name: string; kind: string; operationId: string }[];
+        tables: { fields: { name: string; fieldId: string }[] }[];
+      };
+    }>({ action: "describe", datasetPath });
+    const read = stock.operations.find((op) => op.kind === "read")!;
+    const field = stock.tables[0]!.fields.find((field) => field.name === "Name")!.fieldId;
+    await dataset({
+      action: "invoke",
+      datasetPath,
+      revision: stock.revision,
+      revisionSha256: stock.revisionSha256,
+      operationId: stock.operations.find((op) => op.kind === "create")!.operationId,
+      input: { values: { [field]: "Lanterns" } },
+      idempotencyKey: "seed-stock",
+    });
     await writeWorkspaceFiles(workspace, [
       {
         path: "Tally/app.publish.json",
-        contents: JSON.stringify({ entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+        contents: JSON.stringify({
+          version: 1,
+          entryPath: "main.ts",
+          inputs: ["main.ts"],
+          packageMap: {},
+          dataset: { kind: "dataset", datasetPath, operationIds: [read.operationId] },
+        }),
       },
       {
         path: "Tally/main.ts",
@@ -68,14 +115,21 @@ test("a canvas owner includes, updates and removes one Library app for one perso
         button.onclick = () => { count++; paint() };
         paint();
         document.body.append(button);
+        window.addEventListener("message", (event) => {
+          if (event.source !== window.parent || event.data?.kind !== "dohc-app-channel") return;
+          const port = event.ports[0];
+          port.onmessage = ({ data }) => {
+            const text = document.createElement("p");
+            text.textContent = data.ok ? data.value.result.rows.map(row => Object.values(row.values ?? row).join(" ")).join(", ") : "Read failed";
+            document.body.append(text);
+          };
+          port.postMessage({ id: crypto.randomUUID(), op: "backend.invoke", readOnly: true, operation: ${JSON.stringify(read.name)}, idempotencyKey: crypto.randomUUID(), input: { limit: 50 } });
+        });
       `,
       },
     ]);
-    desktop = await launchDesktopApp({ workspace, env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150" } });
-    const { page } = desktop;
-    await openWorkspaceFromFirstRun(page, workspace);
     await waitForWorkspaceFile(page, workspaceId, "Tally/app.publish.json");
-    const title = await createCanvas(page);
+    await waitForWorkspaceFile(page, workspaceId, "Tally/main.ts");
     await page.getByRole("button", { name: "Add", exact: true }).click();
     await page.getByLabel("Search library").fill("Tally");
     await page.getByRole("button", { name: /^Add .+, app, Tally$/ }).click();
@@ -87,6 +141,7 @@ test("a canvas owner includes, updates and removes one Library app for one perso
       .click({ button: "right" });
     await page.getByRole("menuitem", { name: "Share canvas…" }).click();
     const sheet = page.getByTestId("share-dialog");
+    await sheet.getByRole("button", { name: "Include Stock" }).click();
     await sheet.getByTestId("share-email").fill(`${person}@dohc.test`);
     await sheet.getByTestId("share-create").click();
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();
@@ -169,6 +224,9 @@ test("a canvas owner includes, updates and removes one Library app for one perso
       await expect
         .poll(() => inApp("document.body?.innerText"), { timeout: 30_000 })
         .toContain("Fair tally · 0");
+      await expect
+        .poll(() => inApp("document.body?.innerText"), { timeout: 30_000 })
+        .toContain("Lanterns");
     };
     await openTally();
     await inApp("document.querySelector('button').click()");
@@ -200,6 +258,15 @@ test("a canvas owner includes, updates and removes one Library app for one perso
     await expect(desk.getByRole("article", { name: "Not shared" })).toContainText(
       "isn't part of this share",
     );
+    // Re-inclusion creates a new approval. Ben can open it with the owner offline.
+    await button("Review").click();
+    await button("Include app").click();
+    await expect(button("Remove")).toBeVisible({ timeout: 30_000 });
+    expect((await inventory())[0]!.publicationId).not.toBe(next[0]!.publicationId);
+    await desktop.close();
+    desktop = null;
+    await desk.getByRole("button", { name: "Refresh", exact: true }).click();
+    await openTally();
   } finally {
     await cleanupDesktopWorkspace(recipient, received);
     await relay?.stop();

@@ -1356,6 +1356,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           (error.message.includes(APP_VIEW_LIMIT) || error.message === LIVE_RELOAD_UNAVAILABLE)
         )
           throw error;
+        if (entry.received)
+          throw Error("Couldn’t open this shared app. Refresh the canvas and try again.", {
+            cause: error,
+          });
         throw Error("dohc could not open this app. Review its approval and try again.", {
           cause: error,
         });
