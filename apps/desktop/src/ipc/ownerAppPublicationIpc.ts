@@ -1622,11 +1622,10 @@ export function createOwnerAppPublicationHandler<
               entry.input.canvas &&
               error instanceof Error &&
               "status" in error &&
-              error.status === 409 &&
-              error.message === "conflict"
+              (error.status === 404 || (error.status === 409 && error.message === "conflict"))
             )
               throw new Error(
-                "Check that the app's lists are active and shared with this person under their current rules. Then review the app again.",
+                "Check that the app has synced and this person still has access to the canvas and the app’s lists. Then review the app again.",
               );
             throw error;
           });

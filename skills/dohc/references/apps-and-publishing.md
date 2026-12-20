@@ -180,6 +180,15 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
   - For incremental edits, edit the app in place and rely on earlier versions in `listLocal` `history` to roll back if needed.
   - For a side-by-side rewrite over the same Collection (for example `Money v3/` beside `Money/`), create a sibling app folder with its own `app.publish.json` pointing at the same `datasetPath`. When the new app needs different backend logic, add new Collection operations (for example `catalogGetV3`) rather than mutating operations the existing app depends on. Adding an operation changes the Collection's `operationsSha256`, so existing sibling apps still require re-approval (`dataset permissions` `boundApps` shows `needs-refresh`), but they remain re-approvable without changing their source code.
 
+## Including an app for a named canvas recipient (`dohc_publish_app`)
+
+An owner can share a reviewed Main build with one person already invited to a canvas. Place the app on the canvas and include any lists this person needs. Placing the app alone grants nothing.
+
+1. Use `{ action: "list", workspaceId, canvasGrantId: grantId }` for the person's current grant. Keep the returned `generation` and the publication ID for the app widget's `reference`, if present.
+2. Use `{ action: "prepare", workspaceId, appRoot, shareId, grantId, canvas: { reference, generation, expectedCurrentPublicationId } }`. Pass `null` for the first inclusion. Review the recipient and requested operations in `canvasPrepared`. The app has no internet access. Keep source files outside the shared folder if they should stay private.
+3. To publish that build, use `{ action: "approve", workspaceId, approvalId, candidateDigest }`. It returns `published` without a link. Saved edits do not change the published app. Repeat these steps to update it with the same or fewer actions on the same list revisions.
+4. To stop sharing the build, use `{ action: "withdraw", workspaceId, publicationId, expectedAuthorityRevision }` with the ID and authority revision from a fresh list. To restore it or change the permissions, include it again.
+
 ## Publishing to a share link (`dohc_publish_app`)
 
 `createLink`, `prepare`, and `approve` need a workspace that syncs with a server. Without one, they fail with "Sync this workspace before sharing." Check live sync with `dohc_workspace_status` or `dohc workspace status` (`role`, `synced`, `sync.state`, `sync.caughtUp`, `sync.pendingChangeCount`, `sync.lastSyncedAtMs`, `syncFailure`). The `synced` field in `.dohc/sync-history.json` does not show whether the workspace syncs now. For regular file and note writes, `sync.state` and `sync.pendingChangeCount` cover edits the engine has already recorded, so also verify that `sync.lastSyncedAtMs` is later than the write and `pendingShare` is empty. After `approve`, link holders' reads and writes run on that server, so the app works while the owner's computer is off.

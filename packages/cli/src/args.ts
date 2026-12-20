@@ -2507,12 +2507,8 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   },
   prepare: {
     summary: "Prepare an app for a link, a canvas recipient or workspace members.",
-    take: [
-      { field: "shareId", from: "createLink", path: "shareId" },
-      { field: "grantId", from: "createLink", path: "grantId" },
-    ],
     notes: [
-      "shareId and grantId name the share and its link grant. Review the result, then approve.",
+      "For a link, shareId and grantId come from createLink. Review the result, then approve.",
       "For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.",
       'For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.',
     ],

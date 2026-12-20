@@ -1308,7 +1308,7 @@ describe("CLI socket server", () => {
       }),
     ).rejects.toThrow("A Room agent is working in this home.");
     callerRunSecret = RUN_SECRET;
-    // Deploy and rollback are owner-only, with or without a review.
+    // Named grant inventory, publishing and rollback are owner-only.
     const deploy = {
       action: "deploy",
       workspaceId,
@@ -1316,6 +1316,15 @@ describe("CLI socket server", () => {
       operationId: id,
     } as const;
     for (const request of [
+      { action: "list" as const, workspaceId, canvasGrantId: "grant" },
+      {
+        action: "prepare" as const,
+        workspaceId,
+        appRoot: "app",
+        shareId: "share",
+        grantId: "grant",
+        canvas: { reference: "a".repeat(43), generation: 1, expectedCurrentPublicationId: null },
+      },
       { ...deploy, approvalId: id, candidateDigest: "a".repeat(64) },
       {
         action: "rollback" as const,

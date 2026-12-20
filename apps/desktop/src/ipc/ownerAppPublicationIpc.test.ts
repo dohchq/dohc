@@ -230,6 +230,26 @@ function harness() {
 
 const canvas = { reference: "A".repeat(43), generation: 7, expectedCurrentPublicationId: null };
 
+it.each([
+  [404, "That share is no longer available."],
+  [409, "conflict"],
+] as const)("explains a missing canvas app or stale list on %s", async (status, words) => {
+  const h = harness();
+  const preview = await h.invoke({ ...prepareInput, canvas });
+  if (preview.kind !== "canvasPrepared") throw Error("Expected a canvas review");
+  h.relay
+    .mockResolvedValueOnce({ missing: [] })
+    .mockRejectedValueOnce(Object.assign(Error(words), { status }));
+  await expect(
+    h.invoke({
+      action: "approve",
+      workspaceId: "w",
+      approvalId: preview.approvalId,
+      candidateDigest: preview.candidateDigest,
+    }),
+  ).rejects.toThrow("Check that the app has synced");
+});
+
 it("publishes the reviewed Main build for one named canvas grant without making a link", async () => {
   const h = harness();
   h.relay.mockResolvedValueOnce({ generation: 7, apps: [] });

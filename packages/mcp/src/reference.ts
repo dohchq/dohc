@@ -123,8 +123,8 @@ export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   approveStaged: ["stagedApproved"],
   discardStaged: ["stagedDiscarded"],
   updateIsland: ["islandUpdate"],
-  list: ["listed", "listUnavailable"],
-  prepare: ["prepared"],
+  list: ["listed", "canvasApps", "listUnavailable"],
+  prepare: ["prepared", "canvasPrepared"],
   approve: ["published"],
   deploy: ["deployed", "deployReview", "needsSync"],
   rollback: ["rolledBack", "deployReview", "needsSync"],
@@ -346,7 +346,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_collection_access:
       "what that verb returns, listed under [`dohc dataset`](#dohc-dataset). The relay accepts it from an Admin alone.",
     dohc_publish_app:
-      "the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Shared approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.",
+      "the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient or workspace members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.",
     dohc_list_workspaces: "`{ workspaces: { workspaceId, rootPath, kind, remote? }[] }`",
     dohc_stop_workspace_sync: { cli: "stopSync" },
     dohc_workspace_status:
