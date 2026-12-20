@@ -13,6 +13,7 @@ import {
   packedPreparedArtifactPaths,
   partitionJavascript,
   preparedArtifactPaths,
+  simulateJavascript,
 } from "./shards.mjs";
 import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
@@ -25,6 +26,13 @@ import {
 } from "./cloud-aggregate.mjs";
 import { JS_SHARDS } from "./cloud.mjs";
 import { refreshShardTimes } from "./refresh-shard-times.mjs";
+import {
+  FAR_PAST_SECONDS,
+  JS_GATE_OVERHEAD_SECONDS,
+  JS_NATIVE_READY_REBUILT_SECONDS,
+  UNRECORDED_PAST_SECONDS,
+  slowTaskReport,
+} from "./slow-tasks.mjs";
 import {
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
@@ -296,6 +304,223 @@ test("JavaScript receipts reject missing, failed, duplicated, or different-head 
     mutate(broken);
     assert.throws(() => aggregateJavascript(broken));
   }
+});
+
+// A worker's receipt as the gate sees it: planned tasks, measured tests and steps, and the
+// moment native preparation ended (seconds after the test inventory started).
+function slowWorker(part, plan, measured, nativeReady = 80) {
+  const at = (seconds) =>
+    new Date(Date.parse("2026-12-20T12:00:00Z") + seconds * 1000).toISOString();
+  return {
+    part,
+    plan: plan.map((task) => ({ group: task.id, ...task })),
+    tests: plan
+      .filter((task) => task.kind === "vitest")
+      .map((task) => ({ id: task.id, seconds: measured[task.id] ?? task.weight })),
+    steps: [
+      { name: "test inventory", startedAt: at(0), finishedAt: at(8), seconds: 8 },
+      {
+        name: "native preparation",
+        startedAt: at(8),
+        finishedAt: at(nativeReady),
+        seconds: nativeReady - 8,
+      },
+      ...plan
+        .filter((task) => task.kind !== "vitest")
+        .map((task) => ({ name: task.id, seconds: measured[task.id] ?? task.weight })),
+    ],
+  };
+}
+
+test("the slow-test report names each test far past its recorded time and what to change", () => {
+  const shares = {
+    id: "desktop:@shares",
+    kind: "desktop",
+    tag: "@shares",
+    native: true,
+    weight: 82,
+  };
+  const split = {
+    id: "desktop:@home:apps/desktop/e2e/home-b.spec.ts",
+    kind: "desktop",
+    tag: "@home",
+    file: "apps/desktop/e2e/home-b.spec.ts",
+    native: true,
+    weight: 35,
+  };
+  const capture = {
+    id: "vitest:@dohc/desktop:desktop-shared-node:apps/desktop/src/capture.e2e.test.ts",
+    kind: "vitest",
+    package: "@dohc/desktop",
+    project: "desktop-shared-node",
+    file: "apps/desktop/src/capture.e2e.test.ts",
+    native: true,
+    weight: 7,
+  };
+  const noisy = { id: "typecheck:@dohc/desktop", kind: "command", weight: 42 };
+  const times = {
+    "desktop:@shares": 82,
+    "apps/desktop/src/capture.e2e.test.ts": 7,
+    "typecheck:@dohc/desktop": 42,
+  };
+  const measured = {
+    [shares.id]: 229,
+    [split.id]: 35 + UNRECORDED_PAST_SECONDS,
+    [capture.id]: 7 + FAR_PAST_SECONDS,
+    [noisy.id]: 42 + FAR_PAST_SECONDS - 1,
+  };
+  const records = [
+    { part: "prepare-0" },
+    slowWorker("worker-0", [shares, noisy], measured, 86),
+    slowWorker("worker-1", [split, capture], measured, 86),
+  ];
+  const report = slowTaskReport(records, times);
+  assert.deepEqual(
+    report.slow.map(({ id, key, recorded, plannedSeconds, measuredSeconds }) => [
+      id,
+      key,
+      recorded,
+      plannedSeconds,
+      measuredSeconds,
+    ]),
+    [
+      [shares.id, shares.id, true, 82, 229],
+      [capture.id, capture.file, true, 7, 67],
+      [split.id, split.id, false, 35, 55],
+    ],
+  );
+  assert.equal(report.speak, true);
+  assert.equal(
+    report.lines[0],
+    'Slow test: desktop:@shares took 229 s; its recorded time is 82 s. Record the time: set "desktop:@shares": 229 in scripts/verification/shard-times.json. Alone it brings a worker to about 439 s of gate time when the engine is rebuilt, over the 400 s limit: move some of its tests to another spec file with the same tag, which runs as its own task.',
+  );
+  assert.equal(
+    report.lines[1],
+    `Slow test: ${capture.id} took 67 s; its recorded time is 7 s. Record the time: set "${capture.file}": 67 in scripts/verification/shard-times.json.`,
+  );
+  assert.equal(
+    report.lines[2],
+    `Slow test: ${split.id} took 55 s; it has no recorded time, so the planner gave it its 35 s default. Record the time: set "${split.id}": 55 in scripts/verification/shard-times.json.`,
+  );
+  // Worker 0 starts the share proof once preparation ends at 140 s and runs it for 229 s.
+  assert.deepEqual(report.prediction, {
+    part: "worker-0",
+    workerSeconds: JS_NATIVE_READY_REBUILT_SECONDS + 229,
+    gateSeconds: JS_NATIVE_READY_REBUILT_SECONDS + 229 + JS_GATE_OVERHEAD_SECONDS,
+  });
+  assert.match(
+    report.lines[3],
+    /slowest JS worker \(worker-0\) takes about 369 s: a JS gate of about 439 s against its 400 s limit\. The merge queue may drop it\.$/u,
+  );
+});
+
+test("the slow-test report stays quiet when tests run near their recorded times", () => {
+  const proof = { id: "desktop:@home", kind: "desktop", tag: "@home", native: true, weight: 82 };
+  const unit = {
+    id: "vitest:@dohc/relay::services/sync-relay/src/a.test.ts",
+    kind: "vitest",
+    package: "@dohc/relay",
+    project: "",
+    file: "services/sync-relay/src/a.test.ts",
+    native: false,
+    weight: 30,
+  };
+  const times = { "desktop:@home": 82, "services/sync-relay/src/a.test.ts": 30 };
+  const records = [
+    slowWorker("worker-0", [proof], { [proof.id]: 82 + FAR_PAST_SECONDS - 1 }, 150),
+    slowWorker("worker-1", [unit], { [unit.id]: 30 + FAR_PAST_SECONDS - 1 }),
+  ];
+  const report = slowTaskReport(records, times);
+  assert.deepEqual(report.slow, []);
+  assert.equal(report.speak, false);
+  // This run's own preparation ended later than the rebuilt-engine time, so the forecast keeps it.
+  assert.equal(report.prediction.workerSeconds, 150 + 82 + FAR_PAST_SECONDS - 1);
+  assert.equal(report.lines.length, 1);
+  // Receipts from before workers recorded their plan give no report.
+  assert.equal(slowTaskReport([{ ...records[0], plan: undefined }, records[1]], times), null);
+});
+
+test("the slow-test forecast keeps the test files each worker ran together", () => {
+  // Three files the planner put in one chunk of 90 s. At this run's 50 s each they would no longer
+  // fit one 120 s chunk if planned afresh, but the worker ran them together, two at a time.
+  const files = ["a", "b", "c"].map((name) => ({
+    id: `vitest:@dohc/mcp::packages/mcp/src/${name}.test.ts`,
+    kind: "vitest",
+    package: "@dohc/mcp",
+    project: "",
+    file: `packages/mcp/src/${name}.test.ts`,
+    native: false,
+    weight: 30,
+    group: "vitest-group:mcp:0",
+  }));
+  const measured = Object.fromEntries(files.map((task) => [task.id, 50]));
+  const report = slowTaskReport([slowWorker("worker-0", files, measured)], {});
+  assert.equal(
+    report.prediction.workerSeconds,
+    simulateJavascript([{ id: "chunk", kind: "vitest", tasks: files, cpu: 2, weight: 150 / 2 + 4 }])
+      .seconds,
+  );
+});
+
+test("the slow-test report leaves out tests that passed on retry", () => {
+  const shares = {
+    id: "desktop:@shares",
+    kind: "desktop",
+    tag: "@shares",
+    native: true,
+    weight: 82,
+  };
+  const worker = slowWorker("worker-0", [shares], { [shares.id]: 229 });
+  worker.flaky = [{ id: shares.id, test: "shares a canvas" }];
+  const report = slowTaskReport([worker], { [shares.id]: 82 });
+  assert.deepEqual(report.slow, []);
+  // Its measured time includes the failed attempt, so the forecast keeps the recorded time.
+  assert.equal(report.prediction.workerSeconds, JS_NATIVE_READY_REBUILT_SECONDS + 82);
+  assert.equal(report.speak, false);
+});
+
+test("the PR verification step reports slow tests without changing the gate's verdict", async (t) => {
+  const parent = resolve(".agent-artifacts/verification");
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, "slow-tests-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const commit = passingCloudJobs()[0].head_sha,
+    summary = join(root, "summary.md"),
+    outputDirectory = join(root, "aggregate");
+  writeTimingReceipts(root, "js", commit);
+  const shares = { id: "task-0", kind: "desktop", tag: "@shares", native: true, weight: 82 };
+  for (let index = 0; index < JS_SHARDS; index++) {
+    const path = join(root, `worker-${index}-1`, "result.json");
+    const plan = index ? [{ id: `task-${index}`, kind: "command", weight: 5 }] : [shares];
+    const worker = slowWorker(`worker-${index}`, plan, { "task-0": 229 });
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...worker }));
+  }
+  t.mock.method(console, "log", () => {});
+  const warn = t.mock.method(console, "warn", () => {});
+  const report = await verifyCompletedCloud("js", {
+    directory: root,
+    env: { GITHUB_SHA: commit, DOHC_WORKFLOW_HEAD_SHA: commit, GITHUB_STEP_SUMMARY: summary },
+    outputDirectory,
+    readJobs: async () => passingCloudJobs(),
+    shardTimes: () => ({ "task-0": 82 }),
+  });
+  assert.equal(report.verdict, "PASS");
+  const warnings = warn.mock.calls.map((call) => call.arguments[0]);
+  assert.equal(warnings.length, 2);
+  assert.match(
+    warnings[0],
+    /^::warning::Slow test: task-0 took 229 s; its recorded time is 82 s\./u,
+  );
+  assert.match(
+    warnings[1],
+    /^::warning::With this run's test times.*about 439 s against its 400 s limit/u,
+  );
+  assert.match(readFileSync(summary, "utf8"), /^- Slow test: task-0 took 229 s/u);
+  const full = JSON.parse(readFileSync(join(outputDirectory, "js-result.json"), "utf8"));
+  assert.deepEqual(
+    full.slowTasks.slow.map((task) => task.id),
+    ["task-0"],
+  );
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {
