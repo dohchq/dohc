@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -8,17 +9,58 @@ import {
   checkAccountStore,
 } from "../../packages/workspace-auth/src/accountStore.ts";
 
+// A rolling update can have an active writer. Check identity only, without taking
+// its exclusive lock or comparing stamps sampled on opposite sides of a commit.
+export function pairedRelayMatches(config, data, continuity, namespace) {
+  try {
+    const record = JSON.parse(readFileSync(config, "utf8"));
+    const relay = join(data, "sync-relay.sqlite");
+    const history = join(continuity, "history");
+    if (
+      record.version !== 1 ||
+      record.namespace !== namespace ||
+      !Number.isSafeInteger(record.generation) ||
+      record.generation < 1 ||
+      record.relayPath !== relay ||
+      record.continuityDirectory !== history
+    )
+      return false;
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+    function matches(path, table) {
+      const uri = pathToFileURL(path);
+      // A normal read of a cold WAL database can create sidecars. Read the fixed lock
+      // identity and cold files directly, but include outstanding WAL in a live read.
+      if (table === "deployment" || !existsSync(path + "-wal"))
+        uri.searchParams.set("immutable", "1");
+      const db = new DatabaseSync(uri.href, { readOnly: true });
+      try {
+        const rows = db.prepare(`SELECT * FROM ${table} LIMIT 2`).all();
+        return (
+          rows.length === 1 &&
+          rows[0].namespace === namespace &&
+          (table === "deployment" ||
+            (rows[0].singleton === 1 && rows[0].generation === record.generation))
+        );
+      } finally {
+        db.close();
+      }
+    }
+    return (
+      matches(join(history, "lock.sqlite"), "deployment") &&
+      matches(join(history, "continuity.sqlite"), "continuity") &&
+      matches(relay, "sync_relay_continuity")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function relayInitializationRequired(config, dataDirectory, continuityDirectory, namespace) {
   if (namespace !== undefined) {
-    if (
-      !existsSync(config) ||
-      !namespace ||
-      JSON.parse(readFileSync(config, "utf8")).namespace !== namespace
-    )
-      throw new Error(
-        "Paired recovery requires the original relay deployment. Never initialize a replacement.",
-      );
-    return false;
+    if (pairedRelayMatches(config, dataDirectory, continuityDirectory, namespace)) return false;
+    throw new Error(
+      "Paired recovery requires the original relay deployment. Never initialize a replacement.",
+    );
   }
   if (existsSync(config)) return false;
   if (

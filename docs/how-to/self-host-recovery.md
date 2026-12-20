@@ -442,7 +442,8 @@ The fixture records the existing relay namespace independently, places it in `DO
 The normal first start never enrolls a database. Standalone deployments need no setting or table.
 Once enrolled, keep the matching release, setting, disk and account database together. Never use a transaction pooler that can change databases under a connection.
 
-The release checks the mounted record before startup. Migration and both services check the account store before use, including each new service connection.
+Before migration the release checks the mounted record against the relay database, continuity database and deployment lock.
+Migration and both services check the account store before use, including each new service connection.
 If a check fails, keep traffic closed. Verify the release, original namespace, mount and database from independent records.
 Do not replace the binding, run a first start or change the setting to match an unfamiliar disk.
 An earlier database copy can pass the identity check while restoring access that someone removed.

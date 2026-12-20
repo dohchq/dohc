@@ -692,8 +692,8 @@ export const relayDeploymentCheck =
   "const missing=['/continuity/deployment.json','/data/sync-relay.sqlite'].filter(path=>!exists(path));" +
   "if(missing.length)console.error('Missing '+missing.join(', '));" +
   `const holding=Object.entries(${JSON.stringify(diskFolders)}).filter(([path])=>fs.readdirSync(path).length).map(([,folder])=>folder);` +
-  "const namespace=process.env?.DOHC_RECOVERY_NAMESPACE;" +
-  "const paired=namespace!==undefined && !missing.length && JSON.parse(fs.readFileSync('/continuity/deployment.json','utf8')).namespace===namespace && ['/continuity/history/lock.sqlite','/continuity/history/continuity.sqlite'].every(exists);" +
+  "const namespace=process.env.DOHC_RECOVERY_NAMESPACE;" +
+  "const paired=namespace!==undefined && !missing.length && require('/app/tools/self-host/entrypoint.mjs').pairedRelayMatches('/continuity/deployment.json','/data','/continuity',namespace);" +
   "console.log(JSON.stringify({deployment:!missing.length,holding,paired}));";
 
 /** `docker(args)` returns `{status, stdout, stderr}`. */

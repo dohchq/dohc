@@ -21,6 +21,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { accountStoreGuard } from "../../packages/workspace-auth/src/accountStore.ts";
+import { pairedRelayMatches } from "../../tools/self-host/entrypoint.mjs";
 
 // Run from the checkout root with freshly built service bundles and a local postgres:17-alpine.
 // No operator env file, dev database, SMTP transport, test bearer or device approval shortcut.
@@ -283,6 +284,8 @@ test(
     const sessions = "/sync/account/sessions";
     await serve(async (host) => {
       await request(host + sessions, removed.headers);
+      // Rolling updates run preflight while the previous relay still owns its exclusive lock.
+      assert.equal(pairedRelayMatches(config, join(disk, "data"), continuity, namespace), true);
       await request(host + "/sync/workspaces", owner.headers, { workspaceId: "proof" });
       const saved = await fetch(host + blob, {
         method: "PUT",

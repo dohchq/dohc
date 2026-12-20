@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
 import test from "node:test";
 import { defineMappingTag, defineScalarTag, defineSequenceTag, load, YAML11_SCHEMA } from "js-yaml";
@@ -22,7 +23,11 @@ import {
   relayDeploymentCheck,
   relayDeploymentError,
 } from "../tools/self-host/config.mjs";
-import { postgresUrl, relayInitializationRequired } from "../tools/self-host/entrypoint.mjs";
+import {
+  pairedRelayMatches,
+  postgresUrl,
+  relayInitializationRequired,
+} from "../tools/self-host/entrypoint.mjs";
 
 const composeText = readFileSync("docker-compose.self-host.yml", "utf8");
 const compose = load(composeText, { schema: YAML11_SCHEMA });
@@ -221,9 +226,8 @@ test("existing volumes stored anywhere but the configured disk folder are refuse
   assert.equal(check({ Driver: "other", Options: { ...options } }).length, 1);
 });
 
-function relayCheck(files, unreadable = false, namespace, record) {
+function relayCheck(files, unreadable = false, namespace, root) {
   const fs = {
-    readFileSync: () => JSON.stringify({ namespace: record }),
     statSync: (path) => (files.includes(path) ? {} : undefined),
     readdirSync: (folder) => {
       if (unreadable) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
@@ -233,7 +237,15 @@ function relayCheck(files, unreadable = false, namespace, record) {
   const process = { exitCode: 0, env: { DOHC_RECOVERY_NAMESPACE: namespace } },
     output = [];
   try {
-    new Function("require", "process", "console", relayDeploymentCheck)(() => fs, process, {
+    const load = (name) => {
+      if (name === "node:fs") return fs;
+      assert.equal(name, "/app/tools/self-host/entrypoint.mjs");
+      return {
+        pairedRelayMatches: (path, data, continuity, pin) =>
+          pairedRelayMatches(join(root, path), join(root, data), join(root, continuity), pin),
+      };
+    };
+    new Function("require", "process", "console", relayDeploymentCheck)(load, process, {
       error() {},
       log: (line) => output.push(line),
     });
@@ -460,12 +472,6 @@ test("a paired start requires one namespace in every service, on the data disk a
     "/continuity/history/lock.sqlite",
     "/continuity/history/continuity.sqlite",
   ];
-  const deployment = (paths, id, first = false) =>
-    relayDeploymentError("lab.env", settings, () => relayCheck(paths, false, namespace, id), first);
-  assert.equal(deployment(files, namespace), "");
-  assert.match(deployment([], namespace, true), /cannot create/);
-  assert.match(deployment(files, "another"), /does not match/);
-  assert.match(deployment(files.slice(0, -1), namespace), /does not match/);
   const account = (stdout, status = 0) =>
     accountsDatabaseError("lab.env", settings, {}, () => ({ status, stdout }));
   assert.equal(account("paired"), "");
@@ -473,13 +479,76 @@ test("a paired start requires one namespace in every service, on the data disk a
   assert.match(account("mismatch", 1), /does not match/);
   const folder = mkdtempSync(join(tmpdir(), "dohc-pair-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const config = join(folder, "deployment.json");
-  const initialize = () => relayInitializationRequired(config, folder, folder, namespace);
+  const data = join(folder, "data"),
+    continuity = join(folder, "continuity");
+  const config = join(continuity, "deployment.json");
+  const relayPath = join(data, "sync-relay.sqlite");
+  const continuityDirectory = join(continuity, "history");
+  mkdirSync(data);
+  mkdirSync(continuityDirectory, { recursive: true });
+  const initialize = () => relayInitializationRequired(config, data, continuity, namespace);
+  const deployment = (first = false) =>
+    relayDeploymentError(
+      "lab.env",
+      settings,
+      () => relayCheck(files, false, namespace, folder),
+      first,
+    );
+  assert.match(deployment(true), /cannot create/);
   assert.throws(initialize, /original relay/);
   writeFileSync(config, JSON.stringify({ namespace: "another" }));
   assert.throws(initialize, /original relay/);
-  writeFileSync(config, JSON.stringify({ namespace }));
+  assert.match(deployment(), /does not match/);
+  writeFileSync(
+    config,
+    JSON.stringify({ version: 1, namespace, generation: 1, relayPath, continuityDirectory }),
+  );
+  const marker = (path, table, id) => {
+    const db = new DatabaseSync(path);
+    try {
+      if (table !== "deployment") db.exec("PRAGMA journal_mode=WAL");
+      db.exec(
+        `CREATE TABLE IF NOT EXISTS ${table}(singleton,namespace,generation); DELETE FROM ${table}`,
+      );
+      db.prepare(`INSERT INTO ${table} VALUES(1,?,1)`).run(id);
+    } finally {
+      db.close();
+    }
+  };
+  const side = join(continuityDirectory, "continuity.sqlite");
+  const lock = join(continuityDirectory, "lock.sqlite");
+  marker(lock, "deployment", namespace);
+  marker(side, "continuity", namespace);
+  marker(relayPath, "sync_relay_continuity", namespace);
   assert.equal(initialize(), false);
+  assert.equal(deployment(), "");
+  assert.deepEqual(fs.readdirSync(data), ["sync-relay.sqlite"]);
+  assert.deepEqual(fs.readdirSync(continuityDirectory).sort(), [
+    "continuity.sqlite",
+    "lock.sqlite",
+  ]);
+  const live = new DatabaseSync(relayPath);
+  try {
+    live.exec("UPDATE sync_relay_continuity SET generation=2");
+    assert.match(deployment(), /does not match/);
+  } finally {
+    live.close();
+  }
+  for (const [path, table] of [
+    [relayPath, "sync_relay_continuity"],
+    [side, "continuity"],
+    [lock, "deployment"],
+  ]) {
+    marker(path, table, "another");
+    const before = readFileSync(path);
+    assert.match(deployment(), /does not match/, table);
+    assert.throws(initialize, /original relay/);
+    assert.deepEqual(readFileSync(path), before);
+    marker(path, table, namespace);
+  }
+  rmSync(side);
+  assert.match(deployment(), /does not match/);
+  assert.equal(fs.existsSync(side), false);
 });
 
 test("with an external database, every start but the first refuses an empty database before Compose starts it", () => {
