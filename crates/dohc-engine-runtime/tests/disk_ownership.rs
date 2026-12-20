@@ -754,6 +754,36 @@ async fn synced_file_behind_a_hold_stays_off_the_startup_list() {
     );
 }
 
+/// A synced page for a version not on disk records nothing at its paths, even
+/// where the version on disk holds a head there.
+#[tokio::test]
+async fn synced_page_for_another_version_records_nothing() {
+    let fixture = Fixture::new().await;
+    let input = write("main", "other.md", "sync body", "main-sync", "sync");
+    let actor = &fixture.actor;
+    actor
+        .versioned_text_write(input, Arc::new(NoFaults), token())
+        .await
+        .unwrap();
+    fixture.put("other.md", b"sync body");
+    let page = vec![MomentMaterializationChange {
+        version_id: "draft".into(),
+        path: "other.md".into(),
+        operation: "write",
+        content_kind: "text",
+    }];
+    let root = fixture.root().into();
+    actor
+        .materialize_relay_page(WS.into(), root, page, Arc::new(()), 30, token())
+        .await
+        .unwrap();
+    let seed = fixture.seeded().await;
+    assert!(
+        !seeded_with(&seed, "other.md", "sync body"),
+        "a page for another version is recorded: {seed:?}"
+    );
+}
+
 /// A file received by sync and written to disk is in capture's startup list.
 #[tokio::test]
 async fn synced_file_stays_in_capture_startup_list() {
