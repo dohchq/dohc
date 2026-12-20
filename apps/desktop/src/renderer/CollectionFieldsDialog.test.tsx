@@ -197,7 +197,7 @@ it("still opens review for destructive field removal and non-owner safe changes"
     onPrepare: vi.fn(async () => safePrep),
   });
   fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
-  expect(screen.getByText(/permanently deletes its values/)).toBeTruthy();
+  expect(screen.getByText(/Removing Notes also removes any values saved in it/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove field" }));
   await waitFor(() =>
     expect(removed.props.onPrepare).toHaveBeenCalledWith(

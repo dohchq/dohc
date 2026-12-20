@@ -390,6 +390,8 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     () => diff.filter((change) => change.kind === "removed" && !change.button),
     [diff],
   );
+  const removedField =
+    props.generatedChange && removedStructure.length === 1 ? removedStructure[0]?.field : undefined;
   const { warningHeadline, hasConfirmedLoss, hasDangerConfirm } = useMemo(() => {
     const lossParts: string[] = [];
     const unmatchedParts: string[] = [];
@@ -412,7 +414,9 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     if (removedTables > 0) {
       lossParts.push(`removes ${removedTables} ${removedTables === 1 ? "table" : "tables"}`);
     }
-    if (removedFields > 0) {
+    if (removedField) {
+      lossParts.push(`removes the ${removedField} field`);
+    } else if (removedFields > 0) {
       lossParts.push(`removes ${removedFields} ${removedFields === 1 ? "field" : "fields"}`);
     }
     let unmatchedNetLoss = false;
@@ -448,7 +452,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       hasConfirmedLoss: confirmedLoss,
       hasDangerConfirm: confirmedLoss || (previewTotals?.renamedColumnValues ?? 0) > 0,
     };
-  }, [preparation, previewTotals, removedStructure]);
+  }, [preparation, previewTotals, removedStructure, removedField]);
   // Undoing the latest change restores the records saved just before it instead of running
   // SQL, so it loses nothing and its summary replaces the loss warning.
   const undo = !!preparation?.candidate.restore;
@@ -641,6 +645,35 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
           </form>
         ) : (
           <>
+            {warningHeadline && !undo ? (
+              <div
+                data-testid="migration-destructive-warning"
+                className="flex items-start gap-2 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
+              >
+                <TriangleAlert size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />
+                <div className="min-w-0 space-y-1">
+                  <p className="m-0 font-medium text-ink">{warningHeadline}</p>
+                  {removedStructure.some((change) => change.field) && (
+                    <p className="m-0 text-muted">
+                      Saved views and automations that use a removed field may stop working.
+                      {!preservesAccess &&
+                        " Undo may not restore access for apps or collaborators."}
+                    </p>
+                  )}
+                  <p className="m-0 text-muted">
+                    {removedField && owner
+                      ? "History can restore the field and its values until the next record is saved. To keep a copy, discard this review and choose Export recovery first."
+                      : hasConfirmedLoss
+                        ? owner
+                          ? "You can undo this change from History until a record is saved after it. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
+                          : "Removed records, dropped fields, and cleared or overwritten values can't be restored after approval."
+                        : owner
+                          ? "Check the record preview to confirm your values moved. You can undo this change from History until a record is saved after it. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
+                          : "Check the record preview to confirm your values moved. Removed or overwritten values can't be restored after approval."}
+                  </p>
+                </div>
+              </div>
+            ) : null}
             {!namesOnly && (
               <div className="flex items-center gap-3 border-b border-line pb-3 text-[12px] text-muted">
                 <span>
@@ -799,26 +832,6 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </details>
               </>
             )}
-            {warningHeadline && !undo ? (
-              <div
-                data-testid="migration-destructive-warning"
-                className="flex items-start gap-2 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
-              >
-                <TriangleAlert size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />
-                <div className="min-w-0 space-y-1">
-                  <p className="m-0 font-medium text-ink">{warningHeadline}</p>
-                  <p className="m-0 text-muted">
-                    {hasConfirmedLoss
-                      ? owner
-                        ? "You can undo this change from History until a record is saved after it. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
-                        : "Removed records, dropped fields, and cleared or overwritten values can't be restored after approval."
-                      : owner
-                        ? "Check the records above to confirm your values moved. You can undo this change from History until a record is saved after it. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
-                        : "Check the records above to confirm your values moved. Removed or overwritten values can't be restored after approval."}
-                  </p>
-                </div>
-              </div>
-            ) : null}
             {preparation.warnings?.length ? (
               <ul
                 aria-label="Warnings"
