@@ -161,6 +161,58 @@ it("names a placed app by its title, and by its folder only when it has none", a
   expect(await names(null)).toEqual(["orders"]);
 });
 
+it("retries access and build failures without approving anything", async () => {
+  const message = "Add <!doctype html> at the start of demo/index.html.";
+  const publishOwnerApp = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Could not read approvals"))
+    .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
+    .mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'desktop:publish-owner-app': AppInspectionError: " + message,
+      ),
+    )
+    .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
+    .mockResolvedValueOnce({
+      kind: "openingAccess",
+      capabilities: [],
+      candidateDigest: "a".repeat(64),
+    });
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    getSitePackage: async () => ({ root: "demo", title: "Demo" }),
+    onLocalAppsChanged: () => () => {},
+    onAppViewEvent: () => () => {},
+    publishOwnerApp,
+  });
+  const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "demo" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Couldn’t check this app’s access.");
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText(message);
+  expect(screen.queryByText("Choose what this app can use before it opens.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByRole("button", { name: "Open app" });
+  expect(screen.queryByText(message)).toBeNull();
+  expect(publishOwnerApp.mock.calls.map(([input]) => input.action)).toEqual([
+    "checkLocal",
+    "checkLocal",
+    "prepareLocal",
+    "checkLocal",
+    "prepareLocal",
+  ]);
+});
+
 it("keeps an unapproved app stopped, then runs its own view without editor actions", async () => {
   const open = vi.fn();
   const ctx = {

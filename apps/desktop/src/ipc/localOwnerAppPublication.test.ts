@@ -232,6 +232,26 @@ describe("local app publication review", () => {
     await expect(inspect("b".repeat(64))).rejects.toThrow("changed");
     expect(h.activate).not.toHaveBeenCalled();
   });
+  it("returns a scrubbed inspection failure without approving the app", async () => {
+    const h = harness();
+    vi.mocked(prepareLocalAppPublication).mockRejectedValueOnce(
+      new Error("Fix app/index.html in /tmp/private/project. token=private-value"),
+    );
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app", opening: "inspect" },
+        "caller",
+        h.operation,
+        null,
+        true,
+      ),
+    ).rejects.toMatchObject({
+      name: "AppInspectionError",
+      message: "Fix app/index.html in <path> <redacted>",
+    });
+    expect(h.activate).not.toHaveBeenCalled();
+  });
+
   it("sends an app with any grant beyond its lists to App access instead of opening it", async () => {
     const h = harness();
     for (const grant of [
@@ -504,6 +524,10 @@ describe("local app publication review", () => {
     });
     const prepareLocal = { action: "prepareLocal", workspaceId: "w", appRoot: "app" } as const;
     const rooted = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    await expect(
+      handler({ ...prepareLocal, opening: "inspect" }, "caller", rooted, null, true),
+    ).rejects.toBe(notSetUp);
+    expect(stageApp).not.toHaveBeenCalled();
     expect(await handler(prepareLocal, "caller", rooted, null, true)).toEqual({
       kind: "staged",
       stage,

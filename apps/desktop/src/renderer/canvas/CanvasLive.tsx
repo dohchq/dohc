@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
+import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { AppAccessSummary } from "../AppPermissionsCard";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -44,16 +45,20 @@ function OpenApp({
   const { workspaceId } = ctx;
   const requests = useRequestSequence([workspaceId, appRoot]);
   const [busy, setBusy] = useState(false);
-  const { value, pending } = useWorkspaceQuery(useWorkspaceSession(), {
+  const { value, pending, error, retry } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
     load: async (signal) => {
-      const status = await bridge().publishOwnerApp({
-        action: "checkLocal",
-        workspaceId,
-        appRoot,
-        sourceIfApproved: true,
-        versionId: "main",
-      });
+      const status = await bridge()
+        .publishOwnerApp({
+          action: "checkLocal",
+          workspaceId,
+          appRoot,
+          sourceIfApproved: true,
+          versionId: "main",
+        })
+        .catch(() => {
+          throw new AppInspectionError("Couldn’t check this app’s access.");
+        });
       if (
         signal.aborted ||
         status.kind !== "localChecked" ||
@@ -110,6 +115,7 @@ function OpenApp({
       if (requests.isCurrent(mine)) setBusy(false);
     }
   };
+  const problem = readAppInspectionError(error);
   const single = value?.capabilities.length === 1 ? value.capabilities[0] : null;
   const operation =
     single?.kind === "dataset" && single.operations.length === 1
@@ -122,7 +128,11 @@ function OpenApp({
         <p role="status">Checking access…</p>
       ) : (
         <>
-          {single?.kind === "dataset" && operation && (add || operation.kind === "read") ? (
+          {problem ? (
+            <p role="alert" className="text-sm break-words">
+              {problem}
+            </p>
+          ) : single?.kind === "dataset" && operation && (add || operation.kind === "read") ? (
             <div data-testid="app-access" className="flex flex-col gap-2">
               <h3 className="m-0 text-base font-medium text-ink">
                 Allow this app to {add ? "add records to" : "read records from"} {single.name}
@@ -150,10 +160,14 @@ function OpenApp({
             </p>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {value && (
-              <PrimaryButton onClick={() => void open()} disabled={busy}>
-                {busy ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
-              </PrimaryButton>
+            {problem ? (
+              <PrimaryButton onClick={() => void retry()}>Try again</PrimaryButton>
+            ) : (
+              value && (
+                <PrimaryButton onClick={() => void open()} disabled={busy}>
+                  {busy ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
+                </PrimaryButton>
+              )
             )}
             <SecondaryButton disabled={busy} data-testid="app-view-review" onClick={details}>
               App access
