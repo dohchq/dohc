@@ -110,6 +110,8 @@ test("a canvas owner includes, updates and removes one Library app for one perso
         path: "Tally/main.ts",
         contents: `
         const button = document.createElement("button");
+        document.body.style.cssText = "font: 16px system-ui; padding: 24px; color: #192e42";
+        button.style.cssText = "border: 0; border-radius: 8px; padding: 12px 18px; background: #195c54; color: white; font: inherit";
         let count = 0;
         const paint = () => button.textContent = "Fair tally · " + count;
         button.onclick = () => { count++; paint() };
@@ -120,7 +122,7 @@ test("a canvas owner includes, updates and removes one Library app for one perso
           const port = event.ports[0];
           port.onmessage = ({ data }) => {
             const text = document.createElement("p");
-            text.textContent = data.ok ? data.value.result.rows.map(row => Object.values(row.values ?? row).join(" ")).join(", ") : "Read failed";
+            text.textContent = data.ok ? "From Stock · " + data.value.result.rows.map(row => row.values[${JSON.stringify(field)}]).join(", ") : "Read failed";
             document.body.append(text);
           };
           port.postMessage({ id: crypto.randomUUID(), op: "backend.invoke", readOnly: true, operation: ${JSON.stringify(read.name)}, idempotencyKey: crypto.randomUUID(), input: { limit: 50 } });
@@ -226,7 +228,7 @@ test("a canvas owner includes, updates and removes one Library app for one perso
         .toContain("Fair tally · 0");
       await expect
         .poll(() => inApp("document.body?.innerText"), { timeout: 30_000 })
-        .toContain("Lanterns");
+        .toContain("From Stock · Lanterns");
     };
     await openTally();
     await inApp("document.querySelector('button').click()");
