@@ -1543,7 +1543,8 @@ impl ActorHandle {
                 &holds,
                 &paths,
                 now_ms,
-            )
+            )?;
+            record_page_on_disk(store, &workspace_id, &root_dir, &paths, now_ms)
         })
         .await
     }
@@ -1559,6 +1560,7 @@ pub(super) fn materialize_relay_page_on_store(
     now_ms: i64,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
+    let written = written_paths(&changes);
     materialize_page_on_store(
         store,
         workspace_id,
@@ -1568,7 +1570,56 @@ pub(super) fn materialize_relay_page_on_store(
         self_writes,
         now_ms,
         token,
-    )
+    )?;
+    record_page_on_disk(store, workspace_id, root_dir, &written, now_ms)
+}
+
+fn written_paths(changes: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<String> {
+    changes
+        .iter()
+        .filter(|change| change.operation == "write")
+        .map(|change| change.path.clone())
+        .collect()
+}
+
+/// Record each page file the disk now holds at its head, under exactly its
+/// path, so capture tracks it from the next start. This looks at the disk,
+/// never at job status: a held or stale projection completes unwritten.
+fn record_page_on_disk(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    root_dir: &std::path::Path,
+    paths: &[String],
+    now_ms: i64,
+) -> Result<(), RuntimeError> {
+    if store.is_passive() {
+        return Ok(());
+    }
+    let seen: Vec<(&String, String)> = paths
+        .iter()
+        .filter(
+            |path| matches!(disk_spelling(root_dir, path), Ok(Some(stored)) if stored == **path),
+        )
+        .filter_map(|path| {
+            let sha = dohc_engine_files::materialize::write_precondition_sha256(root_dir, path);
+            Some((path, sha.ok().flatten()?))
+        })
+        .collect();
+    if seen.is_empty() {
+        return Ok(());
+    }
+    let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+        let version = dohc_engine_domain::get_active_version_in(tx, workspace_id)?.version_id;
+        for (path, sha) in &seen {
+            let observed = dohc_engine_domain::record_head_observed_in_tx;
+            observed(tx, workspace_id, &version, path, sha, now_ms)?;
+        }
+        Ok::<_, DomainError>(())
+    })?;
+    if matches!(outcome, TxnOutcome::Crashed { .. }) {
+        return Err(RuntimeError::OperationCrashed);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
