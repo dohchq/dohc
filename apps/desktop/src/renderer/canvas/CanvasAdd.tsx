@@ -470,7 +470,7 @@ export function CanvasAdd({
     ? /^(?:new\s+)?(?:markdown|md|notes?|pages?)(?:\s+(.+))?$/i.exec(query)
     : null;
   const noteTitle = note?.[1]?.replace(/\.md$/i, "");
-  const noteName = noteTitle ? pageFileStem(noteTitle, bridge().platform) : "";
+  const noteName = noteTitle ? pageFileStem(noteTitle, bridge().platform, "") : "";
   const showMarkdown =
     library && !spotlight && (!needle || !!note || /^(note|markdown|md)$/.test(needle));
   const showRoom = suggest && (!needle || /^(rooms?|chat)$/.test(needle));
@@ -599,7 +599,7 @@ export function CanvasAdd({
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const namedNote = noteTitle && foldCase(title) === foldCase(noteTitle + ".md");
+        const namedNote = noteName && foldCase(title) === foldCase(noteName + ".md");
         if (!inScope(path) || (needle && !namedNote && !folded.includes(needle))) continue;
         items.push({
           title,
@@ -622,7 +622,7 @@ export function CanvasAdd({
     browsing,
     library,
     needle,
-    noteTitle,
+    noteName,
     suggestion?.kind,
     suggestion?.name,
     fileIndex,

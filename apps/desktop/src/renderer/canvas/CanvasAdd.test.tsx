@@ -424,6 +424,7 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
   ctx.files = [
     { path: "canvas-old/Receipts.md", kind: "file" },
     { path: "Untitled.md", kind: "file" },
+    { path: "Q1 Budget.md", kind: "file" },
   ];
   render(
     <WorkspaceSessionProvider workspaceId="home">
@@ -436,6 +437,12 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
   expect(screen.queryByText("Receipts.md")).toBeNull();
   fireEvent.change(input, { target: { value: "note ..." } });
   expect(screen.queryByText("Untitled.md")).toBeNull();
+  fireEvent.change(input, { target: { value: "note Untitled" } });
+  expect(screen.getByText("Untitled.md")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "note Q1: Budget" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: "Q1 Budget.md" });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
 });
 
 it("keeps creation shortcuts out of Find and widget replacement", async () => {
