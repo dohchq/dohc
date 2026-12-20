@@ -348,7 +348,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     const openSearch = page.locator('button.cv-icon[aria-label="Search"]');
     const search = page.getByRole("dialog", { name: "Search", exact: true });
     const searchBox = search.getByRole("textbox", {
-      name: "Search canvases, files, apps and tables",
+      name: "Search this home",
     });
     await openSearch.click();
     await searchBox.fill("kyoto");

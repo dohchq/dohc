@@ -150,6 +150,8 @@ fn default_req(query: &str) -> RetrievalRequest {
     RetrievalRequest {
         query: query.to_owned(),
         surfaces: None,
+        channel_wire_ids: None,
+        excluded_roots: Vec::new(),
         path_prefix: None,
         collection_path: None,
         include_neighbors: true,
@@ -398,6 +400,27 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         "expected chat hit for Winter supplements: {:?}",
         res.results
     );
+
+    // Direct-hit filters run before the result limit. Excluding the leading
+    // record leaves its independently accessible channel in the top slot.
+    let mut scoped = default_req("vitamin dosage");
+    scoped.surfaces = Some(vec![RetrievalKind::Chat, RetrievalKind::Record]);
+    scoped.include_neighbors = false;
+    scoped.limit = 1;
+    scoped.excluded_roots = vec!["Health".into()];
+    let search = |request: &RetrievalRequest| {
+        store
+            .read_with(|conn| {
+                retrieve_workspace_on_conn(conn, root, WS, VER, request, None, false, &token)
+            })
+            .expect("scoped search")
+    };
+    let channel = search(&scoped);
+    assert_eq!(channel.results[0].kind, RetrievalKind::Chat);
+    scoped.channel_wire_ids = Some(Vec::new());
+    assert!(search(&scoped).results.is_empty());
+    scoped.excluded_roots = vec!["Heal".into()];
+    assert_eq!(search(&scoped).results[0].kind, RetrievalKind::Record);
 
     // Query 2: "pharmacy receipts" -> discovers transactional dataset.json collection!
     let dataset_res = store

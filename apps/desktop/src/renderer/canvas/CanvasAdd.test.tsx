@@ -13,6 +13,7 @@ import { sourceName } from "./canvasReport";
 import type { CanvasContext, Point, Source } from "./types";
 
 const api = vi.hoisted(() => ({
+  workspaceSearch: vi.fn(async () => ({ results: [] as unknown[], complete: true })),
   onWorkspaceActivity: vi.fn<
     (listener: (event: { workspaceId: string; paths: string[] }) => void) => () => void
   >(() => vi.fn()),
@@ -838,6 +839,131 @@ it("groups content-only source matches even when the parent name does not match"
   expect(screen.queryByText("No matches")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: /Show source files/ }));
   expect(screen.getByText("dataset.json")).toBeTruthy();
+});
+
+it.each(["---", "🌱"])("searches files for %s without requesting a word search", async (value) => {
+  const ctx = context();
+  ctx.files = [{ kind: "file", path: value + ".md" }];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} onOpenConversation={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+  await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalled());
+  expect(screen.getByText(value + ".md")).toBeTruthy();
+  expect(api.workspaceSearch).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("searches again after a Room is restored without changing the search words", async () => {
+  const ctx = context();
+  const layout = { ...newCanvas("Restored"), roomId: "restored-room" };
+  const view = (restored: boolean) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        findCanvases={restored ? [layout] : []}
+        deletedFolders={new Set(restored ? [] : ["gone"])}
+        onOpenConversation={vi.fn()}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(view(false));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "marigolds" } });
+  await screen.findByText("No matches");
+  expect(api.workspaceSearch).toHaveBeenCalledWith(
+    expect.objectContaining({ channelWireIds: [], excludedRoots: ["gone"] }),
+  );
+  api.workspaceSearch.mockResolvedValueOnce({
+    complete: true,
+    results: [
+      { kind: "chat", channelWireId: "restored-room", threadId: "t", snippet: "Plant marigolds" },
+    ],
+  });
+  rerender(view(true));
+  await screen.findByText("Plant marigolds");
+  expect(api.workspaceSearch).toHaveBeenLastCalledWith(
+    expect.objectContaining({ channelWireIds: ["restored-room"], excludedRoots: [] }),
+  );
+});
+
+it("opens only Rooms on known canvases, comments on visible files and listed records", async () => {
+  const ctx = context();
+  const layout = { ...newCanvas("Spring fair"), roomId: "fair-room" };
+  const open = vi.fn();
+  const hit = {
+    kind: "chat",
+    title: "Spring plan",
+    snippet: "Order marigolds on Thursday",
+    threadId: "thread",
+    messageId: "post",
+  };
+  api.workspaceSearch.mockResolvedValueOnce({
+    complete: true,
+    results: [
+      { ...hit, id: "1", channelWireId: "fair-room" },
+      { ...hit, id: "2", channelWireId: "deleted-room", snippet: "Private Room" },
+      {
+        ...hit,
+        id: "3",
+        linkedFilePath: "orders/intro.md",
+        threadId: "comment",
+        messageId: "reply",
+        snippet: "Check marigolds",
+      },
+      { ...hit, id: "4", linkedFilePath: "gone/intro.md", snippet: "Deleted comment" },
+      { ...hit, id: "5", linkedFilePath: "unlisted.md", snippet: "Unlisted comment" },
+      {
+        kind: "record",
+        id: "6",
+        title: "order.md",
+        matchedFields: [{ name: "Name", value: "White marigolds" }],
+        path: "orders/order.md",
+        snippet: "For the fair",
+      },
+      {
+        kind: "record",
+        id: "7",
+        title: "Deleted record",
+        path: "gone/intro.md",
+        snippet: "For the fair",
+      },
+    ],
+  });
+  ctx.files = [
+    ...ctx.files,
+    { kind: "file", path: "orders/order.md" },
+    { kind: "file", path: "gone/intro.md" },
+  ];
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={vi.fn()}
+        findCanvases={[layout]}
+        onOpenConversation={open}
+        deletedFolders={new Set(["gone"])}
+        preview={(path) => <p>Viewing {path}</p>}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "marigolds" } });
+  await screen.findByText("Order marigolds on Thursday");
+  expect(
+    screen.queryByText(/Private Room|Deleted comment|Unlisted comment|Deleted record/),
+  ).toBeNull();
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(open).toHaveBeenCalledWith({ thread: "thread", message: "post", room: "fair-room" });
+  fireEvent.click(screen.getByText("Check marigolds"));
+  expect(open).toHaveBeenLastCalledWith({ thread: "comment", message: "reply", room: undefined });
+  fireEvent.click(screen.getByText("White marigolds"));
+  expect(screen.getByText("Viewing orders/order.md")).toBeTruthy();
+  expect(ctx.open).not.toHaveBeenCalled();
 });
 
 it("updates a search that finished before the note was saved, without typing again", async () => {

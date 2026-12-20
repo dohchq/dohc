@@ -111,6 +111,8 @@ struct RetrievalQueryParams {
     surfaces: Option<Vec<RetrievalKind>>,
     path_prefix: Option<String>,
     collection_path: Option<String>,
+    channel_wire_ids: Option<Vec<String>>,
+    excluded_roots: Option<Vec<String>>,
     include_neighbors: Option<bool>,
     limit: Option<usize>,
 }
@@ -400,7 +402,34 @@ impl EngineService {
         let open = self.open(handle.as_ref())?;
         let allow_index_build = open.mode == crate::rpc::workspace::WorkspaceOpenMode::Full;
         let cancellation = OperationCancellation::new(ctx);
+        for (label, values) in [
+            ("channelWireIds", &params.channel_wire_ids),
+            ("excludedRoots", &params.excluded_roots),
+        ] {
+            for value in values.iter().flatten() {
+                let len = value.encode_utf16().count();
+                if !(1..=256).contains(&len) {
+                    return Err(WireError::new(
+                        ErrorCode::InvalidParams,
+                        format!("{label} entries need 1 to 256 UTF-16 units, got {len}"),
+                    ));
+                }
+            }
+        }
+        if params
+            .excluded_roots
+            .iter()
+            .flatten()
+            .any(|root| root.contains(['/', '\\']))
+        {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "excludedRoots requires top-level names",
+            ));
+        }
         let request = RetrievalRequest {
+            channel_wire_ids: params.channel_wire_ids,
+            excluded_roots: params.excluded_roots.unwrap_or_default(),
             query: params.query,
             surfaces: params.surfaces,
             path_prefix: params.path_prefix,

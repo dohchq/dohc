@@ -1753,7 +1753,7 @@ function Desk({
             }
           : null,
       );
-      return;
+      return roomCard;
     }
     show("earlier");
     setEarlierTarget({
@@ -2567,6 +2567,22 @@ function Desk({
               initialSection={quick}
               search={sheet === "find"}
               findCanvases={findCanvases}
+              onOpenConversation={({ thread, message, room }) => {
+                if (!room) {
+                  runtime.openNoticeTarget({ to: "chat", thread, message });
+                  return;
+                }
+                const record = records.find((r) => r.layout.roomId === room);
+                if (!record) return ctx.notice("This Room is no longer available.");
+                const card = flushSync(() =>
+                  openChatTarget({
+                    channelId: record.channel.id,
+                    threadId: thread,
+                    messageId: message,
+                  }),
+                );
+                if (card) stage.current?.centerOn(card.bounds);
+              }}
               onOpenWidget={({ canvas, card, reference }) => {
                 const target = records
                   .find((r) => r.layout.id === canvas)

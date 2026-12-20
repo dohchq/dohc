@@ -22,6 +22,17 @@ export const WorkspaceSearchInput = z
     surfaces: z.array(RetrievalKind).min(1).max(4).optional(),
     pathPrefix: z.string().min(1).max(1024).optional(),
     collectionPath: z.string().min(1).max(1024).optional(),
+    channelWireIds: z.array(z.string().min(1).max(256)).max(16384).optional(),
+    excludedRoots: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(256)
+          .regex(/^[^/\\]+$/),
+      )
+      .max(16384)
+      .optional(),
     includeNeighbors: z.boolean().optional(),
     limit: z.number().int().min(1).max(50).optional(),
   })
