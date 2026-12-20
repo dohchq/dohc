@@ -293,6 +293,14 @@ impl ActorHandle {
     ) -> Result<TextWriteExecutionResult, RuntimeError> {
         self.run(move |store, cache| {
             with_local_file_mutation_cache_reset(cache, || {
+                if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
+                    let (ws, version, at) = (&input.workspace_id, &input.version_id, &input.path);
+                    let (expected, now) = (conditions.expected_sha256.as_deref(), input.now_ms);
+                    let faults = faults.as_ref();
+                    take_in_named_disk(
+                        store, &root, ws, version, at, expected, now, faults, &token,
+                    )?;
+                }
                 let write = versioned_text_write_with_publication_on_store(
                     store,
                     &input,
@@ -351,6 +359,14 @@ impl ActorHandle {
     ) -> Result<BinaryWriteExecutionResult, RuntimeError> {
         self.run(move |store, cache| {
             with_local_file_mutation_cache_reset(cache, || {
+                if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
+                    let (ws, version, at) = (&input.workspace_id, &input.version_id, &input.path);
+                    let (expected, now) = (conditions.expected_sha256.as_deref(), input.now_ms);
+                    let faults = faults.as_ref();
+                    take_in_named_disk(
+                        store, &root, ws, version, at, expected, now, faults, &token,
+                    )?;
+                }
                 versioned_binary_write_conditioned_on_store(
                     store,
                     &input,
@@ -931,6 +947,10 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 Preimage::Absent
             };
             dohc_engine_domain::enqueue_write(tx, &result, preimage, "authored")?;
+            if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
+                let job_id = format!("authored-mat_{}", result.moment.moment_id);
+                refuse_history_behind_disk(tx, root, &job_id)?;
+            }
         }
         if !result.deduped
             && let Some(facts) = dohc_engine_sync::reconcile_local_head_in_tx(
@@ -1085,6 +1105,13 @@ fn versioned_binary_write_conditioned_on_store(
                 &result.path,
                 result.deduped || result.moment.before_present,
             )?;
+            if !result.deduped
+                && restore_before_moment_id.is_none()
+                && input.metadata_origin != "restore"
+            {
+                let job_id = binary_write_job_id(&result.moment.moment_id);
+                refuse_history_behind_disk(tx, root_dir, &job_id)?;
+            }
         }
         if !result.deduped {
             dohc_engine_sync::reconcile_local_resulting_head_in_tx(
@@ -1134,6 +1161,115 @@ fn versioned_binary_write_conditioned_on_store(
         materialized,
         materialize_outcome,
     })
+}
+
+/// Before a publish that names the file's bytes, capture takes in that version
+/// when History holds other bytes at the path, so the publish lands over the
+/// file instead of beside it. Only the version on disk qualifies, and only when
+/// that drops nothing: no job at the path is queued, none is in conflict except
+/// a publication that never landed, and there is no capture hold. Capture's
+/// refusals leave the publish to decide.
+#[allow(clippy::too_many_arguments)]
+fn take_in_named_disk(
+    store: &mut EngineStore,
+    root: &std::path::Path,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    expected_sha256: Option<&str>,
+    now_ms: i64,
+    faults: &dyn FaultInjector,
+    token: &CancellationToken,
+) -> Result<(), RuntimeError> {
+    use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
+    let Some(expected) = expected_sha256 else {
+        return Ok(());
+    };
+    let PublicationTarget::Bytes(bytes) = read_publication_target(root, path)? else {
+        return Ok(());
+    };
+    let ahead: bool = store.read_with(|conn| {
+        conn.query_row(
+            "SELECT ?2=COALESCE((SELECT version_id FROM active_versions WHERE workspace_id=?1),
+                 'main')
+               AND NOT EXISTS(SELECT 1 FROM path_aliases a
+                 JOIN snapshots s USING (workspace_id, version_id, object_id)
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3
+                   AND CASE COALESCE(s.content_kind,'text') WHEN 'binary' THEN s.binary_sha256
+                       ELSE s.blob_sha256 END=?4)
+               AND NOT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
+                 AND target_path=?3 AND (status='pending' OR (status='conflict'
+                   AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')))
+               AND NOT EXISTS(SELECT 1 FROM capture_file_holds WHERE workspace_id=?1 AND path=?3)",
+            params![workspace_id, version_id, path, expected],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::corrupt_public)
+    })?;
+    if !ahead || hex_sha256(&bytes) != expected {
+        return Ok(());
+    }
+    let media = dohc_engine_files::media::media_type_for_path(path);
+    let text = dohc_engine_files::media::is_text_media_type(media, path)
+        .then(|| String::from_utf8(bytes.clone()).ok())
+        .flatten()
+        .filter(|text| text.len() <= dohc_engine_domain::MAX_TEXT_BYTES);
+    let input = dohc_engine_domain::CaptureIngestBinary {
+        workspace_id: workspace_id.into(),
+        version_id: version_id.into(),
+        path: path.into(),
+        bytes,
+        metadata_origin: dohc_engine_domain::store::CAPTURE_ORIGIN.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    match super::capture::take_in_for_publish(store, root, input, text, faults, token) {
+        Err(error @ (RuntimeError::Cancelled | RuntimeError::OperationCrashed)) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// A publication goes on disk only over the bytes its job expects there. When
+/// the file holds other bytes and no job at the path is queued ahead, the job
+/// would only leave a conflict copy beside the file, so refuse the write
+/// before anything commits.
+fn refuse_history_behind_disk(
+    tx: &rusqlite::Transaction<'_>,
+    root: &std::path::Path,
+    job_id: &str,
+) -> Result<(), RuntimeError> {
+    // Without a job the version is not on disk.
+    let Some(job) = dohc_engine_storage::materialize::load_job(tx, job_id)? else {
+        return Ok(());
+    };
+    let disk = dohc_engine_files::materialize::write_precondition_sha256(root, &job.target_path)?;
+    let expected = match &job.preimage {
+        Preimage::Present(sha) => Some(sha.as_str()),
+        Preimage::Absent => None,
+    };
+    if disk.as_deref() == expected || disk.as_deref() == Some(job.content_sha256.as_str()) {
+        return Ok(());
+    }
+    // A write parked behind a hold puts History ahead of the file until it lands.
+    let queued: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
+               AND target_path=?2 AND status='pending' AND job_id<>?3)",
+            params![job.workspace_id, job.target_path, job_id],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::corrupt_public)?;
+    if queued {
+        return Ok(());
+    }
+    Err(DomainError::HistoryBehindDisk {
+        current_sha256: disk,
+    }
+    .into())
 }
 
 pub(super) fn ensure_publication_version(

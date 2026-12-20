@@ -85,6 +85,7 @@ export const VERSIONED_TEXT_STORE_ERROR_CODES = [
   "file-not-found",
   "object-identity-mismatch",
   "fork-base-not-found",
+  "history-behind-disk",
   "invalid-input",
   "invalid-metadata",
   "invalid-path",

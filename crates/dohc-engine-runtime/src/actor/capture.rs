@@ -1172,6 +1172,38 @@ impl ActorHandle {
     }
 }
 
+/// Capture takes in a file a publish names, as text when `text` is set. It
+/// reads no live-note folds, as capture's last attempt does. The publish's
+/// caller has already refused a path a session holds.
+pub(super) fn take_in_for_publish(
+    store: &mut EngineStore,
+    root: &std::path::Path,
+    input: CaptureIngestBinary,
+    text: Option<String>,
+    faults: &dyn FaultInjector,
+    token: &CancellationToken,
+) -> Result<(), RuntimeError> {
+    let leases = LeaseRegistry::new();
+    let Some(text) = text else {
+        return capture_ingest_binary_on_store(store, &input, &leases, faults, token).map(drop);
+    };
+    let input = CaptureIngest {
+        workspace_id: input.workspace_id,
+        version_id: input.version_id,
+        path: input.path,
+        text,
+        metadata_origin: input.metadata_origin,
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: input.now_ms,
+        request_id: None,
+        claim_foreign_head: input.claim_foreign_head,
+    };
+    let indexing = CaptureIndexing::ReadRoot(root.to_path_buf());
+    capture_ingest_on_store(store, &input, &indexing, &leases, faults, token).map(drop)
+}
+
 fn capture_ingest_on_store(
     store: &mut EngineStore,
     input: &CaptureIngest,

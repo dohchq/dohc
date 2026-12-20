@@ -478,7 +478,13 @@ async fn capture_seed_holds_only_publications_that_reached_disk() {
         Arc::new(NoFaults),
     )
     .await;
-    assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Conflict);
+    assert!(
+        matches!(
+            outcome,
+            Err(RuntimeError::Domain(DomainError::HistoryBehindDisk { .. }))
+        ),
+        "{outcome:?}"
+    );
     assert_eq!(
         seeded(&actor).await,
         [("asset.bin", asset_sha), ("placed.txt", placed_sha)].map(|(p, s)| (p.to_owned(), s))
@@ -514,4 +520,60 @@ async fn capture_seed_holds_only_publications_that_reached_disk() {
     assert!(!retired(&mut store, "placed.txt", true));
     assert!(!retired(&mut store, "asset.bin", false));
     assert!(retired(&mut store, "asset.bin", true));
+}
+
+/// History runs ahead of the file while a write waits behind a hold. A later
+/// write is not refused for that: it waits too, to land in order.
+#[tokio::test]
+async fn writes_behind_a_hold_wait_instead_of_being_refused() {
+    let scratch = ScratchDir::new().unwrap();
+    let root = scratch.path();
+    let db = engine_db_path(&scratch).unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    let placed = text("placed", "held.txt", "placed");
+    let outcome = publish(&actor, root, placed, create(), Arc::new(NoFaults)).await;
+    assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Applied);
+    supervisor.close(&db).unwrap();
+    let hold = dohc_engine_storage::capture_file_holds::CaptureFileHold {
+        workspace_id: "publish".into(),
+        source_version_id: "main".into(),
+        object_id: "object-placed".into(),
+        path: "held.txt".into(),
+        observed_sha256: dohc_engine_storage::hex_sha256(b"placed"),
+        observed_size: 6,
+        reason: dohc_engine_storage::capture_file_holds::NOT_REPRESENTABLE.into(),
+        observed_at_ms: 20,
+        attempt_count: 1,
+        retry_requested: false,
+    };
+    let mut store = dohc_engine_storage::EngineStore::open(&db, 2).unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::capture_file_holds::record_in(tx, &hold)
+        })
+        .unwrap();
+    drop(store);
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    for key in ["first", "second"] {
+        let write = WriteText {
+            object_id: "object-placed".into(),
+            ..text(key, "held.txt", key)
+        };
+        let outcome = publish(
+            &actor,
+            root,
+            write,
+            WriteConditions::default(),
+            Arc::new(NoFaults),
+        )
+        .await;
+        assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Parked);
+    }
+    assert_eq!(count(&actor).await, 3);
+    assert_eq!(
+        std::fs::read_to_string(root.join("held.txt")).unwrap(),
+        "placed"
+    );
+    supervisor.close(&db).unwrap();
 }
