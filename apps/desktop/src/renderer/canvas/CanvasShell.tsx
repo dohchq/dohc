@@ -1245,7 +1245,7 @@ function Desk({
         !placedHere.current.delete(c.id) &&
         before &&
         !before.has(c.id) &&
-        isWorkCard(c) &&
+        isKnownCard(c) &&
         c.reference !== "room",
     );
     const last = added.at(-1);
@@ -1413,7 +1413,7 @@ function Desk({
     );
     if (!changed) return;
     stage.current?.fit();
-    notice("Tidied the widgets. Drawings stayed in place.", () => {
+    notice("Tidied the widgets.", () => {
       flushSync(() =>
         edit(canvas, (layout) => ({
           ...layout,
@@ -1463,7 +1463,7 @@ function Desk({
             {
               id: "tidy",
               label: "Tidy widgets",
-              description: "Line up widgets and leave drawings in place.",
+              description: "Line up widgets without resizing them.",
               icon: <LayoutGrid size={15} />,
               onSelect: () => tidy(canvas),
             },
@@ -2199,9 +2199,13 @@ function Desk({
                 // Reuse the saved reference and view. A browser starts at its saved address.
                 const copyId = crypto.randomUUID();
                 const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-                const camera = cameraFor(target);
-                const center = world(camera, area.center);
-                const size = { width: area.width / camera.zoom, height: area.height / camera.zoom };
+                const camera = cameras.current[target];
+                const saved = camera ? null : readLocal(localKey + ":" + target, CameraState);
+                const center = camera
+                  ? world(camera, area.center)
+                  : (saved?.center ?? { x: 0, y: 0 });
+                const zoom = camera?.zoom ?? saved?.zoom ?? 1;
+                const size = { width: area.width / zoom, height: area.height / zoom };
                 let present = false;
                 const added = edit(target, (layout) => {
                   const bounds = freeSpace(layout.cards, card.bounds, center, size);
