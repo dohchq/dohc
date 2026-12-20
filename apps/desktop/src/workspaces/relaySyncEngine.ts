@@ -666,9 +666,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     conflictCount = await options.capture.countOpenConflicts();
     sharingDeclined = mergeSharingDeclined(passSharingDeclined);
     ownerAdmissionPending = passOwnerPending;
+    // A reopened journal can have more to push before this session sees
+    // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(
       ownerAdmissionPending.length,
-      pushHasMore ? pendingChangeCount : pendingChangeCount - beforePending,
+      pushHasMore ? Math.max(1, pendingChangeCount) : pendingChangeCount - beforePending,
     );
     lastSyncedAtMs = nowMs();
     nextBackoffMs = initialBackoffMs;

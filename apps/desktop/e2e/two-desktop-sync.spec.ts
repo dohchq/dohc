@@ -301,6 +301,12 @@ test("@two-client two desktops that open a document offline each show the other'
     await typeAtEnd(right.page, " Right offline.");
     await expect.poll(() => disk(first)).toContain("Left offline.");
     await expect.poll(() => disk(second)).toContain("Right offline.");
+    for (const desktop of [left, right]) {
+      const mark = desktop.page.getByTestId("sync-status");
+      await expect(mark).toHaveAttribute("data-state", "sync-failed", { timeout: 60_000 });
+      await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
+      await expect(mark.locator("button")).toHaveAttribute("aria-label", /try sync again/i);
+    }
     relay = await spawnSyncRelay({ dbPath: relayDb, port: relayPort });
 
     const typed = ["Starting together.", "Typed on the left.", "Left offline.", "Right offline."];
@@ -341,6 +347,9 @@ test("@two-client two desktops that open a document offline each show the other'
         .poll(async () => (await syncState(desktop.page, workspaceId)).sync.state)
         .toBe("synced");
       expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
+      await expect(desktop.page.getByTestId("sync-status")).toHaveAccessibleName(
+        /Files synced as of/,
+      );
     }
   } finally {
     try {

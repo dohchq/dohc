@@ -1575,6 +1575,63 @@ describe("CanvasRuntimeHost", () => {
     expect(api.listShareProposals).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a previous sync from confirming waiting updates and offers recovery until they clear", async () => {
+    let status: SyncStatusResult = { ...SYNCED, collectionsWaitingForSync: "sync" };
+    const { emitActivity } = setupBridge({ getSyncStatus: async () => status });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(mark.dataset.state).not.toBe("unknown"));
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+    expect(mark.title).toMatch(/list updates/i);
+    fireEvent.click(within(mark).getByRole("button"));
+    expect(await screen.findByRole("button", { name: "Pause sync" })).toBeTruthy();
+
+    status = { ...SYNCED, ownerPendingShare: ["Notes.md"] };
+    act(() => emitActivity(["Notes.md"]));
+    await waitFor(() => expect(mark.title).toMatch(/page/i));
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+
+    status = SYNCED;
+    act(() => emitActivity(["Notes.md"]));
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+    expect(mark.title).toMatch(/files synced/i);
+  });
+
+  it("retries from the offline mark without treating the previous sync as current", async () => {
+    const retryCloudSync = vi.fn(async () => SYNCED);
+    setupBridge({
+      retryCloudSync,
+      getSyncStatus: async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "sync-failed",
+        syncFailure: { cause: "server-unreachable", detail: "Offline", sinceMs: 123, attempts: 1 },
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    fireEvent.click(await within(mark).findByRole("button", { name: /try sync again/i }));
+    expect(retryCloudSync).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      reason: "person",
+    });
+    expect(mark.title).toMatch(/last file sync/i);
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+  });
+
+  it("withdraws file confirmation after a failed status read and retries from the mark", async () => {
+    const getSyncStatus = vi.fn(async () => SYNCED);
+    const { emitActivity } = setupBridge({ getSyncStatus });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+    getSyncStatus.mockRejectedValueOnce(new Error("status read failed"));
+    act(() => emitActivity([]));
+    await waitFor(() => expect(getSyncStatus).toHaveBeenCalledTimes(2));
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+    fireEvent.click(within(mark).getByRole("button", { name: /check sync/i }));
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+  });
+
   it("refreshes both syncStatus and cloudStatus when pausing sync from a waiting-Collection notice", async () => {
     const cloudStopSync = vi.fn(async () => ({
       workspaceId: WORKSPACE.workspaceId,

@@ -429,6 +429,25 @@ export class WriteQueue {
   get size(): number {
     return this.writes.length;
   }
+
+  // A persisted offline change is safe to close, but still awaits delivery.
+  delivery(workspaceId: string): TableDelivery {
+    if (this.rules?.workspaceId !== workspaceId) return null;
+    if (
+      this.persistFailed ||
+      this.held.size ||
+      this.records.length ||
+      this.deletions.length ||
+      this.writes.some((write) => write.state === "unconfirmed")
+    )
+      return "attention";
+    if (this.waits.size || this.offlineQueuedCount()) return "waiting";
+    return this.writes.length || this.persistInFlight.size ? "pending" : null;
+  }
+
+  showChanges(workspaceId: string): void {
+    if (this.rules?.workspaceId === workspaceId) this.remind(true);
+  }
   /** The id the next change gets. */
   get nextWrite(): number {
     return this.nextId;
@@ -1855,6 +1874,19 @@ const anyChange = new Set<() => void>();
 export function subscribeToTableChanges(listener: () => void): () => void {
   anyChange.add(listener);
   return () => anyChange.delete(listener);
+}
+type TableDelivery = "attention" | "waiting" | "pending" | null;
+export function tableDelivery(workspaceId: string): TableDelivery {
+  let result: TableDelivery = null;
+  for (const queue of queues.values()) {
+    const state = queue.delivery(workspaceId);
+    if (state === "attention") return state;
+    if (state === "waiting" || !result) result = state;
+  }
+  return result;
+}
+export function showTableChanges(workspaceId: string): void {
+  for (const queue of queues.values()) queue.showChanges(workspaceId);
 }
 export function tableChangesAtRisk() {
   return [...queues.values()].flatMap((queue) => queue.atRisk());

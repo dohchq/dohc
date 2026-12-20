@@ -8,6 +8,7 @@ import { admitCollectionChanges, openCollectionChangeShell } from "./collectionC
 import {
   NOT_CONFIRMED,
   resetWriteQueuesForTests,
+  tableDelivery,
   writeQueueFor,
   type WriteQueueHost,
 } from "./transactionalWriteQueue";
@@ -399,6 +400,8 @@ describe("owner offline write queue", () => {
     queue.enqueue(edit(row(1, 7), amount, 42));
     expect(rules.calls).toHaveLength(0);
     expect(queue.offlineQueuedCount()).toBe(2);
+    await vi.waitFor(() => expect(tableDelivery("workspace")).toBe("waiting"));
+    expect(tableDelivery("other")).toBeNull();
     expect(page.statuses.get("1", "name")).toEqual({
       state: "waiting",
       value: "Alicia",
@@ -429,6 +432,7 @@ describe("owner offline write queue", () => {
     rules.calls[1]!.answer.resolve({ result: { id: 1, version: 9 } });
     await vi.waitFor(() => expect(queue.size).toBe(0));
     expect(saved.at(-1)).toEqual([]);
+    await vi.waitFor(() => expect(tableDelivery("workspace")).toBeNull());
   });
 
   it("refuses offline edits cleanly on server version conflict without overwriting another person's newer version", async () => {
@@ -448,6 +452,7 @@ describe("owner offline write queue", () => {
     });
     rules.calls[1]!.answer.reject(refusal("Version conflict."));
     await vi.waitFor(() => expect(queue.size).toBe(0));
+    expect(tableDelivery("workspace")).toBe("attention");
     expect(page.statuses.get("1", "name")).toMatchObject({
       state: "refused",
       value: "Alicia",

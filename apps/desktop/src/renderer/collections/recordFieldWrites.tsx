@@ -938,6 +938,12 @@ export function hasPendingCollectionFieldWrites(): boolean {
   return queue.length > 0 || schemaMutations.size > 0;
 }
 
+export function collectionFieldDelivery(workspaceId: string) {
+  const here = (entry: { workspaceId: string }) => entry.workspaceId === workspaceId;
+  if (failures.some(here)) return "attention";
+  return queue.some(here) || [...schemaMutations.values()].some(here) ? "pending" : null;
+}
+
 /** The retained failures — writes that need a retry or an explicit discard. */
 export function collectionWriteFailures(): readonly CollectionWriteFailure[] {
   return failures;

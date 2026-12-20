@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -35,7 +36,17 @@ import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
 import { closeHiddenEngineDocs } from "../collab/engineDocLease";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
-import { advanceCollectionWriteLineage } from "../collections/recordFieldWrites";
+import {
+  advanceCollectionWriteLineage,
+  collectionFieldDelivery,
+  collectionWriteFailures,
+  subscribeToCollectionFieldWrites,
+} from "../collections/recordFieldWrites";
+import {
+  showTableChanges,
+  subscribeToTableChanges,
+  tableDelivery,
+} from "../transactionalWriteQueue";
 import { sendToFocusedEditor } from "../editor/editorMenuCommands";
 import {
   advanceReopenKey,
@@ -252,16 +263,24 @@ export function CanvasRuntimeHost(props: {
     manual: true,
     load: async (signal) => {
       const read = ++statusReads.current.started;
-      const status = await bridge().getSyncStatus({ workspaceId });
-      if (!signal.aborted)
+      const status = await bridge()
+        .getSyncStatus({ workspaceId })
+        .catch(() => null);
+      if (status && !signal.aborted)
         statusReads.current.answered = Math.max(statusReads.current.answered, read);
       const last = lastSync.current;
-      if (last?.workspaceId === workspaceId && sameJson(last.status, status)) return last.status;
+      // Keep recovery and access restrictions through a failed read, but
+      // withdraw confirmation until a later read actually succeeds.
+      if (!status)
+        return { status: last?.workspaceId === workspaceId ? last.status : null, stale: true };
+      if (last?.workspaceId === workspaceId && sameJson(last.status, status))
+        return { status: last.status, stale: false };
       if (!signal.aborted) lastSync.current = { workspaceId, status };
-      return status;
+      return { status, stale: false };
     },
   });
-  const syncStatus = syncQuery.value ?? null;
+  const syncStatus = syncQuery.value?.status ?? null;
+  const stale = syncQuery.value?.stale;
   const syncStatusRef = useRef(syncStatus);
   syncStatusRef.current = syncStatus;
   const retrySyncStatus = syncQuery.retry;
@@ -1174,10 +1193,20 @@ export function CanvasRuntimeHost(props: {
     [notices.shareMounts.shareMounts, notices.openShareToEdit, cloudStatus?.connected],
   );
 
+  const table = useSyncExternalStore(subscribeToTableChanges, () => tableDelivery(workspaceId));
+  const fields = useSyncExternalStore(subscribeToCollectionFieldWrites, () =>
+    collectionFieldDelivery(workspaceId),
+  );
+  const listDelivery = fields === "attention" ? fields : (table ?? fields);
   const showSyncPill =
     workspace.sync === "on" ||
     cloudStatus?.workspaceSynced === true ||
     notices.failedSaves > 0 ||
+    listDelivery !== null ||
+    syncStatus?.collectionsWaitingForSync !== undefined ||
+    !!syncStatus?.heldFiles?.length ||
+    !!syncStatus?.ownerPendingShare?.length ||
+    !!syncStatus?.notSentWhileOpen?.length ||
     (syncStatus !== null &&
       (syncStatus.state !== "synced" ||
         syncStatus.lastSyncedAtMs != null ||
@@ -1192,6 +1221,18 @@ export function CanvasRuntimeHost(props: {
         {showSyncPill ? (
           <WorkspaceSyncStatus
             syncStatus={syncStatus}
+            onCheckStatus={stale ? refreshSyncStatus : undefined}
+            listDelivery={listDelivery}
+            onOpenPage={openHomeFile}
+            onReviewList={() => {
+              const failed = collectionWriteFailures().find(
+                (entry) => entry.workspaceId === workspaceId,
+              );
+              if (failed) return openHomeFile(collectionFile(failed.collectionPath));
+              showTableChanges(workspaceId);
+              notices.openNotices();
+            }}
+            onRetrySync={notices.syncFailureNotice.retry}
             failedSaves={notices.failedSaves}
             onOpenConflicts={openConflicts}
             onOpenSyncSettings={() => openSyncSheet("sync")}
@@ -1206,6 +1247,12 @@ export function CanvasRuntimeHost(props: {
     ),
     [
       showSyncPill,
+      stale,
+      refreshSyncStatus,
+      listDelivery,
+      workspaceId,
+      openHomeFile,
+      notices.syncFailureNotice.retry,
       syncStatus,
       notices.failedSaves,
       notices.openNotices,
