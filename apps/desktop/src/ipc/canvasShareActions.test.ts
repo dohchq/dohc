@@ -1,10 +1,6 @@
 import { expect, it, vi } from "vitest";
-import {
-  createCanvasShareActions,
-  SHARED_THEN_CHANGED,
-  type CanvasShareBody,
-} from "./canvasShareActions";
-import { createRelayShareGrantActions } from "./relayShareGrantActions";
+import { createCanvasShareActions, type CanvasShareBody } from "./canvasShareActions";
+import { createRelayShareGrantActions, SHARED_THEN_CHANGED } from "./relayShareGrantActions";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import { SERVER_SESSION_ENDED } from "../workspaces/relayShareResponses";
 
@@ -59,21 +55,21 @@ const grant = { shareId: "share-1", grantId: "grant-1" };
 
 type Dependencies = Parameters<typeof createCanvasShareActions>[0];
 
-// A stub relay that answers each call with `reply`. `signOutDuring` changes
-// the session while the relay answers, after it made the change.
-function harness(reply: { status: number; json: unknown }, signOutDuring = false) {
+// A stub relay that answers each call with `reply`, as relayShareJson does:
+// a 401 says to sign in again and a refusal comes in the relay's words.
+// `signOutDuring` changes the session while the relay answers, after it made
+// the change.
+function harness(
+  reply: { status: number; json: unknown },
+  signOutDuring = false,
+  paused: Awaited<ReturnType<Dependencies["webhooksAShareWouldPause"]>> = [],
+) {
   let generation = 1;
-  const relayResponse = vi.fn(
-    async (_credentials: CloudCredentials, _path: string, _init: RequestInit) => {
-      if (signOutDuring) generation += 1;
-      return new Response(JSON.stringify(reply.json), { status: reply.status });
-    },
-  );
-  // The Share dialog's relay call, which answers its own refusals in dohc's words.
   const relayShareJsonWithCredentials = vi.fn(
     async (_credentials: CloudCredentials, _path: string, _init?: RequestInit) => {
       if (signOutDuring) generation += 1;
-      if (reply.status >= 400) throw new Error("That share is no longer available.");
+      if (reply.status === 401) throw new Error(SERVER_SESSION_ENDED);
+      if (reply.status >= 400) throw new Error((reply.json as { error: string }).error);
       return reply.json;
     },
   );
@@ -82,15 +78,15 @@ function harness(reply: { status: number; json: unknown }, signOutDuring = false
     credentialGeneration: 1,
   }));
   const pushRecorded = vi.fn(async (_workspaceId: string) => {});
+  const webhooksAShareWouldPause = vi.fn(
+    async (_workspaceId: string, _paths: readonly string[]) => paused,
+  );
   const sharesChanged = vi.fn();
   const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
     remoteForWorkspace,
     currentCredentialGeneration: () => generation,
-    relayResponse,
-    throwIfEnded: (response) => {
-      if (response.status === 401) throw new Error(SERVER_SESSION_ENDED);
-    },
     pushRecorded,
+    webhooksAShareWouldPause,
     relayShareJsonWithCredentials:
       relayShareJsonWithCredentials as Dependencies["relayShareJsonWithCredentials"],
     relayShareErrorCopy: () => "dohc could not update this share.",
@@ -102,20 +98,25 @@ function harness(reply: { status: number; json: unknown }, signOutDuring = false
   });
   return {
     actions,
-    relayResponse,
     relayShareJsonWithCredentials,
     remoteForWorkspace,
     pushRecorded,
+    webhooksAShareWouldPause,
     sharesChanged,
     operation,
   };
 }
 
-it("sends what sync recorded, then posts the canvas share as the desktop built it", async () => {
-  const { actions, relayResponse, pushRecorded, sharesChanged, operation } = harness({
-    status: 200,
-    json: created,
-  });
+it("checks webhooks and sends what sync recorded, then shares the canvas through the Share dialog's create", async () => {
+  const hook = { webhookId: "hook-1", name: "Orders", collectionPath: "canvas-1/orders" };
+  const {
+    actions,
+    relayShareJsonWithCredentials,
+    pushRecorded,
+    webhooksAShareWouldPause,
+    sharesChanged,
+    operation,
+  } = harness({ status: 200, json: created }, false, [hook]);
   await expect(actions.create(operation(), body)).resolves.toEqual({
     shareId: "share-1",
     grantId: "grant-1",
@@ -123,16 +124,38 @@ it("sends what sync recorded, then posts the canvas share as the desktop built i
     browserInvitationUrl: "https://share.test/s/view/grant-1",
     invitationEmail: "limit",
     invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+    pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
   });
+  // Once shared, the relay has paused them, so the check comes first.
+  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"]);
+  const post = relayShareJsonWithCredentials.mock.invocationCallOrder[0]!;
+  expect(webhooksAShareWouldPause.mock.invocationCallOrder[0]).toBeLessThan(post);
   // The relay shares a Room only once it has the Room's channel.
   expect(pushRecorded).toHaveBeenCalledWith("ws 1");
-  expect(pushRecorded.mock.invocationCallOrder[0]).toBeLessThan(
-    relayResponse.mock.invocationCallOrder[0]!,
-  );
-  const [, path, init] = relayResponse.mock.calls[0]!;
+  expect(pushRecorded.mock.invocationCallOrder[0]).toBeLessThan(post);
+  const [, path, init] = relayShareJsonWithCredentials.mock.calls[0]!;
   expect(path).toBe("/sync/ws%201/canvas-shares");
-  expect(JSON.parse(init.body as string)).toEqual(body);
+  expect(JSON.parse(init!.body as string)).toEqual(body);
   expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+});
+
+it("says when dohc couldn't check the server's webhooks", async () => {
+  const answers = [
+    async () => "unknown" as const,
+    async () => {
+      throw new Error("offline");
+    },
+  ];
+  for (const paused of answers) {
+    const { actions, webhooksAShareWouldPause, operation } = harness({
+      status: 200,
+      json: created,
+    });
+    webhooksAShareWouldPause.mockImplementationOnce(paused);
+    await expect(actions.create(operation(), body)).resolves.toMatchObject({
+      webhooksUnchecked: true,
+    });
+  }
 });
 
 it("returns a relay refusal in the relay's own words", async () => {
@@ -153,7 +176,7 @@ it("says to sign in again when the relay ends the session", async () => {
   await expect(actions.create(operation(), body)).rejects.toThrow(SERVER_SESSION_ENDED);
 });
 
-it("says the canvas may already be shared when the session changes after the relay shared it", async () => {
+it("says it may already be shared when the session changes after the relay shared it", async () => {
   const { actions, sharesChanged, operation } = harness({ status: 200, json: created }, true);
   await expect(actions.create(operation(), body)).rejects.toThrow(SHARED_THEN_CHANGED);
   expect(sharesChanged).toHaveBeenCalledWith("ws 1");
@@ -205,13 +228,18 @@ it("tells Sharing a grant changed even when the session changes after the relay 
 });
 
 it("never asks the relay from a share someone gave you", async () => {
-  const { actions, relayResponse, relayShareJsonWithCredentials, pushRecorded, operation } =
-    harness({ status: 200, json: {} });
+  const {
+    actions,
+    relayShareJsonWithCredentials,
+    pushRecorded,
+    webhooksAShareWouldPause,
+    operation,
+  } = harness({ status: 200, json: {} });
   const view = { shareId: "share", granterUserId: "owner" };
   await expect(actions.create(operation(view), body)).rejects.toThrow("shared view");
   await expect(actions.end(operation(view), grant)).rejects.toThrow("shared view");
   expect(pushRecorded).not.toHaveBeenCalled();
-  expect(relayResponse).not.toHaveBeenCalled();
+  expect(webhooksAShareWouldPause).not.toHaveBeenCalled();
   expect(relayShareJsonWithCredentials).not.toHaveBeenCalled();
 });
 
@@ -224,6 +252,7 @@ it("gives the Share dialog every field of a retuned or ended grant", async () =>
         json) as Dependencies["relayShareJsonWithCredentials"],
       relayShareErrorCopy: () => "dohc could not update this share.",
       sharesChanged: () => {},
+      pushRecorded: async () => {},
     });
     const operation = { workspace: { workspaceId: "ws 1" }, assertCurrent: () => {} };
     const { ok: _ok, ...fields } = json;

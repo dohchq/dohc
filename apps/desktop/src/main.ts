@@ -825,10 +825,10 @@ import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace"
 import {
   createOwnerLiveDocumentActions,
   createRelaySharesIpcHandlers,
-  pushRecordedFirst,
   stopNamedOwnerLiveDocument,
   type OwnerLiveDocumentActionDependencies,
 } from "./ipc/relaySharesIpc";
+import { pushRecordedFirst } from "./ipc/ownerRelayShareHandler";
 import { requireCredentials } from "./workspaces/credentialScopedOperation";
 import { createExactMountOperationRunner } from "./workspaces/exactMountOperation";
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
@@ -8181,10 +8181,8 @@ const canvasShares = createCanvasShareActions<RegistryEntry>({
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayShareJsonWithCredentials,
   relayShareErrorCopy,
-  relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
-  throwIfEnded: (response) => relayShareResponses.throwIfEnded(response),
   pushRecorded: activity.pushRecorded,
+  webhooksAShareWouldPause: incomingWebhookShareStops,
   sharesChanged: (workspaceId) => {
     receivedShareAcquisition.invalidate();
     invalidateHistoryLabels(workspaceId);

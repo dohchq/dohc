@@ -1271,9 +1271,16 @@ function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
           : shared.invitationEmail
             ? `No email sent.${link ? " Send them the invite link." : ""}`
             : undefined;
+  const hooks = shared.pausedWebhooks?.map((hook) => `"${hook.name}" in ${hook.collectionPath}`);
+  const webhooks = hooks?.length
+    ? `Paused ${hooks.length === 1 ? "the incoming webhook" : "the incoming webhooks"} ${hooks.join(", ")}, since incoming webhooks run only on private lists.`
+    : shared.webhooksUnchecked
+      ? "dohc could not check this server's incoming webhooks, so this share may have paused ones on lists it shares."
+      : undefined;
   return [
     `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
     ...(email ? [email] : []),
+    ...(webhooks ? [webhooks] : []),
     ...(link ? [`Invite link: ${link}`] : []),
   ].join("\n");
 }

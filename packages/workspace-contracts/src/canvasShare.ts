@@ -44,6 +44,15 @@ export const ShareCanvasResult = z
       })
       .strict()
       .optional(),
+    // The incoming webhooks the share paused, since they run only on private
+    // lists, or that dohc couldn't check the server's webhooks.
+    pausedWebhooks: z
+      .array(
+        z.object({ name: z.string().max(1000), collectionPath: z.string().max(4096) }).strict(),
+      )
+      .max(1000)
+      .optional(),
+    webhooksUnchecked: z.literal(true).optional(),
   })
   .strict();
 export type ShareCanvasResult = z.infer<typeof ShareCanvasResult>;

@@ -1082,7 +1082,7 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ### `dohc_share_canvas`
 
-Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link and whether the invitation was emailed.
+Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link, whether the invitation was emailed and the incoming webhooks the share paused.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1091,7 +1091,7 @@ Sharing belongs to the original workspace and its owner. Shared profiles do not 
 - `level`: `"view" | "comment" | "edit"`
 - `lists`: `({ datasetId: string, operationIds?: string[] })[]`
 
-Returns `{ canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent } }`.
+Returns `{ canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
 
 ### `dohc_set_share_level`
 
@@ -2107,7 +2107,7 @@ Share a canvas, its Room and the lists you name with one person by email.
 - `--level <view|comment|edit>`: What they can do. Default: view.
 - `--list <datasetId[=operationId,...]>`: Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.
 
-With `--json`, prints `{ schemaVersion, canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent } }`.
+With `--json`, prints `{ schemaVersion, canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
 
 #### `dohc share level`
 

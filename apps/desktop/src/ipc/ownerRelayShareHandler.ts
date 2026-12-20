@@ -87,3 +87,29 @@ export function createOwnerRelayShareHandler<
     );
   };
 }
+
+/**
+ * Sends what sync recorded before an action the server judges by it: hosting
+ * notes for editing, which needs their live-editing history, a canvas share,
+ * which needs its Room, and a share's webhook check, which needs the list
+ * folders the share will meet. Waits at most 10 s: a push that fails or takes
+ * longer lets the action go ahead without it.
+ */
+export async function pushRecordedFirst(
+  push: () => Promise<void>,
+  before = "live hosting",
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve()
+        .then(push)
+        .catch((error: unknown) => console.warn(`[desktop] sync before ${before} failed:`, error)),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 10_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -112,6 +112,26 @@ it.each([
   );
 });
 
+it.each([
+  [
+    {
+      pausedWebhooks: [
+        { name: "Orders", collectionPath: "canvas-1/orders" },
+        { name: "Refunds", collectionPath: "canvas-1/refunds" },
+      ],
+    },
+    'Paused the incoming webhooks "Orders" in canvas-1/orders, "Refunds" in canvas-1/refunds, since incoming webhooks run only on private lists.',
+  ],
+  [
+    { webhooksUnchecked: true },
+    "dohc could not check this server's incoming webhooks, so this share may have paused ones on lists it shares.",
+  ],
+])("says which incoming webhooks the share paused (%j)", async (reply, words) => {
+  const { stdout } = await shareShop({ invitationEmail: "sent", ...reply });
+  expect(stdout.split("\n")[2]).toBe(words);
+  expect(JSON.parse((await shareShop(reply, true)).stdout)).toMatchObject(reply);
+});
+
 it("keeps the invitation email's status in JSON", async () => {
   const reply = {
     invitationEmail: "limit",
