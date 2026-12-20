@@ -110,7 +110,11 @@ export function resolveWorkspaceHeadingAnchorTarget<
       heading.anchor === anchor && (occurrence === undefined || heading.occurrence === occurrence),
   );
   if (canonical) return canonical;
-  if (occurrence === undefined) return null;
+  // A link written with the heading's own words, as `[[Roadmap#Next steps]]`, names its anchor.
+  if (occurrence === undefined) {
+    const words = anchor.trim() && headingAnchorBase(anchor);
+    return (words && headings.find((heading) => heading.anchor === words)) || null;
+  }
 
   const literalBase = headings.find(
     (heading) => headingAnchorBase(heading.text) === anchor && heading.occurrence === occurrence,

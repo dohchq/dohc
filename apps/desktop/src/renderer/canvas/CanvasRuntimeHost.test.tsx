@@ -1876,7 +1876,7 @@ describe("CanvasRuntimeHost", () => {
   it("opens a section link from a page at that section", async () => {
     const texts: Record<string, string> = {
       "a.md": "See [[b#Plan]] next.\n",
-      "b.md": "# B\n\nIntro, see [[#plan]].\n\n## Plan\n\nSteps.\n",
+      "b.md": "# B\n\nIntro, see [[#Plan]].\n\n## Plan\n\nSteps.\n",
     };
     setupBridge({
       listWorkspaceFiles: vi.fn(async () => ({
@@ -1898,8 +1898,9 @@ describe("CanvasRuntimeHost", () => {
       })),
       applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
       closeEngineYDocSession: vi.fn(async () => undefined),
+      // The engine hands back the words after `#` as written.
       linksResolve: vi.fn(async () => ({
-        results: [{ path: "b.md", create: "b.md", fragment: "plan" }],
+        results: [{ path: "b.md", create: "b.md", fragment: "Plan" }],
       })),
     });
     const scrolled: string[] = [];
@@ -1937,7 +1938,7 @@ describe("CanvasRuntimeHost", () => {
 
       // The page's own link to that section, right after opening there, lands too.
       scrolled.length = 0;
-      await follow("#plan");
+      await follow("#Plan");
       await waitFor(() => expect(scrolled).toContain("Plan"));
     } finally {
       if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
