@@ -608,10 +608,9 @@ fn seeded_with(seed: &[(String, String)], path: &str, body: &str) -> bool {
     seed.iter().any(|(p, s)| p == path && *s == sha(body))
 }
 
-/// Known bug: a renamed file drops out of capture's startup list, so an edit or
-/// delete made while dohc is closed never reaches History.
+/// A renamed file stays in capture's startup list, so an edit or delete made
+/// while dohc is closed reaches History.
 #[tokio::test]
-#[should_panic(expected = "renamed file is missing from capture's startup list")]
 async fn renamed_file_stays_in_capture_startup_list() {
     let mut fixture = Fixture::new().await;
     fixture.produce(Writer::Rename, "notes/b.md").await;
@@ -983,10 +982,10 @@ rollback        own-conflict   ...Y.
 rollback        own-cancelled  ...Y.
 rollback        newer-complete ...Y.
 rollback        newer-pending  .....
-rename          as-written     ...Y.
-rename          own-pending    n/a
-rename          own-conflict   n/a
-rename          own-cancelled  n/a
+rename          as-written     YY.Y.
+rename          own-pending    .....
+rename          own-conflict   ...Y.
+rename          own-cancelled  ...Y.
 rename          newer-complete ...Y.
 rename          newer-pending  .....
 duplicate       as-written     YY.Y.

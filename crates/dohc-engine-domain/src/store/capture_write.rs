@@ -1588,6 +1588,9 @@ pub fn record_head_observed_in_tx(
     observed_sha256: &str,
     now_ms: i64,
 ) -> Result<bool, DomainError> {
+    if !super::version_is_active(tx, workspace_id, version_id)? {
+        return Ok(false);
+    }
     let head: Option<(String, i64)> = tx
         .query_row(
             &format!(
@@ -1596,8 +1599,6 @@ pub fn record_head_observed_in_tx(
                  JOIN moments m ON m.workspace_id = a.workspace_id \
                   AND m.moment_id = s.latest_moment_id \
                  WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 \
-                   AND a.version_id = (SELECT version_id FROM active_versions \
-                       WHERE workspace_id = ?1) \
                    AND s.metadata_origin NOT IN ('{CAPTURE_ORIGIN}', '{YDOC_ORIGIN}') \
                    AND CASE COALESCE(s.content_kind, 'text') \
                        WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?4 \
