@@ -277,6 +277,56 @@ function Panel({
   );
 }
 
+function CanvasPaste({
+  ctx,
+  text,
+  files,
+  close,
+}: {
+  ctx: CanvasContext;
+  text: string;
+  files: File[];
+  close: () => void;
+}) {
+  // Sharing can change while this canvas stays open and its layout stays identical.
+  const privateRoom = useWorkspaceQuery(useWorkspaceSession(), {
+    key: ctx.channel.id,
+    load: async () => {
+      const { channels } = await bridge().listChatChannels({
+        workspaceId: ctx.workspaceId,
+        localOnly: true,
+        omitFileThreads: true,
+      });
+      return channels.find((channel) => channel.id === ctx.channel.id)?.fileLinks?.kind === "any";
+    },
+  });
+  function paste() {
+    close();
+    void pasteOnCanvas(ctx, text, files);
+  }
+  const pastePrivately = useEffectEvent(paste);
+  useLayoutEffect(() => {
+    if (privateRoom.value) pastePrivately();
+  }, [privateRoom.value]);
+  if (privateRoom.value !== false && privateRoom.error === null) return null;
+  return (
+    <Panel title={"Paste into " + ctx.title + "?"} close={close}>
+      <p>
+        Anyone with access to this folder can see{" "}
+        {files.length === 1 ? "this file" : files.length ? "these files" : "the new note"}.
+      </p>
+      <footer>
+        <button className="cv-btn" autoFocus onClick={close}>
+          Cancel
+        </button>
+        <button className="cv-primary" onClick={paste}>
+          Paste
+        </button>
+      </footer>
+    </Panel>
+  );
+}
+
 export function CanvasShell(props: Props) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
@@ -2110,7 +2160,7 @@ function Desk({
                 if (!files.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
                   show("add");
                   setQuick({ address: text.trim() });
-                } else if (record.channel.fileLinks?.kind === "shared") {
+                } else if (workspace.sync || record.channel.fileLinks?.kind === "shared") {
                   show({ action: "paste", canvas, text, files });
                 } else void pasteOnCanvas(contextForCard, text, files);
               }}
@@ -2522,31 +2572,7 @@ function Desk({
       {!runtime.workspaceStopped && (
         <>
           {targeted?.action === "paste" && targeted.canvas === id && ctx && (
-            <Panel title={"Paste into " + ctx.title + "?"} close={close}>
-              <p>
-                Anyone with access to this folder can see{" "}
-                {targeted.files.length === 1
-                  ? "this file"
-                  : targeted.files.length
-                    ? "these files"
-                    : "the new note"}
-                .
-              </p>
-              <footer>
-                <button className="cv-btn" autoFocus onClick={close}>
-                  Cancel
-                </button>
-                <button
-                  className="cv-primary"
-                  onClick={() => {
-                    close();
-                    void pasteOnCanvas(ctx, targeted.text, targeted.files);
-                  }}
-                >
-                  Paste
-                </button>
-              </footer>
-            </Panel>
+            <CanvasPaste ctx={ctx} text={targeted.text} files={targeted.files} close={close} />
           )}
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
