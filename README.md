@@ -45,6 +45,8 @@ Each app gets its own permissions, so you can reuse records without copying them
 
 Agents are optional. dohc does not supply one. [Connect your own agent](docs/how-to/build-with-agents.md) through MCP or use the `dohc` CLI while the desktop app is open. People with permission to edit the source can change it with their own tools.
 
+Try the [handoff board](examples/handoff-board/README.md) to check evidence with one agent and pick up the next item with another.
+
 You can [run an app locally](docs/how-to/app-backend.md#approve-and-open-the-local-app) without an account or server. You choose which workspace data and actions the app can use. An app's frontend can still send data over the network. Check where it sends data before you approve it.
 
 Publish an app to a share link so people can use it in a browser without installing dohc. Publishing requires [dohc Drive](#where-it-is-today) (invite-only) or a [self-hosted server with publishing enabled](docs/how-to/self-host.md#publish-apps). The default self-hosted bundle has publishing turned off.
