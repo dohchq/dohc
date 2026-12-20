@@ -99,9 +99,9 @@ describe("a canvas share the relay refuses", () => {
 });
 
 describe("a Resume the relay refuses for a document that moved", () => {
-  it("says to try again, not to open a screen that is gone", () => {
+  it("says to check and try again, not to open a screen that is gone", () => {
     expect(relayShareErrorCopy(409, { error: "refused", movedTo: "Notes/plan.md" })).toBe(
-      "Live editing could not resume for Notes/plan.md. Try again.",
+      "Live editing could not resume for Notes/plan.md. Check where it stands now, then try again.",
     );
   });
 });

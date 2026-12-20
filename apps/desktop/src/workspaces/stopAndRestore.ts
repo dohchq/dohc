@@ -421,7 +421,7 @@ export async function restoreDirectWrites(
             path,
             reason: "restore-refused",
             detail:
-              `dohc stopped live editing for "${path}" and kept it, because ${changedBy ?? "another author"} changed it too\nTo edit it live again, run dohc document resume, or ask your agent to.`.slice(
+              `dohc stopped live editing for "${path}" and kept it, because ${changedBy ?? "another author"} changed it too.\nTo edit it live again, run dohc document resume "${path}", or ask your agent to.`.slice(
                 0,
                 500,
               ),
