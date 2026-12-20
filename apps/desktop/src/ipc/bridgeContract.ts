@@ -4739,6 +4739,8 @@ export const CloudEnableSyncPayload = z.object({
   workspaceId: WORKSPACE_ID,
   passphrase: z.string().optional(),
   loginAttempt: z.number().int().positive().optional(),
+  // A precondition on the account shown in Settings. Main still derives the owner.
+  expectedSessionKey: z.string().optional(),
 });
 export type CloudEnableSyncPayload = z.infer<typeof CloudEnableSyncPayload>;
 

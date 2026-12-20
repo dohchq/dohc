@@ -80,6 +80,7 @@ import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/Works
 import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
+import { workspaceName } from "../Titlebar";
 import { TitlebarUpdateButton, type DesktopUpdate } from "../UpdateButton";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
@@ -933,13 +934,11 @@ export function CanvasRuntimeHost(props: {
 
   useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
 
-  const shareSetupReady =
-    cloudStatus !== null && cloudStatus.connected && cloudStatus.workspaceSynced === true;
   const shareAfterSetup = useShareAfterSetup({
     workspaceId,
     session,
     stopped: stoppedRef,
-    ready: shareSetupReady,
+    status: cloudStatus,
     setupOpen: Boolean(dialog.cloud || dialog.settings?.section === "cloud"),
     shareView: false,
     setDialog,
@@ -1052,10 +1051,12 @@ export function CanvasRuntimeHost(props: {
         return;
       }
       if (dialog.cloud) {
+        shareAfterSetup.cancel();
         closeDialog("cloud");
         return;
       }
       if (dialog.settings) {
+        shareAfterSetup.cancel();
         closeDialog("settings");
         return;
       }
@@ -1102,6 +1103,7 @@ export function CanvasRuntimeHost(props: {
 
   const cloudSettings = useMemo(
     () => ({
+      homeName: workspaceName(workspace),
       status: cloudStatus,
       unreadable: cloudStatusUnreadable,
       onChanged: () => {
@@ -1128,6 +1130,7 @@ export function CanvasRuntimeHost(props: {
       onDeleteAccount: props.accountDeletion.start,
     }),
     [
+      workspace,
       cloudStatus,
       cloudStatusUnreadable,
       refreshCloudStatus,
@@ -1149,7 +1152,7 @@ export function CanvasRuntimeHost(props: {
       facts: {
         cloud: cloudStatusUnreadable
           ? "unreadable"
-          : cloudStatus === null
+          : !cloudStatus?.settled
             ? "checking"
             : {
                 connected: cloudStatus.connected,
@@ -1390,7 +1393,8 @@ export function CanvasRuntimeHost(props: {
   const embedded = dialog.settings?.fromCanvasSettings && !workspaceStopped && ready;
   function closeSync() {
     closeDialog("settings");
-    shareAfterSetup.settle(refreshCloudStatus());
+    shareAfterSetup.cancel();
+    void refreshCloudStatus();
   }
   const syncSheet =
     dialog.settings?.section === "cloud" ? (
@@ -1638,7 +1642,8 @@ export function CanvasRuntimeHost(props: {
         <Overlay
           onClose={() => {
             closeDialog("cloud");
-            shareAfterSetup.settle(refreshCloudStatus());
+            shareAfterSetup.cancel();
+            void refreshCloudStatus();
           }}
           panelProps={dialogPanel("Sync and sharing")}
         >
@@ -1647,13 +1652,14 @@ export function CanvasRuntimeHost(props: {
             renew={dialog.cloud.renew}
             onClose={() => {
               closeDialog("cloud");
-              shareAfterSetup.settle(refreshCloudStatus());
+              shareAfterSetup.cancel();
+              void refreshCloudStatus();
             }}
             onConnected={() => {
               closeDialog("cloud");
-              const status = refreshCloudStatus();
+              void refreshCloudStatus();
               refreshSyncStatus();
-              shareAfterSetup.settle(status);
+              shareAfterSetup.signedIn();
             }}
           />
         </Overlay>
@@ -1666,10 +1672,11 @@ export function CanvasRuntimeHost(props: {
             target={dialog.share}
             onClose={() => closeDialog("share")}
             onStartSetup={() => startShareSetup(dialog.share!)}
+            onConnected={() => void refreshCloudStatus()}
             shareRemovals={notices.shareRemovalNotices}
             disconnectedAgents={notices.disconnectedAgents}
             accessContext={accessContext}
-            server={cloudStatus?.serverUrl ?? null}
+            server={cloudStatus?.workspaceServerUrl ?? cloudStatus?.serverUrl ?? null}
             notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
           />
         </Overlay>

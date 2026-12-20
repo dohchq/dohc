@@ -1013,3 +1013,15 @@ it("refuses enrollment when another sign-in replaced the initiating login attemp
   expect(h.claim).not.toHaveBeenCalled();
   expect(h.setRemote).not.toHaveBeenCalled();
 });
+
+it("refuses to sync the home under a different account than the one shown", async () => {
+  const h = await harness();
+  await expect(
+    h.invoke(CHANNELS.cloudEnableSync, {
+      workspaceId: "existing",
+      expectedSessionKey: chatShareSessionKey({ ...credentials, userId: "other" }),
+    }),
+  ).rejects.toThrow("another sign-in replaced this session");
+  expect(h.claim).not.toHaveBeenCalled();
+  expect(h.setRemote).not.toHaveBeenCalled();
+});

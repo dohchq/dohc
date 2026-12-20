@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
 import { appShareNotices, type AppShareNotice } from "./appShareNotice";
 import { bridge } from "./bridge";
+import { CloudLogin } from "./CloudLogin";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
 import { useCanvasShareLists } from "./canvas/CanvasShareLists";
 import { CanvasShareApps } from "./canvas/CanvasShareApps";
@@ -236,6 +237,7 @@ export function RelayShareDialog(props: {
   target: RelayShareTarget;
   onClose: () => void;
   onStartSetup?: () => void;
+  onConnected?: () => void;
   // Ending a link or a person's access: the shell shows the notice and its Undo.
   shareRemovals?: ShareRemovalNotices;
   // The shell's useDisconnectedLinkAgents set, so a link's Agents list leaves them out.
@@ -361,6 +363,8 @@ export function RelayShareDialog(props: {
             reason={reason}
             context={props.accessContext}
             server={props.server}
+            canvas={!!canvas}
+            onConnected={props.onConnected}
             onLeave={linkPane.close}
             {...(props.onStartSetup ? { onStartSetup: props.onStartSetup } : {})}
           />
@@ -670,6 +674,8 @@ function ShareSetup(props: {
   reason: AccessReason;
   context: AccessContext;
   server: string | null;
+  canvas: boolean;
+  onConnected?: () => void;
   onLeave: () => void;
   onStartSetup?: () => void;
 }) {
@@ -689,10 +695,39 @@ function ShareSetup(props: {
           onLeave={props.onLeave}
           onStartSetup={props.onStartSetup}
         >
-          <p className="m-0">Sharing needs sync.</p>
+          <p className="m-0">
+            {props.canvas
+              ? "Sync uploads your whole home to your server. You’ll return here to choose who can access this canvas."
+              : "Sharing needs sync."}
+          </p>
         </SetupBand>
       );
     case "signed-out":
+      if (props.canvas && props.onConnected) {
+        return (
+          <div
+            data-testid="share-setup"
+            data-reason="signed-out"
+            className="border-t border-line pt-3"
+          >
+            <p className="m-0 text-[13px] leading-5 text-ink">
+              Sign in to share this canvas.{" "}
+              {server
+                ? "Use the account that syncs this home."
+                : "You’ll choose whether to sync your home next."}{" "}
+              Signing in doesn’t invite anyone.
+            </p>
+            <CloudLogin
+              embedded
+              untitled
+              showDrive
+              handOffSession
+              initialServerUrl={server ?? undefined}
+              onConnected={props.onConnected}
+            />
+          </div>
+        );
+      }
       return (
         <SetupBand
           reason="signed-out"
@@ -779,7 +814,7 @@ function SetupBand(props: {
       <PrimaryButton
         className="shrink-0"
         onClick={() => {
-          props.onStartSetup?.();
+          if (props.onStartSetup) return props.onStartSetup();
           props.onLeave();
           props.run();
         }}

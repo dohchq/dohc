@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { readLayout } from "../canvas/canvasStore";
 import { bridge } from "../bridge";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
-import type { ListWorkspaceFilesResult } from "../../ipc/bridgeContract";
+import type { CloudStatusResult, ListWorkspaceFilesResult } from "../../ipc/bridgeContract";
 import type { useShellDialogs } from "./useShellDialogs";
 import type { useShellError } from "./useShellError";
 
@@ -18,8 +19,8 @@ export function useShareAfterSetup(input: {
   workspaceId: string;
   session: WorkspaceSession;
   stopped: { readonly current: boolean };
-  // Signed in, and this workspace syncs with that account. Never in a shared view.
-  ready: boolean;
+  // The shell's latest read for this workspace, including the signed-in account.
+  status: CloudStatusResult | null;
   // Cloud sign-in, or Settings on Sync and sharing, is open.
   setupOpen: boolean;
   // A shared view never resumes Share.
@@ -31,8 +32,9 @@ export function useShareAfterSetup(input: {
 }) {
   const {
     workspaceId,
+    session,
     stopped,
-    ready,
+    status,
     setupOpen,
     shareView,
     setDialog,
@@ -40,19 +42,17 @@ export function useShareAfterSetup(input: {
     reportShellError,
     showWarningNotice,
   } = input;
-  const [waiting, setWaiting] = useState<RelayShareTarget | null>(null);
-  const waitingRef = useRef(waiting);
-  waitingRef.current = waiting;
-  const tokenRef = useRef(0);
-  const [versionCheck, setVersionCheck] = useState<{
+  const [waiting, setWaiting] = useState<{
+    target: RelayShareTarget;
+    session: WorkspaceSession;
+    sessionKey?: string;
     token: number;
-    target: Extract<RelayShareTarget, { kind: "version" }>;
+    signedIn?: boolean;
   } | null>(null);
+  const tokenRef = useRef(0);
   const cancel = useCallback(() => {
-    tokenRef.current += 1;
-    waitingRef.current = null;
+    tokenRef.current++;
     setWaiting(null);
-    setVersionCheck(null);
   }, []);
   const open = useCallback(
     (target: RelayShareTarget) => {
@@ -61,118 +61,108 @@ export function useShareAfterSetup(input: {
     },
     [cancel, setDialog],
   );
-  const startSetup = useCallback((target: RelayShareTarget) => {
-    tokenRef.current += 1;
-    setWaiting(target);
-  }, []);
+  const startSetup = useCallback(
+    (target: RelayShareTarget) => {
+      setWaiting({ target, session, token: ++tokenRef.current, sessionKey: status?.sessionKey });
+    },
+    [session, status?.sessionKey],
+  );
 
-  const versionQuery = useWorkspaceQuery(input.session, {
-    key: versionCheck
-      ? `${workspaceId}:${versionCheck.token}:${versionCheck.target.versionId}`
-      : `${workspaceId}:idle`,
-    manual: versionCheck === null,
-    load: () => bridge().listWorkspaceVersions({ workspaceId }),
+  // A successful sign-in from a file or version can still need the sync step.
+  // The canvas signs in inline and comes here only for sync.
+  const signedIn = useCallback(() => {
+    setWaiting((current) =>
+      current && !current.sessionKey ? { ...current, signedIn: true } : current,
+    );
+  }, []);
+  const changedAccount =
+    !!waiting?.sessionKey && status?.settled && waiting.sessionKey !== status.sessionKey;
+  const resume =
+    waiting?.session === session &&
+    !shareView &&
+    !changedAccount &&
+    status?.settled &&
+    status.connected &&
+    (waiting.signedIn || (setupOpen && status.workspaceSynced && status.workspaceSyncConnected))
+      ? waiting
+      : null;
+  const selection = useWorkspaceQuery(session, {
+    key: resume ? `share-return:${workspaceId}:${resume.token}` : "share-return:idle",
+    manual: !resume,
+    load: async () => {
+      if (!resume) return null;
+      const { target } = resume;
+      if (target.kind === "version") {
+        const { versions } = await bridge().listWorkspaceVersions({ workspaceId });
+        return versions.some((version) => version.id === target.versionId) ? target : null;
+      }
+      if (target.canvas) {
+        const { layout } = await readLayout(workspaceId, target.canvas.id);
+        return layout.deleted ? null : { ...target, label: layout.title };
+      }
+      const fresh = await refreshFiles();
+      return target.paths.every(
+        (path) =>
+          fresh.files.some((file) => file.path === path || file.path.startsWith(`${path}/`)) ||
+          fresh.folders?.includes(path),
+      )
+        ? target
+        : null;
+    },
   });
-  const handledVersionCheckRef = useRef<string | null>(null);
+  const reported = useRef<unknown>(null);
   useEffect(() => {
-    if (!versionCheck || versionQuery.pending) return;
-    const { token, target } = versionCheck;
-    if (tokenRef.current !== token || stopped.current) {
-      setVersionCheck(null);
+    if (!waiting || waiting.token !== tokenRef.current) return;
+    if (stopped.current || shareView || waiting.session !== session) {
+      cancel();
       return;
     }
-    if (versionQuery.error !== null) {
-      const errorKey = `${token}:${String(versionQuery.error)}`;
-      if (handledVersionCheckRef.current === errorKey) return;
-      handledVersionCheckRef.current = errorKey;
+    if (changedAccount) {
+      cancel();
+      setDialog("settings", null);
+      showWarningNotice("The account changed. Open Share again to continue.");
+      return;
+    }
+    if (!resume || selection.pending) return;
+    if (selection.error !== null) {
+      if (reported.current === selection.error) return;
+      reported.current = selection.error;
       reportShellError(
-        "dohc could not check the version to resume sharing.",
-        versionQuery.error,
+        "dohc could not check the selection to resume sharing.",
+        selection.error,
         () => {
-          if (tokenRef.current !== token) return;
-          handledVersionCheckRef.current = null;
-          void versionQuery.retry();
+          if (waiting.token !== tokenRef.current) return;
+          reported.current = null;
+          void selection.retry();
         },
       );
       return;
     }
-    if (!versionQuery.value) return;
-    setVersionCheck(null);
-    if (!versionQuery.value.versions.some((version) => version.id === target.versionId)) {
-      showWarningNotice("That version is no longer in this workspace.");
-      return;
-    }
-    setDialog("share", target);
-  }, [reportShellError, setDialog, showWarningNotice, stopped, versionCheck, versionQuery]);
-
-  const resume = useCallback(
-    async (target: RelayShareTarget, token: number) => {
-      const stillCurrent = () => tokenRef.current === token && !stopped.current;
-      if (!stillCurrent()) return;
-      if (target.kind !== "paths") {
-        handledVersionCheckRef.current = null;
-        setVersionCheck({ token, target });
-        return;
-      }
-      let fresh: Awaited<ReturnType<typeof refreshFiles>>;
-      try {
-        fresh = await refreshFiles();
-      } catch (error) {
-        if (!stillCurrent()) return;
-        reportShellError(
-          "dohc could not check the selection to resume sharing.",
-          error,
-          () => void resume(target, token),
-        );
-        return;
-      }
-      if (!stillCurrent()) return;
-      const folders = fresh.folders ?? [];
-      const allPresent = target.paths.every(
-        (path) =>
-          fresh.files.some((file) => file.path === path || file.path.startsWith(`${path}/`)) ||
-          folders.includes(path),
-      );
-      if (!allPresent) {
-        showWarningNotice(
-          target.paths.length === 1
-            ? "The item you selected to share is no longer in this workspace."
-            : "Some of the items you selected to share are no longer in this workspace.",
-        );
-        return;
-      }
-      setDialog("share", target);
-    },
-    [refreshFiles, reportShellError, setDialog, showWarningNotice, stopped],
-  );
-
-  // Setup closed: once `status` reads again, Share opens on the target.
-  const settle = useCallback(
-    (status: Promise<unknown>) => {
-      const target = waitingRef.current;
-      if (!target) return;
-      const token = ++tokenRef.current;
-      waitingRef.current = null;
-      setWaiting(null);
-      if (stopped.current || shareView) return;
-      void status.then(() => {
-        if (tokenRef.current !== token || stopped.current) return;
-        void resume(target, token);
-      });
-    },
-    [resume, shareView, stopped],
-  );
-
-  // Setup is still open when sharing becomes ready: it closes, and Share opens.
-  useEffect(() => {
-    if (!waiting || !setupOpen || !ready || stopped.current) return;
-    const token = ++tokenRef.current;
-    waitingRef.current = null;
-    setWaiting(null);
+    if (selection.value === undefined) return;
+    cancel();
     setDialog("cloud", null);
     setDialog("settings", null);
-    void resume(waiting, token);
-  }, [ready, resume, setDialog, setupOpen, stopped, waiting]);
-
-  return { open, startSetup, cancel, settle };
+    if (selection.value) setDialog("share", selection.value);
+    else
+      showWarningNotice(
+        waiting.target.kind === "version"
+          ? "That version is no longer in this workspace."
+          : waiting.target.paths.length === 1
+            ? "The item you selected to share is no longer in this workspace."
+            : "Some of the items you selected to share are no longer in this workspace.",
+      );
+  }, [
+    waiting,
+    session,
+    changedAccount,
+    stopped,
+    shareView,
+    cancel,
+    resume,
+    selection,
+    reportShellError,
+    setDialog,
+    showWarningNotice,
+  ]);
+  return { open, startSetup, cancel, signedIn };
 }
