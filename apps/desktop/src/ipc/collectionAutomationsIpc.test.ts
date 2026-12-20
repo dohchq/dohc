@@ -48,9 +48,7 @@ function fixture(
       workspaceId: string,
       paths: readonly string[],
       options: { pushed: true },
-    ) => Promise<
-      Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"
-    >;
+    ) => Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown">;
     /** Who main lists as able to edit, for a share's automation check. */
     roster?: ReachRoster;
   } = {},
@@ -358,7 +356,9 @@ describe("checking what a share would pause", () => {
   });
 
   it("sends what sync recorded once for both checks", async () => {
-    const webhookStops = vi.fn(async () => [] as const);
+    const webhookStops = vi.fn(
+      async (_workspaceId: string, _paths: readonly string[], _options: { pushed: true }) => [],
+    );
     const f = fixture({ webhookStops });
     await f.call(CHANNELS.automationShareImpact, {
       paths: ["Trip"],

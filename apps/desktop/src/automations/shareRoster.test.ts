@@ -83,6 +83,8 @@ async function listed(shares: unknown, links: unknown[] = []): Promise<RosterLis
     relay({
       "/sync/shares?workspaceId=ws-trip": { status: 200, body: shares },
       "/sync/ws-trip/shares/links": { status: 200, body: { ok: true, links } },
+      // A server that doesn't list canvas list folders, as an older one.
+      "/sync/ws-trip/webhooks": { status: 404, body: {} },
     }),
   );
   if (answer.kind !== "answered") throw new Error("the relay answered every request");

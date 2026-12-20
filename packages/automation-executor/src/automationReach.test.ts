@@ -731,7 +731,13 @@ describe("lists inside a shared canvas", () => {
   it("reaches a Collection outside every canvas only by its exact path", () => {
     const orders = { path: "Shop/Orders", name: "Orders" };
     const uses = (paths: string[]) =>
-      check(owner(grant(ana, { paths: ["Trip"], access: "edit" }), grant(ana, { paths, access: "edit" })), find(orders));
+      check(
+        owner(
+          grant(ana, { paths: ["Trip"], access: "edit" }),
+          grant(ana, { paths, access: "edit" }),
+        ),
+        find(orders),
+      );
     expect(uses(["Shop"])).toEqual(allowed);
     expect(uses(["shop"])).toEqual(stopped("ana@dohc.test cannot view Orders."));
   });

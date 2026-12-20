@@ -68,7 +68,8 @@ type Page = { status: number; body: unknown } | Error;
 function relay(pages: Record<string, Page>) {
   return vi.fn(async (path: string) => {
     // A server that doesn't list canvas list folders, as an older one.
-    const page = pages[path] ?? (path.endsWith("/webhooks") ? { status: 404, body: {} } : undefined);
+    const page =
+      pages[path] ?? (path.endsWith("/webhooks") ? { status: 404, body: {} } : undefined);
     if (page === undefined) throw new Error(`unexpected ${path}`);
     if (page instanceof Error) throw page;
     return page.body !== null && typeof page.body === "object" && "granted" in page.body
