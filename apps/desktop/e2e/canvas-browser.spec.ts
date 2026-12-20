@@ -170,7 +170,10 @@ test("@canvas-browser reusing a browser reveals its cover on a zoomed canvas", a
     await button("New canvas").click();
     for (let i = 0; i < 7; i++) await button("Zoom in").click();
     await expect(page.locator("#cv-reset")).toHaveText("300%");
+    // Far enough that the Room and the new browser can't fit together even at 10%.
+    await page.locator("[data-current-canvas] .cv-stage").dispatchEvent("wheel", { deltaX: 90000 });
     await button("New canvas").click();
+    await expect(page.locator("#cv-reset")).toHaveText("100%");
     await button("Add").hover();
     await button("Browser").click();
     await page.getByLabel("Web address").fill(base);

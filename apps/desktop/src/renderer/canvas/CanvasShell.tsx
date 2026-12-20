@@ -1251,6 +1251,8 @@ function Desk({
     const last = added.at(-1);
     if (!last || !stage.current) return;
     const { bounds: b } = last;
+    // A browser dragged here belongs in view even when the Room is far away.
+    if (isBrowserCard(last)) return stage.current.reveal(b);
     const room = cards.find((c) => c.reference === "room")?.bounds ?? b;
     const x = Math.min(room.x, b.x),
       y = Math.min(room.y, b.y);
