@@ -39,7 +39,12 @@ function start(id: string, settings: CanvasContext["settings"]) {
   initializeRoomAgent("home", channel({ id, type: "chat" }), settings, vi.fn());
 }
 
-function room(id: string, settings: CanvasContext["settings"] = nova, focusComposer?: () => void) {
+function room(
+  id: string,
+  settings: CanvasContext["settings"] = nova,
+  focusComposer?: () => void,
+  open: CanvasContext["open"] = vi.fn(),
+) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
@@ -60,7 +65,7 @@ function room(id: string, settings: CanvasContext["settings"] = nova, focusCompo
               report: vi.fn(),
               notice: vi.fn(),
               openSettings: vi.fn(),
-              open: vi.fn(),
+              open,
               refresh: vi.fn(),
             }}
           />
@@ -486,4 +491,19 @@ it("reads a previous conversation without posting or marking it read", async () 
   expect(screen.getByRole("button", { name: "Copy transcript" })).toBeTruthy();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(chat.calls("markChatThreadRead")).toEqual([]);
+});
+
+it("opens a section a Room message links to at that section", async () => {
+  chat.addThread("Shop-thread", "Shop");
+  chat.post("Shop-thread", "message-1", "See @[Notes.md#Plan] first");
+  const open = vi.fn();
+  render(room("Shop", nova, undefined, open));
+  fireEvent.click(await screen.findByTestId("chats-lane-message-body-file-mention"));
+  expect(open).toHaveBeenCalledWith(
+    { kind: "file", path: "Notes.md" },
+    undefined,
+    undefined,
+    undefined,
+    { anchor: "Plan", nonce: expect.any(Number) },
+  );
 });

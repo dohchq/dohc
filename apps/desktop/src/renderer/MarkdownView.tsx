@@ -137,6 +137,7 @@ export type HeadingTarget = HeadingNavigationTarget;
 // Numbers every link click in any view. A page a section link opened is a new
 // view, and its own first click must not repeat the number that opened it.
 let linkNavigations = 0;
+export const nextLinkNavigation = () => ++linkNavigations;
 
 // Source is a read-only projection of the live Y.Doc. Coalesce update bursts
 // without starving a source view that stays visible during sustained edits.
@@ -784,7 +785,7 @@ export function MarkdownView(props: {
   );
   const navigate = (literal: string, kind: "wikilink" | "markdown") => {
     const identity = navigationIdentity.current;
-    const nonce = (linkNavigationNonce.current = ++linkNavigations);
+    const nonce = (linkNavigationNonce.current = nextLinkNavigation());
     const current = () =>
       navigationIdentity.current === identity && linkNavigationNonce.current === nonce;
     void resolveLinkNavigation(props.workspaceId, props.path, literal, kind, nonce)

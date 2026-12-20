@@ -79,7 +79,7 @@ import { useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
-import type { PageEditor } from "../MarkdownView";
+import type { HeadingTarget, PageEditor } from "../MarkdownView";
 import { basenameOf, isHtmlPath } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -650,6 +650,8 @@ function Desk({
   const inFlight = useRef(false);
   const navigateOnCreate = useRef(false);
   const [focusFile, setFocusFile] = useState<string>();
+  // Where the Page a link just opened lands, once.
+  const [landing, setLanding] = useState<{ card: string; heading: HeadingTarget } | null>(null);
   const focusHold = useRef<TypeAheadHold>(undefined);
   const focusCreatedFile = useCallback((page: PageEditor | null) => {
     setFocusFile(undefined);
@@ -1224,6 +1226,7 @@ function Desk({
     setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
     setActive(null);
     setFocusFile(undefined);
+    setLanding(null);
     setFocusRoom(undefined);
     setExpanded(null);
     close();
@@ -1480,10 +1483,11 @@ function Desk({
       at?: Point,
       intent?: "reference" | "edit" | "background",
       hold?: TypeAheadHold,
+      heading?: HeadingTarget,
     ) => {
       // A new note that ends up with no editor to wait for lets go of typing.
       try {
-        await place(input, at, intent, hold);
+        await place(input, at, intent, hold, heading);
       } finally {
         if (focusHold.current !== hold) takeTypeAhead(hold);
       }
@@ -1493,6 +1497,7 @@ function Desk({
       at: Point | undefined,
       intent: "reference" | "edit" | "background" | undefined,
       hold: TypeAheadHold | undefined,
+      heading?: HeadingTarget,
     ) => {
       const fullUrls: string[] = [];
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
@@ -1563,6 +1568,7 @@ function Desk({
             focusHold.current = hold;
           }
           if (focus.reference === "room") setFocusRoom(canvas);
+          setLanding(heading ? { card: focus.id, heading } : null);
           setExpanded(null);
           const existing = placed.layout === now;
           if (
@@ -2208,6 +2214,7 @@ function Desk({
                         ctx={contextForCard}
                         path={path}
                         revision={changedFiles[path] ?? 0}
+                        {...(landing?.card === p.id ? { headingTarget: landing.heading } : {})}
                         onEditorReady={
                           visible && focusFile === p.id && active === p.id && !sheet
                             ? focusCreatedFile

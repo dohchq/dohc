@@ -7,6 +7,7 @@ import type {
 import type { CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
+import type { HeadingTarget } from "../MarkdownView";
 import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
@@ -39,6 +40,8 @@ export interface CanvasContext {
     intent?: "reference" | "edit" | "background",
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
+    // The section of a Page to land on, from a section link.
+    heading?: HeadingTarget,
   ) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
