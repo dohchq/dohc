@@ -951,8 +951,9 @@ it("denies permission checks and display capture, and guards main-frame requests
   });
   guest.emit("will-frame-navigate", { ...navigation, url: "https://example.com/again" });
   expect(links()).toHaveLength(1);
-  // A modifier key alone and Escape aren't a press.
+  // dohc's own shortcuts, a modifier key alone and Escape aren't a press.
   for (const key of [
+    { key: "F5", code: "F5" },
     { key: "Control", code: "ControlLeft", control: true },
     { key: "Escape", code: "Escape" },
   ]) {
@@ -1029,7 +1030,7 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
   await expect.poll(() => removed.close.mock.calls.length).toBe(1);
 });
 
-it("live reload moves the owner's Main tab to a new session for each clean build, and back to the approved app when off", async () => {
+it("live reload moves the owner's Main Widget to a new session for each clean build, and back to the approved app when off", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanups.push(async () => void vi.useRealTimers());
   const builds: Array<() => Promise<LiveLaunch>> = [];
