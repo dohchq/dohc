@@ -462,12 +462,6 @@ export function CanvasAdd({
   const readRevision = useRef(ctx.revision);
   const { retry: retryApps } = apps;
   const { retry: retryTables } = tables;
-  useEffect(() => {
-    if (readRevision.current === ctx.revision) return;
-    readRevision.current = ctx.revision;
-    void retryApps();
-    void retryTables();
-  }, [ctx.revision, retryApps, retryTables]);
   const covers = useMemo(
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
@@ -480,10 +474,19 @@ export function CanvasAdd({
     [findCanvases],
   );
   const places = useWorkspaceQuery(session, {
-    key: JSON.stringify([references, findCanvases && ctx.revision]),
+    key: JSON.stringify(references),
     manual: !references.length,
     load: () => resolveCardsReporting(ctx.workspaceId, references),
   });
+  const locating = places.pending && !places.value;
+  const { retry: retryPlaces } = places;
+  useEffect(() => {
+    if (readRevision.current === ctx.revision) return;
+    readRevision.current = ctx.revision;
+    void retryApps();
+    void retryTables();
+    if (references.length) void retryPlaces();
+  }, [ctx.revision, retryApps, retryTables, references.length, retryPlaces]);
   const locations = useMemo(
     () => widgetLocations(findCanvases ?? [], places.value?.sources),
     [findCanvases, places.value],
@@ -602,6 +605,7 @@ export function CanvasAdd({
     }
     for (const item of [...(apps.value ?? []), ...(tables.value ?? [])]) {
       if (library && hidden(item.source.path)) continue;
+      if (library) for (const path of item.sourceFiles ?? []) implementation.add(path);
       if (section === "Apps" && item.source.kind !== "app") continue;
       if ((section === "Table" || layout) && item.source.kind !== "table") continue;
       const namedTable =
@@ -650,7 +654,6 @@ export function CanvasAdd({
       if (browsing && !needle && containingFolder(item) !== folder) continue;
       if (needle && !namedTable && !matches(item.source.path, `${item.title} ${item.detail}`))
         continue;
-      if (library) for (const path of item.sourceFiles ?? []) implementation.add(path);
       items.push(item);
     }
     if (browsing || library) {
@@ -658,7 +661,7 @@ export function CanvasAdd({
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const literalNote = !!noteTitle && foldCase(title) === foldCase(noteTitle + ".md");
+        const literalNote = !!noteTitle && title.normalize() === (noteTitle + ".md").normalize();
         const namedNote =
           literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
         if (!inScope(path)) continue;
@@ -976,7 +979,6 @@ export function CanvasAdd({
                     event.key === "Enter" &&
                     first &&
                     needle &&
-                    !(spotlight && places.pending) &&
                     (list.length || (!pending && queries.every((query) => !query.error)))
                   ) {
                     event.preventDefault();
@@ -1103,6 +1105,7 @@ export function CanvasAdd({
                   >
                     <button
                       className="cv-add-entry"
+                      disabled={spotlight && locating}
                       title={source.path}
                       aria-label={[
                         `${action} ${title}`,
@@ -1194,7 +1197,7 @@ export function CanvasAdd({
                   {expandedSources ? "Hide" : "Show"} source files ({sourceCount})
                 </button>
               )}
-              {(pending || places.pending) && <p role="status">Loading…</p>}
+              {(pending || locating) && <p role="status">Loading…</p>}
               {searching && !list.length && <p role="status">Searching…</p>}
               {(places.error !== null || places.value?.missed) && (
                 <p role="alert">
@@ -1204,7 +1207,7 @@ export function CanvasAdd({
               )}
               {content.error !== null && (
                 <p role="alert">
-                  Couldn’t search file contents.{" "}
+                  {ipcErrorMessage(content.error, "Couldn’t search file contents.")}{" "}
                   <button onClick={() => void content.retry()}>Try again</button>
                 </p>
               )}
@@ -1238,6 +1241,7 @@ export function CanvasAdd({
                   ),
               )}
               {!list.length &&
+                !sourceCount &&
                 !showMarkdown &&
                 !showRoom &&
                 !fresh &&

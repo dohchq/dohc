@@ -441,6 +441,8 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
     { path: "Untitled.md", kind: "file" },
     { path: "Q1 Budget.md", kind: "file" },
     { path: "Q1  Budget.md", kind: "file" },
+    { path: "Resume.md", kind: "file" },
+    { path: "Résumé.md", kind: "file" },
   ];
   render(
     <WorkspaceSessionProvider workspaceId="home">
@@ -461,6 +463,9 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
   fireEvent.change(input, { target: { value: "note Q1  Budget" } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenLastCalledWith({ kind: "file", path: "Q1  Budget.md" });
+  fireEvent.change(input, { target: { value: "note Résumé" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenLastCalledWith({ kind: "file", path: "Résumé.md" });
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
 });
 
@@ -691,6 +696,8 @@ it("Find distinguishes each saved view of a list and leaves Enter inert during l
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "Items" } });
   fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(screen.getByText("Items"));
+  expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
   expect(ctx.open).not.toHaveBeenCalled();
   expect(jump).not.toHaveBeenCalled();
   request.resolve({
@@ -774,6 +781,42 @@ it("groups implementation files while keeping direct filename matches and ordina
   expect(screen.getByText("operations.js")).toBeTruthy();
   fireEvent.change(input, { target: { value: "schema.sql" } });
   expect(screen.getByText("schema.sql")).toBeTruthy();
+});
+
+it("groups content-only source matches even when the parent name does not match", async () => {
+  const ctx = context();
+  ctx.files = [...ctx.files, { path: "orders/dataset.json", kind: "file" }];
+  api.searchWorkspace.mockImplementationOnce(async ({ searchId }) => {
+    api.onSearchResults.mock.calls.at(-1)![0]({
+      searchId,
+      done: true,
+      limitHit: false,
+      entries: [
+        {
+          path: "orders/dataset.json",
+          preview: "Doing",
+          line: 1,
+          column: 1,
+          matchStart: 0,
+          matchEnd: 5,
+        },
+      ],
+    });
+    return { status: "accepted" };
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "Doing" } });
+  await waitFor(() => expect(api.searchWorkspace).toHaveBeenCalled());
+  expect(screen.queryByText("dataset.json")).toBeNull();
+  expect(screen.queryByText("No matches")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /Show source files/ }));
+  expect(screen.getByText("dataset.json")).toBeTruthy();
 });
 
 it("updates a search that finished before the note was saved, without typing again", async () => {
