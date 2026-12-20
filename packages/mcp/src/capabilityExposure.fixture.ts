@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -5,6 +6,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 export async function connectDesktopMcp({ command, args }: { command: string; args: string[] }) {
   const client = new Client({ name: "desktop-profile", version: "1" });
+  // Unpackaged Unix hosts name the command on PATH. Use this checkout's prepared bundle.
+  if (command === "dohc-mcp") {
+    const entry = new URL("../../../apps/desktop/resources/cli-bin/dohc-mcp.mjs", import.meta.url);
+    command = process.execPath;
+    args = [fileURLToPath(entry), ...args];
+  }
   await client.connect(new StdioClientTransport({ command, args }));
   return client;
 }
