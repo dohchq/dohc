@@ -4045,6 +4045,19 @@ export const APP_PREVIEW_VISITORS = {
 const AppViewVisitor = z.enum(["signedOut", "a", "b"]);
 export type AppViewVisitor = z.infer<typeof AppViewVisitor>;
 export const AppViewRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("inspectReceived"),
+    workspaceId: WORKSPACE_ID,
+    reference: WorkReference,
+  }),
+  z.strictObject({
+    ...AppViewTarget,
+    action: z.literal("openReceived"),
+    reference: WorkReference,
+    publicationId: WORKSPACE_TEXT_CONTENT_HASH,
+    canvasPlacementId: AppViewId,
+    colorScheme: z.enum(["light", "dark"]),
+  }),
   z
     .object({
       ...AppViewTarget,
@@ -4083,6 +4096,10 @@ export const AppViewRequest = z.discriminatedUnion("action", [
 ]);
 export type AppViewRequest = z.infer<typeof AppViewRequest>;
 export const AppViewResult = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("received"),
+    publicationId: WORKSPACE_TEXT_CONTENT_HASH.nullable(),
+  }),
   z
     .object({
       kind: z.literal("opened"),

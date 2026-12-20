@@ -35,6 +35,7 @@ import {
   type LocalAppLaunchSession,
 } from "../workspaces/localAppLaunch";
 import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
+import type { receivedCanvasApp } from "../workspaces/receivedCanvasApp";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import { showMessageBox } from "./messageBox";
 import { registerWebviewKind, webviewCount, webviewLimit } from "./webviewGate";
@@ -232,6 +233,7 @@ interface Entry {
   colorScheme: ColorScheme;
   // The owner's Main app on a Canvas widget.
   ownerMain: boolean;
+  received: boolean;
   autoUpdate?: boolean;
   interacted?: boolean;
   initial?: Live;
@@ -356,6 +358,10 @@ export function canvasInputPoint(
 }
 
 export function registerAppViews<Workspace extends { workspaceId: string }>(dependencies: {
+  receivedApp?(
+    operation: AppViewOperation<Workspace>,
+    reference: string,
+  ): ReturnType<typeof receivedCanvasApp>;
   activePublication(
     operation: AppViewOperation<Workspace>,
     appRoot: string,
@@ -407,7 +413,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const partitions = new Map<string, Map<number, Entry>>();
   const visitorPartitions = new Set<string>();
   // Each partition's network guard, ready once its session sends every connection through it.
-  const guarded = new Map<string, Promise<void>>();
+  const guarded = new Map<string, ReturnType<typeof startAppNetworkGuard>>();
   const pendingByView = new Map<string, Promise<AppViewResult>>();
   const pendingClosesByOwner = new Map<
     number,
@@ -419,6 +425,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const recentlyPressed = (entry: Entry) =>
     entry.lastPress !== undefined && Date.now() - entry.lastPress <= EXTERNAL_LINK_ACTIVATION_MS;
   const external = (entry: Entry, raw: string) => {
+    if (entry.received) return;
     const pressed = recentlyPressed(entry);
     entry.lastPress = undefined;
     const url = appViewExternalUrl(raw);
@@ -447,6 +454,16 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         entry.guest.close({ waitForBeforeUnload: false });
       }
       await entry.launch?.stop();
+      if (entry.received && entry.partition) {
+        const guard = guarded.get(entry.partition);
+        guarded.delete(entry.partition);
+        partitions.delete(entry.partition);
+        visitorPartitions.delete(entry.partition);
+        await guard?.then(
+          (active) => active.close(),
+          () => {},
+        );
+      }
     });
     return entry.closing;
   };
@@ -490,6 +507,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       partitions.set(name, entries);
       const partitionViews = entries;
       const isolated = session.fromPartition(name);
+      const denyInternet = visitorPartitions.has(name);
       hardenAppSession(isolated, (item, contents) => {
         const filename = item.getFilename();
         const entry = contents && partitionViews.get(contents.id);
@@ -506,7 +524,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             ? undefined
             : partitionViews.get(details.webContentsId);
         if (details.resourceType !== "mainFrame") {
-          if (visitorPartitions.has(name) || entry?.visitorSessionId) {
+          if (denyInternet || entry?.visitorSessionId) {
             // Visitor preview cannot make direct network requests outside its own launch server.
             const localInline =
               details.url.startsWith("data:") ||
@@ -564,6 +582,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       }).then(async (guard) => {
         try {
           await session.fromPartition(name).setProxy(guard.proxy);
+          return guard;
         } catch (error) {
           await guard.close();
           throw error;
@@ -779,7 +798,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (entry.launch !== launch) return;
       const approval = launch.ended.reason === "needs-approval";
       emit(entry, { kind: approval ? "approval-ended" : "session-ended", viewId: entry.viewId });
-      if (approval) void close(entry);
+      if (approval || entry.received) void close(entry);
     };
     launch.ended.addEventListener("abort", ended, { once: true });
     return ended;
@@ -886,6 +905,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     if (!window || window.webContents !== event.sender)
       throw Error("Open this app from its workspace window.");
     const entries = ownerEntries(event.sender);
+    if (input.action === "inspectReceived") {
+      const app = await dependencies.receivedApp?.(operation, input.reference);
+      operation.assertCurrent();
+      return { kind: "received", publicationId: app?.publicationId ?? null };
+    }
     if (input.action === "colorScheme") {
       await Promise.all(
         [...entries.values()]
@@ -1043,7 +1067,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           : undefined;
       if (previous) await close(previous, keepVisitorSession !== undefined);
       if (input.action === "close") return { kind: "closed", viewId: input.viewId };
-      if (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot)) {
+      if (
+        input.action === "open" &&
+        (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+      ) {
         if (keepVisitorSession)
           dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
         throw Error("Choose an app in your workspace.");
@@ -1084,10 +1111,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       const entry: Entry = {
         owner: event.sender,
         workspaceId: input.workspaceId,
-        appRoot: input.appRoot,
+        appRoot: input.action === "open" ? input.appRoot : "",
+        received: input.action === "openReceived",
         viewId: input.viewId,
         canvasPlacementId: input.canvasPlacementId,
-        agentId: input.agentId,
+        agentId: input.action === "open" ? input.agentId : undefined,
         publicationId: "",
         partition: "",
         colorScheme: input.colorScheme,
@@ -1104,7 +1132,58 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       };
       operation.signal.addEventListener("abort", retire, { once: true });
       entry.removeLifetime = () => operation.signal.removeEventListener("abort", retire);
+      const opened = async (
+        launch: LocalAppLaunchSession,
+        publicationId: string,
+        liveReload: boolean,
+        visitors: boolean,
+      ): Promise<AppViewResult> => {
+        entry.launch = launch;
+        if (entry.closed) {
+          await launch.stop();
+          throw Error("This app tab closed. Open the app again.");
+        }
+        operation.assertCurrent();
+        const url = appViewLaunchUrl(launch.url);
+        if (!url) throw Error("The app address is not on this computer. Open the app again.");
+        entry.publicationId = publicationId;
+        const ended = watchEnd(entry, launch);
+        if (!launch.isAlive()) {
+          ended();
+          throw Error("This app's approval changed. Review the app again.");
+        }
+        return {
+          kind: "opened",
+          viewId: input.viewId,
+          publicationId,
+          url,
+          partition: entry.partition,
+          liveReload,
+          ...(entry.autoUpdate && { autoUpdate: true }),
+          visitors,
+        };
+      };
       try {
+        if (input.action === "openReceived") {
+          const received = await dependencies.receivedApp?.(operation, input.reference);
+          operation.assertCurrent();
+          if (entry.closed || received?.publicationId !== input.publicationId) {
+            await close(entry);
+            return { kind: "unapproved", viewId: input.viewId };
+          }
+          // A fresh, in-memory session for this guest alone. No owner callbacks or live reload.
+          entry.partition = appViewPartition(
+            input.workspaceId,
+            input.reference,
+            randomUUID(),
+            true,
+          );
+          visitorPartitions.add(entry.partition);
+          await guardPartition(entry.partition);
+          operation.assertCurrent();
+          if (entry.closed) throw Error("This app closed.");
+          return await opened(await received.launch(), received.publicationId, false, false);
+        }
         const active = await dependencies.activePublication(
           operation,
           input.appRoot,
@@ -1266,30 +1345,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           initial?.kind === "launched"
             ? initial.launch
             : await dependencies.launch(operation, publicationId, actions);
-        entry.launch = launch;
-        if (entry.closed) {
-          await launch.stop();
-          throw Error("This app tab closed. Open the app again.");
-        }
-        operation.assertCurrent();
-        const url = appViewLaunchUrl(launch.url);
-        if (!url) throw Error("The app address is not on this computer. Open the app again.");
-        entry.publicationId = publicationId;
-        const ended = watchEnd(entry, launch);
-        if (!launch.isAlive()) {
-          ended();
-          throw Error("This app's approval changed. Review the app again.");
-        }
-        return {
-          kind: "opened",
-          viewId: input.viewId,
-          publicationId,
-          url,
-          partition: entry.partition,
-          liveReload,
-          ...(entry.autoUpdate && { autoUpdate: true }),
-          visitors,
-        };
+        return await opened(launch, publicationId, liveReload, visitors);
       } catch (error) {
         await close(entry);
         if (error instanceof LocalAppNeedsApprovalError)

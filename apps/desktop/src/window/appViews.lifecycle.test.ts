@@ -62,6 +62,7 @@ function fixture(
   extra: Pick<
     Parameters<typeof registerAppViews>[0],
     | "askAgent"
+    | "receivedApp"
     | "appFile"
     | "liveBaseline"
     | "liveLaunch"
@@ -195,6 +196,86 @@ function fixture(
     open,
   };
 }
+it("isolates two received widgets, denies outside links and never asks for local approval", async () => {
+  const publicationId = "a".repeat(64);
+  const reference = "b".repeat(43);
+  const ends: AbortController[] = [];
+  const f = fixture({
+    liveReloadAllowed: () => true,
+    liveLaunch: vi.fn(),
+    receivedApp: async () => ({
+      publicationId,
+      launch: async () => {
+        const end = new AbortController();
+        ends.push(end);
+        return {
+          url: `http://127.0.0.1:${43000 + ends.length}/bootstrap#${"a".repeat(43)}`,
+          ended: end.signal,
+          isAlive: () => !end.signal.aborted,
+          stop: async () => end.abort(),
+        };
+      },
+    }),
+  });
+  const target = { workspaceId: "w", reference };
+  expect(await f.invoke({ action: "inspectReceived", ...target })).toEqual({
+    kind: "received",
+    publicationId,
+  });
+  const open = async (viewId: string, expected = publicationId) =>
+    (await f.invoke({
+      ...target,
+      action: "openReceived",
+      viewId,
+      publicationId: expected,
+      canvasPlacementId: viewId,
+      colorScheme: "light",
+    })) as { url: string; partition: string };
+  expect(await open("stale", "c".repeat(64))).toMatchObject({ kind: "unapproved" });
+  const first = await open("one");
+  const second = await open("two");
+  expect(first).toMatchObject({ kind: "opened", liveReload: false, visitors: false });
+  expect(first.partition).not.toBe(second.partition);
+  expect(first.partition).not.toContain("persist:");
+  expect(f.activePublication).not.toHaveBeenCalled();
+  expect(f.launch).not.toHaveBeenCalled();
+  expect(f.isolated.setProxy).toHaveBeenCalledTimes(2);
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: first.url });
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  app.emit("web-contents-created", {}, guest);
+  expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith("disable_non_proxied_udp");
+  const gate = f.isolated.webRequest.onBeforeRequest.mock.calls[0]![0];
+  for (const url of [second.url, "https://example.com/image", "ws://example.com/"]) {
+    const answer = vi.fn();
+    gate({ resourceType: "xhr", url }, answer);
+    expect(answer).toHaveBeenCalledWith({ cancel: true });
+  }
+  guest.emit("input-event", {}, { type: "touchEnd" });
+  const outside = { url: "https://example.com", isMainFrame: false, preventDefault: vi.fn() };
+  guest.emit("will-frame-navigate", outside);
+  expect(outside.preventDefault).toHaveBeenCalledOnce();
+  expect(f.owner.send).not.toHaveBeenCalledWith(
+    CHANNELS.appViewEvent,
+    expect.objectContaining({ kind: "external-link" }),
+  );
+  await expect(
+    f.invoke({ action: "liveReload", viewId: "one", workspaceId: "w", on: true }),
+  ).rejects.toThrow();
+  ends[0]!.abort("needs-approval");
+  await vi.waitFor(() => expect(guest.close).toHaveBeenCalledOnce());
+  expect(ends[1]!.signal.aborted).toBe(false);
+});
+
 it("opens the version's approved app in that version's partition", async () => {
   const f = fixture();
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });

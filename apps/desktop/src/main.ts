@@ -184,6 +184,7 @@ import { createVisualPreviewHandlers } from "./ipc/visualPreviewIpc";
 import { denyVisualPermissions, visualPreviewHost } from "./security/visualPreviewHost";
 import { previewStagedApp } from "./workspaces/localStagedApps";
 import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
+import { receivedCanvasApp } from "./workspaces/receivedCanvasApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
 import {
   adoptLocalDatasetStore,
@@ -12449,6 +12450,23 @@ function registerIpcHandlers(): AgentDoors {
       : undefined;
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
     ...(appNetwork ? { network: appNetwork } : {}),
+    receivedApp: async (operation, reference) => {
+      await warmCredentialCache();
+      operation.assertCurrent();
+      const credentials = requireCredentials(cachedCredentials);
+      const generation = credentialCacheGeneration;
+      const workspaceId = operation.workspace.workspaceId;
+      return receivedCanvasApp({
+        reference,
+        credentials,
+        signal: operation.signal,
+        currentView: () =>
+          generation === credentialCacheGeneration
+            ? findWorkspace(workspaceId)?.shareView
+            : undefined,
+        send: (path, init) => relayShareResponseWithCredentials(credentials, path, init),
+      });
+    },
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(
         {

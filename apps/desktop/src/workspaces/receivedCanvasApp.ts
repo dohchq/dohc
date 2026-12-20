@@ -1,0 +1,169 @@
+import { z } from "zod";
+import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
+import {
+  APP_PUBLICATION_MAX_BLOB_BYTES,
+  APP_PUBLICATION_MAX_BUNDLE_BYTES,
+} from "@dohc/security-contract/app-publication";
+import { readDatasetResponse } from "../ipc/readDatasetResponse";
+import { createLocalAppLaunchHost } from "./localAppLaunch";
+import type { ShareViewIdentity } from "./registryStore";
+import { recordedShareSelector } from "./shareViewRecords";
+import { shareViewIdentityIsIntact } from "./shareViewMarker";
+import { joinedByAccount } from "./shareWriteGate";
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const descriptor = z.strictObject({
+  publicationId: digest,
+  authorityRevision: z.number().int().positive(),
+  accessRevision: digest,
+  files: z
+    .array(
+      z.strictObject({
+        path: z.enum(["bundle.js", "bundle.css", "page.json"]),
+        byteLength: z.number().int().nonnegative().max(APP_PUBLICATION_MAX_BLOB_BYTES),
+        contentType: z.string(),
+        sha256: digest,
+      }),
+    )
+    .min(1)
+    .max(3),
+});
+const unavailable = () => Error("This shared app is unavailable.");
+
+// Only main sees the signed-in session and the launch revision. The widget names a
+// reference, never a workspace on the server, a source folder or a caller.
+export async function receivedCanvasApp(input: {
+  reference: string;
+  signal: AbortSignal;
+  credentials: { userId: string; relayUrl?: string };
+  currentView(): ShareViewIdentity | undefined;
+  send(path: string, init: RequestInit): Promise<Response>;
+}) {
+  const { signal, reference, credentials } = input;
+  const shareId = input.currentView()?.shareId;
+  const current = () => {
+    signal.throwIfAborted();
+    const view = input.currentView();
+    const selector = recordedShareSelector(view?.grantedSelector);
+    if (
+      !view ||
+      !shareViewIdentityIsIntact(view) ||
+      view.shareId !== shareId ||
+      !joinedByAccount(view, credentials) ||
+      view.ended ||
+      !selector ||
+      selector.wholeWorkspace ||
+      selector.versionId !== null
+    )
+      throw unavailable();
+  };
+  current();
+  if (!shareId || shareId === "." || shareId === "..") throw unavailable();
+  const base = `/sync/shares/${encodeURIComponent(shareId)}/apps/${reference}`;
+  const inspect = async (signal: AbortSignal) => {
+    current();
+    const response = await input.send(base, { signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 404) return null;
+      throw unavailable();
+    }
+    const value = descriptor.parse(await readBoundedJson(response, 8192, signal));
+    current();
+    return value;
+  };
+  const selected = await inspect(signal);
+  if (!selected) return null;
+  const { publicationId, authorityRevision, accessRevision } = selected;
+  const headers = { "x-dohc-canvas-revision": accessRevision };
+  const check = async (_id: string, _revision: number, signal: AbortSignal) => {
+    const active = await inspect(signal);
+    if (
+      active?.accessRevision !== accessRevision ||
+      active.publicationId !== publicationId ||
+      active.authorityRevision !== authorityRevision
+    )
+      throw unavailable();
+  };
+  const request = async (action: string, body: unknown, active = signal) => {
+    current();
+    let init: RequestInit;
+    if (action === "upload") {
+      const { bytes, ...meta } = body as { bytes: Uint8Array };
+      init = {
+        headers: {
+          ...headers,
+          "content-type": "application/octet-stream",
+          "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
+        },
+        body: new Uint8Array(bytes),
+      };
+    } else {
+      if (action === "query") {
+        action = "invoke";
+        body = { ...(body as object), readOnly: true };
+      }
+      if (action !== "invoke" && action !== "file") throw unavailable();
+      init = {
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      };
+    }
+    const response = await input.send(`${base}/${action}`, {
+      ...init,
+      method: "POST",
+      signal: active,
+    });
+    const value = await readDatasetResponse(response, action, active);
+    current();
+    if (!response.ok) throw unavailable();
+    return value;
+  };
+  return {
+    publicationId,
+    async launch() {
+      if (
+        selected.files.reduce((total, file) => total + file.byteLength, 0) >
+        APP_PUBLICATION_MAX_BUNDLE_BYTES
+      )
+        throw unavailable();
+      // createAppDocument checks lengths, types and digests before serving any bytes.
+      const files = await Promise.all(
+        selected.files.map(async (file) => {
+          current();
+          const response = await input.send(
+            `${base}/blobs/${file.sha256}?authorityRevision=${authorityRevision}`,
+            { headers, signal },
+          );
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw unavailable();
+          }
+          return { ...file, bytes: await readBoundedBytes(response, file.byteLength, signal) };
+        }),
+      );
+      current();
+      const lifetime = new AbortController();
+      const host = await createLocalAppLaunchHost({
+        lifetime: lifetime.signal,
+        isolated: true,
+        backend: {
+          localBudget: () => false,
+          browserPublication: () => ({ files, authorityRevision }),
+          assertBrowserPublication: current,
+          checkBrowserPublication: check,
+          request: (_id, action, body, active) => request(action, body, active),
+          readBrowserFile: (_id, body, active) => request("file", body, active),
+        },
+      });
+      try {
+        const launch = await host.launchSession(publicationId, signal, { keepAlive: true });
+        launch.ended.addEventListener("abort", () => lifetime.abort(), { once: true });
+        return launch;
+      } catch (error) {
+        lifetime.abort();
+        throw error;
+      }
+    },
+  };
+}

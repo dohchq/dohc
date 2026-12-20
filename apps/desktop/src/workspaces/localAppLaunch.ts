@@ -283,6 +283,8 @@ async function readBinary(
 export async function createLocalAppLaunchHost(options: {
   backend: LocalAppLaunchBackend;
   lifetime: AbortSignal;
+  /** A received build can reach only its own broker. Its grant must still hold on every handoff. */
+  isolated?: boolean;
   // Counts the days finished since the last count; a work summary read answers after it.
   countWorkSummary?: () => Promise<void> | undefined;
 }): Promise<LocalAppLaunchHost> {
@@ -567,7 +569,7 @@ export async function createLocalAppLaunchHost(options: {
           proof=handoff?null:readProof();
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
-            frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
+            frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='${options.isolated ? "allow-scripts" : "allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox"}';frame.style='display:block;border:0;width:100%;height:100vh';
             const host=${hostActions};const broker=(${appBrokerSource})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:request.bodyJson??JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},host);
             addEventListener('message',event=>{if(event.source!==frame.contentWindow)return;const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(scheme==='light'||scheme==='dark')frame.style.colorScheme=scheme;const message=event.data?.kind==='dohc-app-error'?event.data.message:null;if(typeof message==='string')${crashed};},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const enter=()=>{const at=document.activeElement;if(document.hasFocus()&&(at===document.body||at===frame))frame.contentWindow?.focus();};frame.addEventListener('load',enter,{signal:lifetime.signal});addEventListener('focus',enter,{signal:lifetime.signal});const status=document.getElementById('status');status.textContent='';status.style.margin='0';
@@ -582,7 +584,10 @@ export async function createLocalAppLaunchHost(options: {
         // frame's navigations must reach main. A browser has no such gate, so there the frame stays on this origin, and
         // the app document opens a plain link to another site in a new tab.
         const frameSources = launchOptions?.keepAlive ? "'self' http: https: mailto:" : "'self'";
-        const csp = `default-src 'none'; script-src ${scriptHash} ${document.scriptSources.join(" ")}; style-src 'unsafe-inline'; connect-src http: https: ws: wss:; img-src data: blob: http: https:; font-src data: http: https:; media-src data: blob: http: https:; frame-src ${frameSources}; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+        const resources = options.isolated
+          ? "connect-src 'self'; img-src data: blob:; font-src data:; media-src data: blob:; frame-src 'self'; webrtc 'block'"
+          : `connect-src http: https: ws: wss:; img-src data: blob: http: https:; font-src data: http: https:; media-src data: blob: http: https:; frame-src ${frameSources}`;
+        const csp = `default-src 'none'; script-src ${scriptHash} ${document.scriptSources.join(" ")}; style-src 'unsafe-inline'; ${resources}; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
         const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Local app</title><style>${BOOTSTRAP_STYLE}</style></head><body><p id="status" role="status">Opening app</p><script>${script}</script></body></html>`;
         const server = createServer(async (request, response) => {
           const abort = new AbortController(),
@@ -643,6 +648,7 @@ export async function createLocalAppLaunchHost(options: {
                 ...common,
                 "content-type": "text/html; charset=utf-8",
                 "content-security-policy": csp,
+                ...(options.isolated && { "x-dns-prefetch-control": "off" }),
                 "cross-origin-opener-policy": "same-origin",
               });
               response.end(html);
@@ -664,6 +670,14 @@ export async function createLocalAppLaunchHost(options: {
                 return reply(response, 404);
               current();
               handoffDigest = null;
+              if (options.isolated) {
+                await options.backend.checkBrowserPublication!(
+                  publicationId,
+                  authorityRevision,
+                  activeSignal,
+                );
+                current();
+              }
               hardExpires = launchOptions?.keepAlive ? Infinity : Date.now() + SESSION_MS;
               expires = launchOptions?.keepAlive ? Infinity : Date.now() + IDLE_MS;
               const html = stagedHtml;
@@ -789,6 +803,12 @@ export async function createLocalAppLaunchHost(options: {
             pending++;
             admitted = true;
             if (url.pathname === "/resume") {
+              if (options.isolated)
+                await options.backend.checkBrowserPublication!(
+                  publicationId,
+                  authorityRevision,
+                  activeSignal,
+                );
               const latest = options.backend.browserPublication(publicationId);
               if (latest.authorityRevision !== authorityRevision) return reply(response, 404);
               const resumed = appDocument(files);
@@ -1163,7 +1183,8 @@ export async function createLocalAppLaunchHost(options: {
                     if (
                       !requestSignal.aborted &&
                       !(error instanceof LocalAppUnavailableError) &&
-                      !(error instanceof DOMException && error.name === "TimeoutError")
+                      (options.isolated ||
+                        !(error instanceof DOMException && error.name === "TimeoutError"))
                     ) {
                       ended.abort("needs-approval");
                       void stop();

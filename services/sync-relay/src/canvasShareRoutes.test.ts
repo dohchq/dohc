@@ -76,6 +76,14 @@ const definition: DatasetDefinition = {
           required: true,
           unique: false,
         },
+        {
+          fieldId: id(10),
+          name: "Ticket",
+          sqlColumn: "ticket",
+          type: "attachment",
+          required: false,
+          unique: false,
+        },
       ],
     },
   ],
@@ -132,13 +140,23 @@ const definition: DatasetDefinition = {
     },
   ],
 } as DatasetDefinition;
-const schemaSql = "CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL,item TEXT NOT NULL);";
+const schemaSql =
+  "CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL,item TEXT NOT NULL,ticket TEXT);";
 const operationSource = `globalThis.operations={
-  submit(ctx,input){ctx.db.execute('INSERT INTO stock VALUES(?,?)',[ctx.requestId,input.item]);return true;},
-  read(ctx){return ctx.db.query('SELECT item FROM stock ORDER BY item');},
-  edit(ctx,input){ctx.db.execute('UPDATE stock SET item=? WHERE id=?',[input.item,input.id]);return true;},
+  submit(ctx,input){ctx.db.execute('INSERT INTO stock(id,item) VALUES(?,?)',[ctx.requestId,input.item]);return true;},
+  read(ctx,input){
+    if(input.fileId) return {fileId:ctx.db.query('SELECT ticket FROM stock WHERE ticket=?',[input.fileId])[0]?.ticket};
+    return ctx.db.query('SELECT item FROM stock ORDER BY item');
+  },
+  edit(ctx,input){
+    if(input.fileId){
+      ctx.files.attach(input.fileId);
+      ctx.db.execute('INSERT INTO stock VALUES(?,?,?)',[input.id,input.item,input.fileId]);
+    }else ctx.db.execute('UPDATE stock SET item=? WHERE id=?',[input.item,input.id]);
+    return true;
+  },
   tally(ctx){return ctx.db.query('SELECT count(*) AS n FROM stock');},
-  hook(ctx,input){ctx.db.execute('INSERT INTO stock VALUES(?,?)',[ctx.requestId,input.item]);return true;}
+  hook(ctx,input){ctx.db.execute('INSERT INTO stock(id,item) VALUES(?,?)',[ctx.requestId,input.item]);return true;}
 };`;
 const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
 const scope = { workspaceId: WS, datasetId: definition.datasetId };
@@ -583,6 +601,88 @@ describe("sharing a canvas", () => {
     );
     expect((await open()).status).toBe(404);
   });
+  it("checks the canvas grant on upload, attachment read and an in-flight upload during downgrade", async () => {
+    const { h, open, app, publish, shareId, grantId, candidate } = await sharedApp();
+    const capabilities = [
+      resolveAppDatasetCapability({ kind: "dataset", ...list([READ, EDIT]) }, revision),
+    ];
+    expect((await publish({ candidate: { ...candidate, capabilities } })).status).toBe(200);
+    const first = String((await json(await open())).accessRevision);
+    const bytes = Buffer.from("%PDF-");
+    const upload = (revision: string, key: string, body: BodyInit = bytes) =>
+      h(
+        request(BEN, `${app}/upload`, {
+          method: "POST",
+          duplex: "half",
+          body,
+          headers: {
+            "x-dohc-canvas-revision": revision,
+            "content-type": "application/octet-stream",
+            "x-dohc-app-meta": encodeURIComponent(
+              JSON.stringify({
+                authorityRevision: 1,
+                idempotencyKey: key,
+                name: "ticket.pdf",
+                byteLength: bytes.byteLength,
+                contentType: "application/pdf",
+              }),
+            ),
+          },
+        } as RequestInit),
+      );
+    const postApp = (path: string, revision: string, body: object) =>
+      h(
+        request(BEN, `${app}/${path}`, {
+          ...jsonBody({ authorityRevision: 1, ...body }),
+          headers: { "x-dohc-canvas-revision": revision, "content-type": "application/json" },
+        }),
+      );
+    const uploaded = await upload(first, "first");
+    expect(uploaded.status, await uploaded.clone().text()).toBe(200);
+    const { fileId } = (await json(uploaded)).file as { fileId: string };
+    const attached = await postApp("invoke", first, {
+      operation: "edit",
+      idempotencyKey: "attach",
+      input: { fileId, id: "1", item: "book" },
+    });
+    expect(attached.status, await attached.clone().text()).toBe(200);
+    const read = (revision: string) =>
+      postApp("file", revision, { fileId, operation: "read", input: { fileId } });
+    expect(await (await read(first)).text()).toBe("%PDF-");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = upload(
+      first,
+      "second",
+      new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            started.resolve();
+            await release.promise;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+    await started.promise;
+    try {
+      const retuned = await post(h, OWNER, `/sync/shares/${shareId}/grants/${grantId}/retune`, {
+        workspaceId: WS,
+        access: "view",
+      });
+      expect(retuned.status).toBe(200);
+    } finally {
+      release.resolve();
+    }
+    expect((await pending).status).toBe(404);
+    expect((await read(first)).status).toBe(404);
+    const current = String((await json(await open())).accessRevision);
+    expect((await upload(current, "third")).status).toBe(404);
+    expect(await (await read(current)).text()).toBe("%PDF-");
+  });
+
   it("intersects canvas app actions with the recipient's grant, level and approved versions", async () => {
     const { h, host, open, app, publish, shareId, grantId, candidate } = await sharedApp();
     const build = (...ids: string[]) => ({

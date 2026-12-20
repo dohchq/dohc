@@ -4,6 +4,27 @@ import { AppViewId, AppViewRequest } from "../ipc/bridgeContract";
 import { appViewExternalUrl, appViewLaunchUrl, appViewGuestPreferences } from "./appViews";
 
 describe("app view boundaries", () => {
+  it("opens a received app only by opaque reference and selected publication", () => {
+    const input = {
+      action: "openReceived",
+      workspaceId: "w",
+      viewId: "v",
+      canvasPlacementId: "p",
+      colorScheme: "light",
+      reference: "a".repeat(43),
+      publicationId: "b".repeat(64),
+    };
+    expect(AppViewRequest.safeParse(input).success).toBe(true);
+    for (const patch of [
+      { appRoot: "private" },
+      { agentId: "agent" },
+      { visitor: "signedOut" },
+      { reference: "../../app" },
+      { publicationId: undefined },
+      { shareId: "mine" },
+    ])
+      expect(AppViewRequest.safeParse({ ...input, ...patch }).success).toBe(false);
+  });
   it("accepts HTTP, HTTPS, and mailto links, and never exports loopback links", () => {
     for (const url of [
       "https://example.com/path",

@@ -43,7 +43,7 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
 - A list on a canvas shared below Edit is read-only. Below Edit the relay runs only a list's read operations, and the share operation refuses write operations when the canvas is shared at View or Comment. Lowering the level keeps the write operations the owner chose but leaves them unused, and raising it back to Edit brings them back.
 - A path grant can't leave out a subfolder today. Keeping list folders inside a canvas out of its grant needs a selector that leaves out paths, honored by the share filter, the recipient's copy and live reload. A list created in or moved into a shared canvas changes that list of left-out paths.
 - Only Data Collections can be included as lists. Document Collections, whose records are files, wait.
-- The relay can publish an app to an existing named canvas grant. Each level change reissues the same approved build for the grant's new generation. A recipient needs a fresh launch and can use only the list operations that both the app and the current grant allow. See [the canvas app boundary](../security-boundaries.md#a-named-canvas-recipient-runs-an-approved-build).
+- The owner can include a reviewed app build for an existing named canvas recipient in Manage apps. The recipient opens it from its widget in the shared view. Each level change reissues the same approved build for the grant's new generation. A recipient needs a fresh launch and can use only the list operations that both the app and the current grant allow. See [the canvas app boundary](../security-boundaries.md#a-named-canvas-recipient-runs-an-approved-build).
 - Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.
 - The share operation grants only the canvas's own Room: a channel, not a direct message, whose folder is the canvas folder and which the owner's log names. On its own, the chat lane accepts direct messages and channels the relay hasn't seen yet.
 - In a received share today, the recipient's agent can only read: Data Collection commands, file and page writes, and chat writes from the CLI are refused. Before membership is retired, the recipient's agent gets the list operations the owner granted and, at Edit, file and page writes, through the same operations as the shared view. It still doesn't post in the Room.
@@ -64,7 +64,6 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
 - [ADR 0019](0019-member-app-source-stays-off-the-synced-tree.md) still holds for personal apps on a shared list.
 - These wait for the first version and are accepted for now. [#5688](https://github.com/dohchq/dohc/issues/5688) tracks them.
   - Opening a received share on the phone, which today reads received work only through membership.
-  - Including and opening apps in the desktop canvas share controls.
   - Lists on a canvas shared by link.
   - Document Collections.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
