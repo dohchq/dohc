@@ -1654,6 +1654,7 @@ describe("CanvasRuntimeHost", () => {
       applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
       closeEngineYDocSession: vi.fn(async () => undefined),
       retryOwnerLiveQuarantine: vi.fn(async () => undefined),
+      stopOwnerLiveDocument: vi.fn(async () => ({ keptEdits: "kept" as const })),
     });
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -1678,6 +1679,21 @@ describe("CanvasRuntimeHost", () => {
         workspaceId: WORKSPACE.workspaceId,
         objectId: "object-1",
         incident: "incident-1",
+      }),
+    );
+
+    // A Stop that took them could not write the file: Try again writes them again.
+    status = {
+      ...SYNCED,
+      ownerLiveQuarantines: [kept({ recovery: "not-written", incident: "release:object-1" })],
+    };
+    act(() => emitActivity([]));
+    fireEvent.click(await screen.findByTestId("owner-live-unwritten-edits-toast-action"));
+    await waitFor(() =>
+      expect(api.stopOwnerLiveDocument).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        path: "notes.md",
+        again: { objectId: "object-1", recovery: "not-written" },
       }),
     );
 

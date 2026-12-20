@@ -30,6 +30,8 @@ type StatusProps = {
   onRetryLiveShares?: () => void;
   onRetryRefusedEdits?: () => void;
   onStopRefusedPages?: () => void;
+  onWriteKeptEditsAgain?: () => void;
+  onSaveKeptEditsCopy?: () => void;
   onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
   onConnectServer?: () => void;
   onSignInAgain?: () => void;
@@ -60,6 +62,8 @@ function ShellNotices(props: NoticeProps) {
       retryLiveShares: props.onRetryLiveShares,
       retryRefusedEdits: props.onRetryRefusedEdits,
       stopRefusedPages: props.onStopRefusedPages,
+      writeKeptEditsAgain: props.onWriteKeptEditsAgain,
+      saveKeptEditsCopy: props.onSaveKeptEditsCopy,
       openSharingDeclined: props.onOpenSharingDeclined,
       connectServer: props.onConnectServer,
       signInAgain: props.onSignInAgain,
@@ -356,7 +360,101 @@ describe("live editing Notices", () => {
     expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(within(row()).queryByRole("button", { name: "Stop live editing" })).toBeNull();
   });
+
+  it("offers only Try again for edits the server keeps, since a Stop leaves them there", async () => {
+    const user = userEvent.setup();
+    renderNotices({
+      syncStatus: keptEditsStatus({ storedOn: "server", incident: "server:outbox-1:1" }),
+      onRetryRefusedEdits: vi.fn(),
+      onStopRefusedPages: vi.fn(),
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-owner-live-refused-edits");
+    expect(row.textContent).toContain(
+      "The server refused live edits to Plan.md. Your edits are kept. Try again to send them again.",
+    );
+    expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Stop live editing" })).toBeNull();
+  });
+
+  it("announces a page the server refuses again after its Try again", async () => {
+    const user = userEvent.setup();
+    const steps = { onRetryRefusedEdits: vi.fn(), onStopRefusedPages: vi.fn() };
+    const toast = () => screen.queryByTestId("owner-live-refused-edits-toast");
+    const { rerender } = renderNotices({
+      syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:0" }),
+      ...steps,
+    });
+    await user.click(screen.getByLabelText("Dismiss live editing paused notice"));
+    expect(toast()).toBeNull();
+    // Try again raised the attempt count; nothing to do while it waits.
+    rerender(
+      noticeElement({
+        syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:1", recovery: "retrying" }),
+        ...steps,
+      }),
+    );
+    expect(toast()).toBeNull();
+    // Refused again, under the same attempt count.
+    rerender(
+      noticeElement({ syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:1" }), ...steps }),
+    );
+    expect(toast()).toBeTruthy();
+  });
+
+  it("offers to write again or save a copy of kept edits a Stop could not write", async () => {
+    const user = userEvent.setup();
+    const onWriteKeptEditsAgain = vi.fn();
+    const onSaveKeptEditsCopy = vi.fn();
+    const { rerender } = renderNotices({
+      syncStatus: keptEditsStatus({ recovery: "not-written", incident: "release:object-1" }),
+      onWriteKeptEditsAgain,
+      onSaveKeptEditsCopy,
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = () => screen.getByTestId("notice-owner-live-unwritten-edits");
+    expect(row().textContent).toContain(
+      "dohc stopped live editing for Plan.md but could not put your kept edits in the file. Try again to write them.",
+    );
+    await user.click(within(row()).getByRole("button", { name: "Try again" }));
+    expect(onWriteKeptEditsAgain).toHaveBeenCalledTimes(1);
+
+    rerender(
+      noticeElement({
+        syncStatus: keptEditsStatus({ recovery: "cannot-write", incident: "release:object-1" }),
+        onWriteKeptEditsAgain,
+        onSaveKeptEditsCopy,
+      }),
+    );
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    expect(row().textContent).toContain(
+      "dohc stopped live editing for Plan.md but could not put your kept edits in the file. Save a copy to keep them next to the file.",
+    );
+    expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(within(row()).getByRole("button", { name: "Save a copy" }));
+    expect(onSaveKeptEditsCopy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("notice-owner-live-refused-edits")).toBeNull();
+  });
 });
+
+function keptEditsStatus(
+  row: Partial<NonNullable<SyncStatusResult["ownerLiveQuarantines"]>[number]>,
+): SyncStatusResult {
+  return {
+    ...liveDeliveryStatus("active"),
+    ownerLiveQuarantines: [
+      {
+        objectId: "object-1",
+        path: "Plans/Plan.md",
+        reason: "live-edit-unadmitted",
+        storedOn: "this-computer",
+        incident: "outbox-1:head-1:0",
+        recovery: "paused",
+        ...row,
+      },
+    ],
+  };
+}
 
 function liveDeliveryStatus(
   ownerLiveDelivery: NonNullable<SyncStatusResult["ownerLiveDelivery"]>,

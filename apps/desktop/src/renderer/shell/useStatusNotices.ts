@@ -21,7 +21,7 @@ import type { Notice, NoticeAction, StatusNotice } from "../workbench/NoticeCent
 import { UPDATE_REQUIRED_LABEL, titleBarNamesServer } from "../workbench/WorkspaceSyncStatus";
 import { queueHoldsNote } from "../fileViewHost";
 import { errorDetails } from "./copyDetails";
-import { canRetryRefused, canStopRefused } from "./liveTryAgain";
+import { canRetryRefused, canStopRefused, unwrittenKeptEdits } from "./liveTryAgain";
 
 // What the person can do about a status row. An absent step offers nothing.
 export interface StatusSteps {
@@ -39,6 +39,9 @@ export interface StatusSteps {
   // live editing, which puts the kept edits in the file.
   retryRefusedEdits?: (() => void) | undefined;
   stopRefusedPages?: (() => void) | undefined;
+  // For kept edits a Stop could not write: write them again, or save a copy.
+  writeKeptEditsAgain?: (() => void) | undefined;
+  saveKeptEditsCopy?: (() => void) | undefined;
   openSharingDeclined?: ((versionId: string, objectId: string) => void) | undefined;
   connectServer?: (() => void) | undefined;
   signInAgain?: (() => void) | undefined;
@@ -242,12 +245,29 @@ const OWNER_LIVE_REFUSALS_BODY =
   "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
 // Pages whose edits the server refused, each read-only until its owner acts.
+// Only edits this computer keeps can go in the file by a Stop.
 const REFUSED_EDITS_TITLE = "Live editing paused";
-function refusedEditsBody(paths: readonly string[], canAct: boolean): string {
-  const name =
-    paths.length === 1 ? (paths[0]!.split("/").pop() ?? paths[0]) : `${paths.length} pages`;
-  return `The server refused live edits to ${name}. Your edits are kept.${canAct ? " Try again, or stop live editing to put them in the file." : ""}`;
+const pagesNamed = (paths: readonly string[]): string =>
+  paths.length === 1 ? (paths[0]!.split("/").pop() ?? paths[0]!) : `${paths.length} pages`;
+function refusedEditsBody(paths: readonly string[], retry: boolean, stop: boolean): string {
+  const next = stop
+    ? " Try again, or stop live editing to put them in the file."
+    : retry
+      ? " Try again to send them again."
+      : "";
+  return `The server refused live edits to ${pagesNamed(paths)}. Your edits are kept.${next}`;
 }
+// A Stop took a page's kept edits but could not write them to its file.
+const UNWRITTEN_EDITS_TITLE = "Kept edits not in the file";
+function unwrittenEditsBody(paths: readonly string[], write: boolean, copy: boolean): string {
+  return `dohc stopped live editing for ${pagesNamed(paths)} but could not put your kept edits in the file.${write ? " Try again to write them." : ""}${copy ? " Save a copy to keep them next to the file." : ""}`;
+}
+// One key per row's state, so a page refused again after a Try again is news.
+const keptEditsKey = (rows: readonly { objectId: string; recovery: string; incident: string }[]) =>
+  rows
+    .map((row) => `${row.objectId}:${row.recovery}:${row.incident}`)
+    .sort()
+    .join("\n");
 
 // A synced workspace that can't sync on this computer's session. No row
 // blames the server, and none has a dismiss: each stays until sync can run
@@ -390,6 +410,8 @@ export function useStatusNotices(input: {
     retryLiveShares,
     retryRefusedEdits,
     stopRefusedPages,
+    writeKeptEditsAgain,
+    saveKeptEditsCopy,
     openSharingDeclined,
     connectServer,
     signInAgain,
@@ -427,16 +449,20 @@ export function useStatusNotices(input: {
   const liveDeliveryPlace = `${workspaceId}\0owner-live-delivery`;
   const refusalsPlace = `${workspaceId}\0owner-live-refusals`;
   const refusedPlace = `${workspaceId}\0owner-live-refused-edits`;
-  // Each refusal is news: a page refused again after a Try again shows again.
+  const unwrittenPlace = `${workspaceId}\0owner-live-unwritten-edits`;
   const refused = useMemo(
     () => (status?.ownerLiveQuarantines ?? []).filter(queueHoldsNote),
     [status],
   );
+  const unwritten = useMemo(
+    () => (status?.ownerLiveQuarantines ?? []).filter(unwrittenKeptEdits),
+    [status],
+  );
   const refusedKey = refused.length
-    ? `${workspaceId}:refused-edits:${refused
-        .map((row) => row.incident)
-        .sort()
-        .join("\n")}`
+    ? `${workspaceId}:refused-edits:${keptEditsKey(refused)}`
+    : null;
+  const unwrittenKey = unwritten.length
+    ? `${workspaceId}:unwritten-edits:${keptEditsKey(unwritten)}`
     : null;
   // Recovery forgets the dismissal, so the next failure is announced again
   // instead of staying silent behind an answer about an older one.
@@ -445,7 +471,16 @@ export function useStatusNotices(input: {
     if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
     if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
     if (!refusedKey) toldConditions.delete(refusedPlace);
-  }, [status, liveDeliveryPlace, refusalsPlace, refusedKey, refusedPlace]);
+    if (!unwrittenKey) toldConditions.delete(unwrittenPlace);
+  }, [
+    status,
+    liveDeliveryPlace,
+    refusalsPlace,
+    refusedKey,
+    refusedPlace,
+    unwrittenKey,
+    unwrittenPlace,
+  ]);
   // Keyed, so an unchanged status keeps one copy object.
   const pausedPaths = status?.ownerLivePausedPaths?.join("\n") ?? "";
   const liveDelivery = useMemo(
@@ -552,44 +587,94 @@ export function useStatusNotices(input: {
       });
     }
 
-    if (refusedKey) {
-      const actions = [
-        retryRefusedEdits && refused.some(canRetryRefused)
-          ? { label: "Try again", onClick: retryRefusedEdits }
-          : null,
-        stopRefusedPages && refused.some(canStopRefused)
-          ? { label: "Stop live editing", onClick: stopRefusedPages }
-          : null,
-      ].filter((action): action is NoticeAction => action !== null);
-      const paths = refused.map((row) => row.path);
-      const body = refusedEditsBody(paths, actions.length > 0);
+    // Kept edits the person can act on, from the Notice itself. One that only
+    // waits on a step already taken shows no toast.
+    const keptEditsNotice = (input: {
+      id: string;
+      title: string;
+      body: string;
+      rows: readonly { path: string; reason: string }[];
+      actions: Array<NoticeAction | null>;
+      key: string;
+      place: string;
+      closeLabel: string;
+    }) => {
+      const actions = input.actions.filter((action): action is NoticeAction => action !== null);
       next.push({
-        id: "owner-live-refused-edits",
+        id: input.id,
         tone: "warning",
-        title: REFUSED_EDITS_TITLE,
-        body,
+        title: input.title,
+        body: input.body,
         ...(actions.length ? { actions } : {}),
-        onRead: () => tell(refusedPlace, refusedKey),
-        revision: refusedKey,
+        onRead: () => tell(input.place, input.key),
+        revision: input.key,
         copy: {
           report: errorDetails([
-            ["Live editing", REFUSED_EDITS_TITLE],
-            ["Detail", body],
-            ...paths.map((path): [string, string] => ["File", path]),
-            ...refused.map((row): [string, string] => ["Reason", row.reason]),
+            ["Live editing", input.title],
+            ["Detail", input.body],
+            ...input.rows.flatMap((row): [string, string][] => [
+              ["File", row.path],
+              ["Reason", row.reason],
+            ]),
             ["Workspace id", workspaceId],
           ]),
         },
         Icon: AlertTriangle,
-        ...(toldConditions.get(refusedPlace)?.news === refusedKey
+        ...(actions.length === 0 || toldConditions.get(input.place)?.news === input.key
           ? {}
           : {
               toast: {
-                testId: "owner-live-refused-edits-toast",
-                actionTestId: "owner-live-refused-edits-toast-action",
-                closeLabel: "Dismiss live editing paused notice",
+                testId: `${input.id}-toast`,
+                actionTestId: `${input.id}-toast-action`,
+                closeLabel: input.closeLabel,
               },
             }),
+      });
+    };
+    if (refusedKey) {
+      const retry = refused.some(canRetryRefused) ? retryRefusedEdits : undefined;
+      const stop = refused.some(canStopRefused) ? stopRefusedPages : undefined;
+      keptEditsNotice({
+        id: "owner-live-refused-edits",
+        title: REFUSED_EDITS_TITLE,
+        body: refusedEditsBody(
+          refused.map((row) => row.path),
+          !!retry,
+          !!stop,
+        ),
+        rows: refused,
+        actions: [
+          retry ? { label: "Try again", onClick: retry } : null,
+          stop ? { label: "Stop live editing", onClick: stop } : null,
+        ],
+        key: refusedKey,
+        place: refusedPlace,
+        closeLabel: "Dismiss live editing paused notice",
+      });
+    }
+    if (unwrittenKey) {
+      const write = unwritten.some((row) => row.recovery === "not-written")
+        ? writeKeptEditsAgain
+        : undefined;
+      const copy = unwritten.some((row) => row.recovery === "cannot-write")
+        ? saveKeptEditsCopy
+        : undefined;
+      keptEditsNotice({
+        id: "owner-live-unwritten-edits",
+        title: UNWRITTEN_EDITS_TITLE,
+        body: unwrittenEditsBody(
+          unwritten.map((row) => row.path),
+          !!write,
+          !!copy,
+        ),
+        rows: unwritten,
+        actions: [
+          write ? { label: "Try again", onClick: write } : null,
+          copy ? { label: "Save a copy", onClick: copy } : null,
+        ],
+        key: unwrittenKey,
+        place: unwrittenPlace,
+        closeLabel: "Dismiss kept edits notice",
       });
     }
 
@@ -800,6 +885,9 @@ export function useStatusNotices(input: {
     refused,
     refusedKey,
     refusedPlace,
+    unwritten,
+    unwrittenKey,
+    unwrittenPlace,
     tell,
     openConflicts,
     refreshShareView,
@@ -809,6 +897,8 @@ export function useStatusNotices(input: {
     retryLiveShares,
     retryRefusedEdits,
     stopRefusedPages,
+    writeKeptEditsAgain,
+    saveKeptEditsCopy,
     openSharingDeclined,
     connectServer,
     signInAgain,

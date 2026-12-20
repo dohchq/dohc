@@ -73,7 +73,10 @@ import {
   resumeLiveEditing,
   retryLiveShares,
   retryRefusedEdits,
+  saveKeptEditsCopy,
   stopRefusedPages,
+  unwrittenKeptEdits,
+  writeKeptEditsAgain,
   type LiveTryAgain,
 } from "../shell/liveTryAgain";
 import { namedList } from "../../ipc/errorWords";
@@ -553,6 +556,8 @@ export function CanvasRuntimeHost(props: {
   // error row acts on the current refusal.
   const refusedRef = useRef<OwnerLiveQuarantine[]>([]);
   refusedRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(queueHoldsNote);
+  const unwrittenRef = useRef<OwnerLiveQuarantine[]>([]);
+  unwrittenRef.current = (syncStatus?.ownerLiveQuarantines ?? []).filter(unwrittenKeptEdits);
   const retryRefused = useCallback(
     () =>
       tryLiveAgain(
@@ -569,6 +574,26 @@ export function CanvasRuntimeHost(props: {
         "No page in this workspace can stop live editing now.",
         () => stopRefused(),
         "dohc could not stop live editing for",
+      ),
+    [tryLiveAgain],
+  );
+  const writeUnwritten = useCallback(
+    () =>
+      tryLiveAgain(
+        (id) => writeKeptEditsAgain(id, unwrittenRef.current),
+        "No page in this workspace has kept edits to write now.",
+        () => writeUnwritten(),
+        "dohc could not write the kept edits for",
+      ),
+    [tryLiveAgain],
+  );
+  const copyUnwritten = useCallback(
+    () =>
+      tryLiveAgain(
+        (id) => saveKeptEditsCopy(id, unwrittenRef.current),
+        "No page in this workspace has kept edits to save now.",
+        () => copyUnwritten(),
+        "dohc could not save a copy of the kept edits for",
       ),
     [tryLiveAgain],
   );
@@ -824,6 +849,8 @@ export function CanvasRuntimeHost(props: {
     onRetryLiveShares: retryShares,
     onRetryRefusedEdits: retryRefused,
     onStopRefusedPages: stopRefused,
+    onWriteKeptEditsAgain: writeUnwritten,
+    onSaveKeptEditsCopy: copyUnwritten,
     onConnectServer: openConnectServer,
     onSignInAgain: openSignInAgain,
     onConfirmSyncAccount: () => openSyncSheet("sync"),
