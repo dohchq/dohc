@@ -4,6 +4,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
+import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive } from "./CanvasLive";
@@ -675,4 +676,80 @@ it("routes schedule settings from a table widget to Automations instead of Agent
   expect(probe.onOpenScheduleSettings).toBeTypeOf("function");
   probe.onOpenScheduleSettings?.();
   expect(openSettings).toHaveBeenCalledExactlyOnceWith("automations");
+});
+
+it("says only that the app stopped when it crashes while its automatic updates are turning on", async () => {
+  const report = vi.fn();
+  const ctx = {
+    workspaceId: "home",
+    open: vi.fn(),
+    report,
+    refresh: vi.fn(),
+  } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "orders" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  let emit!: (event: AppViewEvent) => void;
+  const turningOn = deferred<never>();
+  const appView = vi.fn(async (input: { action: string; viewId?: string }) => {
+    if (input.action === "open")
+      return {
+        kind: "opened",
+        viewId: input.viewId,
+        publicationId: "orders",
+        partition: "owner-orders",
+        url: "http://127.0.0.1:43101/",
+        liveReload: true,
+        autoUpdate: true,
+        visitors: false,
+      };
+    if (input.action === "liveReload") return turningOn.promise;
+    return { kind: "closed", viewId: input.viewId };
+  });
+  vi.stubGlobal("dohcDesktop", {
+    appView,
+    onWorkspaceActivity: () => () => {},
+    onAppViewEvent: (listener: typeof emit) => {
+      emit = listener;
+      return () => {};
+    },
+    getSitePackage: async () => ({ root: "orders", title: "Order form" }),
+    onLocalAppsChanged: () => () => {},
+    publishOwnerApp: async () => ({
+      kind: "localChecked",
+      review: "approved",
+      approval: null,
+      ended: [],
+    }),
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>,
+  );
+  const guest = await screen.findByTestId("app-view-webview");
+  const viewId = guest.dataset.cvView!;
+  // The app's own document loads in the frame the bootstrap page adds, so its automatic updates turn on.
+  act(() => {
+    guest.dispatchEvent(
+      Object.assign(new Event("did-frame-navigate"), { isMainFrame: false, url: "about:srcdoc" }),
+    );
+    guest.dispatchEvent(Object.assign(new Event("did-frame-finish-load"), { isMainFrame: false }));
+  });
+  await vi.waitFor(() =>
+    expect(appView).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "liveReload", on: true }),
+    ),
+  );
+  // The app throws as it starts, before main answers. Its view closes, so main then refuses.
+  act(() => emit({ viewId, kind: "app-crashed", message: "TypeError: trips is undefined" }));
+  await screen.findByText("This app stopped working.");
+  await act(async () => {
+    turningOn.reject(new Error("Open this app before turning on live reload."));
+    await turningOn.promise.catch(() => undefined);
+  });
+  expect(report.mock.calls.map(([message]) => message)).toEqual(["This app stopped working."]);
 });
