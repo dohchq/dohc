@@ -113,7 +113,12 @@ export function useShareAfterSetup(input: {
   const reported = useRef<unknown>(null);
   useEffect(() => {
     if (!waiting || waiting.token !== tokenRef.current) return;
-    if (stopped.current || shareView || waiting.session !== session) {
+    if (
+      stopped.current ||
+      shareView ||
+      waiting.session !== session ||
+      (!setupOpen && !waiting.signedIn)
+    ) {
       cancel();
       return;
     }
@@ -154,6 +159,7 @@ export function useShareAfterSetup(input: {
   }, [
     waiting,
     session,
+    setupOpen,
     changedAccount,
     stopped,
     shareView,

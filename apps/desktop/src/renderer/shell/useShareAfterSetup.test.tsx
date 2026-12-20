@@ -22,6 +22,7 @@ const ready = { ...account, workspaceSynced: true, workspaceSyncConnected: true 
 
 function setup() {
   let workspaceId = "ws";
+  let setupOpen = true;
   const setDialog = vi.fn();
   const showWarningNotice = vi.fn();
   const hook = renderHook(
@@ -31,7 +32,7 @@ function setup() {
         session: useWorkspaceSession(),
         stopped: { current: false },
         status,
-        setupOpen: true,
+        setupOpen,
         shareView: false,
         setDialog,
         refreshFiles: vi.fn(),
@@ -50,6 +51,10 @@ function setup() {
     ...hook,
     setDialog,
     showWarningNotice,
+    showSetup: (open: boolean) => {
+      setupOpen = open;
+      hook.rerender(ready);
+    },
     switchWorkspace: () => {
       workspaceId = "other-home";
       hook.rerender(ready);
@@ -83,17 +88,20 @@ it("does not reopen a deleted canvas whose folder still exists", async () => {
   expect(setDialog).not.toHaveBeenCalledWith("share", expect.anything());
 });
 
-it.each(["cancel", "account switch", "home switch"])(
+it.each(["cancel", "account switch", "home switch", "leaving and reopening Sync"])(
   "ignores a late canvas read after %s",
   async (action) => {
     const read = Promise.withResolvers<{ layout: { id: string; title: string } }>();
     readLayout.mockReturnValue(read.promise);
-    const { result, rerender, setDialog, switchWorkspace } = setup();
+    const { result, rerender, setDialog, switchWorkspace, showSetup } = setup();
     rerender(ready);
     expect(readLayout).toHaveBeenCalledOnce();
     if (action === "cancel") act(() => result.current.cancel());
     else if (action === "home switch") switchWorkspace();
-    else rerender({ ...ready, sessionKey: "other" });
+    else if (action === "leaving and reopening Sync") {
+      showSetup(false);
+      showSetup(true);
+    } else rerender({ ...ready, sessionKey: "other" });
     await act(async () => {
       read.resolve({ layout: { id, title: "Print fair" } });
     });

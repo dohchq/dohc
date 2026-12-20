@@ -939,7 +939,9 @@ export function CanvasRuntimeHost(props: {
     session,
     stopped: stoppedRef,
     status: cloudStatus,
-    setupOpen: Boolean(dialog.cloud || dialog.settings?.section === "cloud"),
+    setupOpen: Boolean(
+      dialog.cloud || (dialog.settings?.section === "cloud" && syncSheetTab === "sync"),
+    ),
     shareView: false,
     setDialog,
     refreshFiles: refreshFilesForHooks,

@@ -573,6 +573,22 @@ describe("registered cloud handlers", () => {
     expect(h.setRemote).not.toHaveBeenCalled();
   });
 
+  it("rechecks the account after waiting for the home to be ready for sync", async () => {
+    const h = await harness();
+    h.assertCanStartSync.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, userId: "other" });
+    });
+    await expect(
+      h.invoke(CHANNELS.cloudEnableSync, {
+        workspaceId: "existing",
+        expectedSessionKey: chatShareSessionKey(credentials),
+      }),
+    ).rejects.toThrow("another sign-in replaced this session");
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.sendUp).not.toHaveBeenCalled();
+    expect(h.setRemote).not.toHaveBeenCalled();
+  });
+
   it("rejects credentials retired during enrollment's load before claiming a relay workspace", async () => {
     const h = await harness();
     const started = deferred();
