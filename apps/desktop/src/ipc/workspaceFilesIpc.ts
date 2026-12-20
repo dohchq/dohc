@@ -109,6 +109,13 @@ export function createWorkspaceFilesIpc<
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,
   ) => Promise<Result>;
+  // Runs an import's copy so History credits the files that landed to the
+  // person who imported them, even while an agent runs.
+  importAsPerson?: <Result>(
+    workspace: Workspace,
+    copy: () => Promise<Result>,
+    landed: (result: Result) => readonly string[],
+  ) => Promise<Result>;
 }) {
   const {
     app,
@@ -130,6 +137,7 @@ export function createWorkspaceFilesIpc<
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock,
+    importAsPerson = (_workspace, copy) => copy(),
   } = dependencies;
   const previews = documentPreviews<Sender>();
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
@@ -437,22 +445,28 @@ export function createWorkspaceFilesIpc<
                 storedShareMounts(currentWorkspace),
                 shareMountRegistryIsPresent(currentWorkspace),
               );
-              if (screenAgainstRoots === null) {
-                const picked = await screenPickedPaths(absolutePaths);
-                return await copyIntoWorkspace(
-                  workspace.rootPath,
-                  picked.usable,
-                  input.targetDir,
-                  picked.skips,
-                  maxFileBytes,
-                );
-              }
-              return await importDroppedPaths(
-                workspace.rootPath,
-                absolutePaths,
-                screenAgainstRoots,
-                input.targetDir,
-                maxFileBytes,
+              return await importAsPerson(
+                currentWorkspace,
+                async () => {
+                  if (screenAgainstRoots === null) {
+                    const picked = await screenPickedPaths(absolutePaths);
+                    return await copyIntoWorkspace(
+                      workspace.rootPath,
+                      picked.usable,
+                      input.targetDir,
+                      picked.skips,
+                      maxFileBytes,
+                    );
+                  }
+                  return await importDroppedPaths(
+                    workspace.rootPath,
+                    absolutePaths,
+                    screenAgainstRoots,
+                    input.targetDir,
+                    maxFileBytes,
+                  );
+                },
+                (outcome) => outcome.imported,
               );
             }
             return shareViewImportResult(

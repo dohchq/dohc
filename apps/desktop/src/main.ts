@@ -10846,6 +10846,11 @@ function registerIpcHandlers(): AgentDoors {
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock: withActiveVersionLock,
+    importAsPerson: async (workspace, copy, landed) => {
+      const person = await localPerson();
+      const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
+      return capture ? await capture.addFilesAs(person, copy, landed) : await copy();
+    },
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
 

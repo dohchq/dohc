@@ -136,6 +136,7 @@ import { atomicReplaceFile } from "../atomicReplaceFile";
 import { SECRET_KEY_RELATIVE_PATH } from "./workspaceDataKey";
 import { folderEntriesOrNone } from "./folderEntries";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
 import {
@@ -905,6 +906,16 @@ export interface WorkspaceEngineCapture {
     },
     work: (engine: AuthoredPathChanges) => Promise<Result>,
     removed: (result: Result) => readonly string[],
+  ): Promise<Result>;
+  // While an agent runs, runs `work`, which adds files to the disk, while
+  // capture records nothing, then records the files `added` names under
+  // `author`, so the agent is not credited with them. Capture records anything
+  // else once the hold ends. With no agent running, or when History cannot
+  // hold capture, `work` runs on its own.
+  addFilesAs<Result>(
+    author: MomentWriteAuthor,
+    work: () => Promise<Result>,
+    added: (result: Result) => readonly string[],
   ): Promise<Result>;
   // Apply runs on the same capture chain as local batch capture and version
   // operations. The task owns apply, materialization, and the cursor commit.
@@ -2110,6 +2121,11 @@ export function createWorkspaceEngineCapture(
   let observationResync: Promise<void> = Promise.resolve();
   let stopped = false;
   let shuttingDown = false;
+  // Whether the last run asked for, or the run capture still credits, is an agent's.
+  let agentRunAsked = false;
+  let agentRunApplied = false;
+  // Imports copying with no run; a run starting waits for them.
+  const addingWithoutRun = new Set<Promise<unknown>>();
   const durableLocalListeners = new Set<(path: string) => void>();
   let ydocOpenAbort = new AbortController();
   const captureWaitAbort = new AbortController();
@@ -6852,9 +6868,23 @@ export function createWorkspaceEngineCapture(
     setActiveAgentRun(submitted) {
       // The run as submitted; a caller changing its object later changes nothing here.
       const run = structuredClone(submitted);
+      agentRunAsked = run !== null;
       return enqueueResult("daemon capture authorship", async () => {
         const engine = await engineStore();
         if (run === null) await engine.flushCapture?.();
+        else {
+          // What landed before, imports still copying included, is not the
+          // run's. A copy still going after 10 s (900 files took 3 s), or at
+          // quit, goes to the run as before.
+          if (addingWithoutRun.size > 0)
+            await Promise.race([
+              Promise.allSettled(addingWithoutRun),
+              delay(10_000, undefined, { signal: captureWaitAbort.signal, ref: false }).catch(
+                () => undefined,
+              ),
+            ]);
+          await engine.flushCapture?.().catch(() => undefined);
+        }
         await engine.setCaptureAuthor?.(
           run === null
             ? null
@@ -6866,6 +6896,7 @@ export function createWorkspaceEngineCapture(
                 ...(run.depth > 0 ? { depth: run.depth } : {}),
               },
         );
+        agentRunApplied = run !== null;
       });
     },
 
@@ -7282,6 +7313,76 @@ export function createWorkspaceEngineCapture(
             await endCaptureHold((holdId) => releaseCapture.call(engine, holdId), holdId);
           }
         });
+      });
+    },
+
+    addFilesAs(submittedAuthor, work, added) {
+      const author = structuredClone(submittedAuthor);
+      let started = false;
+      const run = () => {
+        started = true;
+        return work();
+      };
+      // Holding capture through a large copy delays saves, so only a run that
+      // capture would credit is worth it.
+      if (stopped || shuttingDown || !(agentRunAsked || agentRunApplied)) {
+        const adding = run();
+        addingWithoutRun.add(adding);
+        const done = () => addingWithoutRun.delete(adding);
+        adding.then(done, done);
+        return adding;
+      }
+      return enqueueResult("authored file add", async () => {
+        const engine = await engineStore();
+        const { holdCapture, renewCapture, releaseCapture } = engine;
+        if (!holdCapture || !renewCapture || !releaseCapture) return await run();
+        await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+        const versionId = await activeVersionIdOf(engine);
+        const policy = await readPolicyForTask();
+        const { holdId, leaseMs } = await holdCapture.call(engine, {});
+        const lease = keepCaptureHold((id) => renewCapture.call(engine, id), holdId, leaseMs);
+        // Whether History now holds the file under the author. Capture
+        // records any file this leaves once the hold ends.
+        const record = async (path: string) => {
+          assertEngineWritablePath(path, policy);
+          const real = await assertResolvedWorkspacePath({
+            rootPath,
+            absolutePath: join(rootPath, path),
+            spelled: path,
+            label: "Added file",
+            access: "write",
+          });
+          // A link or another spelling leads somewhere else.
+          if (real.relative !== path) return false;
+          const disk = await readDiskTextState(rootPath, path);
+          if (disk.kind !== "text" && disk.kind !== "binary") return false;
+          // Each file is its own row, as a file the window creates is.
+          const metadata = {
+            origin: localFileOrApi(author),
+            summary: `Created ${pathBasename(path)}`,
+            correlationId: `authored-write-${createId()}`,
+          };
+          await writeIfChanged(engine, versionId, path, disk, metadata, author);
+          return true;
+        };
+        try {
+          const result = await run();
+          // Folder markers come first, as capture records them. One left to
+          // capture leaves the files after it too, so a folder's rule is
+          // never recorded after the files it hides.
+          const steps = added(result).map((path) => ({ path, delete: false }));
+          for (const path of await orderFileSteps(engine, steps).catch(() => [])) {
+            if (!(await record(path).catch(() => false)) && isFolderMarkerPath(path)) break;
+          }
+          return result;
+        } finally {
+          lease.stop();
+          await endCaptureHold((id) => releaseCapture.call(engine, id), holdId);
+        }
+      }).catch((error: unknown) => {
+        // History could not hold capture, and nothing was added yet.
+        if (!started) return work();
+        throw error;
       });
     },
 

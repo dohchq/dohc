@@ -18,6 +18,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { protectedWriteCopies } from "./protectedWriteCopies";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLiveSessions } from "../testing/liveEngineSessions";
@@ -50,6 +51,7 @@ vi.mock("node:timers/promises", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
+const AGENT_RUN = { agentId: "test-agent", onBehalfOf: "local", agentRunId: "run", depth: 0 };
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -704,6 +706,126 @@ describe("workspaceEngineCapture agent attribution", () => {
     });
     expect(await readFile(target, "utf8")).toBe("version: 1\nautomations: []\n");
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);
+    await engine.stop();
+  });
+
+  it("records the files an import adds during a run under the person, while capture records nothing", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
+    const sent = (method: string) => requests.findIndex((request) => request.method === method);
+
+    // With no agent running, capture credits nobody, so the import holds nothing.
+    await engine.addFilesAs(
+      RESTORER,
+      async () => [],
+      (paths) => paths,
+    );
+    expect(sent("capture.hold")).toBe(-1);
+    await engine.setActiveAgentRun(AGENT_RUN);
+
+    const outcome = await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        expect(sent("capture.hold")).toBeGreaterThanOrEqual(0);
+        await write(root, "notes/trip.txt", "Trip notes\n");
+        await write(root, "notes/dot.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]));
+        return { imported: ["notes/trip.txt", "notes/dot.png"] };
+      },
+      (result) => result.imported,
+    );
+
+    expect(outcome.imported).toEqual(["notes/trip.txt", "notes/dot.png"]);
+    expect(await liveMomentAuthors(engine)).toEqual([[RESTORER], [RESTORER]]);
+    expect(sent("capture.release")).toBeGreaterThan(sent(VERSIONED_METHOD.textWrite));
+
+    // A copy that fails once it started is not run again.
+    let copies = 0;
+    const failed = engine.addFilesAs(
+      RESTORER,
+      async () => {
+        copies += 1;
+        throw new Error("The copy failed.");
+      },
+      () => [],
+    );
+    await expect(failed).rejects.toThrow("The copy failed.");
+    expect(copies).toBe(1);
+    await engine.stop();
+  });
+
+  it("credits a run that starts during an import only after the import landed", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { requests });
+    const sent = (method: string) => requests.findIndex((request) => request.method === method);
+    let landed = -1;
+
+    await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        await write(root, "notes/trip.txt", "Trip notes\n");
+        // The person asks the agent for something while the copy goes on.
+        const starting = engine.setActiveAgentRun(AGENT_RUN);
+        // Time for a run start that does not wait to reach the engine.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        await write(root, "notes/dot.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]));
+        landed = requests.length;
+        void starting;
+        return ["notes/trip.txt", "notes/dot.png"];
+      },
+      (paths) => paths,
+    );
+    await engine.flush();
+
+    // Capture records the import with nobody's name before the agent is credited.
+    expect(sent("capture.setAuthor")).toBeGreaterThanOrEqual(landed);
+    expect(requests.slice(landed, sent("capture.setAuthor")).map((r) => r.method)).toContain(
+      "capture.flush",
+    );
+    await engine.stop();
+  });
+
+  it("starts a run during an import that never finishes once the wait runs out", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    void engine.addFilesAs(
+      RESTORER,
+      () => new Promise<string[]>(() => {}),
+      (paths) => paths,
+    );
+    vi.mocked(sleep).mockResolvedValueOnce(undefined);
+
+    await engine.setActiveAgentRun(AGENT_RUN);
+    expect(vi.mocked(sleep)).toHaveBeenCalledWith(10_000, undefined, expect.anything());
+    await engine.stop();
+  });
+
+  it("records a dropped folder's rule before the files it hides, and nothing through a link", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    const elsewhere = await createTestScratch("dohc-engine-capture-elsewhere-");
+    await write(elsewhere, "key.txt", "not the person's\n");
+    await mkdir(join(root, "notes"), { recursive: true });
+    await engine.setActiveAgentRun(AGENT_RUN);
+
+    await engine.addFilesAs(
+      RESTORER,
+      async () => {
+        await write(root, "Plans/salary.md", "Salary\n");
+        await write(root, "Plans/.dohc-access", "members: none\n");
+        // The folder the copy made is a link by the time History reads it.
+        await symlink(elsewhere, join(root, "notes/photos"), "junction");
+        return ["Plans/salary.md", "Plans/.dohc-access", "notes/photos/key.txt"];
+      },
+      (paths) => paths,
+    );
+
+    const moments = (await engine.listMoments({ limit: 50 })).moments;
+    expect(moments.map((moment) => moment.path).reverse()).toEqual([
+      "Plans/.dohc-access",
+      "Plans/salary.md",
+    ]);
     await engine.stop();
   });
 });
