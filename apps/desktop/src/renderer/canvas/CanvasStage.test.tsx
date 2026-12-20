@@ -487,3 +487,24 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
   expect(screen.queryByRole("menuitem", { name: "Reset size", hidden: true })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Remove from canvas", hidden: true })).toBeNull();
 });
+
+it("brings a widget into view only when part of it is out of view, framing what it is given", () => {
+  const { ref, onCamera } = setup();
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
+  onCamera.mockClear();
+
+  act(() => ref.current!.reveal({ x: -420, y: -260, width: 300, height: 200 }));
+  expect(onCamera).not.toHaveBeenCalled();
+
+  act(() => ref.current!.reveal({ x: 300, y: 0, width: 300, height: 200 }));
+  expect(ref.current!.center()).toEqual({ x: 450, y: 100 });
+  expect(onCamera.mock.lastCall![0]).toMatchObject({ zoom: 1 });
+
+  act(() =>
+    ref.current!.reveal(
+      { x: 1600, y: 0, width: 200, height: 200 },
+      { x: 1000, y: 0, width: 800, height: 400 },
+    ),
+  );
+  expect(ref.current!.center()).toEqual({ x: 1400, y: 200 });
+});

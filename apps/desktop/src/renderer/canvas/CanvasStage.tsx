@@ -36,6 +36,9 @@ export type CanvasPosition = { center: Point; zoom: number };
 export interface CanvasStageHandle {
   restore(position: CanvasPosition | null): void;
   centerOn(bounds: Bounds): void;
+  // Leaves the view alone while `bounds` is fully in it. Otherwise centres on `frame`, or on
+  // `bounds`, at the current zoom.
+  reveal(bounds: Bounds, frame?: Bounds): void;
   zoomBy(factor: number): void;
   reset(): void;
   fit(): void;
@@ -267,6 +270,7 @@ export function CanvasStage(props: Props) {
     drawingBounds.current ? [...placements, { bounds: drawingBounds.current }] : placements;
   const fit = () => change(fitCamera(rect(), allBounds()), true);
   const fitWidget = (p: Placement) => change(fitCamera(rect(), [p], 3));
+  const centerOn = (bounds: Bounds) => change(fitCamera(rect(), [{ bounds }], live.current.zoom));
   useImperativeHandle(props.ref, () => ({
     restore(position) {
       const area = rect();
@@ -283,7 +287,21 @@ export function CanvasStage(props: Props) {
       props.onCamera(next, position);
       paint(next);
     },
-    centerOn: (bounds) => change(fitCamera(rect(), [{ bounds }], live.current.zoom)),
+    centerOn,
+    reveal(bounds, frame = bounds) {
+      const { center: middle, width, height } = viewport(rect());
+      const { zoom } = live.current;
+      const mid = world(live.current, middle);
+      const halfW = width / (2 * zoom),
+        halfH = height / (2 * zoom);
+      if (
+        bounds.x < mid.x - halfW ||
+        bounds.x + bounds.width > mid.x + halfW ||
+        bounds.y < mid.y - halfH ||
+        bounds.y + bounds.height > mid.y + halfH
+      )
+        centerOn(frame);
+    },
     zoomBy,
     reset,
     fit,
