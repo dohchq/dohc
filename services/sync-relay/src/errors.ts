@@ -127,7 +127,7 @@ export const RELAY_ERROR_MESSAGES: Readonly<Record<RelayErrorCode, string>> = Ob
   "host-not-loaded":
     "Live editing did not stop. The server has not loaded this document yet and may hold recent edits to it. Try again in a moment.",
   "proposal-file-live":
-    "dohc could not accept these changes because a file in them is being edited live. Stop live editing for it in Live documents, then accept them.",
+    "dohc could not accept these changes because a file in them is being edited live. Stop live editing for it with dohc document stop, or ask your agent to, then accept them.",
   dependents_changed: "active dependent grants changed",
   discussion_limit_reached: "discussion message limit reached",
   discussion_rate_limited: "discussion message rate limit reached",

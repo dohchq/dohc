@@ -373,7 +373,7 @@ export function createServerOwnerConnection(options: {
                 "error" in value &&
                 typeof value.error === "string"
                 ? value.error
-                : "This document changed. Open Live documents to check it.",
+                : "This document changed. Check where it stands now, then try again.",
             );
           }
           if (!response.ok)

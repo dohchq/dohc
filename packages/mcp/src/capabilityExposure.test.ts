@@ -26,6 +26,11 @@ it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) 
   expect(await advertisedCapabilityTools(level === "owner" ? undefined : level)).toEqual(expected);
 });
 
+it("sends no one to the retired Live documents screen in tool descriptions", async () => {
+  for (const tool of await advertisedCapabilityTools(undefined))
+    expect(JSON.stringify(tool), tool.name).not.toMatch(/Live documents/);
+});
+
 it("offers workspace setup only to the owner's own agents", async () => {
   const setup = [
     "dohc_read_automation_host",

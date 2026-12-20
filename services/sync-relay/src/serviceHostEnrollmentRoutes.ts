@@ -315,7 +315,7 @@ class KeptEditsConflict extends Error {
   constructor(readonly code: "kept-edits-changed" | "kept-edits-earlier") {
     super(
       code === "kept-edits-changed"
-        ? "This document changed. Open Live documents to check it."
+        ? "This document changed. Check where it stands now, then try again."
         : "The server kept these edits in an earlier copy of this workspace. Save a recovery copy to get them back.",
     );
   }

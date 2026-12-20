@@ -182,6 +182,13 @@ describe("main inventories", () => {
     };
     expect(help).toEqual(expectedHelp);
   });
+  it("sends no one to the retired Live documents screen in CLI help", () => {
+    for (const [group, command] of Object.entries(CLI_COMMANDS))
+      for (const verb of Object.keys(command.verbs))
+        expect(renderCliHelp({ help: [group, verb] }), `${group} ${verb}`).not.toMatch(
+          /Live\s+documents/,
+        );
+  });
   it("pins each row's guard, scope, handler check, and capability to the hand-edited admission record", () => {
     expect(
       Object.fromEntries(

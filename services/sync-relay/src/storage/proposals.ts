@@ -221,8 +221,8 @@ export function settleShareProposalInTransaction(
 
 function liveFilesMessage(path: string, count: number): string {
   return count === 1
-    ? `dohc could not accept these changes because ${path} is being edited live. Stop live editing for it in Live documents, then accept them.`
-    : `dohc could not accept these changes because ${path} and ${count - 1} more ${count === 2 ? "file are" : "files are"} being edited live. Stop live editing for them in Live documents, then accept them.`;
+    ? `dohc could not accept these changes because ${path} is being edited live. Stop live editing for it with dohc document stop, or ask your agent to, then accept them.`
+    : `dohc could not accept these changes because ${path} and ${count - 1} more ${count === 2 ? "file are" : "files are"} being edited live. Stop live editing for them with dohc document stop, or ask your agent to, then accept them.`;
 }
 
 // A new Collection (`dataset.json` or `collection.yaml` created in a proposal)

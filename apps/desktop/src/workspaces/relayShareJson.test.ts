@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RelaySessionError } from "../mainChatIpcHandlers";
-import { createRelayShareJson } from "./relayShareJson";
+import { createRelayShareJson, relayShareErrorCopy } from "./relayShareJson";
 import { SERVER_SESSION_ENDED } from "./relayShareResponses";
 
 const credentials = {
@@ -94,6 +94,14 @@ describe("a canvas share the relay refuses", () => {
     expect(await refused(canvas, owned, 404)).toBe(owned.error);
     expect(await refused(canvas, { code: "conflict", error: "conflict" }, 409)).toBe(
       "dohc could not share this canvas. Try again.",
+    );
+  });
+});
+
+describe("a Resume the relay refuses for a document that moved", () => {
+  it("says to check and try again, not to open a screen that is gone", () => {
+    expect(relayShareErrorCopy(409, { error: "refused", movedTo: "Notes/plan.md" })).toBe(
+      "Live editing could not resume for Notes/plan.md. Check where it stands now, then try again.",
     );
   });
 });

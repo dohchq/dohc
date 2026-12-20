@@ -1054,7 +1054,7 @@ const DOCUMENT_VERBS = {
   stop: {
     verb: "liveStop",
     capabilityId: "share.live.document.stop",
-    summary: "Stop live editing for a document, as Stop does in Live documents.",
+    summary: "Stop live editing for a document.",
     operands: "<path>",
     notes: [
       "Run resume to start live editing again. dohc records the Stop as this agent's when the server says this request stopped it.",
@@ -1062,7 +1062,7 @@ const DOCUMENT_VERBS = {
       "Pass --object-id from live to stop the server's document when its file moved or is gone. dohc then stops that document, whatever path it has now.",
       "keptEdits is recovered when dohc wrote edits the server refused into the file, kept while dohc still keeps them, and none when there were none.",
       "For kept, run kept-edits, then save-recovery-copy or stop-again.",
-      "Unlike Stop in Live documents, dohc refuses while the document is open in an editor, where someone may be typing. Ask the person using dohc to close it.",
+      "Unlike Stop live editing in the dohc window, dohc refuses while the document is open in an editor, where someone may be typing. Ask the person using dohc to close it.",
     ],
     flags: [
       {

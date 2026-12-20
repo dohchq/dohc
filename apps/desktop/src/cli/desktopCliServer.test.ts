@@ -902,7 +902,7 @@ async function keptEditsFixture(options: { engine?: boolean; caller?: string } =
         candidate.path === path && (incident === undefined || candidate.incident === incident),
     );
     if (!found)
-      throw new Error("dohc has no kept edits for this file. Open Live documents to check it.");
+      throw new Error("dohc has no kept edits for this file now, so there is nothing to save.");
     // A copy of edits the server keeps is confirmed to it, as the desktop engine does.
     if (found.storedOn === "server") found.recovery = "copied";
     return {
@@ -920,7 +920,7 @@ async function keptEditsFixture(options: { engine?: boolean; caller?: string } =
       !found ||
       (found.recovery !== "paused" && !(found.storedOn === "server" && found.recovery === "copied"))
     )
-      throw new Error("This document changed. Open Live documents to check it.");
+      throw new Error("This document changed. Check where it stands now, then try again.");
     found.recovery = "retrying";
   });
   // Stands in for the window's guarded Stop of the row's document: a not-written release writes the file and its row ends.

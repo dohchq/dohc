@@ -49,7 +49,7 @@ export function relayShareErrorCopy(
         ? data.error ===
           "Live editing is still finishing Stop for this document. Wait a moment, then try again."
           ? data.error
-          : `Live editing could not resume for ${data.movedTo}. Refresh Live documents and try again.`
+          : `Live editing could not resume for ${data.movedTo}. Check where it stands now, then try again.`
         : (data?.error ?? "dohc could not update this share. Try again.");
   }
 }
