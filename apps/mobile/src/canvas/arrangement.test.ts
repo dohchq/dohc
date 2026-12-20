@@ -178,6 +178,10 @@ it("after a refused save, takes each added App as the catalog has it now, and le
     authorityRevision: 2,
   });
   expect(now?.cards[2]?.bounds).toEqual(draft[2]!.bounds);
+  // With the revoked App the only addition, nothing is left to save.
+  const only = approvedNow([room, place([room], rsvpChoice!, "rsvp")], appChoices([newer]));
+  expect(only?.left).toEqual(["rsvp"]);
+  expect(additions(only!.cards)).toEqual([]);
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {

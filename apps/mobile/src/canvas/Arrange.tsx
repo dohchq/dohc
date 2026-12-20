@@ -190,6 +190,16 @@ export default function Arrange(props: Props) {
           ({ cards, left } = now);
           requestId = pending.current = randomUUID();
           setHistory((h) => [...h.slice(-49), now.cards]);
+          // The left-off Apps were the only moves: nothing is left to save.
+          if (
+            !arrangement.changes(original, cards).length &&
+            !arrangement.additions(cards).length
+          ) {
+            for (const name of left)
+              report(`${notice}-left:${name}`, words.leftOff(name), undefined);
+            close();
+            return;
+          }
           result = await send(cards);
           if (!valid()) return;
         }
