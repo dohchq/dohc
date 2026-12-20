@@ -9,6 +9,7 @@ import {
   NOT_CONFIRMED,
   resetWriteQueuesForTests,
   tableDelivery,
+  showTableChanges,
   writeQueueFor,
   type WriteQueueHost,
 } from "./transactionalWriteQueue";
@@ -402,6 +403,11 @@ describe("owner offline write queue", () => {
     expect(queue.offlineQueuedCount()).toBe(2);
     await vi.waitFor(() => expect(tableDelivery("workspace")).toBe("waiting"));
     expect(tableDelivery("other")).toBeNull();
+    showTableChanges("other");
+    expect(shell.onError).not.toHaveBeenCalled();
+    showTableChanges("workspace");
+    expect(shell.onError.mock.lastCall?.[0]).toContain("2 changes to People are waiting");
+    expect(rules.calls).toHaveLength(0);
     expect(page.statuses.get("1", "name")).toEqual({
       state: "waiting",
       value: "Alicia",
@@ -453,6 +459,9 @@ describe("owner offline write queue", () => {
     rules.calls[1]!.answer.reject(refusal("Version conflict."));
     await vi.waitFor(() => expect(queue.size).toBe(0));
     expect(tableDelivery("workspace")).toBe("attention");
+    showTableChanges("workspace");
+    expect(shell.onError.mock.lastCall?.[0]).toContain("did not save 2 changes to People");
+    expect(rules.calls).toHaveLength(2);
     expect(page.statuses.get("1", "name")).toMatchObject({
       state: "refused",
       value: "Alicia",
@@ -525,6 +534,7 @@ describe("owner offline write queue", () => {
     page2.sync(rulesSame);
     page2.open();
     queue2.hydrateOfflineWrites(persisted);
+    expect(tableDelivery("workspace")).toBe("attention");
     expect(rulesSame.calls).toHaveLength(0);
     const unconfirmedItem = queue2.attention()[0];
     expect(unconfirmedItem?.kind).toBe("unconfirmed");
