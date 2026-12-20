@@ -97,6 +97,40 @@ export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
   return choices;
 }
 
+/**
+ * After a refused save, the draft with each added App as the catalog's `choices` have it now: an App approved again as
+ * another version takes that version, and one no longer approved is left out, by name in `left`. Null when every added
+ * App is as the catalog has it, so the refusal was for something else.
+ */
+export function approvedNow(
+  cards: Cards,
+  choices: readonly Choice[],
+): { readonly cards: Cards; readonly left: readonly string[] } | null {
+  const now = new Map(
+    choices.flatMap((choice) =>
+      choice.source.kind === "app" ? [[choice.source.appRoot, choice] as const] : [],
+    ),
+  );
+  const left: string[] = [];
+  let changed = false;
+  const next = cards.flatMap((card) => {
+    const added = card.choice;
+    if (added?.source.kind !== "app") return [card];
+    const current = now.get(added.source.appRoot);
+    const source = current?.source.kind === "app" ? current.source : null;
+    if (
+      source?.publicationId === added.source.publicationId &&
+      source.authorityRevision === added.source.authorityRevision
+    )
+      return [card];
+    changed = true;
+    if (current) return [{ ...card, choice: current }];
+    left.push("name" in added.display ? added.display.name : added.source.appRoot);
+    return [];
+  });
+  return changed ? { cards: next, left } : null;
+}
+
 export function tableChoices({ datasetId, tables }: CollectionDescription): Choice[] {
   return tables
     .filter((t) => t.canRead)

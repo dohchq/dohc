@@ -165,6 +165,8 @@ export const canvasWords = {
   right: "Move right",
   saveFailed: "dohc could not confirm your changes. Try saving again.",
   outdated: "This canvas changed. Reload it before editing again.",
+  leftOff: (name: string) =>
+    `“${name}” was left off this canvas. It's no longer approved on your phones.`,
   reload: "Reload",
   drawingFailed: "dohc could not show the drawing. Try again.",
   createFailed: (title: string) => `dohc could not confirm that “${title}” was saved.`,
