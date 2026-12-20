@@ -22,6 +22,7 @@ import { Menu } from "../ui/Menu";
 import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOnlyReasons";
 import { useFileViewHost, type FileViewHost } from "../fileViewHost";
 import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
+import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { requestFileComment } from "../workbench/fileComments";
@@ -898,6 +899,8 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("clears a Collection read Notice when Try again in the file window succeeds", async () => {
+    // Load the real view before timing the failed read and its recovery.
+    await LazyCollectionPage.preload();
     const getCollection = vi
       .fn()
       .mockRejectedValueOnce(new Error("Offline"))
