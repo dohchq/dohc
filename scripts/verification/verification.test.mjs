@@ -14,7 +14,12 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { sourceFingerprint } from "./build.mjs";
-import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
+import {
+  POSTGRES_PULL_WAITS_SECONDS,
+  desktopProofTags,
+  postgres,
+  readSelfHostNativeProof,
+} from "./verify.mjs";
 import { selectedGates } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
@@ -708,6 +713,99 @@ test("a docs-only PR records clean provenance without code tools, while dirty he
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Runs postgres() against a docker whose image pulls fail `limited` times, advancing mocked
+// timers so the retry waits pass at once. Returns the run calls, warnings and outcome.
+async function rateLimitedPostgres(
+  t,
+  limited,
+  stderr = "docker: toomanyrequests: Rate exceeded\n",
+) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.mock.method(Math, "random", () => 1);
+  const warn = t.mock.method(console, "warn", () => {});
+  const runs = [];
+  const command = async (_executable, args, options) => {
+    if (args[0] === "run") {
+      runs.push(options.log);
+      if (runs.length <= limited)
+        throw Object.assign(new Error("docker failed (125)."), {
+          commandExitFailure: true,
+          exitCode: 125,
+          stderr,
+        });
+      return { stdout: "a".repeat(64) };
+    }
+    if (args[0] === "inspect") return { stdout: "healthy\n" };
+    if (args[0] === "port") return { stdout: "127.0.0.1:55432\n" };
+    return { stdout: "" };
+  };
+  let outcome;
+  const started = Date.now();
+  postgres("out", command).then(
+    (database) => (outcome = { database }),
+    (error) => (outcome = { error }),
+  );
+  while (!outcome) {
+    await new Promise((done) => setImmediate(done));
+    t.mock.timers.tick(500);
+  }
+  return {
+    ...outcome,
+    runs,
+    waited: (Date.now() - started) / 1000,
+    warnings: warn.mock.calls.map((call) => call.arguments[0]),
+  };
+}
+
+test("a rate-limited Postgres image pull retries with growing waits and logs each one", async (t) => {
+  const tries = POSTGRES_PULL_WAITS_SECONDS.length + 1;
+  const { database, runs, warnings } = await rateLimitedPostgres(t, tries - 1);
+  assert.equal(database.url, "postgres://dohc:dohc@127.0.0.1:55432/dohc");
+  assert.deepEqual(
+    runs.map((log) => log.split(/[\\/]/u).at(-1)),
+    [
+      "postgres-start.log",
+      ...POSTGRES_PULL_WAITS_SECONDS.map((_, retry) => `postgres-retry-${retry + 1}.log`),
+    ],
+  );
+  // Each wait is at least the one before, and they fit well inside a worker's 25-minute job.
+  assert.deepEqual(
+    POSTGRES_PULL_WAITS_SECONDS.toSorted((a, b) => a - b),
+    POSTGRES_PULL_WAITS_SECONDS,
+  );
+  assert.ok(POSTGRES_PULL_WAITS_SECONDS.reduce((sum, seconds) => sum + seconds) <= 60);
+  assert.equal(warnings.length, tries - 1);
+  assert.match(
+    warnings[0],
+    new RegExp(
+      `^Postgres image pull rate limited: the registry allows 1 unauthenticated pull a second\\. Try 1 of ${tries} failed; trying again in ${POSTGRES_PULL_WAITS_SECONDS[0]}\\.0 s\\.$`,
+      "u",
+    ),
+  );
+});
+
+test("a Postgres image pull still rate limited after the last try fails with the registry's message", async (t) => {
+  const tries = POSTGRES_PULL_WAITS_SECONDS.length + 1;
+  const { error, runs, waited, warnings } = await rateLimitedPostgres(t, tries);
+  assert.match(error.stderr, /toomanyrequests: Rate exceeded/u);
+  assert.equal(runs.length, tries);
+  assert.ok(waited <= 61, `waited ${waited} s`);
+  assert.match(
+    warnings.at(-1),
+    new RegExp(`^Postgres image pull still rate limited after ${tries} tries over 60 s\\.$`, "u"),
+  );
+});
+
+test("a runner past the registry's monthly data limit fails its Postgres pull at once", async (t) => {
+  const { error, runs } = await rateLimitedPostgres(
+    t,
+    1,
+    "docker: Error response from daemon: toomanyrequests: Data limit exceeded\n",
+  );
+  assert.match(error.stderr, /Data limit exceeded/u);
+  assert.equal(runs.length, 1);
 });
 
 test("Postgres startup rejection cleans its created container and preserves startup and cleanup failures", async () => {
