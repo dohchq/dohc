@@ -215,7 +215,6 @@ function CanvasApp({
     enabled: true,
     visible,
     focused,
-    focusRequest: 0,
     approvals,
     holdFocus: review,
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
@@ -355,7 +354,6 @@ function CanvasApp({
             workspaceId={workspaceId}
             appRoot={appRoot}
             title={title}
-            localApproval="tab"
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
             onCollectionsChange={ctx.refresh}

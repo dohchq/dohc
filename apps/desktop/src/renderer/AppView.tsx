@@ -4,7 +4,6 @@ import { APP_VIEW_LIMIT, type AppViewVisitor } from "../ipc/bridgeContract";
 import { KEEPABLE_COLLECTIONS_REFUSALS, readCollectionsRefusal } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
-import { KEYBOARD_NAV_ATTRIBUTE } from "./keyboardNavigation";
 import { openLinkExternally } from "./linkActivation";
 import { hasBlockingModal } from "./modalFocus";
 import { localLaunchUrl, openLocalApp } from "./OwnerAppPublication";
@@ -64,7 +63,7 @@ type ViewState =
   | { status: "checking" }
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
-  // `launch` keys the webview, so each launch gets a new guest. `visitors`: the tab can run as a share link's visitor.
+  // `launch` keys the webview, so each launch gets a new guest. `visitors`: the app can run as a share link's visitor.
   | {
       status: "open";
       url: string;
@@ -79,9 +78,9 @@ type ViewState =
 export type AppView = ReturnType<typeof useAppView>;
 
 /**
- * An approved owner app in this tab: one view of it in main, shown in a webview main guards. `approvals` changes after
- * anything that may change this device's approvals. While `holdFocus` is set, such as while the review dialog is open,
- * focus waits to move into the app.
+ * An approved owner app in a canvas Widget: one view of it in main, shown in a webview main guards. `approvals` changes
+ * after anything that may change this device's approvals. While `holdFocus` is set, such as while the review dialog is
+ * open, focus waits to move into the app.
  */
 export function useAppView(options: {
   workspaceId: string;
@@ -90,8 +89,7 @@ export function useAppView(options: {
   enabled: boolean;
   visible: boolean;
   focused: boolean;
-  focusRequest: number;
-  canvasPlacementId?: string;
+  canvasPlacementId: string;
   agentId?: string;
   approvals: number;
   holdFocus: boolean;
@@ -115,20 +113,17 @@ export function useAppView(options: {
   // The app's own document has loaded in the frame the bootstrap page made, or the session ended.
   const [framed, setFramed] = useState(false);
   const [ended, setEnded] = useState(false);
-  const [canGoBack, setCanGoBack] = useState(false);
-  const [canGoForward, setCanGoForward] = useState(false);
   const [publicationId, setPublicationId] = useState<string | null>(null);
-  // Live reload is per tab and never remembered: each open starts with it off.
+  // Live reload is per view and never remembered: each open starts with it off.
   const [liveReload, setLiveReload] = useState(false);
   const [liveIssue, setLiveIssue] = useState<LiveIssue | null>(null);
   const liveReloadOn = useRef(liveReload);
   liveReloadOn.current = liveReload;
-  // The share-link visitor the owner runs the app as, per tab. None: the owner.
+  // The share-link visitor the owner runs the app as, per view. None: the owner.
   const [visitor, setVisitor] = useState<AppViewVisitor | undefined>(undefined);
   const visitorRef = useRef(visitor);
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
-  const toolbarStart = useRef<HTMLButtonElement | null>(null);
   const latest = useRef(options);
   latest.current = options;
   const stateRef = useRef(state);
@@ -148,10 +143,9 @@ export function useAppView(options: {
     wantsFocus.current = false;
     // A widget can finish loading after someone moved to a canvas control.
     // Focusing the guest then can dismiss the menu they're opening.
-    if (latest.current.canvasPlacementId && !focusWentNowhere()) return;
+    if (!focusWentNowhere()) return;
     if (hasBlockingModal()) return;
-    // Shift+Tab passes through the page's end stop into the app's last control.
-    if (!document.activeElement?.matches("[data-app-stop]")) webview.current.focus();
+    webview.current.focus();
   }, []);
 
   // Approving the app opens it here, and focus follows it in. An approval made while the app is open, such as of a
@@ -195,8 +189,6 @@ export function useAppView(options: {
     setPainted(false);
     setFramed(false);
     setEnded(false);
-    setCanGoBack(false);
-    setCanGoForward(false);
     setLiveReload(false);
     setLiveIssue(null);
     try {
@@ -207,11 +199,8 @@ export function useAppView(options: {
         versionId,
         viewId,
         colorScheme: readColorScheme(),
-        inEditorTab:
-          !latest.current.canvasPlacementId && latest.current.onOpenCollection !== undefined,
-        ...(latest.current.canvasPlacementId && {
-          canvasPlacementId: latest.current.canvasPlacementId,
-        }),
+        inEditorTab: false,
+        canvasPlacementId: latest.current.canvasPlacementId,
         ...(openAgentId && { agentId: openAgentId }),
         ...(visitorRef.current && { visitor: visitorRef.current }),
       });
@@ -251,7 +240,7 @@ export function useAppView(options: {
       }
     } catch (error) {
       if (!current()) return;
-      const refusal = latest.current.canvasPlacementId && readCollectionsRefusal(error);
+      const refusal = readCollectionsRefusal(error);
       if (refusal) {
         if (!KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind))
           return fail(refusal.words, error);
@@ -325,7 +314,7 @@ export function useAppView(options: {
       if (!on) setLiveIssue(null);
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
-      // Turning it off closed the tab's app when the approved one couldn't open again.
+      // Turning it off closed the app when the approved one couldn't open again.
       if (on) reportError?.(LIVE_RELOAD_FAILED, cause, null);
       else fail(APP_OPEN_FAILED, cause);
     }
@@ -354,15 +343,7 @@ export function useAppView(options: {
       if (event.key === "F5" || (primary && event.key.toLowerCase() === "r")) reload();
       else if (event.altKey && event.key === "ArrowLeft") navigate("back");
       else if (event.altKey && event.key === "ArrowRight") navigate("forward");
-      else if (event.key === "F6") {
-        // F6 moves with the keyboard, so the toolbar shows where focus landed.
-        document.documentElement.toggleAttribute(KEYBOARD_NAV_ATTRIBUTE, true);
-        const reload = toolbarStart.current;
-        const tools = reload?.closest("[data-app-tools=compact]");
-        (
-          tools?.querySelector<HTMLElement>("button[data-status]:not(:disabled)") ?? reload
-        )?.focus();
-      } else {
+      else {
         window.dispatchEvent(
           new KeyboardEvent("keydown", {
             key: event.key,
@@ -527,15 +508,6 @@ export function useAppView(options: {
       document.removeEventListener("mousedown", press, true);
     };
   }, [options.visible, options.focused, tryFocus]);
-  // A click on the app's tab, or Enter or Space on it, puts focus in the app, also when the tab was already shown.
-  const pressSeen = useRef(options.focusRequest);
-  useEffect(() => {
-    if (pressSeen.current === options.focusRequest) return;
-    pressSeen.current = options.focusRequest;
-    if (!options.focusRequest) return;
-    wantsFocus.current = true;
-    tryFocus();
-  }, [options.focusRequest, tryFocus]);
   useEffect(() => {
     if (!options.holdFocus) tryFocus();
   }, [options.holdFocus, tryFocus]);
@@ -552,15 +524,10 @@ export function useAppView(options: {
     (element: Electron.WebviewTag | null) => {
       if (!element) return;
       webview.current = element;
-      const syncHistory = () => {
-        setCanGoBack(Boolean(element.canGoBack?.()));
-        setCanGoForward(Boolean(element.canGoForward?.()));
-      };
       const started = () => setLoading(true);
       const stopped = () => {
         setLoading(false);
         setPainted(true);
-        syncHistory();
       };
       // The app's document is the srcdoc frame the bootstrap page adds. That frame first reports a blank document loading.
       let srcdoc = false;
@@ -586,8 +553,6 @@ export function useAppView(options: {
       element.addEventListener("did-stop-loading", stopped);
       element.addEventListener("did-frame-navigate", navigated);
       element.addEventListener("did-frame-finish-load", framed);
-      element.addEventListener("did-navigate", syncHistory);
-      element.addEventListener("did-navigate-in-page", syncHistory);
       element.addEventListener("did-fail-load", failed);
       element.addEventListener("render-process-gone", gone);
       tryFocus();
@@ -596,8 +561,6 @@ export function useAppView(options: {
         element.removeEventListener("did-stop-loading", stopped);
         element.removeEventListener("did-frame-navigate", navigated);
         element.removeEventListener("did-frame-finish-load", framed);
-        element.removeEventListener("did-navigate", syncHistory);
-        element.removeEventListener("did-navigate-in-page", syncHistory);
         element.removeEventListener("did-fail-load", failed);
         element.removeEventListener("render-process-gone", gone);
         if (webview.current === element) webview.current = null;
@@ -614,15 +577,7 @@ export function useAppView(options: {
     framed,
     ended,
     attach,
-    toolbarStart,
-    canGoBack: state.status === "open" && canGoBack,
-    canGoForward: state.status === "open" && canGoForward,
-    canReload: state.status === "open" || state.status === "failed",
-    canOpenInBrowser:
-      publicationId !== null && (state.status === "open" || state.status === "failed"),
-    ownerPublicationId: state.status === "open" && !visitor ? publicationId : null,
     reload,
-    stop: () => webview.current?.stop(),
     relaunch: () => void launch(),
     applyUpdate: () => {
       const mine = request.current;
@@ -644,7 +599,7 @@ export function useAppView(options: {
   };
 }
 
-/** The tab's body under its toolbar. Only this part changes with the app's state. */
+/** The Widget's body. Only this part changes with the app's state. */
 export function AppViewBody(props: { view: AppView; onReview: () => void }) {
   const { view } = props;
   const { state } = view;

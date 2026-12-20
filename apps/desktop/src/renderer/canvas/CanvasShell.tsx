@@ -2927,7 +2927,6 @@ function Desk({
               workspaceId={workspaceId}
               appRoot={appAccessRoot}
               title={basenameOf(appAccessRoot)}
-              localApproval="tab"
               reportError={report}
               onCollectionsChange={refresh}
               visible
@@ -2940,7 +2939,6 @@ function Desk({
               workspaceId={workspaceId}
               appRoot={syncedPublishRoot}
               title={basenameOf(syncedPublishRoot)}
-              localApproval="tab"
               publishOnly
               access={{
                 context: runtime.accessContext,
