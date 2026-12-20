@@ -6,7 +6,7 @@ import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { installFakeAgentTools, openAgentRoom } from "./helpers/agentTools";
+import { installFakeAgentTools, installPrivateAgent, openAgentRoom } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -1285,27 +1285,7 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
     await seedWorkspaceManifest(temp, "private-ask-e2e");
-    const env = await installFakeAgentTools(temp);
-    const executable = join(
-      temp.baseDir,
-      "agent tools",
-      process.platform === "win32" ? "claude.cmd" : "claude",
-    );
-    const settings: DesktopUserSettings = {
-      ...DEFAULT_USER_SETTINGS,
-      profile: { preferredName: "Sam" },
-      agents: {
-        default: {
-          name: "Nova",
-          hue: "olive",
-          launch: { tool: "claude", executable },
-          changesFiles: true,
-          enabled: true,
-          timeoutMinutes: 1,
-        },
-      },
-    };
-    await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
+    const env = await installPrivateAgent(temp);
     desktop = await launchDesktopApp({ workspace: temp, env });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
