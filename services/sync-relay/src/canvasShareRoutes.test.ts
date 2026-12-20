@@ -26,7 +26,9 @@ import {
   putBlob,
   resolveTestAccountSession,
   request,
+  RELAY_EXCHANGE_KEY,
   resetOpSeq,
+  SHARE_WEB_ORIGIN,
   tempRoot,
   testHandler,
   testStorage,
@@ -700,6 +702,29 @@ describe("sharing a canvas", () => {
     const listed = await json(await f.h(request(BEN, "/sync/shares")));
     expect(JSON.stringify(listed)).not.toContain(ids.shareId);
     expect(JSON.stringify(listed)).not.toContain(ids.roomShareId);
+  });
+
+  it("gives a browser link to its files at Edit only", async () => {
+    const f = await setup({
+      relayExchangeKey: RELAY_EXCHANGE_KEY,
+      namedBrowserSessionLimits: {
+        maxSessions: 8,
+        retentionMs: 60_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 8192,
+        maxResponseBytes: 16384,
+        timeoutMs: 1000,
+      },
+    });
+    for (const access of ["view", "comment"]) {
+      const reply = await json(await share(f.h, { access, lists: [] }));
+      expect(reply, access).not.toHaveProperty("browserInvitationUrl");
+      await post(f.h, OWNER, `/sync/shares/${reply.shareId as string}/revoke`);
+    }
+    const reply = await json(await share(f.h, { access: "edit", lists: [] }));
+    expect(reply.browserInvitationUrl).toBe(
+      `${SHARE_WEB_ORIGIN}/s/edit/${encodeURIComponent(reply.grantId as string)}`,
+    );
   });
 
   it("ends by its grant too, and Undo of that brings the Room back", async () => {
