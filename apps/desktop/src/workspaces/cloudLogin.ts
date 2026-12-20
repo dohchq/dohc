@@ -6,7 +6,7 @@ import {
 } from "./cloudCredentialStore";
 import {
   canonicalCloudOrigin,
-  DRIVE_CONNECTION_FAILED,
+  driveConnectionError,
   DRIVE_SERVER_ORIGIN,
 } from "./cloudConfiguration";
 import { discoverServer } from "./serverDiscovery";
@@ -383,34 +383,46 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
 
   // An unavailable device endpoint can return JSON or an HTML error page.
   // Neither is an answer about the code or the account.
-  async function loginRequest(url: string, init: RequestInit): Promise<Response> {
-    const drive = new URL(url).origin === DRIVE_SERVER_ORIGIN;
+  type LoginStep = "code" | "token" | "session";
+  async function loginRequest(
+    origin: string,
+    step: LoginStep,
+    init: RequestInit,
+  ): Promise<Response> {
+    const path = step === "session" ? "get-session" : `device/${step}`;
+    const drive = origin === DRIVE_SERVER_ORIGIN;
     let response: Response;
     try {
-      response = await fetchImpl(url, init);
+      response = await fetchImpl(`${origin}/api/auth/${path}`, init);
     } catch (cause) {
-      if (drive) throw new Error(DRIVE_CONNECTION_FAILED);
+      if (drive) throw driveConnectionError(step);
       if (init.method !== "POST") throw cause;
       throw new Error("dohc could not reach this server. Check your connection, then try again.");
     }
-    if (drive && (response.status >= 500 || response.status === 429 || response.status === 408)) {
+    if (
+      drive &&
+      ((step === "code" && !response.ok) ||
+        response.status >= 500 ||
+        response.status === 429 ||
+        response.status === 408)
+    ) {
       await response.body?.cancel();
-      throw new Error(DRIVE_CONNECTION_FAILED);
+      throw driveConnectionError(step, response.status);
     }
     return response;
   }
 
-  async function loginBody(response: Response, origin: string): Promise<unknown> {
+  async function loginBody(response: Response, origin: string, step: LoginStep): Promise<unknown> {
     try {
       return await response.json();
     } catch (cause) {
-      if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
+      if (origin === DRIVE_SERVER_ORIGIN) throw driveConnectionError(step, response.status);
       throw cause;
     }
   }
 
-  function postJson(url: string, body: unknown): Promise<Response> {
-    return loginRequest(url, {
+  function postJson(origin: string, step: "code" | "token", body: unknown): Promise<Response> {
+    return loginRequest(origin, step, {
       method: "POST",
       redirect: "error",
       credentials: "omit",
@@ -425,20 +437,20 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     confirmCredentials?: (credentials: CloudCredentials) => Promise<boolean>,
   ): Promise<CloudLoginPollResult> {
     const { serverUrl, relayUrl, deviceCode } = attempt;
-    const response = await postJson(`${serverUrl}/api/auth/device/token`, {
+    const response = await postJson(serverUrl, "token", {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: deviceCode,
       client_id: CLIENT_ID,
     });
     assertCurrentAttempt(attempt);
-    const data = (await loginBody(response, serverUrl)) as {
+    const data = (await loginBody(response, serverUrl, "token")) as {
       access_token?: string;
       error?: string;
     };
     if (data.access_token) {
       // Resolve who we are so the UI can show it; the token itself stays in
       // the encrypted store.
-      const session = await loginRequest(`${serverUrl}/api/auth/get-session`, {
+      const session = await loginRequest(serverUrl, "session", {
         headers: { authorization: `Bearer ${data.access_token}` },
         redirect: "error",
         credentials: "omit",
@@ -446,7 +458,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       });
       assertCurrentAttempt(attempt);
       if (!session.ok) failCloudLoginIdentity(attempt);
-      const body = (await loginBody(session, serverUrl)) as {
+      const body = (await loginBody(session, serverUrl, "session")) as {
         user?: { email?: unknown; id?: unknown };
       } | null;
       assertCurrentAttempt(attempt);
@@ -520,7 +532,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       });
       const descriptor = await discoverServer(serverUrl, fetchImpl, insecureLoopback);
       if (attemptEpoch !== epoch) throw new Error("Server sign-in was cancelled.");
-      const response = await postJson(`${descriptor.authUrl}/api/auth/device/code`, {
+      const response = await postJson(descriptor.authUrl, "code", {
         client_id: CLIENT_ID,
       });
       if (attemptEpoch !== epoch) throw new Error("Server sign-in was cancelled.");
@@ -529,7 +541,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
           "This server could not start sign-in. Try again or contact its administrator.",
         );
       }
-      const data = (await loginBody(response, descriptor.authUrl)) as {
+      const data = (await loginBody(response, descriptor.authUrl, "code")) as {
         device_code: string;
         user_code: string;
         verification_uri: string;

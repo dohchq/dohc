@@ -1,6 +1,6 @@
 import {
   canonicalCloudOrigin,
-  DRIVE_CONNECTION_FAILED,
+  driveConnectionError,
   DRIVE_SERVER_ORIGIN,
   isServerDisplayName,
 } from "./cloudConfiguration";
@@ -33,29 +33,31 @@ export async function discoverServer(
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
     });
   } catch {
-    if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
+    if (origin === DRIVE_SERVER_ORIGIN) throw driveConnectionError("discovery");
     throw new Error(
       "dohc could not reach this server. Check the address and connection, then try again.",
     );
   }
   if (!response.ok || response.redirected) {
     await response.body?.cancel();
-    if (origin === DRIVE_SERVER_ORIGIN) throw new Error(DRIVE_CONNECTION_FAILED);
+    if (origin === DRIVE_SERVER_ORIGIN) throw driveConnectionError("discovery", response.status);
     throw new Error(
       "This address does not provide a dohc server connection. Check the server setup.",
     );
   }
-  const invalidDescription =
+  const invalidDescription = () =>
     origin === DRIVE_SERVER_ORIGIN
-      ? DRIVE_CONNECTION_FAILED
-      : "This server returned an invalid connection description. Check the server setup.";
+      ? driveConnectionError("discovery", response.status)
+      : new Error(
+          "This server returned an invalid connection description. Check the server setup.",
+        );
   if (
     response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
       "application/json" ||
     !response.body
   ) {
     await response.body?.cancel();
-    throw new Error(invalidDescription);
+    throw invalidDescription();
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -77,13 +79,13 @@ export async function discoverServer(
     }
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
   } catch {
-    throw new Error(invalidDescription);
+    throw invalidDescription();
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(invalidDescription);
+    throw invalidDescription();
   }
   const descriptor = value as Record<string, unknown>;
   const authUrl = typeof descriptor.authUrl === "string" ? canonical(descriptor.authUrl) : null;

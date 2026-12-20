@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult, CloudStopSyncResult } from "../../ipc/bridgeContract";
+import { ipcWireError, readError } from "../../ipc/errorWords";
+import { driveConnectionError } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
 
@@ -339,11 +341,17 @@ describe("Turn on dohc Drive", () => {
 
   it("keeps Drive retry and self-host available after Drive fails to connect", async () => {
     const settings = cloud(SIGNED_OUT);
-    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
+    const wire = String(ipcWireError(driveConnectionError("code", 403)));
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'desktop:cloud-login-start': ${wire}`),
+    );
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
     expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    const report = vi.mocked(settings.onError).mock.calls[0]![0];
+    expect(report.message).toBe("Could not connect to dohc Drive.");
+    expect(readError(report.cause).cause).toContain("drive-code-http-403");
     fireEvent.click(screen.getByRole("button", { name: "About dohc Drive" }));
     expect(opened).toHaveBeenCalledWith("https://dohc.computer/#drive");
     expect(screen.getByTestId("settings-cloud-drive").hasAttribute("disabled")).toBe(false);

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
-import { DRIVE_SERVER_ORIGIN } from "../workspaces/cloudConfiguration";
+import { ipcWireError } from "../ipc/errorWords";
+import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../workspaces/cloudConfiguration";
 import { CloudLogin } from "./CloudLogin";
 const bridgeMock = {
   cloudStatus: vi.fn(),
@@ -54,7 +56,10 @@ afterEach(() => {
 
 describe("CloudLogin", () => {
   it("keeps local work and sign-in available after Drive discovery fails from Share", async () => {
-    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
+    const wire = String(ipcWireError(driveConnectionError("discovery")));
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'desktop:cloud-login-start': ${wire}`),
+    );
     render(<CloudLogin />);
     const start = await screen.findByTestId("cloud-drive-connect");
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
@@ -63,6 +68,12 @@ describe("CloudLogin", () => {
       "Could not connect to dohc Drive.",
     );
     expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await user.click(screen.getByRole("button", { name: "Copy details" }));
+    const details = await navigator.clipboard.readText();
+    expect(details).toContain("drive-discovery-network");
+    expect(details).not.toContain("http-");
     await act(async () =>
       fireEvent.click(screen.getByRole("button", { name: "About dohc Drive" })),
     );

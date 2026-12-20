@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ipcWireError, readError } from "../ipc/errorWords";
 import type { CloudCredentials, DeletedAccount } from "./cloudCredentialStore";
 import { createCloudLogin, type CloudLoginStore, type InvalidSessionMarker } from "./cloudLogin";
 import { DRIVE_SERVER_ORIGIN } from "./cloudConfiguration";
@@ -86,15 +87,21 @@ describe("cloud device-flow login", () => {
     const login = createCloudLogin({
       store: memoryStore(),
       fetch: async () => {
-        throw new TypeError("fetch failed");
+        throw new TypeError("fixture@example.test could not reach /device?user_code=SECRET");
       },
     });
-    await expect(login.start(DRIVE_SERVER_ORIGIN)).rejects.toThrow(/connect to dohc Drive/);
+    const error = await login.start(DRIVE_SERVER_ORIGIN).catch((cause: unknown) => cause);
+    expect(readError(String(ipcWireError(error)))).toMatchObject({
+      words: "Could not connect to dohc Drive.",
+      cause: "Error [drive-discovery-network]: Could not connect to dohc Drive.",
+    });
   });
 
   it.each([
     ["dohc-server", 521],
     ["code", 521],
+    ["code", 403],
+    ["code", 408],
     ["token", 521],
     ["token", 429],
     ["get-session", 521],
@@ -112,7 +119,14 @@ describe("cloud device-flow login", () => {
         if (step === stage)
           return status === 200
             ? new Response("<html>Sign in to Wi-Fi</html>")
-            : Response.json({ error: "unavailable" }, { status });
+            : Response.json(
+                {
+                  error: "unavailable",
+                  email: "fixture@example.test",
+                  verification_uri: "/device?user_code=SECRET",
+                },
+                { status },
+              );
         if (step === "dohc-server")
           return Response.json({
             version: 1,
@@ -130,7 +144,13 @@ describe("cloud device-flow login", () => {
       await login.start(origin);
       return login.poll();
     };
-    await expect(attempt()).rejects.toThrow(/connect to dohc Drive/);
+    const error = await attempt().catch((cause: unknown) => cause);
+    const where =
+      stage === "dohc-server" ? "discovery" : stage === "get-session" ? "session" : stage;
+    expect(readError(String(ipcWireError(error)))).toMatchObject({
+      words: "Could not connect to dohc Drive.",
+      cause: `Error [drive-${where}-http-${status}]: Could not connect to dohc Drive.`,
+    });
     expect(store.saved).toBeNull();
   });
 
