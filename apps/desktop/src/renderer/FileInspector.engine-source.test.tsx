@@ -218,6 +218,39 @@ describe("engine markdown source view", () => {
     doc.destroy();
   });
 
+  it("on a canvas page, Ctrl+/ answers once someone works in the page, until they work elsewhere", async () => {
+    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
+    vi.stubGlobal("dohcDesktop", bridgeMock);
+    render(
+      <>
+        <button>Elsewhere</button>
+        <FileInspector workspaceId="ws-1" path="a.md" autoFocus={false} />
+      </>,
+    );
+    const toggle = await screen.findByTestId("markdown-source-toggle");
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
+    const press = () =>
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: "/", ctrlKey: true });
+
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    press();
+    expect(screen.queryByTestId("view-markdown-source")).toBeNull();
+
+    toggle.focus();
+    press();
+    expect(await screen.findByTestId("view-markdown-source")).toBeTruthy();
+
+    // Showing the source hides the editor, and focus falls to the body.
+    toggle.blur();
+    press();
+    await waitFor(() => expect(screen.queryByTestId("view-markdown-source")).toBeNull());
+
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    toggle.blur();
+    press();
+    expect(screen.queryByTestId("view-markdown-source")).toBeNull();
+  });
+
   it("does not recreate a live file that disappeared after the renderer read it", async () => {
     const user = userEvent.setup();
     const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
