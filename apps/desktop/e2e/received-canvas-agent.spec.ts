@@ -168,7 +168,7 @@ test("@canvas-cutover-shares a private question can update a granted list while 
       await whileOwnerOffline(async () => {
         await openQuestion();
         await ask.getByText("Review quoted details").click();
-        await expect(ask.locator("details")).toContainText("Bring the float");
+        await expect(ask.locator("details[open]")).toContainText("Bring the float");
         await expect(ask).not.toContainText("Secret price");
         await ask.getByText(/What your agent can read/).click();
         await expect(ask.getByText("List · Stock")).toBeVisible();
