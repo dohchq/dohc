@@ -1069,9 +1069,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (
         used.some((fieldId) => fieldId !== undefined && stale(fieldId)) ||
         fields.some((field) => before.has(field.fieldId) && stale(field.fieldId))
-      )
+      ) {
+        // The board restarts at its first group. Keep a later column's draft in the panel.
+        setEditor((current) => (current?.column ? { operation: current.operation } : current));
         setVisualEpoch((value) => value + 1);
-      else setVisualChanged((value) => value + 1);
+      } else setVisualChanged((value) => value + 1);
       return;
     }
     // A page's cursor is a value of its sort field, so a change to that field starts again from the first page.
@@ -3075,6 +3077,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             <input
               autoFocus
               aria-label="Card name"
+              disabled={formDisabled}
               placeholder="Card name"
               className={inputClass}
               value={String(nameEntry.value ?? "")}
@@ -3091,13 +3094,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               <button
                 type="button"
                 className="text-xs whitespace-nowrap text-muted hover:text-ink"
+                disabled={formDisabled}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setEditor({ operation: editor.operation })}
               >
                 More fields
               </button>
               <div className="flex items-center gap-1">
-                <IconButton aria-label="Cancel" title="Cancel" onClick={cancelDraft}>
+                <IconButton
+                  aria-label="Cancel"
+                  title="Cancel"
+                  disabled={formDisabled}
+                  onClick={cancelDraft}
+                >
                   <X size={14} aria-hidden />
                 </IconButton>
                 <PrimaryButton
