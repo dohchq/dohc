@@ -266,24 +266,27 @@ export function createChatWrites(dependencies: {
     currentPathOf,
   } = dependencies;
 
-  // A joined workspace at Comment or Edit in its Groups or on some file posts
-  // in its Groups and comments on its files, which the relay's append lane
-  // admits. Each target
-  // then needs its own level (`takesPostsAt`). Every other received share is read-only for
-  // chat, whatever its cached relay capability: there is no durable per-row
-  // relay receipt yet.
-  function joinedWorkspacePosts(workspace: ChatWorkspace): boolean {
+  // A received share at Comment or Edit posts where the relay's append lane
+  // admits it: a joined workspace in its Groups and on its files, a live path
+  // share such as a received canvas on its files only. Each target then needs
+  // its own level (`takesPostsAt`). View and a version share are read-only for
+  // chat. The engine sets aside each post the relay refuses, with a Notice.
+  function viewPosts(workspace: ChatWorkspace): boolean {
     const view = workspace.shareView;
     const pin = recordedShareSelector(view?.grantedSelector);
     // The levels alone: `check` refuses another account in its own words.
     const scope = shareViewWriteScopeOf(view, null);
-    return !!view && pin?.wholeWorkspace === true && scope !== null && shareViewTakesPosts(scope);
+    return !!view && pin?.versionId === null && scope !== null && shareViewTakesPosts(scope);
   }
+
+  const isMembership = (workspaceId: string) =>
+    recordedShareSelector(findWorkspace(workspaceId)?.shareView?.grantedSelector)
+      ?.wholeWorkspace === true;
 
   function chatWorkspace(workspaceId: string): ChatWorkspace {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) throw new Error("This workspace is not open. Open it again.");
-    if (shareViewIsPresent(workspace.shareView) && !joinedWorkspacePosts(workspace)) {
+    if (shareViewIsPresent(workspace.shareView) && !viewPosts(workspace)) {
       const pin = recordedShareSelector(workspace.shareView?.grantedSelector);
       throw new SharedFileReadOnlyError(
         pin?.wholeWorkspace !== true
@@ -302,7 +305,9 @@ export function createChatWrites(dependencies: {
     const workspace = chatWorkspace(workspaceId);
     if (shareViewIsPresent(workspace.shareView) && !inReach) {
       throw new SharedFileReadOnlyError(
-        "In a joined workspace you can post in Groups and comment on files only.",
+        isMembership(workspaceId)
+          ? "In a joined workspace you can post in Groups and comment on files only."
+          : "In a shared view you can comment on its files only.",
       );
     }
     return workspace;
@@ -341,11 +346,14 @@ export function createChatWrites(dependencies: {
   }
 
   // Where a place's level is read: the Group, or the path its file sits at now.
+  // A path share takes no Group post, whatever its level: it sends only file
+  // comments, and a received canvas's Room has its own share.
   async function levelPlaceOf(
     workspaceId: string,
     target: TargetPlace,
   ): Promise<ShareViewWritePlace | null> {
-    if (target === null || "group" in target) return target;
+    if (target === null) return null;
+    if ("group" in target) return isMembership(workspaceId) ? target : null;
     const path = await currentPathOf(workspaceId, target.objectId);
     return path === null ? null : { path };
   }
@@ -468,6 +476,10 @@ export function createChatWrites(dependencies: {
     stamp?: string | null,
   ): Promise<Admission> {
     const joinedWorkspace = shareViewIsPresent(chatWorkspace(place.workspaceId).shareView);
+    // A path share posts on its files' threads only, and a channel is none.
+    if (joinedWorkspace && "channelId" in target && !isMembership(place.workspaceId)) {
+      writableWorkspace(place.workspaceId, false);
+    }
     await warmCredentials();
     const generation = currentCredentialGeneration();
     const channelWireId =
@@ -1146,7 +1158,31 @@ export function createChatWrites(dependencies: {
     await admit(place, { threadId });
   }
 
-  return { createFileThread, sendMessage, startThread, setReaction, assertMayPost, host };
+  // Whether a comment on this file would be admitted now: the checks
+  // `createFileThread` makes, without writing. A reply and a ✅ on the file's
+  // comments take the same level.
+  async function mayComment(place: ChatWritePlace, objectId: string): Promise<boolean> {
+    try {
+      if (!shareViewIsPresent(chatWorkspace(place.workspaceId).shareView)) return true;
+      await warmCredentials();
+      const generation = currentCredentialGeneration();
+      const at = await levelPlaceOf(place.workspaceId, { objectId });
+      check(place, undefined, generation, takesPostsAt(place.workspaceId, at));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    createFileThread,
+    sendMessage,
+    startThread,
+    setReaction,
+    assertMayPost,
+    mayComment,
+    host,
+  };
 }
 
 // Use captured admission credentials, including for a DM's opening message.

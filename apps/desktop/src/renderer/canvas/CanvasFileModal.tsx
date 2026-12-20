@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { MessageSquare, Plus, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -22,7 +22,12 @@ import { pathAllows } from "../shell/pathAllows";
 import { PreloadableFallback } from "../preloadableLazy";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { FileCommentsColumn, unresolvedOf, useFileCommentThreads } from "./CanvasFileComments";
+import {
+  FileCommentsBeside,
+  FileCommentsToggle,
+  useFileCommentsPanel,
+  useFileCommentThreads,
+} from "./CanvasFileComments";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import { canvasFolderLabel, canvasPages } from "./canvasPages";
 import type { Report } from "./types";
@@ -107,15 +112,8 @@ export function CanvasFileModal(props: {
   // and a received file keeps no records here.
   const commentable = !list && collectionFolder === null && !allows.mounted;
   const threads = useFileCommentThreads({ workspaceId, path, enabled: commentable });
-  // Counts and opens for open comments only; the window remounts per file.
-  const commentCount = threads.ready ? unresolvedOf(threads.ready.comments).length : 0;
-  const [commentsOpen, setCommentsOpen] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (threads.ready && commentsOpen === null) setCommentsOpen(commentCount > 0);
-  }, [commentCount, commentsOpen, threads.ready]);
-  const showComments = commentable && commentsOpen === true;
-  const openComments = useCallback(() => setCommentsOpen(true), []);
-  const closeComments = useCallback(() => setCommentsOpen(false), []);
+  // The window remounts per file.
+  const comments = useFileCommentsPanel(threads, commentable);
   const title =
     list && !showSchema
       ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
@@ -161,19 +159,7 @@ export function CanvasFileModal(props: {
               {showSchema ? "Back to list" : "Show source"}
             </button>
           ) : null}
-          {commentable ? (
-            <button
-              type="button"
-              data-testid="file-comments-toggle"
-              aria-pressed={showComments}
-              onClick={() => setCommentsOpen(!showComments)}
-              className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] transition-colors hover:bg-hover hover:text-ink ${showComments ? "bg-selected text-ink" : "text-muted"}`}
-            >
-              <MessageSquare size={13} aria-hidden />
-              Comments
-              {commentCount > 0 ? <span className="tabular-nums">{commentCount}</span> : null}
-            </button>
-          ) : null}
+          {commentable ? <FileCommentsToggle panel={comments} /> : null}
           {props.onPlaceOnCanvas && collectionFolder === null && !list ? (
             <button
               type="button"
@@ -261,19 +247,15 @@ export function CanvasFileModal(props: {
                 {...(props.onOpenToEdit ? { onOpenToEdit: props.onOpenToEdit } : {})}
               />
             </div>
-            {/* Stays mounted while closed, so a highlight in the page can open it. */}
             {commentable ? (
-              <div hidden={!showComments} className={showComments ? "contents" : "hidden"}>
-                <FileCommentsColumn
-                  workspaceId={workspaceId}
-                  path={path}
-                  threads={threads}
-                  report={props.report}
-                  onOpenPath={props.onOpenPath}
-                  onOpen={openComments}
-                  onClose={closeComments}
-                />
-              </div>
+              <FileCommentsBeside
+                workspaceId={workspaceId}
+                path={path}
+                threads={threads}
+                panel={comments}
+                report={props.report}
+                onOpenPath={props.onOpenPath}
+              />
             ) : null}
           </div>
         )}

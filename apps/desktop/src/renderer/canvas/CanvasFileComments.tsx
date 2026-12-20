@@ -1,6 +1,14 @@
 import { COMMENT_RESOLVED_EMOJI } from "@dohc/workspace-contracts/engine";
-import { Check, MessageSquarePlus, X } from "lucide-react";
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, MessageSquare, MessageSquarePlus, X } from "lucide-react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
@@ -38,7 +46,11 @@ type Comment = {
   // A ✅ only its author takes back keeps the comment resolved.
   resolvedByOthers: boolean;
 };
-type Read = { kind: "ready"; canStart: boolean; comments: Comment[] } | { kind: "updating" };
+// `canComment`: main admits this viewer's comments on the file, so they may
+// start, reply and resolve. `hasId`: the file can have comments at all.
+type Read =
+  | { kind: "ready"; canComment: boolean; hasId: boolean; comments: Comment[] }
+  | { kind: "updating" };
 
 const NO_CANDIDATES: never[] = [];
 // The engine is still reading the workspace's files in; it ends ready, so ask again.
@@ -74,7 +86,8 @@ export function useFileCommentThreads(props: {
       // A comment whose first message never posted has nothing to show.
       return {
         kind: "ready",
-        canStart: listed.fileObjectId !== null,
+        canComment: listed.canComment,
+        hasId: listed.fileObjectId !== null,
         comments: comments.filter((each) => each.messages.length > 0),
       };
     },
@@ -100,7 +113,7 @@ export function useFileCommentThreads(props: {
     if (!ready) return;
     publishFileComments(workspaceId, path, {
       anchors: anchorsOf(unresolvedOf(ready.comments).map((each) => each.thread)),
-      canComment: ready.canStart,
+      canComment: ready.canComment,
     });
   }, [path, ready, workspaceId]);
   useEffect(() => () => clearFileComments(workspaceId, path), [path, workspaceId]);
@@ -111,6 +124,99 @@ export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
 
 export function unresolvedOf(comments: Comment[]): Comment[] {
   return comments.filter((each) => each.resolvedBy.length === 0);
+}
+
+// Whether a file's comments column shows. It opens by itself when the file
+// has open comments, and counts open comments only. Mount it per file.
+export function useFileCommentsPanel(threads: FileCommentThreads, enabled: boolean) {
+  const count = threads.ready ? unresolvedOf(threads.ready.comments).length : 0;
+  const [open, setOpen] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (threads.ready && open === null) setOpen(count > 0);
+  }, [count, open, threads.ready]);
+  const shown = enabled && open === true;
+  const show = useCallback(() => setOpen(true), []);
+  const hide = useCallback(() => setOpen(false), []);
+  return { count, shown, show, hide, toggle: () => setOpen(!shown) };
+}
+
+type FileCommentsPanel = ReturnType<typeof useFileCommentsPanel>;
+
+export function FileCommentsToggle(props: { panel: FileCommentsPanel }) {
+  const { panel } = props;
+  return (
+    <button
+      type="button"
+      data-testid="file-comments-toggle"
+      aria-pressed={panel.shown}
+      onClick={panel.toggle}
+      className={`inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] transition-colors hover:bg-hover hover:text-ink ${panel.shown ? "bg-selected text-ink" : "text-muted"}`}
+    >
+      <MessageSquare size={13} aria-hidden />
+      Comments
+      {panel.count > 0 ? <span className="tabular-nums">{panel.count}</span> : null}
+    </button>
+  );
+}
+
+// A file beside its comments, for a pane with no header of its own. Key it by
+// the file's path.
+export function FileWithComments(props: {
+  workspaceId: string;
+  path: string;
+  report: Report;
+  onOpenPath: (path: string) => void;
+  children: ReactNode;
+}) {
+  const threads = useFileCommentThreads({
+    workspaceId: props.workspaceId,
+    path: props.path,
+    enabled: true,
+  });
+  const panel = useFileCommentsPanel(threads, true);
+  return (
+    <>
+      <div className="flex shrink-0 justify-end border-b border-line px-3 py-1">
+        <FileCommentsToggle panel={panel} />
+      </div>
+      <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
+        <FileCommentsBeside
+          workspaceId={props.workspaceId}
+          path={props.path}
+          threads={threads}
+          panel={panel}
+          report={props.report}
+          onOpenPath={props.onOpenPath}
+        />
+      </div>
+    </>
+  );
+}
+
+// Stays mounted while closed, so a highlight in the page can open it.
+export function FileCommentsBeside(props: {
+  workspaceId: string;
+  path: string;
+  threads: FileCommentThreads;
+  panel: FileCommentsPanel;
+  report: Report;
+  onOpenPath: (path: string) => void;
+}) {
+  const { panel } = props;
+  return (
+    <div hidden={!panel.shown} className={panel.shown ? "contents" : "hidden"}>
+      <FileCommentsColumn
+        workspaceId={props.workspaceId}
+        path={props.path}
+        threads={props.threads}
+        report={props.report}
+        onOpenPath={props.onOpenPath}
+        onOpen={panel.show}
+        onClose={panel.hide}
+      />
+    </div>
+  );
 }
 
 // The comment's own words: the engine took the quote from its first lines.
@@ -216,11 +322,12 @@ export function FileCommentsColumn(props: {
     }
   }, [draft, path, posting, report, threads, workspaceId]);
 
-  const canStart = threads.ready?.canStart === true;
+  const canComment = threads.ready?.canComment === true;
   const card = (comment: Comment) => (
     <CommentCard
       key={comment.thread.id}
       comment={comment}
+      canComment={canComment}
       lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
       selected={selected === comment.thread.id}
       reply={replies[comment.thread.id] ?? ""}
@@ -251,7 +358,7 @@ export function FileCommentsColumn(props: {
       <header className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
         <h3 className="m-0 text-[13px] font-semibold text-ink">Comments</h3>
         <div className="flex items-center gap-1">
-          {canStart ? (
+          {canComment ? (
             <button
               type="button"
               data-testid="file-comment-new"
@@ -327,9 +434,11 @@ export function FileCommentsColumn(props: {
             data-testid="file-comments-empty"
             className="m-0 py-2 text-[12px] leading-5 text-muted"
           >
-            {canStart
+            {canComment
               ? "No comments yet. Select text in the page to comment on it, or comment on the whole file."
-              : "This file can’t have comments yet."}
+              : threads.ready.hasId
+                ? "No comments."
+                : "This file can’t have comments yet."}
           </p>
         ) : null}
         {comments.length > 0 && unresolved.length === 0 && !draft ? (
@@ -366,6 +475,8 @@ function Quote(props: { text: string }) {
 
 function CommentCard(props: {
   comment: Comment;
+  // False where this viewer only reads: no reply, Resolve or Open again.
+  canComment: boolean;
   lost: boolean;
   selected: boolean;
   reply: string;
@@ -450,7 +561,7 @@ function CommentCard(props: {
           <span data-testid="file-comment-resolved-by">
             Resolved by {props.comment.resolvedBy.join(", ")}
           </span>
-          {props.comment.resolvedByMe ? (
+          {props.comment.resolvedByMe && props.canComment ? (
             <button
               type="button"
               disabled={sending}
@@ -461,7 +572,7 @@ function CommentCard(props: {
             </button>
           ) : null}
         </div>
-      ) : (
+      ) : props.canComment ? (
         <button
           type="button"
           aria-label="Resolve"
@@ -472,7 +583,7 @@ function CommentCard(props: {
         >
           <Check size={14} aria-hidden />
         </button>
-      )}
+      ) : null}
       {props.lost && !resolved ? (
         <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>
       ) : null}
@@ -531,7 +642,7 @@ function CommentCard(props: {
         ))}
       </ol>
       {/* Only the comment being read takes a reply, as in a document's comments. */}
-      {props.selected || reply !== "" ? (
+      {props.canComment && (props.selected || reply !== "") ? (
         // Escape clears a typed reply first; the next Escape closes the window.
         <div {...(reply !== "" ? { "data-edit-in-place": true } : {})}>
           <ChatComposer

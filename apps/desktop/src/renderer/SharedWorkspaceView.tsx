@@ -37,6 +37,7 @@ import {
 import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
 import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
+import { FileWithComments } from "./canvas/CanvasFileComments";
 import { FileInspector } from "./FileInspector";
 import type { HeadingTarget } from "./MarkdownView";
 import { shareSenderParts } from "./ShareSender";
@@ -853,7 +854,9 @@ function View(props: SharedWorkspaceViewProps) {
               : ""
             : writable
               ? `Shared view from ${granter}. Pages save as you type. Other files need Send changes.`
-              : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
+              : access === "comment"
+                ? `Shared view from ${granter}. You can comment. Ask ${view.granterEmail ?? "the owner"} for changes.`
+                : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
   const skipLines = skipped ? shareSkipNoticeLines(skipped, view.granterEmail) : [];
 
   return (
@@ -1156,20 +1159,29 @@ function View(props: SharedWorkspaceViewProps) {
                       )}
                     </>
                   ) : (
-                    <FileInspector
+                    // The file's comments, as on the owner's canvas. Main and the
+                    // relay decide who may write them.
+                    <FileWithComments
                       key={`${workspaceId}:${selected}`}
                       workspaceId={workspaceId}
                       path={selected}
-                      allows={allows}
-                      refreshCauses={causes}
-                      accessEnded={ended}
-                      autoFocus={false}
+                      report={report}
                       onOpenPath={selectFile}
-                      {...(heading ? { headingTarget: heading } : {})}
-                      levelMark={mark}
-                      onButtonError={report}
-                      onButtonNotice={showSuccessNotice}
-                    />
+                    >
+                      <FileInspector
+                        workspaceId={workspaceId}
+                        path={selected}
+                        allows={allows}
+                        refreshCauses={causes}
+                        accessEnded={ended}
+                        autoFocus={false}
+                        onOpenPath={selectFile}
+                        {...(heading ? { headingTarget: heading } : {})}
+                        levelMark={mark}
+                        onButtonError={report}
+                        onButtonNotice={showSuccessNotice}
+                      />
+                    </FileWithComments>
                   )}
                 </section>
               </div>
