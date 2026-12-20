@@ -178,6 +178,7 @@
     "desktop:list-collections",
     "desktop:list-engine-moments",
     "desktop:list-file-chats",
+    "desktop:list-file-comments",
     "desktop:list-history",
     "desktop:list-joined-shared-channels",
     "desktop:list-kept-copies",

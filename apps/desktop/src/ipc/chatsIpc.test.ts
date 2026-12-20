@@ -662,6 +662,70 @@ describe("registered chat writes", () => {
   });
 });
 
+describe("a file's comments in one read", () => {
+  const tick = (messageId: string, authorId: string, emoji = "✅") => ({
+    reactionId: `${messageId}-${authorId}-${emoji}`,
+    workspaceId: "workspace",
+    threadId: "thread",
+    messageId,
+    emoji,
+    author: { authorId, kind: "human" as const, displayName: authorId },
+    state: "added" as const,
+    atMs: 1,
+  });
+
+  for (const kind of ["local", "view"] as const)
+    it(`answers ${kind === "local" ? "in a home" : "in a share at View"} with each comment's messages and the ✅ on its latest message`, async () => {
+      const test = fixture(kind);
+      const first = { ...test.message, id: "first", body: "Too early?" };
+      test.storeMethods.listMessages.mockResolvedValue([first, test.message]);
+      test.storeMethods.listReactions.mockResolvedValue([
+        // A ✅ before the latest reply no longer counts, and a 👍 resolves nothing.
+        tick("first", "kai"),
+        tick("message", "kai", "👍"),
+        // This computer's own ✅ before sign-in reads as the account's.
+        tick("message", "local-owner"),
+      ]);
+
+      const read = await test.invoke(chatOperations.listFileComments.channel, {
+        workspaceId: "workspace",
+        path: "notes/a.md",
+      });
+
+      expect(read).toMatchObject({
+        fileObjectId: "object",
+        comments: [
+          {
+            thread: { id: "thread", title: "Notes" },
+            messages: [
+              { id: "first", body: "Too early?" },
+              { id: "message", body: "A reply" },
+            ],
+            resolvedMarks: [{ messageId: "message", emoji: "✅", authorId: "verified-owner" }],
+            viewerAuthorId: "verified-owner",
+          },
+        ],
+      });
+      expect(test.storeMethods.listThreadsForFile).toHaveBeenCalledWith({
+        workspaceId: "workspace",
+        objectId: "object",
+      });
+    });
+
+  it("answers a file without a stable id with no comments", async () => {
+    const test = fixture();
+    test.captureMethods.fileObjectIdForPath.mockResolvedValue(null);
+
+    await expect(
+      test.invoke(chatOperations.listFileComments.channel, {
+        workspaceId: "workspace",
+        path: "notes/a.md",
+      }),
+    ).resolves.toEqual({ fileObjectId: null, comments: [] });
+    expect(test.storeMethods.listThreadsForFile).not.toHaveBeenCalled();
+  });
+});
+
 describe("registered channels and personal chat projections", () => {
   it("refuses a new Group thread in a path share before writing", async () => {
     const test = fixture("edit");

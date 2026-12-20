@@ -1036,15 +1036,21 @@ describe("CanvasRuntimeHost", () => {
         channels: [],
         fileThreads: [{ ...thread, path: "Notes/plan.md" }],
       })),
-      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
-      listChatMessages: vi.fn(async () => ({
-        messages: [
-          message("first-c", "Dawn is 5:40."),
-          message("reply-c", "Leave at 5."),
-          message("later-c", "Agreed."),
+      listFileComments: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        comments: [
+          {
+            thread,
+            messages: [
+              message("first-c", "Dawn is 5:40."),
+              message("reply-c", "Leave at 5."),
+              message("later-c", "Agreed."),
+            ],
+            resolvedMarks: [],
+            viewerAuthorId: "me",
+          },
         ],
       })),
-      listChatReactions: vi.fn(async () => ({ reactions: [], viewerAuthorId: "me" })),
     });
     const scrolled: Element[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
@@ -1086,24 +1092,25 @@ describe("CanvasRuntimeHost", () => {
         channels: [],
         fileThreads: [{ ...thread, path: "Notes/plan.md" }],
       })),
-      listFileChats: vi.fn(async () => ({
+      listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
-        threads: [thread, { ...untitled, createdAtMs: 2, updatedAtMs: 2 }],
+        comments: [thread, { ...untitled, createdAtMs: 2, updatedAtMs: 2 }].map((each) => ({
+          thread: each,
+          messages: [
+            {
+              id: `message-${each.id}`,
+              threadId: each.id,
+              presentation: { group: messages[each.id]!.authorKind, hue: null, self: false },
+              authorKind: messages[each.id]!.authorKind,
+              authorDisplayName: "Someone",
+              body: messages[each.id]!.body,
+              createdAtMs: 1,
+            },
+          ],
+          resolvedMarks: [],
+          viewerAuthorId: "me",
+        })),
       })),
-      listChatMessages: vi.fn(async ({ threadId }: { threadId: string }) => ({
-        messages: [
-          {
-            id: `message-${threadId}`,
-            threadId,
-            presentation: { group: messages[threadId]!.authorKind, hue: null, self: false },
-            authorKind: messages[threadId]!.authorKind,
-            authorDisplayName: "Someone",
-            body: messages[threadId]!.body,
-            createdAtMs: 1,
-          },
-        ],
-      })),
-      listChatReactions: vi.fn(async () => ({ reactions: [], viewerAuthorId: "me" })),
     });
     const scrolled: Element[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
@@ -1171,35 +1178,44 @@ describe("CanvasRuntimeHost", () => {
         return {};
       },
     );
+    const messagesOf = (threadId: string) =>
+      threadId === "thread-agent"
+        ? [message("first-agent", threadId, "Book seats")]
+        : [
+            message(threadId.replace("thread", "first"), threadId, "A comment"),
+            message(threadId.replace("thread", "reply"), threadId, "A reply"),
+          ];
     setupBridge({
-      listFileChats: vi.fn(async () => ({
+      // Main answers with the ✅ on each comment's latest message only.
+      listFileComments: vi.fn(async () => ({
         fileObjectId: "object-1",
-        threads: [
+        comments: [
           thread("thread-mine", "Fix the date"),
           thread("thread-replied", "Earlier train"),
           thread("thread-agent", "Book seats"),
-        ],
-      })),
-      listChatMessages: vi.fn(async ({ threadId }: { threadId: string }) => ({
-        messages:
-          threadId === "thread-agent"
-            ? [message("first-agent", threadId, "Book seats")]
-            : [
-                message(threadId.replace("thread", "first"), threadId, "A comment"),
-                message(threadId.replace("thread", "reply"), threadId, "A reply"),
-              ],
-      })),
-      listChatReactions: vi.fn(async ({ threadId }: { threadId: string }) => ({
-        reactions: ticks[threadId]!.map((tick, index) => ({
-          reactionId: `reaction-${index}`,
-          messageId: tick.messageId,
-          threadId,
-          emoji: "✅",
-          authorId: tick.authorId,
-          authorKind: tick.kind,
-          authorDisplayName: tick.name,
-        })),
-        viewerAuthorId: "me",
+        ].map((each) => {
+          const messages = messagesOf(each.id);
+          return {
+            thread: each,
+            messages,
+            resolvedMarks: ticks[each.id]!.flatMap((tick, index) =>
+              tick.messageId === messages.at(-1)!.id
+                ? [
+                    {
+                      reactionId: `reaction-${index}`,
+                      messageId: tick.messageId,
+                      threadId: each.id,
+                      emoji: "✅",
+                      authorId: tick.authorId,
+                      authorKind: tick.kind,
+                      authorDisplayName: tick.name,
+                    },
+                  ]
+                : [],
+            ),
+            viewerAuthorId: "me",
+          };
+        }),
       })),
       setChatReaction,
     });
@@ -1294,13 +1310,19 @@ describe("CanvasRuntimeHost", () => {
       () => new Promise<object>((resolve) => (posted = () => resolve({}))),
     );
     setupBridge({
-      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
-      listChatMessages: vi.fn(async () => ({
-        messages: [message("first-both", "Is 5 too early?"), message("reply-both", "5 is fine.")],
-      })),
-      listChatReactions: vi.fn(async () => ({
-        reactions: [tick("me", "Ice"), tick("sam", "Sam")],
-        viewerAuthorId: "me",
+      listFileComments: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        comments: [
+          {
+            thread,
+            messages: [
+              message("first-both", "Is 5 too early?"),
+              message("reply-both", "5 is fine."),
+            ],
+            resolvedMarks: [tick("me", "Ice"), tick("sam", "Sam")],
+            viewerAuthorId: "me",
+          },
+        ],
       })),
       setChatReaction,
       sendChatMessage,
@@ -1331,7 +1353,7 @@ describe("CanvasRuntimeHost", () => {
 
   it("drops a comment's draft on Escape and keeps the file window open", async () => {
     setupBridge({
-      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),
+      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", comments: [] })),
     });
     let runtime: CanvasRuntimeHandle | null = null;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -1352,7 +1374,7 @@ describe("CanvasRuntimeHost", () => {
     let started!: (value: { thread: { id: string } }) => void;
     const sendChatMessage = vi.fn(async () => ({}));
     setupBridge({
-      listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [] })),
+      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", comments: [] })),
       createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
       sendChatMessage,
     });
