@@ -26,6 +26,22 @@ An archive does not prove that its server accepted no later work.
 Losing the original continuity prevents supported deployment restoration.
 You can still salvage available file contents from a completed relay snapshot.
 
+## Establish the recovery point
+
+Keep the old server stopped and keep clients away from the replacement until you know which stores survived.
+Record the failed storage, the last known successful changes and revocations, and the snapshot's namespace, generation, stamp and creation time from `verify`.
+Record the account database and live-host volume separately. Neither follows the relay stamp.
+
+| What survived | What you can recover |
+| --- | --- |
+| Original data disk and current account database | [Move the server](#move-to-a-new-host) with that disk. Fence the old server first so it cannot serve clients or reconnect to the account database. |
+| Current independent continuity, current accounts and host data, and a matching snapshot | [Repair relay storage](#check-and-repair-relay-storage) at that precise relay state. A later confirmed write makes the snapshot unsuitable. |
+| Snapshot alone, or uncertainty about which copy is current | Keep the deployment offline. [Salvage portable files](#salvage-portable-files-from-an-old-snapshot) as of the latest successful snapshot you can verify. |
+
+An hourly schedule sets no upper bound on lost work. Uploads can fail, and even a snapshot taken seconds ago can predate a submitted order or a revoked invitation.
+An older account database can restore a signed-out session or lose the account that owns a workspace.
+Do not pair it with a repaired relay. Matching an email address does not establish the original account ID.
+
 After an interrupted write, start the relay normally.
 It checks the committed database and updates its continuity record.
 An unacknowledged write that committed may be kept.
@@ -267,7 +283,7 @@ It also checks the database checksum, SQLite integrity and the manifest.
 It reports the snapshot's namespace, generation, stamp, time and release.
 The new directory contains `relay.sqlite`, `manifest.json` and, when the relay holds Collection files, `dataset-blobs`.
 Use it with `check-backup`, `restore` or salvage like a relay snapshot.
-Its contents are unencrypted. Restrict the directory and delete it after use.
+Its contents are unencrypted. Restrict the directory. Before removing it, keep a complete protected copy of the snapshot and the key needed to open it.
 
 Verification runs without network access and mounts no deployment volume.
 On a replacement host, load the release image and restore `.env.self-host` before you verify.
@@ -368,12 +384,39 @@ Recreate accounts and sharing deliberately on a fresh server if needed.
 
 Salvage exports settled tracked files present in the snapshot's current file state.
 It reports missing blobs, invalid checksums and unsupported paths as skipped entries.
-Accepted app responses stored as tracked files are included.
-It does not import app collection records, protected files, unsettled live edits, chats, discussions or history.
-The `evidence` directory retains the original private SQLite snapshot unchanged.
-Keep that evidence offline; it includes credentials and historical content.
+An app response appears only if it was stored as a tracked file.
+Salvage does not import Collection records, attachments, submission receipts, protected files, unsettled live edits, chats, discussions or history.
+It restores no accounts, sessions, grants or published apps.
+The `evidence` directory retains the private SQLite snapshot and manifest. It omits `dataset-blobs`, where Collection attachments live.
+Keep the full verified snapshot together until a complete encrypted copy and its key are safe.
+Keep the evidence offline because it includes credentials and historical content.
 Do not attach or serve the evidence database.
 An absent `recovery.json` means the export did not complete.
+
+## Rehearse a relay repair with fictional work
+
+Run this in a source checkout at the release commit with the repository dependencies installed.
+Use a local Docker daemon with the `postgres:17-alpine` image already present and enough free space for [online snapshots](#take-hourly-off-site-snapshots).
+The drill creates its own temporary relay and a network-isolated Postgres container. It needs no deployment settings, account credentials or bucket.
+
+```sh
+pnpm --filter @dohc/app-backend-runtime build
+pnpm --filter @dohc/sync-relay build
+DOHC_RECOVERY_DRILL=1 pnpm --filter @dohc/sync-relay exec vitest run src/relayRecoveryDrill.test.ts
+```
+
+Require a passing test and two increasing stamps. A skipped test provides no evidence.
+The drill uses the release's relay commands to encrypt and verify two snapshots.
+It withholds the relay directory, checks that the earlier snapshot fails, then withholds continuity and checks that even the later snapshot fails.
+Offline salvage exports the earlier file. It leaves the attachment out of the exported evidence.
+
+In the separate repair case, the original continuity and current accounts survive.
+The drill checks the owner ID after an email change, a session removed after the snapshot, both submitted responses, the attachment bytes, file and record history, chat messages and a live page reconstructed from the relay journal.
+It exercises the revoked link, revoked named grant and expired canvas app launch, then opens the current app build.
+Retries use the original visitor, published operation, input and request key. Both return the original results without extra records or history.
+
+This exercises relay storage and request handlers with test identities. It does not exercise sign-in, the Compose wrapper, a native live host, automation copies, provider backups or physical disk failure.
+Keep the [host move](#move-to-a-new-host) and deployment health checks separate.
 
 ## Upgrade without rolling back authority
 

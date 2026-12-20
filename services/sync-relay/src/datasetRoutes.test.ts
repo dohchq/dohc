@@ -19,7 +19,16 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { type AppPublicationLimits } from "@dohc/security-contract/app-publication";
-import { fixture, limits, pushFile } from "./datasetTestFixture";
+import {
+  fixture,
+  limits,
+  pushFile,
+  definition,
+  id,
+  schemaSql,
+  operationSource,
+  revision,
+} from "./datasetTestFixture";
 import { createSyncRelayHandler } from "./server";
 import { streamsRequestBody } from "./relayRoutes";
 import { hashLinkBearer } from "./linkSecurity";
@@ -41,7 +50,6 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 it("transfers a recovery archive over 21 MiB through the production HTTP adapter", async () => {
   const source = await httpFixture(),
@@ -144,77 +152,6 @@ it("transfers a recovery archive over 21 MiB through the production HTTP adapter
     await archive.dispose();
   }
 }, 60_000);
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Requests",
-  schemaPath: "data/schema.sql",
-  operationsPath: "data/operations.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "Requests",
-      sqlName: "requests",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: id(4),
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: id(7),
-          name: "Receipt",
-          sqlColumn: "receipt",
-          type: "attachment",
-          required: false,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "submit",
-      label: "Submit",
-      tableId: id(2),
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-    {
-      operationId: id(6),
-      name: "read",
-      label: "Read",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-    {
-      operationId: id(8),
-      name: "receipt",
-      label: "Receipt",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(7)],
-    },
-  ],
-};
-const schemaSql =
-  "CREATE TABLE requests(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT);";
-const operationSource = `globalThis.operations={submit(ctx,input){if(input.name==='boom')throw new TypeError('x is undefined');if(input.fileId)ctx.files.attach(input.fileId);if(!input.name)ctx.refuse('missing_name','A name is required.');ctx.db.execute('INSERT INTO requests VALUES(?,?,?)',[ctx.requestId,input.name,input.fileId??null]);return {accepted:true};},read(ctx){return ctx.db.query('SELECT * FROM requests ORDER BY id');},receipt(ctx,input){const row=ctx.db.query('SELECT receipt FROM requests WHERE receipt=?',[input.fileId])[0];if(!row)ctx.refuse('missing_receipt','Receipt unavailable.');return {fileId:row.receipt};}};`;
-const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
-
 it("serves a bulk result and journal blob only for an approved owner operation", async () => {
   const f = await httpFixture();
   const operationSource = `globalThis.operations = { read(ctx, input) { ctx.db.execute('INSERT INTO requests(id,name) VALUES(?,?)',[ctx.requestId,'Bulk']); return input.value.repeat(6); } };`;
