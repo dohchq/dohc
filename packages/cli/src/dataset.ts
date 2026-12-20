@@ -563,7 +563,9 @@ const DATASET_RULE_OPTIONS = {
     operationId: identity,
     revision: z.number().int().positive(),
     revisionSha256: sha256,
-    input: inputJson("bulk"),
+    input: inputJson("bulk").describe(
+      "For a generated edit operation, pass { id, expectedVersion, values }. Use the row's id and version from the latest read and key values by field ID.",
+    ),
     idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
     invocationId: identity
       .describe(

@@ -282,7 +282,9 @@ function text(structuredContent: Record<string, unknown> | null) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(structuredContent, null, 2) }],
     ...(structuredContent === null ? {} : { structuredContent }),
-    ...(structuredContent?.ok === false || structuredContent?.kind === "partial"
+    ...(structuredContent?.ok === false ||
+    structuredContent?.kind === "partial" ||
+    structuredContent?.kind === "refused"
       ? { isError: true }
       : {}),
   };
