@@ -469,6 +469,27 @@ it("doesn't turn a named note into a match from a deleted canvas or a fallback f
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["Q1  Budget.MD", "note Q1  Budget.MD"],
+  ["Q1  Budget.md", "note q1  budget"],
+  ["Résumé.md", "note résumé"],
+  ["Re\u0301sume\u0301.md", "note résumé"],
+])("prefers %s to a cleaned name for %s", async (title, query) => {
+  const ctx = context();
+  ctx.files = ["Q1 Budget.md", "Resume.md", title].map((path) => ({ kind: "file" as const, path }));
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: query } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path: title });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("keeps creation shortcuts out of Find and widget replacement", async () => {
   for (const mode of [{ search: true }, { noRoom: true }]) {
     render(

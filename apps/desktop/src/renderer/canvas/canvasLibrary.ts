@@ -170,7 +170,7 @@ export async function findContent(workspaceId: string, query: string, signal: Ab
       { once: true },
     );
     api.searchWorkspace({ workspaceId, searchId, query }).then((result) => {
-      if (result.status === "refused") reject(Error("This home is updating. Try again."));
+      if (result.status === "refused") reject(Error("This home is updating."));
     }, reject);
   });
   try {

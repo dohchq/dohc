@@ -657,11 +657,13 @@ export function CanvasAdd({
       items.push(item);
     }
     if (browsing || library) {
+      const requested = noteTitle && (noteTitle + ".md").normalize();
+      const literalName = requested?.toLowerCase();
       const literalNotes: LibraryItem[] = [];
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
-        const literalNote = !!noteTitle && title.normalize() === (noteTitle + ".md").normalize();
+        const literalNote = literalName && title.normalize().toLowerCase() === literalName;
         const namedNote =
           literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
         if (!inScope(path)) continue;
@@ -678,6 +680,11 @@ export function CanvasAdd({
           source: { kind: "file", path },
         });
       }
+      if (requested)
+        literalNotes.sort(
+          (a, b) =>
+            Number(b.title.normalize() === requested) - Number(a.title.normalize() === requested),
+        );
       items.unshift(...literalNotes);
     }
     items.push(...excerpts);
