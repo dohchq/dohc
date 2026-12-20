@@ -566,13 +566,23 @@ Devices need no changes.
 
 ## Recover from total loss
 
-If the volume is lost, Drive cannot restore its server.
-Salvage the files from the latest snapshot:
+If the volume is lost, Drive loses the independent continuity record and the live-host data with it.
+The current single-volume deployment has no full-service recovery point after that loss.
+Keep traffic closed. Fence the old server, including its existing database connections. Preserve the current accounts database.
+An older copy of both the relay and its continuity can pass local checks while bringing back revoked access.
+Never promote a disk copy or start an empty relay against those accounts.
+
+For [offline file salvage](../how-to/self-host-recovery.md#establish-the-recovery-point), use the latest successful snapshot you can verify.
 
 1. **Operator:** Download the latest snapshot from R2 to a private folder on a host with the release image.
    Look under both `hourly/<namespace>/` and `daily/<namespace>/`; `hourly/` keeps 2 days and `daily/` keeps 30.
 2. **Operator:** Verify it with the snapshot key, as in [Verify an encrypted snapshot](../how-to/self-host-recovery.md#verify-an-encrypted-snapshot).
 3. **Operator:** Export its files, as in [Salvage portable files from an old snapshot](../how-to/self-host-recovery.md#salvage-portable-files-from-an-old-snapshot).
+
+Keep the complete snapshot and its key. Salvage evidence omits Collection attachments.
+Do not infer which orders arrived from exported files or resubmit them under new keys.
+The [isolated repair drill](../how-to/self-host-recovery.md#rehearse-a-relay-repair-with-fictional-work) checks what survives with current continuity and what fails without it.
+It provides no evidence of provider durability or protection against loss of this volume.
 
 **Approval:** A new deployment after total loss is a rebuild. Plan it, including what happens to the Neon database, and get approval before any first start.
 `drive.mjs start --first-start` refuses while Neon holds dohc accounts.
@@ -598,7 +608,7 @@ Salvage the files from the latest snapshot:
 
 ## Clean up
 
-- Delete downloaded snapshots, verified copies, and salvage output after use. They hold unencrypted workspace data.
+- Retain the complete encrypted snapshot and its key separately. Remove temporary copies and salvage output only after recovery and any investigation are complete. Verified copies and salvage output hold unencrypted workspace data.
 - After a move passes its checks, destroy the old Droplet. Never destroy or reformat the volume.
 - Keep the previous release bundle until the next update passes its checks.
 
