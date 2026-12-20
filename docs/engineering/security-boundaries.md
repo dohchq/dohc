@@ -1322,7 +1322,10 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   the full accepted payload inside an escaped fenced code block without truncating payload bytes,
   applies exponential retry backoff with a 5-attempt cap settling persistently failing deliveries
   as `failed`, and immediately nulls `payload_blob` and zeroes `storage_bytes` upon settlement or
-  terminal failure (updating `sync_relay_workspace_usage` via SQLite triggers). Hourly relay
+  terminal failure (updating `sync_relay_workspace_usage` via SQLite triggers). If the target
+  Collection is gone, is no longer the one the webhook was bound to, or is a folder named
+  `Incoming` that isn't a Collection, the drain pauses the webhook, frees every waiting body, and
+  posts one owner Notice after the pause commits. Hourly relay
   maintenance prunes expired settled/failed/paused delivery metadata after the 7-day idempotency
   window.
 - **Collection action webhooks.** A webhook created with `action` targets the Collection whose

@@ -91,6 +91,14 @@ const SHARE_PAUSE_REASON =
 
 const OWN_INCOMING_FOLDER_NOTICE = `You already have a folder named ${INBOX_COLLECTION_PATH}, so dohc left it alone. What this webhook received was not saved. Rename the folder, resume the webhook in Settings > Automations, then send it again.`;
 
+/** What the owner reads when a webhook's Collection is no longer the one it was made for. */
+function collectionPauseNotice(collectionPath: string, cause: "gone" | "replaced"): string {
+  const name = cutText(sanitizeNoticeText(collectionPath.split("/").at(-1) ?? collectionPath), 80);
+  return cause === "gone"
+    ? `The Collection "${name}" was deleted, renamed or moved, so this webhook stopped. What this webhook received was not saved. Move the Collection back and resume the webhook in Settings > Automations, or create a new webhook for it and give the sender its new address. Then send it again.`
+    : `The Collection "${name}" was replaced by a different one, so this webhook stopped. What this webhook received was not saved. Move the original back and resume the webhook in Settings > Automations, or create a new webhook for the new one and give the sender its new address. Then send it again.`;
+}
+
 function sanitizeNoticeText(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim();
 }
@@ -400,7 +408,15 @@ export async function drainIncomingWebhooksForWorkspace(
             nowMs: now,
           });
           // The pause drops what arrived, so the person hears why and how to get it back.
-          if (paused && ownFolder) notice(claimed, OWN_INCOMING_FOLDER_NOTICE, now, "paused");
+          if (paused)
+            notice(
+              claimed,
+              ownFolder
+                ? OWN_INCOMING_FOLDER_NOTICE
+                : collectionPauseNotice(claimed.collectionPath, "gone"),
+              now,
+              "paused",
+            );
           continue;
         }
       } else if (
@@ -409,18 +425,22 @@ export async function drainIncomingWebhooksForWorkspace(
       ) {
         const reason = "Paused because the target Collection was replaced or moved.";
         progressed = true;
-        context.storage.incomingWebhooks.settleDelivery({
-          workspaceId: context.workspaceId,
-          webhookId: claimed.webhookId,
-          deliveryId: claimed.deliveryId,
-          installId,
-          generation: claimed.acceptedGeneration,
-          leaseId: claimed.acceptedLeaseId,
-          state: "paused",
-          error: reason,
-          pauseWebhookReason: reason,
-          nowMs: context.nowMs(),
-        });
+        const now = context.nowMs();
+        if (
+          context.storage.incomingWebhooks.settleDelivery({
+            workspaceId: context.workspaceId,
+            webhookId: claimed.webhookId,
+            deliveryId: claimed.deliveryId,
+            installId,
+            generation: claimed.acceptedGeneration,
+            leaseId: claimed.acceptedLeaseId,
+            state: "paused",
+            error: reason,
+            pauseWebhookReason: reason,
+            nowMs: now,
+          })
+        )
+          notice(claimed, collectionPauseNotice(claimed.collectionPath, "replaced"), now, "paused");
         continue;
       } else if (authBeforeSchema.collectionId === null) {
         boundCollectionId = schemaFile.objectId;
