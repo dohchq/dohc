@@ -59,6 +59,7 @@ import {
   withRoomLayout,
   type RoomBuild,
 } from "./canvas";
+import { shareCanvas } from "./shareCanvas";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -609,6 +610,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   callerRun?: NonNullable<AgentRunSlot>["run"];
   // True when the request supplied a runSecret that no longer matches any live run.
   unmatchedRunSecret?: boolean;
+  // A Room run or an automation run was working here or in another home when
+  // the socket admitted the request.
+  roomOrAutomationRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -626,6 +630,18 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     ): Promise<
       import("@dohc/workspace-contracts/share-link-agents").DisconnectRelayShareLinkAgentResult
     >;
+  };
+  /** Share a canvas, change a share's level, or end it (canvasShareActions.ts). */
+  canvasShares?: {
+    create(
+      body: import("../ipc/canvasShareActions").CanvasShareBody,
+    ): Promise<Omit<CliResultByVerb["shareCanvas"], "canvas">>;
+    setLevel(
+      input: import("@dohc/workspace-contracts/canvas-share").ShareLevelInput,
+    ): Promise<CliResultByVerb["shareLevel"]>;
+    end(
+      input: import("@dohc/workspace-contracts/canvas-share").ShareGrantInput,
+    ): Promise<CliResultByVerb["shareEnd"]>;
   };
   members?(
     request: import("@dohc/cli/members").AgentMembersRequest,
@@ -867,6 +883,8 @@ export interface CliServerOptions {
   agentRunSlot(workspaceId: string): AgentRunSlot;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
+  // Whether a Room run or an automation-chained run is active in any workspace.
+  anyRoomOrAutomationRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
   browser?(): CliBrowser | undefined;
   agentRunWorkspace(runId: string): string | undefined;
@@ -1042,6 +1060,28 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
   if (work !== undefined && actor !== "agent") {
     throw new CliCommandError("Only an agent reports work. Add --as-agent, or drop --work.");
   }
+}
+
+// Anyone who can post in a Room can ask its agent, and an automation acts on
+// what it receives, so neither shares, re-levels or ends a share, in any home.
+// While either works on this computer, the socket can't tell a person from
+// them, so only a run that proves it is neither, or an agent you run, gets through.
+// Admission reads runs for these verbs before opening (RUN_REFUSED_SHARES).
+function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions): void {
+  if (context.unmatchedRunSecret)
+    throw new CliCommandError("This agent run ended. Start a new run to try again.");
+  if (context.callerRun?.room || context.chainedRun)
+    throw new CliCommandError(
+      "A Room's agent or an automation can't share canvases. Share it yourself or ask an agent you run.",
+    );
+  if (
+    !context.run &&
+    !context.connected &&
+    (context.roomOrAutomationRun || options.anyRoomOrAutomationRun())
+  )
+    throw new CliCommandError(
+      "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
+    );
 }
 
 // A person edits documents and records in the app. Through this socket, an
@@ -2875,6 +2915,24 @@ async function dispatchWorkspace(
         grantId: request.args.grantId,
         connectionId: request.args.connectionId,
       });
+    case "shareCanvas":
+      refuseRunShare(context, options);
+      return shareCanvas(context, {
+        canvas: request.args.canvas,
+        to: request.args.to,
+        level: request.args.level,
+        ...(request.args.lists ? { lists: request.args.lists } : {}),
+      });
+    case "shareLevel":
+    case "shareEnd": {
+      refuseRunShare(context, options);
+      if (context.readOnly || !context.canvasShares)
+        throw new CliCommandError("Open the original workspace to change its shares.");
+      const grant = { shareId: request.args.shareId, grantId: request.args.grantId };
+      return request.verb === "shareLevel"
+        ? context.canvasShares.setLevel({ ...grant, level: request.args.level })
+        : context.canvasShares.end(grant);
+    }
     case "members": {
       // A joined workspace reaches the owner's Members with the person's own
       // account. Any other share view has none.

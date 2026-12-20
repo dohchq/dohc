@@ -12,6 +12,7 @@ import {
   disconnectLinkAgent,
   getShareCopyDetails,
   listLinkAgents,
+  changeShare,
   stopLiveEditing,
   type ToolContext,
 } from "./tools";
@@ -991,6 +992,116 @@ describe("link agent profile admission", () => {
           await call({ root: "/workspace", home: "/state", request }, { ...input, [key]: "other" }),
         ).toMatchObject({ ok: false });
       }
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("share tools", () => {
+  const tools = [
+    {
+      name: "dohc_share_canvas",
+      verb: "shareCanvas",
+      input: { canvas: "Shop", to: "sam@example.com", lists: [{ datasetId: "stock" }] },
+      sent: {
+        canvas: "Shop",
+        to: "sam@example.com",
+        level: "view",
+        lists: [{ datasetId: "stock" }],
+      },
+    },
+    {
+      name: "dohc_set_share_level",
+      verb: "shareLevel",
+      input: { shareId: "share", grantId: "grant", level: "edit" },
+      sent: { shareId: "share", grantId: "grant", level: "edit" },
+    },
+    {
+      name: "dohc_end_share",
+      verb: "shareEnd",
+      input: { shareId: "share", grantId: "grant" },
+      sent: { shareId: "share", grantId: "grant" },
+    },
+  ] as const;
+
+  it("sends each tool's verb through the CLI with only what the caller names, and returns its answer", async () => {
+    const results: Record<string, object> = {
+      shareCanvas: {
+        canvas: { folder: "canvas-1", title: "Shop" },
+        shareId: "share",
+        grantId: "grant",
+        access: "view",
+        browserInvitationUrl: "https://share.test/i/grant",
+        invitationEmail: "limit",
+        invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+        pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
+      },
+      shareLevel: { grantId: "grant", access: "edit", status: "active" },
+      shareEnd: { grantId: "grant", access: "edit", status: "revoked" },
+    };
+    const request = vi.fn(async ({ verb }: { verb: string }) => results[verb]);
+    const { names, client } = await connectedToolNames({
+      root: "/workspace",
+      home: "/state",
+      request,
+    });
+    for (const { name, verb, input, sent } of tools) {
+      expect(names).toContain(name);
+      const called = await client.callTool({ name, arguments: input });
+      expect(called, JSON.stringify(called)).not.toMatchObject({ isError: true });
+      expect(called.structuredContent).toEqual(results[verb]);
+      expect(request).toHaveBeenLastCalledWith(
+        expect.objectContaining({ verb, args: expect.objectContaining(sent) }),
+      );
+    }
+    // A check the server couldn't make comes back as said.
+    results.shareCanvas = {
+      ...results.shareCanvas,
+      pausedWebhooks: undefined,
+      webhooksUnchecked: true,
+    };
+    const unchecked = await client.callTool({
+      name: "dohc_share_canvas",
+      arguments: tools[0].input,
+    });
+    expect(unchecked.structuredContent).toMatchObject({ webhooksUnchecked: true });
+  });
+
+  it.each(["view", "comment", "edit"] as const)(
+    "offers none to a %s profile",
+    async (shareAccess) => {
+      const request = vi.fn();
+      const { names } = await connectedToolNames({
+        root: "/workspace",
+        home: "/state",
+        shareAccess,
+        request,
+      });
+      for (const { name, verb, input } of tools) {
+        expect(names).not.toContain(name);
+        expect(
+          await changeShare(
+            { root: "/workspace", home: "/state", shareAccess, request },
+            verb,
+            input,
+          ),
+        ).toMatchObject({ ok: false, reason: "Open the original workspace to change its shares." });
+      }
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["canvasFolder", "channelWireId", "subjectName", "workspaceId", "recipientUserId"])(
+    "refuses caller-supplied %s before transport",
+    async (key) => {
+      const request = vi.fn();
+      for (const { verb, input } of tools)
+        expect(
+          await changeShare({ root: "/workspace", home: "/state", request }, verb, {
+            ...input,
+            [key]: "x",
+          }),
+        ).toMatchObject({ ok: false });
       expect(request).not.toHaveBeenCalled();
     },
   );

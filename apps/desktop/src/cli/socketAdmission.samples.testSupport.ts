@@ -111,6 +111,12 @@ export const SOCKET_SAMPLES: {
   shareCopy: [{ shareId: "share-1", grantId: "grant-1" }],
   shareAgents: [{ shareId: "share-1", grantId: "grant-1" }],
   shareDisconnect: [{ shareId: "share-1", grantId: "grant-1", connectionId: "conn-1" }],
+  shareCanvas: [
+    { canvas: "Shop", to: "sam@example.com", level: "view" },
+    { canvas: "Shop", to: "sam@example.com", level: "edit", lists: [{ datasetId: "stock" }] },
+  ],
+  shareLevel: [{ shareId: "share-1", grantId: "grant-1", level: "comment" }],
+  shareEnd: [{ shareId: "share-1", grantId: "grant-1" }],
   automationHost: [{}],
   webhookList: [{}],
   secretList: [{}],

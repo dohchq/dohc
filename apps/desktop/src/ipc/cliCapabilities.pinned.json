@@ -254,6 +254,15 @@
     "shareDisconnect": [
       "share.link.agent.disconnect"
     ],
+    "shareCanvas": [
+      "share.canvas.create"
+    ],
+    "shareLevel": [
+      "share.grant.access.set"
+    ],
+    "shareEnd": [
+      "share.grant.revoke"
+    ],
     "accountDeletePreview": [
       "account.delete.preview"
     ],
@@ -574,6 +583,9 @@
     "share copy": "share.copy.read",
     "share agents": "share.link.agents.list",
     "share disconnect": "share.link.agent.disconnect",
+    "share canvas": "share.canvas.create",
+    "share level": "share.grant.access.set",
+    "share end": "share.grant.revoke",
     "account deletePreview": "account.delete.preview",
     "account delete": "account.delete",
     "history operation": "history.operation.read",

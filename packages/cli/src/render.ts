@@ -649,6 +649,15 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       return renderMembers(result as CliResultByVerb["members"]);
     case "shareDisconnect":
       return `Disconnected ${(result as CliResultByVerb["shareDisconnect"]).connectionId}`;
+    case "shareCanvas":
+      return renderSharedCanvas(result as CliResultByVerb["shareCanvas"]);
+    case "shareLevel":
+    case "shareEnd": {
+      const grant = result as CliResultByVerb["shareLevel"];
+      return grant.status === "revoked"
+        ? `Ended grant ${grant.grantId}. To give access back, share again.`
+        : `Grant ${grant.grantId} is now ${grant.access}.`;
+    }
     case "automationList":
     case "automationSwitch":
     case "automationHost":
@@ -1246,4 +1255,32 @@ function renderWorkspaceSearch(result: CliResultByVerb["workspaceSearch"]): stri
     lines.push(`Note: ${notices.join("; ")}.`);
   }
   return lines.join("\n");
+}
+
+function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
+  const link = shared.browserInvitationUrl;
+  const limit = shared.invitationEmailLimit;
+  const stillWorks = link ? " The invite link still works." : "";
+  const email =
+    shared.invitationEmail === "sent"
+      ? "Emailed the invitation."
+      : shared.invitationEmail === "limit" && limit
+        ? `No email sent: ${limit.sent} of ${limit.limit} invitation emails used in the last ${limit.windowHours} ${limit.windowHours === 1 ? "hour" : "hours"}.${stillWorks}`
+        : shared.invitationEmail === "failed"
+          ? `dohc could not send the email.${stillWorks}`
+          : shared.invitationEmail
+            ? `No email sent.${link ? " Send them the invite link." : ""}`
+            : undefined;
+  const hooks = shared.pausedWebhooks?.map((hook) => `"${hook.name}" in ${hook.collectionPath}`);
+  const webhooks = hooks?.length
+    ? `This share pauses ${hooks.length === 1 ? "the incoming webhook" : "the incoming webhooks"} ${new Intl.ListFormat("en", { type: "conjunction" }).format(hooks)} once they accept, because incoming webhooks run only in private Collections.`
+    : shared.webhooksUnchecked
+      ? "dohc could not check this server's incoming webhooks, so this share may pause ones on lists it shares."
+      : undefined;
+  return [
+    `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
+    ...(email ? [email] : []),
+    ...(webhooks ? [webhooks] : []),
+    ...(link ? [`Invite link: ${link}`] : []),
+  ].join("\n");
 }

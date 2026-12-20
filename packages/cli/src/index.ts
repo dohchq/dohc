@@ -295,6 +295,42 @@ function buildCliRequest(
           connectionId: command.connectionId,
         },
       };
+    case "shareCanvas":
+      return {
+        protocolVersion: common.protocolVersion,
+        verb: command.verb,
+        args: {
+          cwd: common.cwd,
+          actor: common.actor,
+          canvas: command.canvas,
+          to: command.to,
+          level: command.level,
+          ...(command.lists ? { lists: command.lists } : {}),
+        },
+      };
+    case "shareLevel":
+      return {
+        protocolVersion: common.protocolVersion,
+        verb: command.verb,
+        args: {
+          cwd: common.cwd,
+          actor: common.actor,
+          shareId: command.shareId,
+          grantId: command.grantId,
+          level: command.level,
+        },
+      };
+    case "shareEnd":
+      return {
+        protocolVersion: common.protocolVersion,
+        verb: command.verb,
+        args: {
+          cwd: common.cwd,
+          actor: common.actor,
+          shareId: command.shareId,
+          grantId: command.grantId,
+        },
+      };
     case "members":
       return {
         protocolVersion: common.protocolVersion,

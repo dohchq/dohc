@@ -306,6 +306,7 @@
   "settings.workspace.write",
   "share.access.read",
   "share.access.saved.dismiss",
+  "share.canvas.create",
   "share.capture.notice.dismiss",
   "share.copy.read",
   "share.create",

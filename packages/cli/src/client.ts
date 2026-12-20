@@ -207,11 +207,17 @@ const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
 
 // How long the CLI and MCP wait for the desktop's answer to a verb, in
 // milliseconds. Undefined waits until it answers.
-function responseWaitMs(verb: CliVerb): number | undefined {
+export function responseWaitMs(verb: CliVerb): number | undefined {
   const wait = declaredWait(verb);
   if (wait === "until-answered") return undefined;
   if (wait !== undefined) return wait;
   if (verb === "accountDelete") return 120_000;
+  // Sharing a canvas looks up its lists in this home, sends what sync recorded
+  // (up to 10 s), reads the server's incoming webhooks (up to 15 s), then asks
+  // the relay once, which gets the 30 s any relay call does. That is 55 s
+  // plus the list lookup, so 90 s. Changing a share's level or ending it is
+  // one relay call, so it keeps 30 s.
+  if (verb === "shareCanvas") return 90_000;
   // The server may take 5 minutes to prepare an earlier store, and dohc waits up to 6.
   if (verb === "saveRecoveryCopy") return 420_000;
   // A paced Access refresh waits up to a minute for the next roster check. A
@@ -321,7 +327,9 @@ function readResponseLine(
           ? "Undo may still be finishing. Run the same command again to get its result."
           : VERSION_CHANGE_VERBS.has(verb)
             ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
-            : "If you asked for a change, check whether it happened before you try again.";
+            : verb === "shareCanvas"
+              ? "The share may still be finishing. Check Sharing in dohc before you share it again."
+              : "If you asked for a change, check whether it happened before you try again.";
       rejectOnce(
         new DohcCliError(`desktop app did not respond within ${waitWords(timeoutMs!)}. ${next}`),
       );

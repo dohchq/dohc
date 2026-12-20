@@ -94,7 +94,7 @@ import {
   workspaceDraftStore,
 } from "./workspaces/liveDraftRecovery";
 import { setAsideDraftFiles } from "./workspaces/setAsideDraftFiles";
-import { tokenMatches } from "./cli/socketAdmission";
+import { isRoomOrAutomationRun, tokenMatches } from "./cli/socketAdmission";
 import {
   createPhysicalWorkspaceRemoval,
   createWorkspaceForget,
@@ -361,6 +361,7 @@ import {
 import { createShareCopyHandler, createShareCopyReader } from "./ipc/shareCopyHandler";
 import { shareCopyOperations } from "./ipc/shareCopyOperations";
 import { createShareLinkAgentActions } from "./ipc/shareLinkAgentActions";
+import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import {
   createJoinedWorkspaceGroupAction,
   createOwnedWorkspaceGroupAction,
@@ -824,10 +825,10 @@ import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace"
 import {
   createOwnerLiveDocumentActions,
   createRelaySharesIpcHandlers,
-  pushRecordedFirst,
   stopNamedOwnerLiveDocument,
   type OwnerLiveDocumentActionDependencies,
 } from "./ipc/relaySharesIpc";
+import { pushRecordedFirst } from "./ipc/ownerRelayShareHandler";
 import { requireCredentials } from "./workspaces/credentialScopedOperation";
 import { createExactMountOperationRunner } from "./workspaces/exactMountOperation";
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
@@ -2644,6 +2645,13 @@ const shareRosters = createShareRosters({
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
+/** A home's shares changed: refresh what's received, history labels and rosters. */
+function notifySharesChanged(workspaceId: string): void {
+  receivedShareAcquisition.invalidate();
+  invalidateHistoryLabels(workspaceId);
+  shareRosters.sharesChanged(workspaceId);
+}
+
 function invalidateHistoryLabels(workspaceId: string | null): void {
   for (const labels of historyLabelWindows.values()) labels.invalidate(workspaceId);
 }
@@ -6593,12 +6601,19 @@ async function deleteIncomingWebhookState(
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
+  // `pushed` says the caller already sent what sync recorded.
+  options?: { pushed: true },
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
   // The server's own list folders, which a canvas share leaves out. Without
   // them every webhook within a shared path counts.
   const reached = await webhooksAShareWouldPause(sharePaths, {
-    pushRecorded: () =>
-      pushRecordedFirst(() => activity.pushRecorded(workspaceId), "a share's webhook check"),
+    pushRecorded: async () => {
+      if (!options?.pushed)
+        await pushRecordedFirst(
+          () => activity.pushRecorded(workspaceId),
+          "a share's webhook check",
+        );
+    },
     list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
   });
   if (reached === "unknown") return "unknown";
@@ -8174,6 +8189,16 @@ const shareLinkAgentsForCli = createShareLinkAgentActions<RegistryEntry>({
   relayJson: relayShareJsonWithCredentials,
   relayShareErrorCopy,
 });
+// Share a canvas, and change or end a share, for agents through the CLI and MCP.
+const canvasShares = createCanvasShareActions<RegistryEntry>({
+  remoteForWorkspace,
+  currentCredentialGeneration: () => credentialCacheGeneration,
+  relayShareJsonWithCredentials,
+  relayShareErrorCopy,
+  pushRecorded: activity.pushRecorded,
+  webhooksAShareWouldPause: incomingWebhookShareStops,
+  sharesChanged: notifySharesChanged,
+});
 // The Members page, and agents through the CLI and MCP, through one set of actions.
 const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessionCredentials>({
   remoteForWorkspace,
@@ -8187,11 +8212,7 @@ const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessi
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
-  sharesChanged: (workspaceId) => {
-    receivedShareAcquisition.invalidate();
-    invalidateHistoryLabels(workspaceId);
-    shareRosters.sharesChanged(workspaceId);
-  },
+  sharesChanged: notifySharesChanged,
   serverAnswered: () => activity.retryFailingCloudSyncs(),
 });
 // Workspace apps and Member apps, for the window and for agents through the CLI and MCP.
@@ -8344,6 +8365,17 @@ const anyAgentRun = () =>
         workspaceActivity.hasAgentRun(lease.state.activity),
       ),
     );
+const anyRoomOrAutomationRun = () =>
+  workspaceAuthorities
+    .workspaceIds()
+    .some((workspaceId) =>
+      isRoomOrAutomationRun(
+        withWorkspaceActivityState(
+          workspaceId,
+          (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
+        ),
+      ),
+    );
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
 const describeWorkReferences = createDescribeWorkReferencesHandler<
@@ -8424,6 +8456,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
       }),
     ),
   anyAgentRun,
+  anyRoomOrAutomationRun,
   agentSetup: {
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>
@@ -8442,6 +8475,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   shareCopy: shareCopyReader,
   shareLinkAgents: shareLinkAgentsForCli,
+  canvasShares,
   workspaceMembers,
   memberApps,
   beforeMove: moveAcceptedEdits.beforeMove,
@@ -11280,11 +11314,7 @@ function registerIpcHandlers(): AgentDoors {
         await import("./workspaces/ownerLiveRecoveryCopy")
       ).listKeptRecoveryPackages(workspace),
     }),
-    sharesChanged: (workspaceId) => {
-      receivedShareAcquisition.invalidate();
-      invalidateHistoryLabels(workspaceId);
-      shareRosters.sharesChanged(workspaceId);
-    },
+    sharesChanged: notifySharesChanged,
     receivedSharesChanged: (leftHere) =>
       leftHere ? receivedShareAcquisition.changedHere() : receivedShareAcquisition.outdated(),
     reconcileReceivedShares,
@@ -12879,11 +12909,7 @@ function registerIpcHandlers(): AgentDoors {
         ...(labelHint.length > 0 ? { labelHint } : {}),
         assertCurrent,
       }),
-    sharesChanged: (workspaceId) => {
-      receivedShareAcquisition.invalidate();
-      invalidateHistoryLabels(workspaceId);
-      shareRosters.sharesChanged(workspaceId);
-    },
+    sharesChanged: notifySharesChanged,
     reconcileReceivedShares,
   });
   registerOperations(operationBoundary, sharedChannelOperations, sharedChannelHandlers);
@@ -13195,11 +13221,7 @@ function registerIpcHandlers(): AgentDoors {
       ).kind === "success"
         ? "ended"
         : "dependents-changed",
-    sharesChanged: (workspaceId) => {
-      receivedShareAcquisition.invalidate();
-      invalidateHistoryLabels(workspaceId);
-      shareRosters.sharesChanged(workspaceId);
-    },
+    sharesChanged: notifySharesChanged,
     requireEngineCapture: (workspaceId) => requireEngineCapture(workspaceId, "History"),
     localPerson,
     stopLiveEditing: async (operation, path, objectId) => {

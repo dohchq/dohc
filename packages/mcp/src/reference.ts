@@ -339,6 +339,9 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_members: { cli: "members" },
     dohc_list_link_agents: { cli: "shareAgents" },
     dohc_disconnect_link_agent: { cli: "shareDisconnect" },
+    dohc_share_canvas: { cli: "shareCanvas" },
+    dohc_set_share_level: { cli: "shareLevel" },
+    dohc_end_share: { cli: "shareEnd" },
     dohc_dataset: "what that verb returns, listed under [`dohc dataset`](#dohc-dataset).",
     dohc_collection_access:
       "what that verb returns, listed under [`dohc dataset`](#dohc-dataset). The relay accepts it from an Admin alone.",
@@ -624,6 +627,8 @@ export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]>
   return (await listTools(shareAccess)).tools.map((tool) => tool.name);
 }
 
+const OWNER_SHARING =
+  "Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.";
 // Why a shared view does not offer a tool that reads. A declared tool carries
 // its own as mcp.notShared. Every other tool it does not offer changes the workspace.
 const NOT_SHARED_READS: Record<string, string> = {
@@ -647,6 +652,9 @@ const NOT_SHARED_READS: Record<string, string> = {
     "The code and invite link belong to the owner's sharing. Shared profiles do not offer this read.",
   dohc_list_link_agents:
     "A link's agents belong to the owner's sharing. Shared profiles do not offer this read.",
+  dohc_share_canvas: OWNER_SHARING,
+  dohc_set_share_level: OWNER_SHARING,
+  dohc_end_share: OWNER_SHARING,
   dohc_members:
     "Members belong to the original workspace and its owner. Shared profiles do not offer this tool.",
   dohc_list_live_documents:
@@ -767,8 +775,11 @@ const HAND_TOOL_GROUPS = {
   "sharing-and-agents": {
     title: "Sharing and connected agents",
     summary:
-      "Inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.",
+      "Share a canvas and change or end a share, inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.",
     tools: [
+      "dohc_share_canvas",
+      "dohc_set_share_level",
+      "dohc_end_share",
       "dohc_read_share_copy",
       "dohc_list_link_agents",
       "dohc_disconnect_link_agent",

@@ -21,9 +21,6 @@ import {
   SaveOwnerLiveRecoveryCopyResult,
   ListOwnerLiveRecoveryPackagesResult,
   type StopOwnerLiveDocumentResult,
-  CreateRelayShareResult,
-  InvitationEmail,
-  InvitationEmailLimit,
   GetRelayReceivedShareResult,
   ListRelaySharesResult,
   RelayShareReceivedRow,
@@ -51,8 +48,6 @@ import {
   RelayShareDiscussionPageResponse,
   RelayShareDiscussionPauseResponse,
   RelayShareGrantPromotionResponse,
-  RelayShareGrantRetuneResponse,
-  RelayShareGrantRevokeResponse,
   RelayShareLeaveResponse,
   RelayShareLinkCreateResponse,
   RelayShareLinkDependentConflict,
@@ -64,15 +59,18 @@ import {
   RetuneRelayShareLinkResult,
   ResumeRelayShareDiscussionResult,
   RotateRelayShareLinkResult,
-  RetuneRelayShareGrantResult,
   RelayShareInvitationResendResponse,
   ResendRelayShareInvitationResult,
-  RevokeRelayShareGrantResult,
   RevokeRelayShareLinkResult,
   UnblockRelayShareDiscussionPrincipalResult,
 } from "./bridgeContract";
 import { z } from "zod";
-import { assertOriginalWorkspace, createOwnerRelayShareOperation } from "./ownerRelayShareHandler";
+import { createRelayShareGrantActions } from "./relayShareGrantActions";
+import {
+  assertOriginalWorkspace,
+  createOwnerRelayShareOperation,
+  pushRecordedFirst,
+} from "./ownerRelayShareHandler";
 import { createShareLinkAgentActions } from "./shareLinkAgentActions";
 import { awaitCredentialGeneration, RelaySessionError } from "../mainChatIpcHandlers";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
@@ -80,7 +78,6 @@ import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { isReadableChatChannelRow, pathShareLanes } from "../workspaces/relayShareLanes";
 import { buildShareCode } from "../workspaces/syncCode";
-import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { createPresencePollRegistry } from "../collab/presencePollRegistry";
 import type { ChangeAuthor } from "@dohc/workspace-contracts/change-author";
 import { liveChangeOutcome, type LiveDocumentStatus } from "@dohc/workspace-contracts/live-changes";
@@ -262,32 +259,6 @@ export interface OwnerLiveChangeRecord<Workspace> {
       last?: { action: "stopped" | "resumed"; atMs: number; author: ChangeAuthor };
     }[]
   >;
-}
-
-/**
- * Sends what sync recorded before an action the server judges by it: hosting
- * notes for editing, which needs their live-editing history, a canvas share,
- * which needs its Room, and a share's webhook check, which needs the list
- * folders the share will meet. Waits at most 10 s: a push that fails or takes
- * longer lets the action go ahead without it.
- */
-export async function pushRecordedFirst(
-  push: () => Promise<void>,
-  before = "live hosting",
-): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.resolve()
-        .then(push)
-        .catch((error: unknown) => console.warn(`[desktop] sync before ${before} failed:`, error)),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 10_000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** The kept edits a Stop again was asked for: its document, and whether its Stop waits or its release could not write the file. */
@@ -1214,88 +1185,16 @@ export function createRelaySharesIpcHandlers<
       : Promise.resolve();
 
   // Grant side: create a share on the SYNC RELAY for a synced workspace.
-  // Selector validation (secret refusal, traversal, caps) is server-side —
-  // the relay is the security boundary; this handler only adds product copy.
-  const createRelayShare: Handlers["createRelayShare"] = async (input, { operation }) => {
-    if (!input.paths?.length && !input.versionId) {
-      throw new Error("Pick a file, folder, or version to share.");
-    }
-    // No transitive sharing: mounted shares are someone else's files. The
-    // relay's selector validation refuses reserved paths anyway (the
-    // authoritative gate); this adds the honest product copy.
-    if (input.paths?.some((path) => isSharedWithMePath(path))) {
-      throw new Error(
-        "This came to you through a share. Copy it into your own files to share it onward.",
-      );
-    }
-    const { canvas } = input;
-    if (canvas && (input.paths?.length !== 1 || input.versionId))
-      throw new Error("Share one canvas at a time.");
-    return ownerRelayShareOperation(
-      operation,
-      async (operation, credentials, session) => {
-        const workspace = operation.workspace;
-        // A new canvas's Room reaches the relay with what sync recorded, so it can be shared at once.
-        await (canvas
-          ? pushRecordedFirst(
-              () => dependencies.pushRecorded(workspace.workspaceId),
-              "a canvas share",
-            )
-          : beforeEditHosting(operation, input.access));
-        const base = `/sync/${encodeURIComponent(workspace.workspaceId)}`;
-        const { recipientEmail, access } = input;
-        // A canvas comes with its Room and the lists the owner included, in one relay operation.
-        const [path, body] = canvas
-          ? [
-              `${base}/canvas-shares`,
-              { recipientEmail, access, canvasFolder: input.paths![0], ...canvas },
-            ]
-          : [
-              `${base}/shares`,
-              {
-                recipientEmail,
-                access,
-                ...(input.paths ? { paths: input.paths } : {}),
-                ...(input.versionId ? { versionId: input.versionId } : {}),
-              },
-            ];
-        const created = await session.run(
-          changingGrants(workspace.workspaceId, () =>
-            relayShareJsonWithCredentials<{
-              shareId: string;
-              grantId: string;
-              browserInvitationUrl?: string;
-              invitationEmail?: unknown;
-              invitationEmailLimit?: unknown;
-            }>(credentials, path, { method: "POST", body: JSON.stringify(body) }),
-          ),
-        );
-        const shareCode = buildShareCode({
-          shareId: created.shareId,
-          relayUrl: credentials.relayUrl!,
-        });
-        const emailed = InvitationEmail.safeParse(created.invitationEmail);
-        const limit = InvitationEmailLimit.safeParse(created.invitationEmailLimit);
-        const invitationEmail = !emailed.success
-          ? "unavailable"
-          : emailed.data === "limit" && !limit.success
-            ? "failed"
-            : emailed.data;
-        return CreateRelayShareResult.parse({
-          shareId: created.shareId,
-          grantId: created.grantId,
-          browserInvitationUrl: created.browserInvitationUrl,
-          shareCode,
-          recipientEmail: input.recipientEmail,
-          invitationEmail,
-          ...(invitationEmail === "limit" && limit.success
-            ? { invitationEmailLimit: limit.data }
-            : {}),
-        });
-      },
-      assertOriginalWorkspace,
-    );
-  };
+  const grants = createRelayShareGrantActions<Workspace, Operation>({
+    remoteForWorkspace,
+    currentCredentialGeneration,
+    relayShareJsonWithCredentials,
+    relayShareErrorCopy,
+    sharesChanged,
+    pushRecorded: dependencies.pushRecorded,
+  });
+  const createRelayShare: Handlers["createRelayShare"] = (input, { operation }) =>
+    grants.create(operation, input);
 
   const listRelayShares: Handlers["listRelayShares"] = async () => {
     await warmCredentialCache();
@@ -1990,41 +1889,8 @@ export function createRelaySharesIpcHandlers<
     );
   };
 
-  const retuneRelayShareGrant: Handlers["retuneRelayShareGrant"] = async (input, { operation }) => {
-    return ownerRelayShareOperation(
-      operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(
-          changingGrants(operation.workspace.workspaceId, () =>
-            relayShareJsonWithCredentials<unknown>(
-              credentials,
-              `/sync/shares/${encodeURIComponent(input.shareId)}/grants/${encodeURIComponent(input.grantId)}/retune`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  workspaceId: operation.workspace.workspaceId,
-                  access: input.access,
-                }),
-              },
-            ),
-          ),
-        );
-        const parsed = RelayShareGrantRetuneResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return RetuneRelayShareGrantResult.parse({
-          grantId: parsed.data.grantId,
-          access: parsed.data.access,
-          generation: parsed.data.generation,
-          status: parsed.data.status,
-          revokedAtMs: parsed.data.revokedAtMs,
-          parentGrantId: parsed.data.parentGrantId,
-        });
-      },
-      assertOriginalWorkspace,
-    );
-  };
+  const retuneRelayShareGrant: Handlers["retuneRelayShareGrant"] = (input, { operation }) =>
+    grants.retune(operation, input);
 
   const resendRelayShareInvitation: Handlers["resendRelayShareInvitation"] = async (
     input,
@@ -2052,42 +1918,8 @@ export function createRelaySharesIpcHandlers<
     );
   };
 
-  const revokeRelayShareGrant: Handlers["revokeRelayShareGrant"] = async (input, { operation }) => {
-    return ownerRelayShareOperation(
-      operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(
-          changingGrants(operation.workspace.workspaceId, () =>
-            relayShareJsonWithCredentials<unknown>(
-              credentials,
-              `/sync/shares/${encodeURIComponent(input.shareId)}/grants/${encodeURIComponent(input.grantId)}/revoke`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  workspaceId: operation.workspace.workspaceId,
-                }),
-              },
-            ),
-          ),
-        );
-        const parsed = RelayShareGrantRevokeResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return RevokeRelayShareGrantResult.parse({
-          grantId: parsed.data.grantId,
-          access: parsed.data.access,
-          generation: parsed.data.generation,
-          status: parsed.data.status,
-          revokedAtMs: parsed.data.revokedAtMs,
-          parentGrantId: parsed.data.parentGrantId,
-          undo: parsed.data.undo,
-        });
-      },
-      assertOriginalWorkspace,
-      { allowPaused: true },
-    );
-  };
+  const revokeRelayShareGrant: Handlers["revokeRelayShareGrant"] = (input, { operation }) =>
+    grants.revoke(operation, input);
 
   return {
     listOwnerLiveDocuments: (input, { operation }) => ownerLiveDocuments.list(input, operation),

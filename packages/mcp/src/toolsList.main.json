@@ -4811,6 +4811,43 @@
   },
   {
     "levels": [
+      "owner"
+    ],
+    "name": "dohc_end_share",
+    "description": "End a share, with a canvas share's Room and lists. To undo, share again. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "grantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "shareId",
+        "grantId"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "levels": [
       "owner",
       "view",
       "comment",
@@ -9327,6 +9364,126 @@
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": false
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_set_share_level",
+    "description": "Change a share's level to view, comment or edit. A canvas share's Room and lists follow. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "grantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "view",
+            "comment",
+            "edit"
+          ]
+        }
+      },
+      "required": [
+        "shareId",
+        "grantId",
+        "level"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_share_canvas",
+    "description": "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "canvas": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "to": {
+          "type": "string",
+          "maxLength": 320,
+          "pattern": "^[^\\s@]+@[^\\s@]+$"
+        },
+        "level": {
+          "default": "view",
+          "type": "string",
+          "enum": [
+            "view",
+            "comment",
+            "edit"
+          ]
+        },
+        "lists": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "datasetId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "operationIds": {
+                "minItems": 1,
+                "maxItems": 128,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "required": [
+              "datasetId"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "canvas",
+        "to"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true
     }
   },
   {

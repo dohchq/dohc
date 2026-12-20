@@ -1,4 +1,10 @@
 import { CanvasFolder, CanvasReadInput } from "@dohc/workspace-contracts/canvas";
+import {
+  ShareCanvasInput,
+  ShareLevel,
+  type ShareGrantInput,
+  type ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
 import { ChatFileMentionsInput } from "@dohc/workspace-contracts/chat-file-mentions";
 import {
   InboxAddInput,
@@ -122,6 +128,9 @@ type CliCommandBody =
   | { verb: "shareCopy"; shareId: string; grantId: string }
   | { verb: "shareAgents"; shareId: string; grantId: string; cursor?: string }
   | { verb: "shareDisconnect"; shareId: string; grantId: string; connectionId: string }
+  | ({ verb: "shareCanvas" } & ShareCanvasInput)
+  | ({ verb: "shareLevel" } & ShareLevelInput)
+  | ({ verb: "shareEnd" } & ShareGrantInput)
   | { verb: "members"; request: AgentMembersRequest }
   | { verb: "accountDeletePreview" }
   | { verb: "accountDelete"; server: string; previewToken: string }
@@ -2904,6 +2913,14 @@ function withDeclaredVerbs(
 }
 
 /** Every command and verb the CLI dispatches. Help reads this table too. */
+const SHARE_WHO =
+  "You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.";
+const SHARE_CANVAS_ISSUES: Record<string, string> = {
+  canvas: "Provide a canvas.",
+  to: "Provide the person's email with --to.",
+  level: "Choose view, comment, or edit.",
+};
+
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
   canvas: {
     summary: "List, inspect, and add widgets to canvases in this home.",
@@ -3258,9 +3275,79 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     },
   },
   share: {
-    summary: "Read copy details, and list and disconnect a link's agents.",
+    summary: "Share a canvas, change or end a share, and read copy details and a link's agents.",
     notes: ["Requires the original workspace and its signed-in owner account."],
     verbs: {
+      canvas: {
+        verb: "shareCanvas",
+        capabilityId: "share.canvas.create",
+        summary: "Share a canvas, its Room and the lists you name with one person by email.",
+        operands: "<canvas>",
+        flags: [
+          { name: "--to", value: "email", text: "The person to share with." },
+          { name: "--level", value: "view|comment|edit", text: "What they can do. Default: view." },
+          {
+            name: "--list",
+            value: "datasetId[=operationId,...]",
+            text: "Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.",
+          },
+        ],
+        notes: [
+          "<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title.",
+          "They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read.",
+          SHARE_WHO,
+        ],
+        parse: (input) => {
+          const [canvas, ...extra] = input.operands;
+          noExtraArgs(extra, "share canvas");
+          const lists = allValues(input, "--list").map((entry) => {
+            const at = entry.indexOf("=");
+            return at < 0
+              ? { datasetId: entry }
+              : { datasetId: entry.slice(0, at), operationIds: entry.slice(at + 1).split(",") };
+          });
+          const parsed = ShareCanvasInput.safeParse({
+            canvas,
+            to: lastValue(input, "--to"),
+            level: lastValue(input, "--level"),
+            ...(lists.length ? { lists } : {}),
+          });
+          if (!parsed.success)
+            return fail(
+              SHARE_CANVAS_ISSUES[String(parsed.error.issues[0]?.path[0])] ??
+                "Give each --list as datasetId or datasetId=operationId,...",
+            );
+          return { verb: "shareCanvas", ...parsed.data };
+        },
+      },
+      level: {
+        verb: "shareLevel",
+        capabilityId: "share.grant.access.set",
+        summary: "Change a share's level. A canvas share's Room and lists follow.",
+        operands: "<shareId> <grantId> <view|comment|edit>",
+        notes: [SHARE_WHO],
+        parse: (input) => {
+          const [shareId, grantId, level, ...extra] = input.operands;
+          noExtraArgs(extra, "share level");
+          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          const parsed = ShareLevel.safeParse(level);
+          if (!parsed.success) return fail("Choose view, comment, or edit.");
+          return { verb: "shareLevel", shareId, grantId, level: parsed.data };
+        },
+      },
+      end: {
+        verb: "shareEnd",
+        capabilityId: "share.grant.revoke",
+        summary: "End a share, with a canvas share's Room and lists. To undo, share again.",
+        operands: "<shareId> <grantId>",
+        notes: [SHARE_WHO],
+        parse: (input) => {
+          const [shareId, grantId, ...extra] = input.operands;
+          noExtraArgs(extra, "share end");
+          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          return { verb: "shareEnd", shareId, grantId };
+        },
+      },
       copy: {
         verb: "shareCopy",
         capabilityId: "share.copy.read",

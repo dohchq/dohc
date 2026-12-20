@@ -292,6 +292,9 @@ describe("CLI socket server", () => {
   let agentRunSlot: AgentRunSlot;
   // Whether main reports an agent run active in any workspace.
   let anyAgentRun: boolean;
+  // Whether main reports a Room run or an automation in another workspace.
+  // The fixture workspace's own slot counts too, as main counts it.
+  let anyRoomOrAutomationRun: boolean;
   // This computer's agents: Nova and Codex, which dohc starts, and Terminal,
   // which you run.
   let agentSettings: Pick<DesktopUserSettings, "agents">;
@@ -524,6 +527,7 @@ describe("CLI socket server", () => {
     };
     agentRunSlot = null;
     anyAgentRun = false;
+    anyRoomOrAutomationRun = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
     agentSettings = {
       agents: {
@@ -580,6 +584,8 @@ describe("CLI socket server", () => {
       localUserDisplayName: () => "Sam",
       agentRunSlot: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentRunSlot : null),
       anyAgentRun: () => anyAgentRun,
+      anyRoomOrAutomationRun: () =>
+        anyRoomOrAutomationRun || !!agentRunSlot?.run.room || (agentRunSlot?.run.depth ?? 0) > 0,
       agentRunWorkspace: (runId) =>
         agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
           ? WORKSPACE_ID
@@ -2283,6 +2289,7 @@ describe("CLI socket server", () => {
         stopSync: reached,
         shareCopy: reached,
         shareLinkAgents: port,
+        canvasShares: port,
         keptCopies: port,
         retainedCopies: port,
         ownerAppResponses: reached,
@@ -2294,6 +2301,9 @@ describe("CLI socket server", () => {
         ["shareCopy", { shareId: "share", grantId: "grant" }],
         ["shareAgents", { shareId: "share", grantId: "grant" }],
         ["shareDisconnect", { shareId: "share", grantId: "grant", connectionId: "connection" }],
+        ["shareCanvas", { canvas: "Shop", to: "sam@example.com", level: "view" }],
+        ["shareLevel", { shareId: "share", grantId: "grant", level: "edit" }],
+        ["shareEnd", { shareId: "share", grantId: "grant" }],
         ["keptCopies", {}],
         ["saveKeptCopy", { id: 1 }],
         ["retainedCopies", {}],
@@ -3999,6 +4009,412 @@ describe("CLI socket server", () => {
   // A joined workspace: the person's view of a whole workspace someone else
   // owns. Agents post in its Groups at Comment and Edit, as the person does,
   // and every other write refuses with one reason.
+  describe("share canvas", () => {
+    const canvasId = "8f14e45f-ceea-467a-9a36-dedd4bea2543";
+    const share = { shareId: "share-1", grantId: "grant-1", access: "view" as const };
+    const rules = {
+      revision: 3,
+      revisionSha256: "a".repeat(64),
+      actions: [
+        { operationId: "list", name: "List stock", readOnly: true },
+        { operationId: "sell", name: "Sell", readOnly: false },
+      ],
+    };
+    let create: ReturnType<typeof vi.fn>;
+    let dataset: ReturnType<typeof vi.fn>;
+    const args = (extra: Record<string, unknown>) => ({
+      cwd: workspaceRoot,
+      actor: "agent" as const,
+      to: "sam@example.com",
+      level: "view" as const,
+      canvas: "shop",
+      ...extra,
+    });
+
+    beforeEach(async () => {
+      // No run is dispatched, so a run secret would be one whose run ended.
+      callerRunSecret = undefined;
+      await mkdir(join(workspaceRoot, `canvas-${canvasId}`), { recursive: true });
+      await writeFile(
+        join(workspaceRoot, `canvas-${canvasId}`, "canvas.dohc.json"),
+        JSON.stringify({
+          version: 1,
+          id: canvasId,
+          title: "Shop",
+          channelName: "shop",
+          roomId: "room-wire-1",
+          cards: [],
+        }),
+      );
+      create = vi.fn(async () => share);
+      dataset = vi.fn(async (request: { action: string }) =>
+        request.action === "list"
+          ? {
+              kind: "list",
+              datasets: [{ datasetId: "stock", datasetPath: "lists/stock/dataset.json" }],
+              nextCursor: null,
+            }
+          : { kind: "permissions", rules },
+      );
+      context = {
+        ...context,
+        dataset: dataset as unknown as CliWorkspaceContext["dataset"],
+        canvasShares: {
+          create,
+          setLevel: vi.fn(async () => ({ grantId: "grant-1", access: "edit", status: "active" })),
+          end: vi.fn(async () => ({ grantId: "grant-1", access: "view", status: "revoked" })),
+        } as unknown as CliWorkspaceContext["canvasShares"],
+      };
+    });
+
+    it("fills in the canvas folder, its Room, its title and each list's rules", async () => {
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+      ).resolves.toEqual({ canvas: { folder: `canvas-${canvasId}`, title: "Shop" }, ...share });
+      expect(create).toHaveBeenCalledWith({
+        canvasFolder: `canvas-${canvasId}`,
+        channelWireId: "room-wire-1",
+        access: "view",
+        subjectName: "Shop",
+        // With no operations named, a list brings its read operations.
+        lists: [
+          {
+            datasetId: "stock",
+            operationIds: ["list"],
+            revision: 3,
+            revisionSha256: "a".repeat(64),
+          },
+        ],
+        recipientEmail: "sam@example.com",
+      });
+      expect(dataset).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "permissions",
+          datasetPath: "lists/stock/dataset.json",
+          expectedDatasetId: "stock",
+        }),
+        null,
+      );
+    });
+
+    it("refuses a list's writes below Edit before asking the relay", async () => {
+      const lists = [{ datasetId: "stock", operationIds: ["list", "sell"] }];
+      for (const level of ["view", "comment"] as const)
+        await expect(invokeAny("shareCanvas", args({ level, lists }))).rejects.toThrow(
+          "At View or Comment, a list can only be read. Share the canvas at Edit to let them change it.",
+        );
+      expect(create).not.toHaveBeenCalled();
+      await invokeAny("shareCanvas", args({ level: "edit", lists }));
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          access: "edit",
+          lists: [expect.objectContaining({ operationIds: ["list", "sell"] })],
+        }),
+      );
+    });
+
+    it("refuses a canvas it can't name once, or one with no Room", async () => {
+      await expect(invokeAny("shareCanvas", args({ canvas: "Print fair" }))).rejects.toThrow(
+        "No canvas matches Print fair.",
+      );
+      const twin = "9a14e45f-ceea-467a-9a36-dedd4bea2543";
+      const write = (roomId: string | null) =>
+        writeFile(
+          join(workspaceRoot, `canvas-${twin}`, "canvas.dohc.json"),
+          JSON.stringify({
+            version: 1,
+            id: twin,
+            title: "shop",
+            channelName: "x",
+            roomId,
+            cards: [],
+          }),
+        );
+      await mkdir(join(workspaceRoot, `canvas-${twin}`));
+      await write("room-wire-2");
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        "Several canvases match shop. Pass a folder from dohc canvas list.",
+      );
+      await write(null);
+      await expect(invokeAny("shareCanvas", args({ canvas: `canvas-${twin}` }))).rejects.toThrow(
+        "This canvas has no Room yet.",
+      );
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("finds each list in one pass over every page, and says how far it looked", async () => {
+      const page = (from: number, nextCursor: string | null) => ({
+        kind: "list",
+        datasets: Array.from({ length: 100 }, (_, at) => ({
+          datasetId: `list-${from + at}`,
+          datasetPath: `lists/list-${from + at}/dataset.json`,
+        })),
+        nextCursor,
+      });
+      dataset.mockImplementation(async (request: { action: string; after?: string }) =>
+        request.action === "permissions"
+          ? { kind: "permissions", rules }
+          : page(Number(request.after ?? 0), String(Number(request.after ?? 0) + 100)),
+      );
+      const lists = [{ datasetId: "list-250" }, { datasetId: "list-5" }];
+      await invokeAny("shareCanvas", args({ lists }));
+      expect(dataset.mock.calls.filter(([request]) => request.action === "list")).toHaveLength(3);
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lists: [
+            expect.objectContaining({ datasetId: "list-250" }),
+            expect.objectContaining({ datasetId: "list-5" }),
+          ],
+        }),
+      );
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "list-9999" }] })),
+      ).rejects.toThrow(
+        "A share looks through at most 2000 lists. dohc checked 2000 lists without finding list-9999.",
+      );
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "a" }, { datasetId: "a" }] })),
+      ).rejects.toThrow("Name each list once.");
+    });
+
+    it("says why a list can't come: missing, refused, unapproved or with nothing to read", async () => {
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "elsewhere" }] })),
+      ).rejects.toThrow("No list elsewhere in this home. dohc dataset list shows its lists.");
+      const words = "Collections on this computer aren't available right now.";
+      dataset.mockResolvedValueOnce({
+        kind: "collections-refused",
+        refusal: { kind: "unreadable", words },
+      });
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+      ).rejects.toThrow(words);
+      const answers = [
+        [
+          { kind: "refused", code: "not_owner", message: "Only the list's owner sees its rules." },
+          "Only the list's owner sees its rules.",
+        ],
+        [{ kind: "permissions" }, "stock has no approved rules yet"],
+        [
+          { kind: "permissions", rules: { ...rules, actions: [rules.actions[1]] } },
+          "stock has no read operations to share. Name the operations it should bring",
+        ],
+      ] as const;
+      for (const [answer, message] of answers) {
+        dataset.mockImplementation(async (request: { action: string }) =>
+          request.action === "list"
+            ? {
+                kind: "list",
+                datasets: [{ datasetId: "stock", datasetPath: "lists/stock/dataset.json" }],
+                nextCursor: null,
+              }
+            : answer,
+        );
+        await expect(
+          invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+        ).rejects.toThrow(message);
+      }
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("leaves an operation the list doesn't offer to the relay's words", async () => {
+      await invokeAny(
+        "shareCanvas",
+        args({ lists: [{ datasetId: "stock", operationIds: ["owner_only"] }] }),
+      );
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lists: [expect.objectContaining({ operationIds: ["owner_only"] })],
+        }),
+      );
+    });
+
+    it("refuses in a read-only view and a joined workspace", async () => {
+      for (const joined of [false, true]) {
+        context = { ...context, readOnly: true, joined };
+        await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+          "Open the original workspace to share its canvases.",
+        );
+        const grant = { cwd: workspaceRoot, actor: "agent" as const, shareId: "s", grantId: "g" };
+        await expect(invokeAny("shareLevel", { ...grant, level: "edit" })).rejects.toThrow(
+          "Open the original workspace to change its shares.",
+        );
+        await expect(invokeAny("shareEnd", grant)).rejects.toThrow(
+          "Open the original workspace to change its shares.",
+        );
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
+      expect(context.canvasShares!.end).not.toHaveBeenCalled();
+    });
+
+    it("returns a relay refusal as its plain message", async () => {
+      create.mockRejectedValueOnce(new Error("They already have this canvas. Change their level."));
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        "dohc: They already have this canvas. Change their level.",
+      );
+    });
+
+    // Anyone who can post in a Room can steer its agent, and an automation acts
+    // on what it receives, so neither shares, re-levels or ends a share. While
+    // either works on this computer, only an agent you run gets through.
+    describe("with a Room run or an automation", () => {
+      const byRun = "A Room's agent or an automation can't share canvases.";
+      const unproven = "While a Room run or an automation is working on this computer";
+      const ids = { shareId: "share-1", grantId: "grant-1" };
+      const requests = (caller: Record<string, unknown>) => {
+        const grant = { cwd: workspaceRoot, actor: "agent" as const, ...caller, ...ids };
+        return [
+          ["shareCanvas", args(caller)],
+          ["shareLevel", { ...grant, level: "edit" }],
+          ["shareEnd", grant],
+        ] as const;
+      };
+      const verbs = (caller: Record<string, unknown>) =>
+        requests(caller).map(
+          ([verb, verbArgs]) =>
+            () =>
+              invokeAny(verb, verbArgs),
+        );
+      function holdRoomRun() {
+        holdRun("room-run");
+        agentRunSlot!.run.room = { folder: `canvas-${canvasId}`, wireId: "room-wire-1" };
+      }
+      function expectNoRelayCall() {
+        expect(create).not.toHaveBeenCalled();
+        expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
+        expect(context.canvasShares!.end).not.toHaveBeenCalled();
+      }
+      function expectEachShared() {
+        expect(create).toHaveBeenCalledOnce();
+        expect(context.canvasShares!.setLevel).toHaveBeenCalledOnce();
+        expect(context.canvasShares!.end).toHaveBeenCalledOnce();
+      }
+
+      it("refuses a proven Room run and a proven automation run", async () => {
+        for (const hold of [holdRoomRun, () => holdRun("chained-run", "default", 1)]) {
+          hold();
+          callerRunSecret = RUN_SECRET;
+          for (const run of verbs({})) await expect(run()).rejects.toThrow(byRun);
+        }
+        expectNoRelayCall();
+      });
+
+      it("refuses a Room run from another home that holds its secret", async () => {
+        holdRoomRun();
+        const roomSlot = agentRunSlot!;
+        // This home has no run; the secret belongs to a Room run in another.
+        const options: CliServerOptions = {
+          ...serverOptions,
+          agentRunSlot: () => null,
+          agentRunBySecret: (secret) => (secret === roomSlot.secret ? roomSlot : null),
+        };
+        for (const [verb, verbArgs] of requests({})) {
+          const line = await handleCliRequestLine(
+            JSON.stringify({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              runSecret: roomSlot.secret,
+              verb,
+              args: verbArgs,
+            }),
+            token,
+            options,
+          );
+          expect(JSON.parse(line)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining(byRun),
+          });
+        }
+        expectNoRelayCall();
+      });
+
+      it("refuses the secret of a run that ended", async () => {
+        callerRunSecret = RUN_SECRET;
+        for (const run of verbs({}))
+          await expect(run()).rejects.toThrow(
+            "This agent run ended. Start a new run to try again.",
+          );
+        expectNoRelayCall();
+      });
+
+      it("refuses a caller it can't prove while a Room run works here", async () => {
+        holdRoomRun();
+        for (const caller of [{}, { actor: "human" }])
+          for (const run of verbs(caller)) await expect(run()).rejects.toThrow(unproven);
+        expectNoRelayCall();
+      });
+
+      it("refuses a caller it can't prove while a Room run or an automation works elsewhere", async () => {
+        anyRoomOrAutomationRun = true;
+        for (const caller of [{}, { actor: "human" }])
+          for (const run of verbs(caller)) await expect(run()).rejects.toThrow(unproven);
+        expectNoRelayCall();
+      });
+
+      it("refuses a caller it can't prove when the run ends while the home opens", async () => {
+        // A same-home automation run, then a Room run in another home.
+        for (const hold of [
+          () => holdRun("chained-run", "default", 1),
+          () => {
+            anyRoomOrAutomationRun = true;
+          },
+        ]) {
+          const options: CliServerOptions = {
+            ...serverOptions,
+            openWorkspace: async (workspace) => {
+              agentRunSlot = null;
+              anyRoomOrAutomationRun = false;
+              return serverOptions.openWorkspace(workspace);
+            },
+          };
+          for (const [verb, verbArgs] of requests({})) {
+            hold();
+            const line = await handleCliRequestLine(
+              JSON.stringify({
+                token,
+                protocolVersion: CLI_PROTOCOL_VERSION,
+                verb,
+                args: verbArgs,
+              }),
+              token,
+              options,
+            );
+            expect(JSON.parse(line)).toMatchObject({
+              ok: false,
+              error: expect.stringContaining(unproven),
+            });
+          }
+        }
+        expectNoRelayCall();
+      });
+
+      it("lets this home's own run share while a Room run works elsewhere", async () => {
+        holdRun("own-run");
+        callerRunSecret = RUN_SECRET;
+        anyRoomOrAutomationRun = true;
+        for (const run of verbs({})) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+      });
+
+      it("lets an agent you run share while a Room run works here or elsewhere", async () => {
+        holdRoomRun();
+        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+        vi.clearAllMocks();
+        agentRunSlot = null;
+        anyRoomOrAutomationRun = true;
+        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+      });
+
+      it("lets a person share with no Room run or automation", async () => {
+        for (const run of verbs({ actor: "human" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+      });
+    });
+  });
+
   describe("in a joined workspace", () => {
     function joinAs(access: "view" | "comment" | "edit") {
       chatRow = {

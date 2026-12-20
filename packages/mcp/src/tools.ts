@@ -9,6 +9,11 @@ import {
   ShareLinkAgentDisconnectInput,
   ShareLinkAgentsInput,
 } from "@dohc/workspace-contracts/share-link-agents";
+import {
+  ShareCanvasInput,
+  ShareGrantInput,
+  ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { byName, distinct, mapNamed } from "@dohc/workspace-contracts/operation-declaration";
 import {
@@ -148,6 +153,9 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_read_share_copy: ["share.copy.read"],
     dohc_list_link_agents: ["share.link.agents.list"],
     dohc_disconnect_link_agent: ["share.link.agent.disconnect"],
+    dohc_share_canvas: ["share.canvas.create"],
+    dohc_set_share_level: ["share.grant.access.set"],
+    dohc_end_share: ["share.grant.revoke"],
     dohc_list_automations: ["automation.list"],
     dohc_switch_automation: ["automation.switch"],
     dohc_dataset: Object.values(DATASET_CAPABILITIES),
@@ -2513,6 +2521,33 @@ export async function disconnectLinkAgent(ctx: ToolContext, input: unknown) {
       ),
     };
   return requestCli(ctx, "shareDisconnect", parsed.data);
+}
+
+// Share a canvas, change a share's level, or end it. The desktop fills in
+// the canvas folder, Room, title and list rules; the caller names none of them.
+const SHARE_TOOLS = {
+  shareCanvas: ShareCanvasInput,
+  shareLevel: ShareLevelInput,
+  shareEnd: ShareGrantInput,
+} as const;
+export async function changeShare(
+  ctx: ToolContext,
+  verb: keyof typeof SHARE_TOOLS,
+  input: unknown,
+) {
+  if (ctx.shareAccess !== undefined)
+    return { ok: false as const, reason: "Open the original workspace to change its shares." };
+  const parsed = SHARE_TOOLS[verb].safeParse(input);
+  if (!parsed.success)
+    return {
+      ok: false as const,
+      reason: formatRequestValidationError(
+        parsed.error,
+        "Invalid share request",
+        "Invalid share request.",
+      ),
+    };
+  return requestCli(ctx, verb, parsed.data);
 }
 
 /** Publication uses the same owner-local attachment as the CLI. */

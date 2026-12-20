@@ -22,6 +22,7 @@
     "./agent-run-undo": "./src/agentRunUndo.ts",
     "./share-copy": "./src/share-copy.ts",
     "./share-link-agents": "./src/shareLinkAgents.ts",
+    "./canvas-share": "./src/canvasShare.ts",
     "./agent-hues": "./src/agentHues.ts",
     "./automation-schedule": "./src/automationSchedule.ts",
     "./automations": "./src/automations.ts",

@@ -21,6 +21,11 @@ import {
   ShareLinkAgentDisconnectInput,
   ShareLinkAgentsInput,
 } from "@dohc/workspace-contracts/share-link-agents";
+import {
+  ShareCanvasInput,
+  ShareGrantInput,
+  ShareLevelInput,
+} from "@dohc/workspace-contracts/canvas-share";
 import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
@@ -69,6 +74,7 @@ import {
   getShareCopyDetails,
   listLinkAgents,
   disconnectLinkAgent,
+  changeShare,
   createDocument,
   createRecord,
   dataset,
@@ -498,6 +504,39 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       annotations: CHANGE_SERVER,
     },
     async (args) => text(await disconnectLinkAgent(ctx, args)),
+  );
+
+  register(
+    "dohc_share_canvas",
+    {
+      description:
+        "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.",
+      inputSchema: ShareCanvasInput.shape,
+      annotations: ADD_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareCanvas", args)),
+  );
+
+  register(
+    "dohc_set_share_level",
+    {
+      description:
+        "Change a share's level to view, comment or edit. A canvas share's Room and lists follow. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
+      inputSchema: ShareLevelInput.shape,
+      annotations: CHANGE_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareLevel", args)),
+  );
+
+  register(
+    "dohc_end_share",
+    {
+      description:
+        "End a share, with a canvas share's Room and lists. To undo, share again. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
+      inputSchema: ShareGrantInput.shape,
+      annotations: CHANGE_SERVER,
+    },
+    async (args) => text(await changeShare(ctx, "shareEnd", args)),
   );
 
   register(
