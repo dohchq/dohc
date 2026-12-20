@@ -319,14 +319,9 @@ fn count_applied(
             );
         }
     }
-    if matches!(
-        op.op_kind.as_str(),
-        "live.audit.base"
-            | "live.audit.application"
-            | "live.audit.settlement"
-            | "chat.feed.read.set"
-            | "chat.thread.read.set"
-    ) {
+    // Only the historical audit rows are independent of file writes. Even
+    // a chat read mark can replay a parked message and claim an automation.
+    if op.op_kind == crate::live_audit::BASE_OP || crate::live_audit::is_audit(op) {
         dohc_engine_storage::remote_changes::count_remote_paths_in_tx(tx, ws, &[])?;
     } else {
         dohc_engine_storage::count_remote_change_in_tx(tx, ws)?;
