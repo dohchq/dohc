@@ -150,7 +150,7 @@ type PickerProps = {
   ctx: CanvasContext;
   close: () => void;
   search?: boolean;
-  initialSection?: Section;
+  initialSection?: Section | "New list";
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
   onOpenWidget?: (location: WidgetLocation) => void;
@@ -434,7 +434,7 @@ export function CanvasAdd({
   noRoom,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
-    filePath ? "Files" : (initialSection ?? "Library"),
+    filePath ? "Files" : initialSection === "New list" ? "Table" : (initialSection ?? "Library"),
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
@@ -447,7 +447,9 @@ export function CanvasAdd({
   }>();
   const [filter, setFilter] = useState("");
   const [creating, setCreating] = useState(false);
-  const [drafted, setDraft] = useState<ListKind | "browser">();
+  const [drafted, setDraft] = useState<ListKind | "browser" | undefined>(
+    initialSection === "New list" ? "table" : undefined,
+  );
   const [savingList, setSavingList] = useState(false);
   const [limit, setLimit] = useState(60);
   const session = useWorkspaceSession();

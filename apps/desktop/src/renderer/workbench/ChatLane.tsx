@@ -115,6 +115,7 @@ export function ChatLane(props: {
     canvasTitles?: ReadonlyMap<string, string>;
     picker: ReactNode;
     picture: ReactNode;
+    emptyAction?: ReactNode;
     replyDraft: (messageId: string) => TextDraft;
   };
   // A message to land on once it loads, such as the reply a notice named.
@@ -774,12 +775,13 @@ export function ChatLane(props: {
         {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
         emptyPicture={room.picture}
+        emptyAction={room.emptyAction}
         emptyLabel={
           props.selectedAgent
             ? `Ask ${props.selectedAgent.name} to work on ${room.title}`
             : room.resolving
               ? "Checking your agent…"
-              : props.notice
+              : room.emptyAction || props.notice
                 ? "Send a message to the Room"
                 : "Send a message or choose an agent"
         }

@@ -223,7 +223,7 @@ function observeResizes() {
   );
 }
 
-function setup(focusMode = false) {
+function setup(focusMode = false, canvases = tabs) {
   // jsdom has no layout to scroll the current tab into.
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
@@ -232,7 +232,7 @@ function setup(focusMode = false) {
     <CanvasFooter
       ctx={{ title: "Shop" } as CanvasContext}
       id="Shop"
-      tabs={tabs}
+      tabs={canvases}
       picker={null}
       createLabel="New canvas"
       moveCanvas={vi.fn()}
@@ -249,6 +249,12 @@ function setup(focusMode = false) {
   );
   return { nav: screen.getByRole("navigation", { name: "Open canvases" }), scrollIntoView };
 }
+
+it("shows the current tab and New canvas from the first canvas", () => {
+  const { nav } = setup(false, tabs.slice(0, 1));
+  expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe("Shop");
+  expect(screen.getByRole("button", { name: "New canvas" })).toBeTruthy();
+});
 
 it("scrolls an overflowing tab row sideways with a mouse wheel", () => {
   const { nav } = setup();

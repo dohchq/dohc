@@ -614,12 +614,7 @@ export async function openChatsView(page: Page): Promise<Locator> {
 export async function createCanvas(page: Page) {
   const current = page.locator("[data-current-canvas]");
   const before = (await current.count()) ? await current.getAttribute("data-current-canvas") : null;
-  if (before && !(await page.getByRole("navigation", { name: "Open canvases" }).count())) {
-    await page.getByRole("button", { name: "Workspace menu" }).click();
-    await page.getByRole("menuitem", { name: "New canvas", exact: true }).click();
-  } else {
-    await page.getByRole("button", { name: "New canvas", exact: true }).click();
-  }
+  await page.getByRole("button", { name: "New canvas", exact: true }).click();
   await expect(
     page.locator(`[data-current-canvas]:not([data-current-canvas="${before}"]) .cv-stage`),
   ).toBeVisible();

@@ -45,6 +45,7 @@ function room(id: string, settings: CanvasContext["settings"] = nova, focusCompo
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <CanvasRoom
+            onNewList={vi.fn()}
             focusComposer={focusComposer}
             ctx={{
               workspaceId: "home",
@@ -205,6 +206,21 @@ it("offers agent settings in the Room agent menu, not a prompt, when the only ag
   expect(within(await screen.findByTestId("room-agents")).getByText("Agent settings")).toBeTruthy();
 });
 
+it("keeps direct actions in an empty Room after choosing No agent and clears them on posting", async () => {
+  start("Shop", empty);
+  render(room("Shop", empty));
+  const note = () => screen.queryByRole("button", { name: "New note" });
+  await screen.findByRole("button", { name: "New note" });
+  await choose(/^Room agent/, "room-agents", "No agent");
+  expect(note()).toBeTruthy();
+  expect(screen.getByRole("button", { name: "New list" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Import files" })).toBeTruthy();
+  write("One idea");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  await waitFor(() => expect(note()).toBeNull());
+});
+
 it("stops prompting for setup once the person picks No agent or posts, keeping the Room agent menu", async () => {
   const prompt = () => screen.queryByRole("button", { name: "Set up an agent" });
   start("Shop", empty);
@@ -309,12 +325,12 @@ it("falls back to the first runnable agent when an earlier entry is disabled, ex
 
 it("preserves an existing Room's initial No agent, unsent text, agent and model", async () => {
   const view = render(room("Shop"));
-  await screen.findByText(/Send a message or choose/);
+  await screen.findByText("Send a message to the Room");
   await choose(/^Room agent/, "room-agents", "Nova");
   await choose(/^Model for Nova/, "model-picker", "Opus");
   write("Check stock");
   view.rerender(room("Fair"));
-  await screen.findByText(/Send a message or choose/);
+  await screen.findByText("Send a message to the Room");
   expect(input().value).toBe("");
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
   await choose(/^Room agent/, "room-agents", "Nova");
@@ -346,7 +362,7 @@ it("offers one Add menu for copies, workspace files, polls and keyboard mentions
   const importing = vi.fn(async () => ({ imported: ["Shop/picture.jpg"], skipped: 0 }));
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, importWorkspaceFiles: importing });
   render(room("Shop"));
-  await screen.findByText(/Send a message or choose/);
+  await screen.findByText("Send a message to the Room");
   const add = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     return within(await screen.findByTestId("canvas-attachment-menu"));
@@ -382,7 +398,7 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
     getDroppedFilePaths: () => ["/desk/clip.mp4"],
   });
   const view = render(room("Shop"));
-  await screen.findByText(/Send a message or choose/);
+  await screen.findByText("Send a message to the Room");
   fireEvent.drop(input(), { dataTransfer: { files: [new File(["clip"], "clip.mp4")] } });
   expect(importing).toHaveBeenCalledWith({
     workspaceId: "home",
