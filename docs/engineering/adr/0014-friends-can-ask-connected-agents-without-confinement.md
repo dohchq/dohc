@@ -1,10 +1,10 @@
 ---
-status: accepted
+status: superseded by 0024-each-person-asks-their-own-agent.md
 ---
 
 # A friend can ask your connected agent, and dohc doesn't confine that request
 
-This records a planned design. None of it is built yet. Today your own messages and your automations can wake your agents, and a friend naming your agent wakes nothing.
+> Superseded by [ADR 0024](0024-each-person-asks-their-own-agent.md). The forwarding and standing permissions proposed below never shipped.
 
 In the plan, another person's message makes a request when it mentions your agent or replies under its message. dohc forwards no other message of theirs. Only a message a person wrote can become a request. An agent's post never does. Nothing is forwarded until you answer Allow or Decline. The request shows the exact text of the message dohc will forward. Allow covers that one revision of that one message. An edit or a delete before you answer cancels the request, and a later message from the same person is a new request. The person who asked sees nothing until you allow. A request does not expire.
 
