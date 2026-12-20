@@ -74,13 +74,20 @@ it("sends level and end with only the grant and level", async () => {
       },
     }),
   );
+  const end = vi.fn(async () => ({ grantId: "grant", access: "view", status: "revoked" }));
   const ended = await executeCli({
     argv: ["share", "end", "share", "grant"],
     cwd: "/workspace",
     env: {},
-    request: async () => ({ grantId: "grant", access: "view", status: "revoked" }),
+    request: end,
   });
-  expect(ended.stdout).toContain("Ended grant grant.");
+  expect(ended.stdout).toBe("Ended grant grant. To give access back, share again.\n");
+  expect(end).toHaveBeenCalledWith(
+    expect.objectContaining({
+      verb: "shareEnd",
+      args: { shareId: "share", grantId: "grant", cwd: expect.any(String), actor: "human" },
+    }),
+  );
 });
 
 const shared = {
@@ -120,13 +127,13 @@ it.each([
         { name: "Refunds", collectionPath: "canvas-1/refunds" },
       ],
     },
-    'Paused the incoming webhooks "Orders" in canvas-1/orders, "Refunds" in canvas-1/refunds, since incoming webhooks run only on private lists.',
+    'This share pauses the incoming webhooks "Orders" in canvas-1/orders and "Refunds" in canvas-1/refunds once they accept, because incoming webhooks run only in private Collections.',
   ],
   [
     { webhooksUnchecked: true },
-    "dohc could not check this server's incoming webhooks, so this share may have paused ones on lists it shares.",
+    "dohc could not check this server's incoming webhooks, so this share may pause ones on lists it shares.",
   ],
-])("says which incoming webhooks the share paused (%j)", async (reply, words) => {
+])("says which incoming webhooks the share pauses (%j)", async (reply, words) => {
   const { stdout } = await shareShop({ invitationEmail: "sent", ...reply });
   expect(stdout.split("\n")[2]).toBe(words);
   expect(JSON.parse((await shareShop(reply, true)).stdout)).toMatchObject(reply);

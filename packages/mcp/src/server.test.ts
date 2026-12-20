@@ -1024,17 +1024,22 @@ describe("share tools", () => {
     },
   ] as const;
 
-  it("sends each tool's verb through the CLI with only what the caller names", async () => {
-    const request = vi.fn(async ({ verb }: { verb: string }) =>
-      verb === "shareCanvas"
-        ? {
-            canvas: { folder: "canvas-1", title: "Shop" },
-            shareId: "share",
-            grantId: "grant",
-            access: "view",
-          }
-        : { grantId: "grant", access: "edit", status: verb === "shareEnd" ? "revoked" : "active" },
-    );
+  it("sends each tool's verb through the CLI with only what the caller names, and returns its answer", async () => {
+    const results: Record<string, object> = {
+      shareCanvas: {
+        canvas: { folder: "canvas-1", title: "Shop" },
+        shareId: "share",
+        grantId: "grant",
+        access: "view",
+        browserInvitationUrl: "https://share.test/i/grant",
+        invitationEmail: "limit",
+        invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+        pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
+      },
+      shareLevel: { grantId: "grant", access: "edit", status: "active" },
+      shareEnd: { grantId: "grant", access: "edit", status: "revoked" },
+    };
+    const request = vi.fn(async ({ verb }: { verb: string }) => results[verb]);
     const { names, client } = await connectedToolNames({
       root: "/workspace",
       home: "/state",
@@ -1044,10 +1049,22 @@ describe("share tools", () => {
       expect(names).toContain(name);
       const called = await client.callTool({ name, arguments: input });
       expect(called, JSON.stringify(called)).not.toMatchObject({ isError: true });
+      expect(called.structuredContent).toEqual(results[verb]);
       expect(request).toHaveBeenLastCalledWith(
         expect.objectContaining({ verb, args: expect.objectContaining(sent) }),
       );
     }
+    // A check the server couldn't make comes back as said.
+    results.shareCanvas = {
+      ...results.shareCanvas,
+      pausedWebhooks: undefined,
+      webhooksUnchecked: true,
+    };
+    const unchecked = await client.callTool({
+      name: "dohc_share_canvas",
+      arguments: tools[0].input,
+    });
+    expect(unchecked.structuredContent).toMatchObject({ webhooksUnchecked: true });
   });
 
   it.each(["view", "comment", "edit"] as const)(

@@ -6,7 +6,7 @@ import {
   type ShareLevel,
   type ShareLevelInput,
 } from "@dohc/workspace-contracts/canvas-share";
-import { assertOriginalWorkspace } from "./ownerRelayShareHandler";
+import { assertOriginalWorkspace, pushRecordedFirst } from "./ownerRelayShareHandler";
 import { createRelayShareGrantActions } from "./relayShareGrantActions";
 
 // What a canvas share names besides its folder (canvasShareRoutes.ts).
@@ -21,8 +21,8 @@ export type CanvasShareBody = {
 
 type Workspace = { workspaceId: string; shareView?: unknown };
 type Operation<W> = { workspace: W; assertCurrent(): void };
-// The replies also name the Room's own share and the grant's history and undo,
-// which the caller never addresses.
+// What the CLI and MCP say of a changed grant. The Share dialog's result also
+// has its generation, revoke time, parent grant and undo.
 const Changed = z.object(ShareGrantResult.shape);
 
 /**
@@ -35,6 +35,7 @@ export function createCanvasShareActions<W extends Workspace>(
     webhooksAShareWouldPause(
       workspaceId: string,
       paths: readonly string[],
+      options: { pushed: true },
     ): Promise<Array<{ name: string; collectionPath: string }> | "unknown">;
   },
 ) {
@@ -45,17 +46,21 @@ export function createCanvasShareActions<W extends Workspace>(
       body: CanvasShareBody,
     ): Promise<Omit<ShareCanvasResult, "canvas">> => {
       assertOriginalWorkspace(operation.workspace);
+      const { workspaceId } = operation.workspace;
       const { canvasFolder, recipientEmail, access, ...canvas } = body;
+      // One push serves the webhook check and the share: the server judges
+      // both by what sync sent, and the CLI waits for all of it.
+      await pushRecordedFirst(() => dependencies.pushRecorded(workspaceId), "a canvas share");
+      operation.assertCurrent();
       // Asked first: once shared, the relay has paused them.
       const paused = await dependencies
-        .webhooksAShareWouldPause(operation.workspace.workspaceId, [canvasFolder])
+        .webhooksAShareWouldPause(workspaceId, [canvasFolder], { pushed: true })
         .catch(() => "unknown" as const);
-      const shared = await grants.create(operation, {
-        recipientEmail,
-        access,
-        paths: [canvasFolder],
-        canvas,
-      });
+      const shared = await grants.create(
+        operation,
+        { recipientEmail, access, paths: [canvasFolder], canvas },
+        { pushed: true },
+      );
       return {
         shareId: shared.shareId,
         grantId: shared.grantId,

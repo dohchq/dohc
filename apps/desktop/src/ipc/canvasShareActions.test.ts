@@ -1,7 +1,9 @@
+import { responseWaitMs } from "@dohc/cli/client";
 import { expect, it, vi } from "vitest";
 import { createCanvasShareActions, type CanvasShareBody } from "./canvasShareActions";
 import { createRelayShareGrantActions, SHARED_THEN_CHANGED } from "./relayShareGrantActions";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
+import { createRelayShareJson } from "../workspaces/relayShareJson";
 import { SERVER_SESSION_ENDED } from "../workspaces/relayShareResponses";
 
 const credentials: CloudCredentials = {
@@ -79,7 +81,7 @@ function harness(
   }));
   const pushRecorded = vi.fn(async (_workspaceId: string) => {});
   const webhooksAShareWouldPause = vi.fn(
-    async (_workspaceId: string, _paths: readonly string[]) => paused,
+    async (_workspaceId: string, _paths: readonly string[], _options: { pushed: true }) => paused,
   );
   const sharesChanged = vi.fn();
   const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
@@ -127,7 +129,8 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
     pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
   });
   // Once shared, the relay has paused them, so the check comes first.
-  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"]);
+  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"], { pushed: true });
+  expect(pushRecorded).toHaveBeenCalledOnce();
   const post = relayShareJsonWithCredentials.mock.invocationCallOrder[0]!;
   expect(webhooksAShareWouldPause.mock.invocationCallOrder[0]).toBeLessThan(post);
   // The relay shares a Room only once it has the Room's channel.
@@ -137,6 +140,47 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
   expect(path).toBe("/sync/ws%201/canvas-shares");
   expect(JSON.parse(init!.body as string)).toEqual(body);
   expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+});
+
+it("shares within the CLI's wait when sync, the webhook check and the relay take their longest", async () => {
+  vi.useFakeTimers();
+  try {
+    const order: string[] = [];
+    const {
+      actions,
+      relayShareJsonWithCredentials,
+      pushRecorded,
+      webhooksAShareWouldPause,
+      operation,
+    } = harness({ status: 200, json: created });
+    const after = <T>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    // A push that never finishes is cut off at 10 s, a webhook read at 15 s,
+    // and the relay gets the 30 s any relay call gets.
+    pushRecorded.mockImplementation(() => {
+      order.push("push");
+      return new Promise<void>(() => {});
+    });
+    webhooksAShareWouldPause.mockImplementation(() => {
+      order.push("webhooks");
+      return after(15_000, []);
+    });
+    relayShareJsonWithCredentials.mockImplementation(() => {
+      order.push("post");
+      return after(30_000, created);
+    });
+    const started = Date.now();
+    const sharing = actions.create(operation(), body);
+    await vi.runAllTimersAsync();
+    await expect(sharing).resolves.toMatchObject({ shareId: "share-1" });
+    expect(order).toEqual(["push", "webhooks", "post"]);
+    expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"], { pushed: true });
+    const took = Date.now() - started;
+    expect(took).toBe(55_000);
+    expect(took).toBeLessThan(responseWaitMs("shareCanvas")! - 20_000);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("says when dohc couldn't check the server's webhooks", async () => {
@@ -169,11 +213,33 @@ it("returns a relay refusal in the relay's own words", async () => {
 });
 
 it("says to sign in again when the relay ends the session", async () => {
-  const { actions, operation } = harness({
-    status: 401,
-    json: { ok: false, code: "unauthorized", error: "Sign in." },
+  // The real relay transport: a 401 for the current session ends it.
+  let generation = 1;
+  const relayShareJson = createRelayShareJson({
+    fetch: async () =>
+      new Response(JSON.stringify({ ok: false, code: "unauthorized", error: "Sign in." }), {
+        status: 401,
+      }),
+    unauthorized: async () => {
+      generation += 1;
+      return true;
+    },
+    sessionEnded: () => false,
   });
-  await expect(actions.create(operation(), body)).rejects.toThrow(SERVER_SESSION_ENDED);
+  const sharesChanged = vi.fn();
+  const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
+    remoteForWorkspace: async () => ({ credentials, credentialGeneration: 1 }),
+    currentCredentialGeneration: () => generation,
+    pushRecorded: async () => {},
+    webhooksAShareWouldPause: async () => [],
+    relayShareJsonWithCredentials:
+      relayShareJson as unknown as Dependencies["relayShareJsonWithCredentials"],
+    relayShareErrorCopy: () => "dohc could not update this share.",
+    sharesChanged,
+  });
+  const operation = { workspace: { workspaceId: "ws 1" }, assertCurrent: () => {} };
+  await expect(actions.create(operation, body)).rejects.toThrow(SERVER_SESSION_ENDED);
+  expect(sharesChanged).not.toHaveBeenCalled();
 });
 
 it("says it may already be shared when the session changes after the relay shared it", async () => {

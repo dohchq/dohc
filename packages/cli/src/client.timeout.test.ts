@@ -44,6 +44,13 @@ it.each([
     stderr:
       "dohc: desktop app did not respond within 90 seconds. Undo may still be finishing. Run the same command again to get its result.\n",
   },
+  // A canvas share sends what sync recorded and reads the server's webhooks first.
+  {
+    argv: ["share", "canvas", "Shop", "--to", "sam@example.com"],
+    timeoutMs: 90_000,
+    stderr:
+      "dohc: desktop app did not respond within 90 seconds. The share may still be finishing. Check Sharing in dohc before you share it again.\n",
+  },
   // The windows may take 30 s to save before the change runs.
   {
     argv: ["version", "switch", "Draft"],

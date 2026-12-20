@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IncomingWebhookSummary, MAX_INCOMING_WEBHOOKS_PER_WORKSPACE } from "./incomingWebhooks";
 
 // Share a canvas with one person (ADR 0023). The caller names the canvas, the
 // person and the lists. Main fills in the canvas folder, its Room, its title
@@ -44,13 +45,13 @@ export const ShareCanvasResult = z
       })
       .strict()
       .optional(),
-    // The incoming webhooks the share paused, since they run only on private
-    // lists, or that dohc couldn't check the server's webhooks.
+    // The incoming webhooks this share pauses once they accept, because
+    // incoming webhooks run only in private Collections, or that dohc couldn't
+    // check the server's webhooks.
+    // Bounded as the server's webhook listing is, so any real answer parses.
     pausedWebhooks: z
-      .array(
-        z.object({ name: z.string().max(1000), collectionPath: z.string().max(4096) }).strict(),
-      )
-      .max(1000)
+      .array(IncomingWebhookSummary.pick({ name: true, collectionPath: true }).strict())
+      .max(MAX_INCOMING_WEBHOOKS_PER_WORKSPACE)
       .optional(),
     webhooksUnchecked: z.literal(true).optional(),
   })

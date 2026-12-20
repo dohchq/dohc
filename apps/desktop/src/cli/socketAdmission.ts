@@ -481,6 +481,9 @@ async function isInReceivedShare(
   return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
 }
 
+// The verbs refuseRunShare guards in cliServer.ts.
+const RUN_REFUSED_SHARES = new Set<string>(["shareCanvas", "shareLevel", "shareEnd"]);
+
 async function openForCaller(
   request: CliRequest,
   workspace: CliRegistryWorkspace,
@@ -529,6 +532,13 @@ async function openForCaller(
       : READ_ONLY_REFUSALS[readOnly.refuse];
     if (refusal) throw new CliCommandError(refusal);
   }
+  // Read before opening, which can wait: a run that ends meanwhile still
+  // counted when the request arrived. Only sharing asks (refuseRunShare).
+  const roomOrAutomationRun =
+    RUN_REFUSED_SHARES.has(request.verb) &&
+    !run &&
+    !connected &&
+    (isRoomOrAutomationRun(slot?.run) || options.anyRoomOrAutomationRun());
   const opened = await options.openWorkspace(workspace);
   // Opening waits for the first account load, so the person is read after it.
   const writer = admitWriter({
@@ -543,11 +553,17 @@ async function openForCaller(
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,
+    ...(roomOrAutomationRun && { roomOrAutomationRun: true }),
     ...(chainedRun && { chainedRun: true }),
     ...(callerSlot && { callerRun: callerSlot.run }),
     ...(runSecret !== undefined && callerSlot === null && { unmatchedRunSecret: true }),
   };
   return run === undefined ? context : { ...context, run };
+}
+
+/** A Room's run, or one an automation started: others can steer either. */
+export function isRoomOrAutomationRun(run?: { room?: unknown; depth: number }): boolean {
+  return !!run && (!!run.room || run.depth > 0);
 }
 
 // The run dohc dispatched in the slot, when the request carries its secret.

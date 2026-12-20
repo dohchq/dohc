@@ -655,7 +655,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
     case "shareEnd": {
       const grant = result as CliResultByVerb["shareLevel"];
       return grant.status === "revoked"
-        ? `Ended grant ${grant.grantId}.`
+        ? `Ended grant ${grant.grantId}. To give access back, share again.`
         : `Grant ${grant.grantId} is now ${grant.access}.`;
     }
     case "automationList":
@@ -1273,9 +1273,9 @@ function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
             : undefined;
   const hooks = shared.pausedWebhooks?.map((hook) => `"${hook.name}" in ${hook.collectionPath}`);
   const webhooks = hooks?.length
-    ? `Paused ${hooks.length === 1 ? "the incoming webhook" : "the incoming webhooks"} ${hooks.join(", ")}, since incoming webhooks run only on private lists.`
+    ? `This share pauses ${hooks.length === 1 ? "the incoming webhook" : "the incoming webhooks"} ${new Intl.ListFormat("en", { type: "conjunction" }).format(hooks)} once they accept, because incoming webhooks run only in private Collections.`
     : shared.webhooksUnchecked
-      ? "dohc could not check this server's incoming webhooks, so this share may have paused ones on lists it shares."
+      ? "dohc could not check this server's incoming webhooks, so this share may pause ones on lists it shares."
       : undefined;
   return [
     `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,

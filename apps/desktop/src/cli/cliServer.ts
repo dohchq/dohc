@@ -610,6 +610,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   callerRun?: NonNullable<AgentRunSlot>["run"];
   // True when the request supplied a runSecret that no longer matches any live run.
   unmatchedRunSecret?: boolean;
+  // A Room run or an automation run was working here or in another home when
+  // the socket admitted the request.
+  roomOrAutomationRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -1063,6 +1066,7 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
 // what it receives, so neither shares, re-levels or ends a share, in any home.
 // While either works on this computer, the socket can't tell a person from
 // them, so only a run that proves it is neither, or an agent you run, gets through.
+// Admission reads runs for these verbs before opening (RUN_REFUSED_SHARES).
 function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions): void {
   if (context.unmatchedRunSecret)
     throw new CliCommandError("This agent run ended. Start a new run to try again.");
@@ -1070,7 +1074,11 @@ function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions)
     throw new CliCommandError(
       "A Room's agent or an automation can't share canvases. Share it yourself or ask an agent you run.",
     );
-  if (!context.run && !context.connected && (context.inRoomRun || options.anyRoomOrAutomationRun()))
+  if (
+    !context.run &&
+    !context.connected &&
+    (context.roomOrAutomationRun || options.anyRoomOrAutomationRun())
+  )
     throw new CliCommandError(
       "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
     );

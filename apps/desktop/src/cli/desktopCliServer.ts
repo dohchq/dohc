@@ -798,14 +798,9 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.canvasShares
         ? {
             canvasShares: {
-              create: (body: import("../ipc/canvasShareActions").CanvasShareBody) =>
-                withAttachment((operation) => dependencies.canvasShares!.create(operation, body)),
-              setLevel: (input: import("@dohc/workspace-contracts/canvas-share").ShareLevelInput) =>
-                withAttachment((operation) =>
-                  dependencies.canvasShares!.setLevel(operation, input),
-                ),
-              end: (input: import("@dohc/workspace-contracts/canvas-share").ShareGrantInput) =>
-                withAttachment((operation) => dependencies.canvasShares!.end(operation, input)),
+              create: attached(dependencies.canvasShares.create),
+              setLevel: attached(dependencies.canvasShares.setLevel),
+              end: attached(dependencies.canvasShares.end),
             },
           }
         : {}),

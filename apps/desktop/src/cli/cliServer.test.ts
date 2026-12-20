@@ -4352,6 +4352,51 @@ describe("CLI socket server", () => {
         expectNoRelayCall();
       });
 
+      it("refuses a caller it can't prove when the run ends while the home opens", async () => {
+        // A same-home automation run, then a Room run in another home.
+        for (const hold of [
+          () => holdRun("chained-run", "default", 1),
+          () => {
+            anyRoomOrAutomationRun = true;
+          },
+        ]) {
+          const options: CliServerOptions = {
+            ...serverOptions,
+            openWorkspace: async (workspace) => {
+              agentRunSlot = null;
+              anyRoomOrAutomationRun = false;
+              return serverOptions.openWorkspace(workspace);
+            },
+          };
+          for (const [verb, verbArgs] of requests({})) {
+            hold();
+            const line = await handleCliRequestLine(
+              JSON.stringify({
+                token,
+                protocolVersion: CLI_PROTOCOL_VERSION,
+                verb,
+                args: verbArgs,
+              }),
+              token,
+              options,
+            );
+            expect(JSON.parse(line)).toMatchObject({
+              ok: false,
+              error: expect.stringContaining(unproven),
+            });
+          }
+        }
+        expectNoRelayCall();
+      });
+
+      it("lets this home's own run share while a Room run works elsewhere", async () => {
+        holdRun("own-run");
+        callerRunSecret = RUN_SECRET;
+        anyRoomOrAutomationRun = true;
+        for (const run of verbs({})) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+      });
+
       it("lets an agent you run share while a Room run works here or elsewhere", async () => {
         holdRoomRun();
         for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();

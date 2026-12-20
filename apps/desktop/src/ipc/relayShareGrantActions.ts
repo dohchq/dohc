@@ -83,7 +83,12 @@ export function createRelayShareGrantActions<
 
   // Selector validation (secret refusal, traversal, caps) is server-side: the
   // relay is the security boundary, and this adds only product copy.
-  const create = async (operation: O, input: Omit<CreateRelaySharePayload, "workspaceId">) => {
+  // `pushed` says the caller already sent what sync recorded.
+  const create = async (
+    operation: O,
+    input: Omit<CreateRelaySharePayload, "workspaceId">,
+    options?: { pushed: true },
+  ) => {
     if (!input.paths?.length && !input.versionId) {
       throw new Error("Pick a file, folder, or version to share.");
     }
@@ -104,10 +109,14 @@ export function createRelayShareGrantActions<
         // A new canvas's Room reaches the relay with what sync recorded, so it
         // can be shared at once. Edit access hosts the shared notes for live
         // editing, which needs their live-editing history.
-        if (canvas)
-          await pushRecordedFirst(() => dependencies.pushRecorded(workspaceId), "a canvas share");
-        else if (input.access === "edit")
-          await pushRecordedFirst(() => dependencies.pushRecorded(workspaceId));
+        const before = options?.pushed
+          ? null
+          : canvas
+            ? "a canvas share"
+            : input.access === "edit"
+              ? "live hosting"
+              : null;
+        if (before) await pushRecordedFirst(() => dependencies.pushRecorded(workspaceId), before);
         const base = `/sync/${encodeURIComponent(workspaceId)}`;
         const { recipientEmail, access } = input;
         // A canvas comes with its Room and the lists the owner included, in one relay operation.
