@@ -708,3 +708,48 @@ test("an agent's version change keeps what the person typed but main had not see
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
+
+test("a person learns from a Notice that their agent commented on a file", async ({}, testInfo) => {
+  test.setTimeout(240_000);
+  const temp = await createTempWorkspace();
+  let desktop: Desktop | null = null;
+  try {
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    await waitForWorkspaceFile(page, workspace.workspaceId, "notes/plan.md");
+    await waitForCliEndpoint(temp.homeDir);
+
+    const comment = await agentCli(temp, "fileChatStart", {
+      path: "notes/plan.md",
+      title: "Timing",
+      body: "Is 5 too early? The first train is 5:40.",
+    });
+    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
+
+    await page.getByTestId("notice-center-toggle").click();
+    const row = page
+      .getByTestId("notice-center")
+      .locator("li")
+      .filter({ hasText: "commented on plan.md" });
+    await expect(row).toHaveCount(1, { timeout: 30_000 });
+    await expect(row).toContainText("Is 5 too early? The first train is 5:40.");
+    // It reads as the agent's comment, not as a run that failed.
+    await expect(row.getByRole("button", { name: "Details" })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("agent-comment-notice.png") });
+    await row.click();
+
+    const card = page
+      .getByTestId("canvas-file-modal")
+      .locator(`[data-testid="file-comment"][data-thread-id="${comment.threadId}"]`);
+    await expect(card).toHaveAttribute("aria-current", "true");
+    await expect(card).toContainText("Is 5 too early?");
+    await page.screenshot({ path: testInfo.outputPath("agent-comment-opened.png") });
+    assertDesktopEngineHealthy(desktop.logs);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});

@@ -811,6 +811,16 @@ export interface CliServerOptions {
   ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
+  // Tells the person their agent commented on a file or replied in a comment.
+  agentCommented?(comment: {
+    workspaceId: string;
+    threadId: string;
+    messageId: string;
+    started: boolean;
+    path: string | null;
+    authorName: string;
+    body: string;
+  }): Promise<void>;
   // Settings' automation host and incoming webhooks, for the owner's own agents.
   agentSetup?: {
     readHost(workspaceId: string): Promise<ScheduleHostResult>;
@@ -2055,6 +2065,12 @@ async function startFileChat(
     options,
   );
   await notifyWrite(options, context);
+  await noticeAgentComment(context, options, {
+    threadId: thread.id,
+    message,
+    started: true,
+    path: input.path,
+  });
   return {
     created: true,
     result: {
@@ -2065,6 +2081,30 @@ async function startFileChat(
       ...(linkWarning ? { warning: linkWarning } : {}),
     },
   };
+}
+
+// The person learns their agent left a comment. A run dohc started ends with
+// its own Notice, so its comments add none. A Notice that fails leaves the
+// comment posted.
+async function noticeAgentComment(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  comment: { threadId: string; message: ChatMessage; started: boolean; path: string | null },
+): Promise<void> {
+  if (!options.agentCommented || context.run?.runId) return;
+  try {
+    await options.agentCommented({
+      workspaceId: context.workspaceId,
+      threadId: comment.threadId,
+      messageId: comment.message.id,
+      started: comment.started,
+      path: comment.path,
+      authorName: comment.message.author.displayName,
+      body: comment.message.body,
+    });
+  } catch (error) {
+    options.onError?.(error);
+  }
 }
 
 // The results of requests a caller sent with a request id, per workspace. A
@@ -4459,6 +4499,32 @@ async function dispatchWorkspace(
       }
       // chatWrites reports a decision's answer as broad activity already.
       await notifyWrite(options, context, decisionMessage ? "any" : "chat");
+      if (actor === "agent" && options.agentCommented && !context.run?.runId) {
+        const linked = await context.store
+          .getThread({ workspaceId: context.workspaceId, threadId })
+          .then(
+            ({ thread }) => thread.linkedFile,
+            (error: unknown) => {
+              options.onError?.(error);
+              return undefined;
+            },
+          );
+        if (linked) {
+          // The file's name now, if it moved since the comment started.
+          const path = await context
+            .filePathForObjectId(linked.objectId)
+            .catch((error: unknown) => {
+              options.onError?.(error);
+              return null;
+            });
+          await noticeAgentComment(context, options, {
+            threadId,
+            message,
+            started: false,
+            path: path ?? linked.pathHint ?? null,
+          });
+        }
+      }
       if (
         context.run?.runId &&
         options.chatRuns?.takeCanvasTitle(context.workspaceId, context.run.runId, threadId) &&
