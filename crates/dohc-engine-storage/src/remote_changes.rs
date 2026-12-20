@@ -80,10 +80,10 @@ pub fn count_remote_paths_in_tx(
     // Bound the cache independently of the number of files in the home.
     if conn
         .query_row("SELECT count(*) FROM temp.remote_paths", [], |row| {
-            row.get::<_, usize>(0)
+            row.get::<_, i64>(0)
         })
         .map_err(StorageError::corrupt_public)?
-        > MAX_SCOPE_ROWS
+        > MAX_SCOPE_ROWS as i64
     {
         conn.execute("DELETE FROM temp.remote_paths", [])
             .map_err(StorageError::persist_public)?;
