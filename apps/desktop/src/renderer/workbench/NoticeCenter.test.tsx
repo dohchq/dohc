@@ -414,8 +414,9 @@ describe("live editing Notices", () => {
     await user.click(screen.getByTestId("notice-center-toggle"));
     const row = () => screen.getByTestId("notice-owner-live-unwritten-edits");
     expect(row().textContent).toContain(
-      "dohc stopped live editing for Plan.md but could not put your kept edits in the file. Try again to write them.",
+      "dohc stopped live editing for Plan.md but could not put your kept edits in the file. Try again to write them, or save a copy to keep them next to the file.",
     );
+    expect(within(row()).getByRole("button", { name: "Save a copy" })).toBeTruthy();
     await user.click(within(row()).getByRole("button", { name: "Try again" }));
     expect(onWriteKeptEditsAgain).toHaveBeenCalledTimes(1);
 

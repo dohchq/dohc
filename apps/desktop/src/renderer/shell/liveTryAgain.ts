@@ -1,4 +1,7 @@
-import type { OwnerLiveQuarantine } from "../../ipc/bridgeContract";
+import type {
+  OwnerLiveQuarantine,
+  SaveOwnerLiveRecoveryCopyResult,
+} from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 
 // What a live-editing Notice's Try again did: how many it tried, and each
@@ -6,7 +9,12 @@ import { bridge } from "../bridge";
 export interface LiveTryAgain {
   tried: number;
   failed: { names: readonly string[]; error: unknown }[];
+  // What a step that worked tells the person, such as where a copy is.
+  told?: LiveTold[];
 }
+export type LiveTold =
+  | { tone: "success"; message: string; open: string }
+  | { tone: "warning"; message: string; paths: readonly string[] };
 
 /**
  * Resumes live editing for each of the owner's documents the server offers a
@@ -73,7 +81,7 @@ export const canRetryRefused = (row: OwnerLiveQuarantine): boolean =>
 export const canStopRefused = (row: OwnerLiveQuarantine): boolean =>
   row.storedOn === "this-computer" && row.recovery === "paused";
 // A Stop took these edits but could not write them to the file: it can try
-// writing them again, or, when it cannot, save a copy next to the file.
+// writing them again, unless it cannot, and save a copy next to the file.
 export const unwrittenKeptEdits = (row: OwnerLiveQuarantine): boolean =>
   row.storedOn === "this-computer" &&
   !row.saveOnly &&
@@ -84,12 +92,14 @@ async function eachRow(
   rows: readonly OwnerLiveQuarantine[],
   takes: (row: OwnerLiveQuarantine) => boolean,
   step: (row: OwnerLiveQuarantine) => Promise<unknown>,
+  tell?: (row: OwnerLiveQuarantine, answer: unknown) => LiveTold,
 ): Promise<LiveTryAgain> {
-  const result: LiveTryAgain = { tried: 0, failed: [] };
+  const result: LiveTryAgain = { tried: 0, failed: [], told: [] };
   for (const row of rows.filter(takes)) {
     result.tried += 1;
     try {
-      await step(row);
+      const answer = await step(row);
+      if (tell) result.told!.push(tell(row, answer));
     } catch (error) {
       result.failed.push({ names: [row.path], error });
     }
@@ -130,7 +140,43 @@ export const writeKeptEditsAgain = (workspaceId: string, rows: readonly OwnerLiv
 export const saveKeptEditsCopy = (workspaceId: string, rows: readonly OwnerLiveQuarantine[]) =>
   eachRow(
     rows,
-    (row) => unwrittenKeptEdits(row) && row.recovery === "cannot-write",
+    unwrittenKeptEdits,
     (row) =>
       bridge().saveOwnerLiveRecoveryCopy({ workspaceId, path: row.path, incident: row.incident }),
+    (row, answer) => savedCopyTold(row.path, answer as SaveOwnerLiveRecoveryCopyResult),
   );
+
+// Where a saved copy is. Without a readable copy the edits are in a package
+// in .dohc/local, which dohc does not open as a file, so the row names it.
+// Unless dohc still keeps the edits, the package is their only record, so it
+// is not called a copy.
+export function savedCopyTold(path: string, saved: SaveOwnerLiveRecoveryCopyResult): LiveTold {
+  const kept =
+    saved.keptEdits === "copied"
+      ? " The server can now release your kept edits."
+      : saved.keptEdits === "kept"
+        ? ` Your kept edits stay ${saved.storedOn === "server" ? "on the server" : "on this computer"}.`
+        : "";
+  const copy = saved.copyPath;
+  if (copy === null) {
+    const them = saved.keptEdits === "kept" ? "A copy of them is" : "They are";
+    return {
+      tone: "warning",
+      message: `dohc could not make a readable copy of your kept edits for ${path}. ${them} saved on this computer, in the file below.${kept}`,
+      paths: [saved.packagePath],
+    };
+  }
+  const slash = copy.lastIndexOf("/");
+  const folder = slash < 0 ? "the workspace folder" : copy.slice(0, slash);
+  const listed =
+    saved.notInNote === 0
+      ? ""
+      : saved.notInNote === 1
+        ? " 1 edit did not fit in the note and is listed at the end."
+        : ` ${saved.notInNote} edits did not fit in the note and are listed at the end.`;
+  return {
+    tone: "success",
+    message: `Saved a recovery copy of ${path} in ${folder}.${listed}${kept}`,
+    open: copy,
+  };
+}

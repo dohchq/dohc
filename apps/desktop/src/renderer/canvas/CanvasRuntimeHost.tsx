@@ -539,10 +539,20 @@ export function CanvasRuntimeHost(props: {
         return notices?.workspaceId === workspaceId ? notices : null;
       };
       void run(workspaceId).then(
-        ({ tried, failed }) => {
+        ({ tried, failed, told = [] }) => {
           const notices = reportHere();
           if (!notices) return;
           if (tried === 0) notices.showWarning(none);
+          for (const said of told)
+            if (said.tone === "success")
+              notices.showSuccess(
+                said.message,
+                undefined,
+                undefined,
+                { label: "Open", run: () => openHomeFile(said.open) },
+                { to: "file", path: said.open },
+              );
+            else notices.showWarning(said.message, { paths: said.paths });
           for (const { names, error } of failed)
             notices.reportError(`${couldNot} ${namedList(names)}.`, error, again);
         },
@@ -550,7 +560,7 @@ export function CanvasRuntimeHost(props: {
           reportHere()?.reportError("dohc could not try live editing again.", error, again),
       );
     },
-    [workspaceId],
+    [workspaceId, openHomeFile],
   );
   // The refused pages as the latest status names them, so a Try again from an
   // error row acts on the current refusal.

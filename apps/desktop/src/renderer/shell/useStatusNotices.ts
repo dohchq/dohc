@@ -260,7 +260,15 @@ function refusedEditsBody(paths: readonly string[], retry: boolean, stop: boolea
 // A Stop took a page's kept edits but could not write them to its file.
 const UNWRITTEN_EDITS_TITLE = "Kept edits not in the file";
 function unwrittenEditsBody(paths: readonly string[], write: boolean, copy: boolean): string {
-  return `dohc stopped live editing for ${pagesNamed(paths)} but could not put your kept edits in the file.${write ? " Try again to write them." : ""}${copy ? " Save a copy to keep them next to the file." : ""}`;
+  const next =
+    write && copy
+      ? " Try again to write them, or save a copy to keep them next to the file."
+      : write
+        ? " Try again to write them."
+        : copy
+          ? " Save a copy to keep them next to the file."
+          : "";
+  return `dohc stopped live editing for ${pagesNamed(paths)} but could not put your kept edits in the file.${next}`;
 }
 // One key per row's state, so a page refused again after a Try again is news.
 const keptEditsKey = (rows: readonly { objectId: string; recovery: string; incident: string }[]) =>
@@ -656,9 +664,7 @@ export function useStatusNotices(input: {
       const write = unwritten.some((row) => row.recovery === "not-written")
         ? writeKeptEditsAgain
         : undefined;
-      const copy = unwritten.some((row) => row.recovery === "cannot-write")
-        ? saveKeptEditsCopy
-        : undefined;
+      const copy = saveKeptEditsCopy;
       keptEditsNotice({
         id: "owner-live-unwritten-edits",
         title: UNWRITTEN_EDITS_TITLE,
