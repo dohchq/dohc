@@ -1270,7 +1270,7 @@ it("live reload moves the owner's Main Widget to a new session for each clean bu
   }
 });
 
-it("rebuilds the first local edit after an unchanged initial build, then latches needs-review once remote changes move", async () => {
+it("keeps the first baseline through unrelated changes and latches review on a source edit", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanups.push(async () => void vi.useRealTimers());
   let remoteChanges = 4;
@@ -1282,6 +1282,7 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
       if (!input.build)
         return { kind: "launched", launch: (await f.launch(undefined, "approved", {})) as never };
       seenCalls.push({ after: input.after, baseline: input.baselineRemoteChanges });
+      if (seenCalls.length > 1) expect(input.previousInputs).toEqual(["app/main.tsx"]);
       input.onSelected(["app/main.tsx"]);
       const verdict = checkLiveReloadSourceProvenance({
         syncedOrPaused: true,
@@ -1289,6 +1290,7 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
         baselineRemoteChanges: input.baselineRemoteChanges,
         beforeCaptureRemoteChanges: remoteChanges,
         afterCaptureRemoteChanges: remoteChanges,
+        unrelatedSince: remoteChanges === 5 ? 4 : undefined,
       });
       if (verdict !== "allow") return { kind: "needs-review", latch: true };
       if (sourceRevision === (input.after ?? "approved-rev")) {
@@ -1338,7 +1340,8 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
   expect(seenCalls).toEqual([{ after: undefined, baseline: undefined }]);
   expect(guest.loadURL).not.toHaveBeenCalled();
 
-  // 2. First local save arrives with after = undefined and baseline = 4 -> MUST rebuild, not latch!
+  // 2. A different canvas syncs before the first local save. Keep checking from 4.
+  remoteChanges = 5;
   sourceRevision = "local-edit-1";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
@@ -1383,12 +1386,13 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
   expect(seenCalls.at(-1)).toEqual({ after: "local-edit-1", baseline: 4 });
   expect(guest.loadURL).toHaveBeenCalledTimes(2);
 
-  // 3. A remote sync change arrives (remoteChanges -> 5) -> latches needs-review.
-  remoteChanges = 5;
+  // 3. An edit to a build input latches review.
+  remoteChanges = 6;
   sourceRevision = "remote-edit-2";
   f.manager.filesChanged("w", ["app/main.tsx"]);
   await vi.advanceTimersByTimeAsync(300);
   expect(seenCalls).toHaveLength(5);
+  expect(seenCalls.at(-1)?.baseline).toBe(4);
   expect(f.owner.send).toHaveBeenLastCalledWith(CHANNELS.appViewEvent, {
     kind: "live-needs-review",
     viewId: "latched",

@@ -46,7 +46,7 @@ function harness(
   ]);
   const capturePaths: string[][] = [],
     listCalls: Record<string, unknown>[] = [];
-  const hooks = { onCapture: () => {}, deferredWrites: [] as string[] };
+  const hooks = { onCapture: () => {}, deferredWrites: [] as string[], selected: [] as string[] };
   const adapter = sourceCaptureAdapter(sources, {
     onRequest(method, params) {
       if (method === "versionedText.list") listCalls.push(params);
@@ -75,6 +75,7 @@ function harness(
         signal: controller.signal,
         assertCurrent() {},
         resolveDatasetRevision,
+        onSelected: (paths) => hooks.selected.push(...paths),
         deferredWrites: hooks.deferredWrites,
       },
     );
@@ -335,6 +336,11 @@ describe("owner dataset publication", () => {
       ["app/app.publish.json"],
       ["app/app.publish.json", "app/main.ts"],
       ["private/dataset.json"],
+    ]);
+    expect(h.hooks.selected).toEqual([
+      "app/app.publish.json",
+      "app/main.ts",
+      "private/dataset.json",
     ]);
     expect(files.map((file) => file.path)).toEqual(["bundle.js"]);
     expect(candidate.capabilities).toEqual([
