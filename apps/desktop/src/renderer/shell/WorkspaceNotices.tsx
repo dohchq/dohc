@@ -138,6 +138,10 @@ export interface WorkspaceNoticesProps {
   onRetryLiveDelivery?: (() => void) | undefined;
   onResumeLiveEditing?: (() => void) | undefined;
   onRetryLiveShares?: (() => void) | undefined;
+  onRetryRefusedEdits?: (() => void) | undefined;
+  onStopRefusedPages?: (() => void) | undefined;
+  onWriteKeptEditsAgain?: (() => void) | undefined;
+  onSaveKeptEditsCopy?: (() => void) | undefined;
   onConnectServer?: ((serverUrl?: string) => void) | undefined;
   onSignInAgain?: (() => void) | undefined;
   onConfirmSyncAccount?: (() => void) | undefined;
@@ -669,6 +673,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       retryLiveDelivery: props.onRetryLiveDelivery,
       resumeLiveEditing: props.onResumeLiveEditing,
       retryLiveShares: props.onRetryLiveShares,
+      retryRefusedEdits: props.onRetryRefusedEdits,
+      stopRefusedPages: props.onStopRefusedPages,
+      writeKeptEditsAgain: props.onWriteKeptEditsAgain,
+      saveKeptEditsCopy: props.onSaveKeptEditsCopy,
       openSharingDeclined,
       connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,

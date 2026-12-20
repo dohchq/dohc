@@ -51,7 +51,7 @@ const HOLDS = {
 
 // A row kept after a restore, or in an earlier copy of the workspace, holds
 // none of the note's current edits.
-function queueHoldsNote(row: OwnerLiveQuarantine): boolean {
+export function queueHoldsNote(row: OwnerLiveQuarantine): boolean {
   return !row.saveOnly && !row.earlier && HOLDS[row.recovery];
 }
 

@@ -19,7 +19,9 @@ import {
 } from "../cloudSyncWords";
 import type { Notice, NoticeAction, StatusNotice } from "../workbench/NoticeCenter";
 import { UPDATE_REQUIRED_LABEL, titleBarNamesServer } from "../workbench/WorkspaceSyncStatus";
+import { queueHoldsNote } from "../fileViewHost";
 import { errorDetails } from "./copyDetails";
+import { canRetryRefused, canStopRefused, unwrittenKeptEdits } from "./liveTryAgain";
 
 // What the person can do about a status row. An absent step offers nothing.
 export interface StatusSteps {
@@ -33,6 +35,13 @@ export interface StatusSteps {
   resumeLiveEditing?: (() => void) | undefined;
   // Starts live editing again for each share the server refused it for.
   retryLiveShares?: (() => void) | undefined;
+  // For the pages whose edits the server refused: try them again, or stop
+  // live editing, which puts the kept edits in the file.
+  retryRefusedEdits?: (() => void) | undefined;
+  stopRefusedPages?: (() => void) | undefined;
+  // For kept edits a Stop could not write: write them again, or save a copy.
+  writeKeptEditsAgain?: (() => void) | undefined;
+  saveKeptEditsCopy?: (() => void) | undefined;
   openSharingDeclined?: ((versionId: string, objectId: string) => void) | undefined;
   connectServer?: (() => void) | undefined;
   signInAgain?: (() => void) | undefined;
@@ -235,6 +244,39 @@ const OWNER_LIVE_REFUSALS_TITLE = "Some shares could not start live editing";
 const OWNER_LIVE_REFUSALS_BODY =
   "Others cannot edit some shared files live. Your edits are saved on this computer. Try again to start live editing for them.";
 
+// Pages whose edits the server refused, each read-only until its owner acts.
+// Only edits this computer keeps can go in the file by a Stop.
+const REFUSED_EDITS_TITLE = "Live editing paused";
+const pagesNamed = (paths: readonly string[]): string =>
+  paths.length === 1 ? (paths[0]!.split("/").pop() ?? paths[0]!) : `${paths.length} pages`;
+function refusedEditsBody(paths: readonly string[], retry: boolean, stop: boolean): string {
+  const next = stop
+    ? " Try again, or stop live editing to put them in the file."
+    : retry
+      ? " Try again to send them again."
+      : "";
+  return `The server refused live edits to ${pagesNamed(paths)}. Your edits are kept.${next}`;
+}
+// A Stop took a page's kept edits but could not write them to its file.
+const UNWRITTEN_EDITS_TITLE = "Kept edits not in the file";
+function unwrittenEditsBody(paths: readonly string[], write: boolean, copy: boolean): string {
+  const next =
+    write && copy
+      ? " Try again to write them, or save a copy to keep them next to the file."
+      : write
+        ? " Try again to write them."
+        : copy
+          ? " Save a copy to keep them next to the file."
+          : "";
+  return `dohc stopped live editing for ${pagesNamed(paths)} but could not put your kept edits in the file.${next}`;
+}
+// One key per row's state, so a page refused again after a Try again is news.
+const keptEditsKey = (rows: readonly { objectId: string; recovery: string; incident: string }[]) =>
+  rows
+    .map((row) => `${row.objectId}:${row.recovery}:${row.incident}`)
+    .sort()
+    .join("\n");
+
 // A synced workspace that can't sync on this computer's session. No row
 // blames the server, and none has a dismiss: each stays until sync can run
 // again. A failure's copy holds exactly what its row says. Not connected is
@@ -374,6 +416,10 @@ export function useStatusNotices(input: {
     retryLiveDelivery,
     resumeLiveEditing,
     retryLiveShares,
+    retryRefusedEdits,
+    stopRefusedPages,
+    writeKeptEditsAgain,
+    saveKeptEditsCopy,
     openSharingDeclined,
     connectServer,
     signInAgain,
@@ -410,13 +456,39 @@ export function useStatusNotices(input: {
   }, []);
   const liveDeliveryPlace = `${workspaceId}\0owner-live-delivery`;
   const refusalsPlace = `${workspaceId}\0owner-live-refusals`;
+  const refusedPlace = `${workspaceId}\0owner-live-refused-edits`;
+  const unwrittenPlace = `${workspaceId}\0owner-live-unwritten-edits`;
+  const refused = useMemo(
+    () => (status?.ownerLiveQuarantines ?? []).filter(queueHoldsNote),
+    [status],
+  );
+  const unwritten = useMemo(
+    () => (status?.ownerLiveQuarantines ?? []).filter(unwrittenKeptEdits),
+    [status],
+  );
+  const refusedKey = refused.length
+    ? `${workspaceId}:refused-edits:${keptEditsKey(refused)}`
+    : null;
+  const unwrittenKey = unwritten.length
+    ? `${workspaceId}:unwritten-edits:${keptEditsKey(unwritten)}`
+    : null;
   // Recovery forgets the dismissal, so the next failure is announced again
   // instead of staying silent behind an answer about an older one.
   useEffect(() => {
     if (!status) return;
     if (status.ownerLiveDelivery !== "retrying") toldConditions.delete(liveDeliveryPlace);
     if (!status.hasOwnerLiveRefusals) toldConditions.delete(refusalsPlace);
-  }, [status, liveDeliveryPlace, refusalsPlace]);
+    if (!refusedKey) toldConditions.delete(refusedPlace);
+    if (!unwrittenKey) toldConditions.delete(unwrittenPlace);
+  }, [
+    status,
+    liveDeliveryPlace,
+    refusalsPlace,
+    refusedKey,
+    refusedPlace,
+    unwrittenKey,
+    unwrittenPlace,
+  ]);
   // Keyed, so an unchanged status keeps one copy object.
   const pausedPaths = status?.ownerLivePausedPaths?.join("\n") ?? "";
   const liveDelivery = useMemo(
@@ -520,6 +592,95 @@ export function useStatusNotices(input: {
                 closeLabel: "Dismiss live editing refusals notice",
               },
             }),
+      });
+    }
+
+    // Kept edits the person can act on, from the Notice itself. One that only
+    // waits on a step already taken shows no toast.
+    const keptEditsNotice = (input: {
+      id: string;
+      title: string;
+      body: string;
+      rows: readonly { path: string; reason: string }[];
+      actions: Array<NoticeAction | null>;
+      key: string;
+      place: string;
+      closeLabel: string;
+    }) => {
+      const actions = input.actions.filter((action): action is NoticeAction => action !== null);
+      next.push({
+        id: input.id,
+        tone: "warning",
+        title: input.title,
+        body: input.body,
+        ...(actions.length ? { actions } : {}),
+        onRead: () => tell(input.place, input.key),
+        revision: input.key,
+        copy: {
+          report: errorDetails([
+            ["Live editing", input.title],
+            ["Detail", input.body],
+            ...input.rows.flatMap((row): [string, string][] => [
+              ["File", row.path],
+              ["Reason", row.reason],
+            ]),
+            ["Workspace id", workspaceId],
+          ]),
+        },
+        Icon: AlertTriangle,
+        ...(actions.length === 0 || toldConditions.get(input.place)?.news === input.key
+          ? {}
+          : {
+              toast: {
+                testId: `${input.id}-toast`,
+                actionTestId: `${input.id}-toast-action`,
+                closeLabel: input.closeLabel,
+              },
+            }),
+      });
+    };
+    if (refusedKey) {
+      const retry = refused.some(canRetryRefused) ? retryRefusedEdits : undefined;
+      const stop = refused.some(canStopRefused) ? stopRefusedPages : undefined;
+      keptEditsNotice({
+        id: "owner-live-refused-edits",
+        title: REFUSED_EDITS_TITLE,
+        body: refusedEditsBody(
+          refused.map((row) => row.path),
+          !!retry,
+          !!stop,
+        ),
+        rows: refused,
+        actions: [
+          retry ? { label: "Try again", onClick: retry } : null,
+          stop ? { label: "Stop live editing", onClick: stop } : null,
+        ],
+        key: refusedKey,
+        place: refusedPlace,
+        closeLabel: "Dismiss live editing paused notice",
+      });
+    }
+    if (unwrittenKey) {
+      const write = unwritten.some((row) => row.recovery === "not-written")
+        ? writeKeptEditsAgain
+        : undefined;
+      const copy = saveKeptEditsCopy;
+      keptEditsNotice({
+        id: "owner-live-unwritten-edits",
+        title: UNWRITTEN_EDITS_TITLE,
+        body: unwrittenEditsBody(
+          unwritten.map((row) => row.path),
+          !!write,
+          !!copy,
+        ),
+        rows: unwritten,
+        actions: [
+          write ? { label: "Try again", onClick: write } : null,
+          copy ? { label: "Save a copy", onClick: copy } : null,
+        ],
+        key: unwrittenKey,
+        place: unwrittenPlace,
+        closeLabel: "Dismiss kept edits notice",
       });
     }
 
@@ -727,6 +888,12 @@ export function useStatusNotices(input: {
     refusalsDetails,
     refusalsKey,
     refusalsPlace,
+    refused,
+    refusedKey,
+    refusedPlace,
+    unwritten,
+    unwrittenKey,
+    unwrittenPlace,
     tell,
     openConflicts,
     refreshShareView,
@@ -734,6 +901,10 @@ export function useStatusNotices(input: {
     retryLiveDelivery,
     resumeLiveEditing,
     retryLiveShares,
+    retryRefusedEdits,
+    stopRefusedPages,
+    writeKeptEditsAgain,
+    saveKeptEditsCopy,
     openSharingDeclined,
     connectServer,
     signInAgain,

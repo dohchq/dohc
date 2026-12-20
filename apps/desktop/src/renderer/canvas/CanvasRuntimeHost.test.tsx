@@ -1653,6 +1653,15 @@ describe("CanvasRuntimeHost", () => {
       })),
       applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
       closeEngineYDocSession: vi.fn(async () => undefined),
+      retryOwnerLiveQuarantine: vi.fn(async () => undefined),
+      stopOwnerLiveDocument: vi.fn(async () => ({ keptEdits: "kept" as const })),
+      saveOwnerLiveRecoveryCopy: vi.fn(async () => ({
+        copyPath: "notes (kept edits).md",
+        packagePath: ".dohc/local/kept/notes.dohc-kept",
+        notInNote: 0,
+        storedOn: "this-computer" as const,
+        keptEdits: "ended" as const,
+      })),
     });
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -1670,6 +1679,51 @@ describe("CanvasRuntimeHost", () => {
     status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
     act(() => emitActivity([]));
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
+    // Its Notice's Try again sends the kept edits again.
+    fireEvent.click(await screen.findByTestId("owner-live-refused-edits-toast-action"));
+    await waitFor(() =>
+      expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        objectId: "object-1",
+        incident: "incident-1",
+      }),
+    );
+
+    // A Stop that took them could not write the file: Try again writes them again.
+    status = {
+      ...SYNCED,
+      ownerLiveQuarantines: [kept({ recovery: "not-written", incident: "release:object-1" })],
+    };
+    act(() => emitActivity([]));
+    fireEvent.click(await screen.findByTestId("owner-live-unwritten-edits-toast-action"));
+    await waitFor(() =>
+      expect(api.stopOwnerLiveDocument).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        path: "notes.md",
+        again: { objectId: "object-1", recovery: "not-written" },
+      }),
+    );
+
+    // Only a copy can keep them: Save a copy says where it is.
+    status = {
+      ...SYNCED,
+      ownerLiveQuarantines: [kept({ recovery: "cannot-write", incident: "release:object-1" })],
+    };
+    act(() => emitActivity([]));
+    await waitFor(() =>
+      expect(screen.getByTestId("owner-live-unwritten-edits-toast-action").textContent).toBe(
+        "Save a copy",
+      ),
+    );
+    fireEvent.click(screen.getByTestId("owner-live-unwritten-edits-toast-action"));
+    expect(
+      await screen.findByText("Saved a recovery copy of notes.md in the workspace folder."),
+    ).toBeTruthy();
+    expect(api.saveOwnerLiveRecoveryCopy).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      path: "notes.md",
+      incident: "release:object-1",
+    });
 
     // Kept edits set aside by a restore hold none of the note's current edits.
     status = { ...SYNCED, ownerLiveQuarantines: [kept({ saveOnly: true })] };
