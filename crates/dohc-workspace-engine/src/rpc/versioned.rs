@@ -1711,6 +1711,149 @@ mod tests {
         }));
     }
 
+    /// A file changed outside dohc that History has not taken in. A write
+    /// that does not name its bytes changes nothing; one that does lands over
+    /// them after History records that version.
+    #[tokio::test]
+    async fn write_naming_outside_bytes_takes_them_in_first() {
+        let scratch = ScratchDir::new().unwrap();
+        let service = EngineService::new();
+        let handle = open_for_test(&service, scratch.path()).await;
+        let file = scratch.path().join("plan.md");
+        let write = |text: &str| {
+            json!({
+                "versionId": "main", "path": "plan.md", "text": text, "publish": true,
+                "author": { "kind": "agent", "agentId": "writer", "onBehalfOf": "local" },
+            })
+        };
+        let mut first = write("first");
+        first["createOnly"] = json!(true);
+        let placed = write_for_test(&service, &handle, 1, "first", "versionedText.write", first);
+        assert_eq!(placed.await.unwrap()["materializeOutcome"], "applied");
+        std::fs::write(&file, "edited outside").unwrap();
+
+        let blind = write("agent text");
+        let refused = write_for_test(&service, &handle, 2, "blind", "versionedText.write", blind);
+        let refused = refused.await.unwrap_err();
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (ErrorCode::Conflict, "history-behind-disk")
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited outside");
+
+        let mut named = write("agent text");
+        named["expectedSha256"] = json!(dohc_engine_storage::hex_sha256(b"edited outside"));
+        let landed = write_for_test(&service, &handle, 3, "named", "versionedText.write", named);
+        assert_eq!(landed.await.unwrap()["materializeOutcome"], "applied");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent text");
+        service.workspace_close(Some(handle)).await.unwrap();
+
+        let store = dohc_engine_storage::EngineStore::open(
+            &scratch.path().join(".dohc/engine/engine.db"),
+            2,
+        )
+        .unwrap();
+        let history: Vec<(String, Option<String>)> = store
+            .read_with(|conn| {
+                let mut rows = conn.prepare(
+                    "SELECT metadata_origin, after_blob_sha256 FROM moments
+                     WHERE path='plan.md' ORDER BY moment_order",
+                )?;
+                rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()
+            })
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+            .unwrap();
+        let sha = |text: &str| Some(dohc_engine_storage::hex_sha256(text.as_bytes()));
+        assert_eq!(
+            history,
+            [
+                ("api".to_owned(), sha("first")),
+                ("capture".to_owned(), sha("edited outside")),
+                ("api".to_owned(), sha("agent text")),
+            ]
+        );
+        assert!(!std::fs::read_dir(scratch.path()).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().ends_with(".conflict")
+        }));
+    }
+
+    /// The take-in reads the file at the path the write stores, however the
+    /// request spells it, and only over a file History tracks at that path.
+    #[tokio::test]
+    async fn write_takes_in_only_the_file_at_its_stored_path() {
+        let scratch = ScratchDir::new().unwrap();
+        let service = EngineService::new();
+        let handle = open_for_test(&service, scratch.path()).await;
+        let sha = |text: &str| dohc_engine_storage::hex_sha256(text.as_bytes());
+        let write = |path: &str, text: &str, expected: Option<String>| {
+            let mut params = json!({
+                "versionId": "main", "path": path, "text": text, "publish": true,
+                "author": { "kind": "agent", "agentId": "writer", "onBehalfOf": "local" },
+            });
+            if let Some(expected) = expected {
+                params["expectedSha256"] = json!(expected);
+            }
+            params
+        };
+        let call = |id: u64, params: serde_json::Value| {
+            let key = format!("spelling-{id}");
+            let (service, handle) = (&service, &handle);
+            async move { write_for_test(service, handle, id, &key, "versionedText.write", params).await }
+        };
+        assert_eq!(
+            call(1, write("plan.md", "first", None)).await.unwrap()["materializeOutcome"],
+            "applied"
+        );
+        std::fs::write(scratch.path().join("plan.md"), "edited outside").unwrap();
+        std::fs::write(scratch.path().join("plan%2Emd"), "another file").unwrap();
+
+        // `plan%2Emd` stores as plan.md, so the other file's bytes are not plan.md's.
+        let other = write("plan%2Emd", "agent text", Some(sha("another file")));
+        call(2, other).await.unwrap_err();
+        // Another spelling of a path History has never tracked is not taken in.
+        let case = write("PLAN.md", "agent text", Some(sha("edited outside")));
+        call(3, case).await.unwrap_err();
+        let dotted = write("./plan.md", "agent text", Some(sha("edited outside")));
+        assert_eq!(
+            call(4, dotted).await.unwrap()["materializeOutcome"],
+            "applied"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.path().join("plan.md")).unwrap(),
+            "agent text"
+        );
+        service.workspace_close(Some(handle)).await.unwrap();
+
+        let store = dohc_engine_storage::EngineStore::open(
+            &scratch.path().join(".dohc/engine/engine.db"),
+            2,
+        )
+        .unwrap();
+        let history: Vec<(String, String, Option<String>)> = store
+            .read_with(|conn| {
+                let mut rows = conn.prepare(
+                    "SELECT path, metadata_origin, after_blob_sha256 FROM moments
+                     ORDER BY moment_order",
+                )?;
+                rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<Result<_, _>>()
+            })
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+            .unwrap();
+        let row =
+            |origin: &str, text: &str| ("plan.md".to_owned(), origin.to_owned(), Some(sha(text)));
+        assert_eq!(
+            history,
+            [
+                row("api", "first"),
+                row("capture", "edited outside"),
+                row("api", "agent text"),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn text_rpc_lost_reply_uses_stable_ids_across_service_restart() {
         let scratch = ScratchDir::new().unwrap();

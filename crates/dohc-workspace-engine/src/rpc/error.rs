@@ -295,6 +295,9 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
     if let RuntimeError::Domain(DomainError::WritePreconditionFailed { .. }) = error {
         return WireError::new(ErrorCode::Conflict, "write-precondition-failed");
     }
+    if let RuntimeError::Domain(DomainError::HistoryBehindDisk { .. }) = error {
+        return WireError::new(ErrorCode::Conflict, "history-behind-disk");
+    }
     // A materialization that exhausted its replace retries against a lock an
     // external program holds on the ARTIFACT. The settle committed and the
     // write job is durably pending, so the only missing piece is a later

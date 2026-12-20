@@ -24,7 +24,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLiveSessions } from "../testing/liveEngineSessions";
 import {
   AuthoredTextChangedError,
+  CaptureNotReadyError,
   createDefaultDiskWriter,
+  HistoryBehindDiskError,
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
@@ -706,6 +708,34 @@ describe("workspaceEngineCapture agent attribution", () => {
     });
     expect(await readFile(target, "utf8")).toBe("version: 1\nautomations: []\n");
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);
+    await engine.stop();
+  });
+
+  it("tells an agent to read a file History has not taken in before writing again", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const behind = new Proxy(new VersionedLoopbackEngine(), {
+      get(target, property, receiver) {
+        if (property !== "sendRequest") return Reflect.get(target, property, receiver);
+        return async (request: Request) => {
+          if (request.method === VERSIONED_METHOD.textWrite)
+            throw new VersionedTextStoreError("history-behind-disk", "history-behind-disk");
+          return target.sendRequest(request);
+        };
+      },
+    });
+    const engine = liveCapture(root, behind);
+    const target = join(root, "plan.md");
+    await writeFile(target, "edited outside\n");
+    const author = { kind: "agent", agentId: "test-agent", onBehalfOf: "local" } as const;
+
+    const refused = engine.writeAuthoredFile(target, "agent text\n", author);
+    await expect(refused).rejects.toBeInstanceOf(HistoryBehindDiskError);
+    await expect(refused).rejects.toThrow("write again with its current hash as expectedSha256");
+    // The window's save writes the file itself when History cannot take the write.
+    await expect(
+      engine.writeAuthoredFile(target, "agent text\n", author, { typedNotReady: true }),
+    ).rejects.toBeInstanceOf(CaptureNotReadyError);
+    expect(await readFile(target, "utf8")).toBe("edited outside\n");
     await engine.stop();
   });
 

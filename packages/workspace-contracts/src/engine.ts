@@ -49,6 +49,8 @@ export type VersionedTextStoreErrorCode =
   | "file-not-found"
   | "object-identity-mismatch"
   | "fork-base-not-found"
+  // The file holds bytes History has not taken in, so the write changed nothing.
+  | "history-behind-disk"
   | "invalid-input"
   | "invalid-metadata"
   | "invalid-path"

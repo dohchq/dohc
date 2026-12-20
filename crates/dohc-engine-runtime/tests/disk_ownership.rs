@@ -796,12 +796,10 @@ async fn synced_file_stays_in_capture_startup_list() {
     );
 }
 
-/// Known bug: when History has not taken in the file on disk, an agent write
-/// that names the disk's hash is recorded in History but never reaches disk.
-/// Either outcome below is acceptable: the write lands, or History is unchanged
-/// and nothing is left beside the file.
+/// When History has not taken in the file on disk, an agent write that names
+/// the disk's hash either lands, or leaves History unchanged and nothing beside
+/// the file.
 #[tokio::test]
-#[should_panic(expected = "refused agent write changed History")]
 async fn agent_write_lands_or_leaves_history_unchanged() {
     let fixture = Fixture::new().await;
     let placed = write("main", "plan.md", "first", "first", "api");
@@ -854,6 +852,39 @@ async fn agent_write_lands_or_leaves_history_unchanged() {
             "refused agent write changed History or left a file beside plan.md"
         );
     }
+}
+
+/// A write to a version that is not on disk takes nothing from the disk, even
+/// when it names the file's current hash.
+#[tokio::test]
+async fn agent_write_to_another_version_takes_nothing_from_disk() {
+    let mut fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    let feature = fixture.fork().await;
+    fixture.put("plan.md", b"edited outside");
+    let moments = fixture.moments().await;
+    let conditions = WriteConditions {
+        expected_sha256: Some(sha("edited outside")),
+        ..WriteConditions::default()
+    };
+    let refused = fixture
+        .actor
+        .versioned_text_publish(
+            write(&feature, "plan.md", "agent text", "agent", "api"),
+            fixture.root().into(),
+            conditions,
+            None,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            token(),
+        )
+        .await;
+    assert!(
+        refused.is_err(),
+        "a version not on disk publishes: {refused:?}"
+    );
+    assert_eq!(fixture.moments().await, moments, "History changed");
 }
 
 /// The jobs at a head's path when the probes run.

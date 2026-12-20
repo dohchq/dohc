@@ -96,6 +96,11 @@ pub enum DomainError {
     #[error("file changed since it was read")]
     WritePreconditionFailed { current_sha256: Option<String> },
 
+    /// The file holds bytes History has not taken in, and nothing dohc queued
+    /// explains them. A write would only leave a conflict copy beside it.
+    #[error("history has not taken in the file as it is on disk")]
+    HistoryBehindDisk { current_sha256: Option<String> },
+
     #[error("checked delete moment has replication dependents")]
     CheckedDeleteReplicationDependents,
 
@@ -251,6 +256,7 @@ impl DomainError {
             DomainError::TextHeadNotBinary => "text-head-not-binary",
             DomainError::CaptureNotOwned => "capture-not-owned",
             DomainError::WritePreconditionFailed { .. } => "write-precondition-failed",
+            DomainError::HistoryBehindDisk { .. } => "history-behind-disk",
             DomainError::CheckedDeleteReplicationDependents => {
                 "checked-delete-replication-dependents"
             }
