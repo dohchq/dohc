@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createServerClient, requestGenerations } from "./client";
-import { readLists, writeList, type ListCursor } from "./receivedLists";
+import { listWriteProblem, readLists, writeList, type ListCursor } from "./receivedLists";
 import { testServer, deferred, type Answer } from "./testServer";
 
 const path = "/sync/account/received-canvases/share-1/lists";
@@ -34,6 +34,27 @@ function setup() {
   };
 }
 describe("lists for a specific phone invitation", () => {
+  it("keeps an oversized change editable before it becomes an uncertain save", () => {
+    const change = (name: string) => ({
+      writeRevision: "b".repeat(64),
+      operation: "collectionCreate" as const,
+      args: {
+        datasetId: list.datasetId,
+        tableId: table.tableId,
+        revision: 1,
+        revisionSha256: description.revisionSha256,
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        values: { name },
+      },
+    });
+    const bytes = (name: string) => new TextEncoder().encode(JSON.stringify(change(name))).length;
+    const limit = 128 * 1024;
+    const fits = '🖨"\n' + "a".repeat(limit - bytes('🖨"\n'));
+    expect(listWriteProblem(change(fits + "é"))).toContain(String(limit + 2));
+    expect(listWriteProblem(change(fits + "é"))).toContain(String(limit));
+    expect(listWriteProblem(change(fits))).toBeNull();
+    expect(listWriteProblem(change("Ink"))).toBeNull();
+  });
   it("keeps older relays read-only and checks the authority stamp before editing", async () => {
     const { server, load } = setup();
     const records = ok({ status: "ready", rows: [], files: {}, relations: {}, nextCursor: null });

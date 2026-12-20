@@ -16,7 +16,12 @@ import type {
   CreateCollectionField,
   RecordValue,
 } from "../server/phoneCollections";
-import { type ListResult, type ListWrite, writeList } from "../server/receivedLists";
+import {
+  type ListResult,
+  type ListWrite,
+  listWriteProblem,
+  writeList,
+} from "../server/receivedLists";
 import { useTheme } from "../theme";
 import { draftOf, draftProblem, editorKind, valueOf, type Draft } from "./collectionFields";
 import { undoChange } from "./collectionStore";
@@ -98,6 +103,8 @@ export function useListChanges(
     const controller = active.current;
     if (!controller || sending.current || write.writeRevision !== revision || !signIn.isCurrent())
       return;
+    const sizeProblem = listWriteProblem(write);
+    if (sizeProblem) return setProblem(sizeProblem);
     sending.current = true;
     setBusy(true);
     setPending(write);

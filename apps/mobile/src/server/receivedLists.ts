@@ -1,3 +1,5 @@
+import { sharingWords } from "@dohc/interface-words/sharing";
+import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { isFields, okAnswer, parse } from "./api";
 import { ServerError, type ServerClient } from "./client";
@@ -43,6 +45,14 @@ export type ListWrite = { writeRevision: string } & (
   | { operation: "collectionCreate"; args: RecordCreate }
   | { operation: "collectionDelete"; args: RecordDelete }
 );
+
+// Measure the full JSON envelope, including escaping, before locking a draft for retry.
+export function listWriteProblem(write: ListWrite) {
+  const bytes = new TextEncoder().encode(JSON.stringify(write)).byteLength;
+  return bytes > APP_BACKEND_REQUEST_BYTES
+    ? sharingWords.largeListChange(bytes, APP_BACKEND_REQUEST_BYTES)
+    : null;
+}
 
 export function writeList(
   client: ServerClient,
