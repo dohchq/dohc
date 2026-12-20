@@ -257,7 +257,9 @@ test("@ui-audit capture baseline screenshots", async () => {
 
     const welcome = page.getByRole("heading", { name: "Welcome to dohc" });
     await expect(welcome).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByRole("button", { name: "Create folder", exact: true })).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: "Create folder and canvas", exact: true }),
+    ).toBeEnabled();
     await shoot(page, "01-first-run");
     await openWorkspaceFromFirstRun(page, temp);
 

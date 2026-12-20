@@ -169,7 +169,7 @@ type Props = {
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
-  activation?: { id: number; target: NoticeTarget };
+  activation?: { id: number; target: NoticeTarget | "first-canvas" };
   onActivationHandled?: (id: number) => void;
   workspace: WorkspaceSummary;
   settings: DesktopUserSettingsResult | null;
@@ -1461,6 +1461,7 @@ function Desk({
   useEffect(() => setList(false), [hasCanvas]);
   if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
+  const starting = !current && (creating || activation?.target === "first-canvas");
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
@@ -1955,11 +1956,16 @@ function Desk({
     return () => registerDesk(null);
   }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);
 
+  const startFirstCanvas = useEffectEvent(() => {
+    if (!workspace.sync && !allRecords.length && !unavailableIds.length && !pendingPlan)
+      void create();
+  });
   useEffect(() => {
     if (runtime.workspaceStopped || !activation || handledActivationRef.current === activation.id)
       return;
     handledActivationRef.current = activation.id;
-    runtime.openNoticeTarget(activation.target);
+    if (activation.target === "first-canvas") startFirstCanvas();
+    else runtime.openNoticeTarget(activation.target);
     onActivationHandled?.(activation.id);
   }, [activation, onActivationHandled, runtime]);
   return (
@@ -2271,7 +2277,12 @@ function Desk({
           </div>
         );
       })}
-      {!current && (
+      {starting && (
+        <div className="cv-empty" role="status">
+          Creating canvas…
+        </div>
+      )}
+      {!current && !starting && (
         <div className="cv-empty cv-start">
           <h1>{allRecords.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
           <p>

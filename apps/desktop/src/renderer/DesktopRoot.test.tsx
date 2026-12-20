@@ -20,9 +20,12 @@ const shellReactions = vi.hoisted(() => ({ current: null as ReactionStore | null
 vi.mock("./canvas/CanvasFirstRun", async () => {
   const { NewWorkspaceCard } = await import("./NewWorkspaceCard");
   return {
-    CanvasFirstRun: (props: { onWorkspaceReady: (workspace: Workspace) => void }) => (
+    CanvasFirstRun: (props: {
+      onWorkspaceReady: (workspace: Workspace) => void;
+      onWorkspaceCreated: (workspace: Workspace) => void;
+    }) => (
       <div data-testid="first-run">
-        <NewWorkspaceCard canvasHome onWorkspaceReady={(next) => props.onWorkspaceReady(next)} />
+        <NewWorkspaceCard canvasHome onWorkspaceReady={props.onWorkspaceCreated} />
         <button
           type="button"
           onClick={() =>
@@ -230,8 +233,18 @@ describe("DesktopRoot routing and links", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     await act(async () => suggestion.resolve("Other"));
     expect(screen.getByTitle(saved)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Create folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create folder and canvas" }));
     expect((await screen.findByTestId("active-workspace")).textContent).toBe(saved);
+    expect(JSON.parse(screen.getByTestId("activation-json").textContent!)).toMatchObject({
+      target: "first-canvas",
+    });
+  });
+
+  it("opens an existing folder without requesting a first canvas", async () => {
+    setup().replace([]);
+    render(<DesktopRoot />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open a" }));
+    expect((await screen.findByTestId("activation-json")).textContent).toBe("null");
   });
 
   it("routes owned synced homes to CanvasShell", async () => {

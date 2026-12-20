@@ -317,7 +317,7 @@ export function NewWorkspaceCard(props: {
                     className="cv-primary"
                     disabled={!canCreate}
                   >
-                    {creating ? "Creating…" : "Create folder"} <ArrowRight size={18} />
+                    {creating ? "Creating…" : "Create folder and canvas"} <ArrowRight size={18} />
                   </button>
                   <div className="cv-first-actions">
                     {props.onOpenExisting && (

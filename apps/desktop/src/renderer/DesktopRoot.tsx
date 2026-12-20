@@ -343,7 +343,7 @@ export function DesktopRoot() {
   const [activation, setActivation] = useState<{
     id: number;
     workspaceId: string;
-    target: NoticeTarget;
+    target: NoticeTarget | "first-canvas";
   } | null>(null);
 
   const refreshWorkspaceRegistry = useCallback(async (): Promise<Workspace[]> => {
@@ -668,7 +668,7 @@ export function DesktopRoot() {
       </WorkspacePathOpenFailures.Provider>
     );
   }
-  function openWorkspace(next: Workspace, target?: NoticeTarget) {
+  function openWorkspace(next: Workspace, target?: NoticeTarget | "first-canvas") {
     setWorkspaces((known) =>
       known.some((entry) => entry.workspaceId === next.workspaceId) ? known : [...known, next],
     );
@@ -715,6 +715,7 @@ export function DesktopRoot() {
           {!workspace ? (
             <>
               <CanvasFirstRun
+                onWorkspaceCreated={(next) => openWorkspace(next, "first-canvas")}
                 onWorkspaceReady={openWorkspace}
                 userSettings={userSettings}
                 onUserSettingsChange={acceptUserSettings}
@@ -741,7 +742,11 @@ export function DesktopRoot() {
                 workspaces={workspaces}
                 refreshWorkspaceRegistry={refreshWorkspaceRegistry}
                 onSwitchWorkspace={openWorkspace}
-                activation={activeActivation}
+                activation={
+                  activeActivation && activeActivation.target !== "first-canvas"
+                    ? { id: activeActivation.id, target: activeActivation.target }
+                    : undefined
+                }
                 onActivationHandled={handleActivationHandled}
               />
               {linksOverlay}

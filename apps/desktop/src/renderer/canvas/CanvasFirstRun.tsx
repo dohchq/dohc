@@ -42,6 +42,7 @@ function reportCutOffPrivacySave(
 }
 
 export function CanvasFirstRun(props: {
+  onWorkspaceCreated: (workspace: Workspace) => void;
   onWorkspaceReady: (workspace: Workspace) => void;
   userSettings?: DesktopUserSettingsResult | null;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
@@ -239,7 +240,7 @@ export function CanvasFirstRun(props: {
         <NewWorkspaceCard
           canvasHome
           onOpenExisting={openExisting}
-          onWorkspaceReady={props.onWorkspaceReady}
+          onWorkspaceReady={props.onWorkspaceCreated}
           onOpenShare={() => setRoute("share")}
           onJoinSynced={() => setRoute("join")}
         />
