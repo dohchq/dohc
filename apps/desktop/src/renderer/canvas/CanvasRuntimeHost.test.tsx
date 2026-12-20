@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -45,26 +46,6 @@ vi.hoisted(() => {
     ResizeObserver: ObserverStub,
     IntersectionObserver: ObserverStub,
   });
-});
-
-// jsdom has no layout, so the virtualized History list would render no rows.
-// history-virtualization.spec.ts covers the real virtualizer.
-vi.mock("@legendapp/list/react", async () => {
-  const { Fragment } = await import("react");
-  return {
-    LegendList: (props: {
-      data: unknown[];
-      renderItem: (props: { item: unknown; index: number }) => ReactNode;
-      ListFooterComponent?: ReactNode;
-    }) => (
-      <>
-        {props.data.map((item, index) => (
-          <Fragment key={index}>{props.renderItem({ item, index })}</Fragment>
-        ))}
-        {props.ListFooterComponent}
-      </>
-    ),
-  };
 });
 
 // The revision each render of the home file modal received.
