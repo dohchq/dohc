@@ -493,7 +493,12 @@ it("brings a widget into view only when part of it is out of view, framing what 
   act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
   onCamera.mockClear();
 
-  act(() => ref.current!.reveal({ x: -420, y: -260, width: 300, height: 200 }));
+  act(() =>
+    ref.current!.reveal(
+      { x: -420, y: -260, width: 300, height: 200 },
+      { x: -420, y: -260, width: 3000, height: 2000 },
+    ),
+  );
   expect(onCamera).not.toHaveBeenCalled();
 
   act(() => ref.current!.reveal({ x: 300, y: 0, width: 300, height: 200 }));
