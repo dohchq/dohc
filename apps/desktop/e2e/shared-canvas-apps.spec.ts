@@ -261,7 +261,7 @@ test("a canvas owner includes, updates and removes one Library app for one perso
     // Re-inclusion creates a new approval. Ben can open it with the owner offline.
     await button("Review").click();
     await button("Include app").click();
-    await expect(button("Remove")).toBeVisible({ timeout: 30_000 });
+    await expect(button("Remove")).toBeEnabled({ timeout: 30_000 });
     expect((await inventory())[0]!.publicationId).not.toBe(next[0]!.publicationId);
     await desktop.close();
     desktop = null;
