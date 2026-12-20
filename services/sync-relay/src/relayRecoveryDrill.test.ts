@@ -17,6 +17,7 @@ import {
   checkLab,
   confirmedPoint,
   mount,
+  probeIsolatedWriter,
   readResults,
   recordResults,
   waitForPartition,
@@ -451,10 +452,12 @@ async function exercise(f: ReturnType<typeof registered>, host: DatasetHost, bef
     ["share", "grant"],
   ] as const)
     expect(storage.revokeShareGrant({ shareId, grantId, revokedAtMs: 3000 }).ok).toBe(true);
+  const lastConfirmation = new Date().toISOString();
   const history = host.history(owner, scope).entries;
   expect(history).toHaveLength(3);
 
   return {
+    lastConfirmation,
     app: app.observation,
     publicationId,
     first,
@@ -619,31 +622,42 @@ it.runIf(mode !== undefined)(
       return;
     }
     expect(["seed", "repeat-order", "new-order", "repeat-edit"]).toContain(mode);
+    if (mode !== "seed") expect(["orderly", "abrupt"]).toContain(process.env.DOHC_LAB_FAULT);
     checkLab(0);
     const f = registered({ deployment: true, temporaryDirectory: mount });
     const host = await datasets(f.storage, f.path);
     try {
       const observed = await exercise(f, host, () => {});
-      if (mode !== "seed") {
-        const replay = mode === "repeat-edit";
+      if (mode === "repeat-edit") {
         const event = f.capture(f.update("title", "Second edit"), "retry-edit");
-        const edit = () => f.storage.commitLiveUpdateJournal(event).result.kind === "accepted";
-        const order = async (name: string) => {
-          const result = await submit(host, observed.publicationId, name);
-          return (result.result as { accepted?: boolean }).accepted === true;
+        const edit = () => {
+          const result = f.storage.commitLiveUpdateJournal(event).result;
+          if (result.kind !== "accepted") return result.kind;
+          return result.replayed ? ("replayed" as const) : ("accepted" as const);
         };
-        if (replay) {
-          expect(edit()).toBe(true);
-          expect(edit()).toBe(true);
-        } else expect(await order("Second")).toBe(true);
+        expect(edit()).toBe("accepted");
+        expect(edit()).toBe("replayed");
         await waitForPartition();
-        const accepted = replay
-          ? edit()
-          : await order(mode === "repeat-order" ? "Second" : "Third");
-        console.log(mode, accepted ? "UNPROTECTED CONFIRMATION" : "No acceptance returned");
-        expect(accepted).toBe(false);
+        await probeIsolatedWriter(mode, edit);
         return;
       }
+      if (mode === "repeat-order" || mode === "new-order") {
+        const order = async (name: string) => {
+          const result = await submit(host, observed.publicationId, name);
+          expect(result.result).toMatchObject({ accepted: true });
+          return result.replayed ? ("replayed" as const) : ("accepted" as const);
+        };
+        const warmedAt = performance.now();
+        expect(await order("Second")).toBe("replayed");
+        await waitForPartition(warmedAt);
+        await probeIsolatedWriter(
+          mode,
+          () => order(mode === "repeat-order" ? "Second" : "Third"),
+          warmedAt,
+        );
+        return;
+      }
+      console.log("Final acknowledgement (UTC)", observed.lastConfirmation);
       const observation = recordResults(dirname(f.configPath), observed);
       console.log(
         "Last confirmation recorded. Save this digest outside the lab before cutting the disposable primary.",
@@ -657,5 +671,5 @@ it.runIf(mode !== undefined)(
       f.close();
     }
   },
-  360000,
+  600000,
 );

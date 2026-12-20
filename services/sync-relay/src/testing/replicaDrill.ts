@@ -131,7 +131,33 @@ export function isolatedAndSuspended(local: Resource) {
   return true;
 }
 
-export async function waitForPartition() {
+type Reply = "accepted" | "replayed" | "refused" | "retry";
+
+// The supervisor retires idle workers after 30 s. Leave time for admission.
+const warmWindowMs = 25_000;
+export async function probeIsolatedWriter(
+  mode: string,
+  request: () => Reply | Promise<Reply>,
+  warmedAt?: number,
+) {
+  try {
+    if (mode !== "repeat-edit")
+      assert.ok(
+        warmedAt !== undefined && performance.now() - warmedAt < warmWindowMs,
+        "The warm order window expired. Repeat with a fresh fixture.",
+      );
+    const reply = await request();
+    if (reply === "replayed") assert.fail("REPLAYED EARLIER CONFIRMATION while isolated");
+    if (reply === "accepted") assert.fail("NEW CONFIRMATION while isolated");
+    console.log(mode, reply);
+  } catch (error) {
+    // Teardown may hang on the suspended disk before Vitest reports this result.
+    console.error(mode, "Isolated probe failed", error);
+    throw error;
+  }
+}
+
+export async function waitForPartition(warmedAt?: number) {
   const fault = process.env.DOHC_LAB_FAULT;
   assert.ok(fault === "orderly" || fault === "abrupt", "Set DOHC_LAB_FAULT to orderly or abrupt");
   const [before] = status();
@@ -140,27 +166,35 @@ export async function waitForPartition() {
     before.connections.every((p) => p["connection-state"] === "Connected"),
     "Start with both peers connected",
   );
-  const deadline = Date.now() + 120000;
+  const deadline = warmedAt === undefined ? performance.now() + 120000 : warmedAt + warmWindowMs;
   console.log(
     fault === "orderly"
       ? "Orderly disconnect: cleanly disconnect one peer at a time."
       : "Abrupt partition: interrupt both replication links together without DRBD disconnect.",
   );
-  do {
-    const [local] = status();
-    try {
-      if (isolatedAndSuspended(local)) {
+  try {
+    do {
+      // DRBD collects flags, devices and connections separately. Once both
+      // links disappear, re-read without delay before judging suspension.
+      const [local] = status();
+      if (
+        !local.connections.some((peer) => peer["connection-state"] === "Connected") &&
+        isolatedAndSuspended(status()[0])
+      ) {
         console.log(fault, "Primary suspended for lack of quorum. Starting the request.");
         return;
       }
-    } catch (error) {
-      // Record the unsafe sample even if cleanup subsequently blocks on disk I/O.
-      console.error(fault, error);
-      throw error;
-    }
-    await delay(250);
-  } while (Date.now() < deadline);
-  assert.fail("Isolation not observed. At least one peer still reported Connected.");
+      await delay(250);
+    } while (performance.now() < deadline);
+    assert.fail(
+      warmedAt === undefined
+        ? "Isolation not observed. At least one peer still reported Connected."
+        : "The warm order window expired. Repeat with a fresh fixture.",
+    );
+  } catch (error) {
+    console.error(fault, error);
+    throw error;
+  }
 }
 
 export function checkLab(node: 0 | 1) {
@@ -209,7 +243,11 @@ export function confirmedPoint(root: string) {
     join(config.continuityDirectory, "continuity.sqlite"),
     join(config.continuityDirectory, "lock.sqlite"),
   ]) {
-    assert.equal(realpathSync(path), path);
+    const canonical = realpathSync(path);
+    assert.ok(
+      canonical === path ||
+        (process.platform === "win32" && canonical.toLowerCase() === path.toLowerCase()),
+    );
     assert.equal(statSync(path).dev, statSync(dirname(root)).dev);
   }
   const point = marker(

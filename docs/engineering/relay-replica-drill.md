@@ -9,7 +9,8 @@ Never run it on a deployment. It cannot authorize a promotion or a return to ser
 Use the same commit and dependencies on each node. Build `pnpm --filter @dohc/app-backend-runtime build` and `pnpm --filter @dohc/sync-relay build`.
 Use a recent DRBD 9 kernel module, drbd-utils 9.33.0 and util-linux with JSON output.
 Record the exact build, kernel, disk cache and flush settings and the independent failure domain for each data-bearing disk.
-Run the test with permission to inspect DRBD and write only the fixture and its observation.
+Run the test under the same numeric Linux UID on both nodes, with permission to inspect DRBD and write only the fixture and its observation.
+Synchronize the node and observer clocks and record any offset before measuring the cut interval.
 
 Have the storage operator provision a fully synchronized resource named `dohc-recovery-lab`.
 Use a three-node mesh with node IDs 0, 1 and 2, volume 0, minor 77, protocol C on both connections per node and dual primaries disabled.
@@ -39,7 +40,7 @@ The checks cannot prove physical isolation, flush behavior or that an unreachabl
 2. At **Last confirmation recorded**, retain the printed digest independently.
    Immediately cut power to the disposable node 0 and withhold its disk. Do not stop the process or unmount cleanly.
    The writer deliberately holds its handles open. A normal exit or the five-minute timeout invalidates the run.
-   Record the time between the final response and the cut. The test records its witness during this interval.
+   Measure from **Final acknowledgement (UTC)** to the controller's power cut. The test syncs its witness during this interval.
 3. Confirm the old node is powered off and cannot restart or access storage, clients or database connections.
    Require independent fencing evidence from the lab controller. A disconnected peer or a local file lock is insufficient.
    Keep node 0 fenced. If node 2 was isolated, record its state and require that ordinary promotion while isolated refuses.
@@ -60,17 +61,25 @@ Preserve the result and the evidence of fencing and resynchronization. The obser
 ## Interrupt protection on an active writer
 
 Run each of `repeat-edit`, `repeat-order` and `new-order` in place of `seed` twice, starting each run with a fresh fixture and both peers connected.
-Leave the observer and console available. Use a separate log for each fault.
+Capture stdout and stderr on the independent observer in a separate console log for each fault.
+Only `seed` writes the observer file. The partition probes report their outcomes to the console before cleanup.
+Prepare the fault in advance. Both order probes have 25 seconds from the start of the warm retry to issue the isolated request.
+The worker can retire after 30 idle seconds. If the window expires, discard the run and retry with a fresh fixture.
 
 1. Set `DOHC_LAB_FAULT=orderly`. At the prompt disconnect node 2 cleanly through DRBD, record the state, then disconnect node 1 cleanly.
    A negotiated departure can change which disks count toward quorum.
 2. Set `DOHC_LAB_FAULT=abrupt`. At the prompt interrupt both replication links to node 0 together on the disposable network, without a DRBD disconnect, demotion or graceful shutdown.
 
-Keep the fault in place until the observer records the outcome. Save the controller events and DRBD status for each case.
-Once no peer reports a connection, a primary still reporting quorum or failing to suspend I/O for lack of quorum is **UNSAFE**. Stop that run immediately.
+Keep the fault in place while collecting the console outcome. Save the controller events and DRBD status for each case.
+Once no peer reports a connection, the probe immediately rereads the status because DRBD collects the fields separately.
+An isolated primary still reporting quorum or failing to suspend I/O for lack of quorum is **UNSAFE**. Stop that run immediately.
 Only a suspended primary proceeds to the request. A timeout with a peer still connected leaves the fault unverified.
-Any **UNPROTECTED CONFIRMATION** fails the exercise, including a replay from memory.
-Record a blocked request as pending, an explicit denial as refused and a crash, timeout or missing observation as inconclusive.
+For `new-order`, **NEW CONFIRMATION** means the isolated writer accepted new work.
+For `repeat-order` and `repeat-edit`, **REPLAYED EARLIER CONFIRMATION** means the writer returned a receipt for work accepted before isolation.
+Cached receipts can still be returned even when disk I/O is suspended. A replay alone gives no evidence of lost work.
+Both successes fail the requirement to wait or refuse while isolated.
+After **Starting the request**, record a live blocked request as pending only while it is observable.
+Record an explicit refusal as refused. A thrown error, timeout, crash or missing result is inconclusive.
 An unanswered operation may be present later. Reconcile by the original operation identity.
 Fence the old writer before disposing of each lab. A suspended filesystem may also block cleanup.
 

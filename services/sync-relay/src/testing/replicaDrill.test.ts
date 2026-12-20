@@ -3,13 +3,14 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, renameSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it } from "vitest";
+import { it, vi } from "vitest";
 import { initializeRelayDeployment, openRelayDeployment } from "../relayDeployment";
 import {
   checkReplica,
   confirmedPoint,
   isolatedAndSuspended,
   mount,
+  probeIsolatedWriter,
   requireObservation,
 } from "./replicaDrill";
 
@@ -118,6 +119,36 @@ it.each(["StandAlone", "Connecting"])(
     );
   },
 );
+
+it("invalidates a cold order run and logs errors and both kinds of success before cleanup", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const order = vi.fn(() => "replayed" as const);
+    await assert.rejects(
+      probeIsolatedWriter("repeat-order", order, performance.now() - 30000),
+      /warm/,
+    );
+    assert.equal(order.mock.calls.length, 0);
+    await assert.rejects(
+      probeIsolatedWriter("repeat-order", order, performance.now()),
+      /REPLAYED EARLIER CONFIRMATION/,
+    );
+    await assert.rejects(
+      probeIsolatedWriter("new-order", () => "accepted", performance.now()),
+      /NEW CONFIRMATION/,
+    );
+    const failure = new Error("fixture I/O failure");
+    await assert.rejects(
+      probeIsolatedWriter("repeat-edit", () => {
+        throw failure;
+      }),
+      failure,
+    );
+    assert.equal(log.mock.calls.at(-1)?.at(-1), failure);
+  } finally {
+    log.mockRestore();
+  }
+});
 
 it("an old copy of both stores passes local opening but fails the recorded confirmation", () => {
   const directory = mkdtempSync(join(tmpdir(), "relay-replica-"));
