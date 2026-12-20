@@ -861,7 +861,6 @@ import { createShareMountCommands } from "./workspaces/shareMountCommands";
 import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
-  SKIPPED_AGENT_WAKE,
   RelayUnauthorizedError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
@@ -5696,13 +5695,7 @@ async function wakeAutomationAgent(
 const automationWakeConsumer = createAutomationWakeConsumer({
   intents: createAutomationWakeIntents(join(stateDir(), "automation-wakes.json")),
   pending: () => noticeStore().pendingAutomationWakes(),
-  skipped: (intent) =>
-    noticeStore().postNotice({
-      ...SKIPPED_AGENT_WAKE,
-      workspaceId: intent.workspaceId,
-      noticeId: `skipped-${intent.noticeId}`,
-      onlyHere: true,
-    }),
+  skipped: (intent) => noticeStore().skipAutomationWake(intent),
   ready: async (intent, needsRunner) => {
     const session = await noticeSession();
     return (

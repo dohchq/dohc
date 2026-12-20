@@ -103,6 +103,7 @@ export interface PendingAutomationWake {
 export interface NoticeStore {
   /** Relay-created personal steps in this signed-in owner's workspace. Main process only. */
   pendingAutomationWakes(): Promise<PendingAutomationWake[]>;
+  skipAutomationWake(intent: PendingAutomationWake & { claimed: boolean }): Promise<void | "defer">;
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
@@ -303,6 +304,7 @@ type OutboxMark = z.infer<typeof OutboxMark>;
 const AccountFile = z.object({
   version: z.literal(2),
   cursor: z.string().max(64).nullable(),
+  hasMore: z.boolean().optional(),
   // The server answered that it has no notice list. Notices for this account
   // stay on this computer until a pull succeeds.
   routesMissing: z.boolean(),
@@ -810,6 +812,7 @@ export function createNoticeStore(deps: {
             const merged = merge(file, page);
             if (!merged && file.cursor === page.nextCursor && !file.routesMissing) return false;
             file.cursor = page.nextCursor;
+            file.hasMore = page.hasMore;
             file.routesMissing = false;
             await saveAccount(account, file);
             return merged;
@@ -1256,7 +1259,9 @@ export function createNoticeStore(deps: {
             target: row.target,
             createdAtMs: row.createdAtMs,
             readAtMs: readAt(row.noticeId, row.readAtMs),
-            ...(row.kind === "automation-wake" && !row.ownerStarted ? SKIPPED_AGENT_WAKE : {}),
+            ...(row.kind === "automation-wake" && !row.ownerStarted && file.cursor !== null
+              ? SKIPPED_AGENT_WAKE
+              : {}),
             postedHere:
               row.senderUserId === account.userId && row.originInstallId === deps.installId(),
           });
@@ -1522,6 +1527,34 @@ export function createNoticeStore(deps: {
     });
   }
 
+  async function skipAutomationWake(
+    intent: PendingAutomationWake & { claimed: boolean },
+  ): Promise<void | "defer"> {
+    if (!intent.claimed) {
+      // An older desktop may have dropped the origin. The relay still owns
+      // the unclaimed notice and can return a verified replacement on sync.
+      const session = await deps.session();
+      if (!session || session.account.key !== intent.account) return "defer";
+      const status = await locked(async () => {
+        const file = await loadAccount(session.account);
+        if (!session.isCurrent() || file.cursor === null || file.hasMore) return "defer";
+        const row = file.rows.find(
+          (row) => row.noticeId === intent.noticeId && row.dismissedAtMs === null,
+        );
+        if (row?.ownerStarted) return "defer";
+        return row ? "shown" : "missing";
+      });
+      if (status === "defer") return "defer";
+      if (status === "shown") return;
+    }
+    await postNotice({
+      ...SKIPPED_AGENT_WAKE,
+      workspaceId: intent.workspaceId,
+      noticeId: `skipped-${intent.noticeId}`,
+      onlyHere: true,
+    });
+  }
+
   async function pendingAutomationWakes(): Promise<PendingAutomationWake[]> {
     const session = await deps.session();
     if (!session?.isCurrent()) return [];
@@ -1572,6 +1605,7 @@ export function createNoticeStore(deps: {
     stopWorkspaceRefusals,
     sentFailure,
     pendingAutomationWakes,
+    skipAutomationWake,
   };
 }
 

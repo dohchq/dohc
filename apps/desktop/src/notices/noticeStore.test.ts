@@ -489,30 +489,68 @@ describe("the relay hands an agent wake to one owner computer", () => {
       nowMs: clock,
     }).noticeId;
 
-  it("waits for a fresh relay check when an older desktop stripped the wake origin", async () => {
-    const server = await relay();
-    postWake(server);
-    const laptop = await computer(account(server, "owner"));
-    await laptop.store.sync();
-    const file = join(
-      laptop.directory,
-      (await readdir(laptop.directory)).find((name) => name.endsWith(".json"))!,
-    );
-    const cached = JSON.parse(await readFile(file, "utf8"));
-    delete cached.rows[0].ownerStarted;
-    cached.rows[0].wake.body = "Old cached text";
-    await writeFile(file, JSON.stringify(cached));
-    const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
-    expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
-    expect((await reopened.store.list()).notices[0]).toMatchObject({
-      kind: "automation-notify",
-      body: expect.stringContaining("verify"),
-    });
-    await reopened.store.sync();
-    expect(await reopened.store.pendingAutomationWakes()).toMatchObject([
-      { ownerStarted: true, wake },
-    ]);
-  });
+  it.each(["during", "after"])(
+    "handles relay refresh %s the first drain when an older desktop stripped the wake origin",
+    async (timing) => {
+      const server = await relay();
+      const noticeId = postWake(server);
+      const laptop = await computer(account(server, "owner"));
+      await laptop.store.sync();
+      const file = join(
+        laptop.directory,
+        (await readdir(laptop.directory)).find((name) => name.endsWith(".json"))!,
+      );
+      const cached = JSON.parse(await readFile(file, "utf8"));
+      delete cached.rows[0].ownerStarted;
+      cached.rows[0].wake.body = "Old cached text";
+      await writeFile(file, JSON.stringify(cached));
+      const reopened = await computer(laptop.signedIn, { directory: laptop.directory });
+      expect(await reopened.store.pendingAutomationWakes()).toEqual([]);
+      const intents = createAutomationWakeIntents(join(reopened.directory, "wakes.json"));
+      await intents.save({
+        account: reopened.signedIn!.key,
+        workspaceId: WORKSPACE,
+        noticeId,
+        wake: cached.rows[0].wake,
+        claimed: false,
+      });
+      const delivered: string[] = [];
+      let refresh = timing === "during";
+      const consumer = createAutomationWakeConsumer({
+        intents,
+        pending: async () => {
+          const pending = await reopened.store.pendingAutomationWakes();
+          if (refresh) {
+            refresh = false;
+            await reopened.store.sync();
+          }
+          return pending;
+        },
+        skipped: reopened.store.skipAutomationWake,
+        ready: async () => true,
+        enabled: async () => true,
+        enabledIfOpen: async () => true,
+        dismiss: (intent) =>
+          reopened.store.dismissFirst({ store: "account", noticeId }, intent.account),
+        wake: async (_, message) => {
+          delivered.push(message.body);
+        },
+        onError: (error) => {
+          throw error;
+        },
+      });
+      let drain: Promise<void> | undefined;
+      reopened.onChanged = () => {
+        drain = consumer.resume();
+      };
+      await consumer.resume();
+      if (timing === "after") await reopened.store.sync();
+      await drain;
+      expect(delivered).toEqual([wake.body]);
+      expect((await reopened.store.list()).notices).toEqual([]);
+      expect(await intents.list()).toEqual([]);
+    },
+  );
 
   it("keeps the full payload in main, executes on one computer, and never exposes it through the UI list", async () => {
     const server = await relay();

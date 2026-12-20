@@ -101,7 +101,7 @@ export function automationWakeMessage(intent: PendingAutomationWake): Automation
 export function createAutomationWakeConsumer(deps: {
   intents: ReturnType<typeof createAutomationWakeIntents>;
   pending(): Promise<PendingAutomationWake[]>;
-  skipped(intent: PendingAutomationWake): Promise<void>;
+  skipped(intent: AutomationWakeIntent): Promise<void | "defer">;
   ready(intent: PendingAutomationWake, needsRunner: boolean): Promise<boolean>;
   enabled(intent: PendingAutomationWake): Promise<boolean>;
   /** Reads only an existing executor; undefined means the workspace is closed. */
@@ -138,12 +138,14 @@ export function createAutomationWakeConsumer(deps: {
           for (const [key, intent] of intents) {
             // Admission, and the check after pending: past it the intent runs its whole path.
             if (stopped) break;
-            if (attempted.has(key)) continue;
-            attempted.add(key);
+            // A refresh can replace a legacy intent during this same drain.
+            const attempt = intent.ownerStarted === true ? key : `legacy:${key}`;
+            if (attempted.has(attempt)) continue;
+            attempted.add(attempt);
             try {
               if (!(await deps.ready(intent, false))) continue;
               if (intent.ownerStarted !== true) {
-                await deps.skipped(intent);
+                if ((await deps.skipped(intent)) === "defer") continue;
                 await deps.intents.remove(intent);
                 continue;
               }
