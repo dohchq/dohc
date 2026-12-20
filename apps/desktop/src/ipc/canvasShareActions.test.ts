@@ -27,8 +27,8 @@ const created = {
   grantId: "grant-1",
   roomShareId: "share-2",
   roomGrantId: "grant-2",
+  // At View the relay gives no browser link: a canvas opens in dohc.
   access: "view",
-  browserInvitationUrl: "https://share.test/s/view/grant-1",
   generation: 1,
   createdAtMs: 1,
   invitationEmail: "limit",
@@ -123,7 +123,6 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
     shareId: "share-1",
     grantId: "grant-1",
     access: "view",
-    browserInvitationUrl: "https://share.test/s/view/grant-1",
     invitationEmail: "limit",
     invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
     pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
@@ -140,6 +139,19 @@ it("checks webhooks and sends what sync recorded, then shares the canvas through
   expect(path).toBe("/sync/ws%201/canvas-shares");
   expect(JSON.parse(init!.body as string)).toEqual(body);
   expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+});
+
+it("passes on the browser link the relay gives a canvas shared at Edit", async () => {
+  const atEdit = {
+    ...created,
+    access: "edit",
+    browserInvitationUrl: "https://share.test/s/edit/grant-1",
+  };
+  const { actions, operation } = harness({ status: 200, json: atEdit });
+  await expect(actions.create(operation(), { ...body, access: "edit" })).resolves.toMatchObject({
+    access: "edit",
+    browserInvitationUrl: "https://share.test/s/edit/grant-1",
+  });
 });
 
 it("shares within the CLI's wait when sync, the webhook check and the relay take their longest", async () => {
