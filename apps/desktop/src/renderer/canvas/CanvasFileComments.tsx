@@ -416,6 +416,9 @@ function CommentCard(props: {
   const openAgain = async (event: MouseEvent) => {
     if (!props.comment.resolvedByOthers) return mark(event, "removed");
     event.stopPropagation();
+    // A second click while the reply posts would post it twice.
+    if (sending) return;
+    setSending(true);
     try {
       await bridge().sendChatMessage({
         workspaceId: props.workspaceId,
@@ -425,6 +428,8 @@ function CommentCard(props: {
       props.onRead();
     } catch (error) {
       props.report("dohc could not open the comment again.", error);
+    } finally {
+      setSending(false);
     }
   };
   const send = async () => {
@@ -457,6 +462,7 @@ function CommentCard(props: {
           {props.comment.resolvedByMe ? (
             <button
               type="button"
+              disabled={sending}
               onClick={(event) => void openAgain(event)}
               className="cursor-pointer rounded-md px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink"
             >

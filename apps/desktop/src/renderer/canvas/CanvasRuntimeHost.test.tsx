@@ -1261,7 +1261,11 @@ describe("CanvasRuntimeHost", () => {
       authorDisplayName: name,
     });
     const setChatReaction = vi.fn(async () => ({}));
-    const sendChatMessage = vi.fn(async () => ({}));
+    // The reply posts slowly, so a second click lands while it is on its way.
+    let posted = () => {};
+    const sendChatMessage = vi.fn(
+      () => new Promise<object>((resolve) => (posted = () => resolve({}))),
+    );
     setupBridge({
       listFileChats: vi.fn(async () => ({ fileObjectId: "object-1", threads: [thread] })),
       listChatMessages: vi.fn(async () => ({
@@ -1285,6 +1289,7 @@ describe("CanvasRuntimeHost", () => {
     );
     // Taking back only my ✅ would leave Sam's, and only Sam takes that back.
     fireEvent.click(within(card).getByText("Open again"));
+    fireEvent.click(within(card).getByText("Open again"));
     await waitFor(() =>
       expect(sendChatMessage).toHaveBeenCalledWith({
         workspaceId: "ws-canvas-1",
@@ -1292,6 +1297,8 @@ describe("CanvasRuntimeHost", () => {
         body: "Opened again",
       }),
     );
+    act(() => posted());
+    expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
   });
 
