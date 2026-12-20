@@ -722,7 +722,7 @@ async function rateLimitedPostgres(
   limited,
   stderr = "docker: toomanyrequests: Rate exceeded\n",
 ) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   t.mock.method(Math, "random", () => 1);
   const warn = t.mock.method(console, "warn", () => {});
   const runs = [];
