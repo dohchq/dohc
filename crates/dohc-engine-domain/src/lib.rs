@@ -198,11 +198,11 @@ pub use store::{
     ensure_main_version_in_tx, finish_checked_delete_in_tx, is_capture_recovery_origin,
     merge_removals_in, moment_has_replication_dependents_in, normalize_tracked_workspace_path,
     object_has_live_alias, prepare_checked_delete_in_tx, record_capture_recovery_in_tx,
-    record_merge_removal_in, rename_text_in_tx, rollback_compensating_moment_id,
-    switch_projection_job_id, validate_addressable_plaintext_path, validate_delete_input,
-    validate_plaintext_storable_path, validate_write_input, write_binary_in_tx,
-    write_history_text_in_tx, write_projected_text_in_tx, write_published_binary_in_tx,
-    write_published_history_text_in_tx, write_published_text_in_tx,
+    record_head_observed_in_tx, record_merge_removal_in, rename_text_in_tx,
+    rollback_compensating_moment_id, switch_projection_job_id, validate_addressable_plaintext_path,
+    validate_delete_input, validate_plaintext_storable_path, validate_write_input,
+    write_binary_in_tx, write_history_text_in_tx, write_projected_text_in_tx,
+    write_published_binary_in_tx, write_published_history_text_in_tx, write_published_text_in_tx,
     write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 pub use store::{

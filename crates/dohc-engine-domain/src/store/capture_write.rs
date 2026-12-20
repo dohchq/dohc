@@ -1518,7 +1518,7 @@ fn head_on_disk_sql(ydoc: YdocHeads) -> String {
 /// secret and rebuild jobs number their generations otherwise, and some
 /// complete without writing, so they never show a head is on disk. A new
 /// family counts only once it is added here.
-const HEAD_WRITE_JOBS: [&str; 9] = [
+const HEAD_WRITE_JOBS: [&str; 10] = [
     "authored-mat_",
     "binary-mat_",
     "merge-mat_",
@@ -1528,7 +1528,11 @@ const HEAD_WRITE_JOBS: [&str; 9] = [
     "rollback-restore_",
     "binary-rename-0-write-mat_",
     "capture-mat_",
+    OBSERVED_JOB_PREFIX,
 ];
+
+/// Jobs [`record_head_observed_in_tx`] records: never run, only evidence.
+const OBSERVED_JOB_PREFIX: &str = "observed-mat_";
 
 /// SQL that holds when dohc placed head `s` at alias `a` itself: a write job
 /// of [`HEAD_WRITE_JOBS`] completed there with the head's content, numbered
@@ -1566,6 +1570,71 @@ fn head_on_disk(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainEr
     let args = params![input.workspace_id, input.version_id, input.path];
     tx.query_row(&sql, args, |row| row.get(0))
         .map_err(DomainError::sql_corrupt)
+}
+
+/// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
+/// so [`head_on_disk_sql`] counts it until a job at the path is pending or
+/// newer. The caller read those bytes at exactly that spelling. Records
+/// nothing, and returns false, unless the head is in the active version (the
+/// one on disk), still holds those bytes, and only this rule could count it:
+/// capture and Y.Doc heads have their own, a pending job or capture hold means
+/// the bytes may move, and a newer conflict stays the newest job there for the
+/// readers that show it.
+pub fn record_head_observed_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    observed_sha256: &str,
+    now_ms: i64,
+) -> Result<bool, DomainError> {
+    if !super::version_is_active(tx, workspace_id, version_id)? {
+        return Ok(false);
+    }
+    let head: Option<(String, i64)> = tx
+        .query_row(
+            &format!(
+                "SELECT m.moment_id, m.moment_order FROM path_aliases a \
+                 JOIN snapshots s USING (workspace_id, version_id, object_id) \
+                 JOIN moments m ON m.workspace_id = a.workspace_id \
+                  AND m.moment_id = s.latest_moment_id \
+                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 \
+                   AND s.metadata_origin NOT IN ('{CAPTURE_ORIGIN}', '{YDOC_ORIGIN}') \
+                   AND CASE COALESCE(s.content_kind, 'text') \
+                       WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?4 \
+                   AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
+                       WHERE j.workspace_id IN (?1, '') AND j.target_path = ?3 \
+                         AND j.status = 'pending') \
+                   AND NOT EXISTS (SELECT 1 FROM capture_file_holds h \
+                       WHERE h.workspace_id = ?1 AND h.path = ?3) \
+                   AND COALESCE((SELECT j.status FROM materialization_jobs j \
+                       WHERE j.workspace_id IN (?1, '') AND j.target_path = ?3 \
+                       ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1), '') \
+                       <> 'conflict'"
+            ),
+            params![workspace_id, version_id, path, observed_sha256],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DomainError::sql_corrupt)?;
+    let Some((moment_id, moment_order)) = head else {
+        return Ok(false);
+    };
+    // Job ids span workspaces; moment ids do not.
+    let identity = format!("{workspace_id}\0{moment_id}");
+    dohc_engine_storage::record_completed_job(
+        tx,
+        &MaterializationJobSpec {
+            job_id: format!("{OBSERVED_JOB_PREFIX}{}", hex_sha256(identity.as_bytes())),
+            workspace_id: workspace_id.to_owned(),
+            target_path: path.to_owned(),
+            content_sha256: observed_sha256.to_owned(),
+            preimage: Preimage::Present(observed_sha256.to_owned()),
+            target_generation: moment_order,
+            now_ms,
+        },
+    )?;
+    Ok(true)
 }
 
 /// The id of a version switch's job that projects `content_sha256` to `path`

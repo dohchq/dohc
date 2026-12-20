@@ -608,10 +608,9 @@ fn seeded_with(seed: &[(String, String)], path: &str, body: &str) -> bool {
     seed.iter().any(|(p, s)| p == path && *s == sha(body))
 }
 
-/// Known bug: a renamed file drops out of capture's startup list, so an edit or
-/// delete made while dohc is closed never reaches History.
+/// A renamed file stays in capture's startup list, so an edit or delete made
+/// while dohc is closed reaches History.
 #[tokio::test]
-#[should_panic(expected = "renamed file is missing from capture's startup list")]
 async fn renamed_file_stays_in_capture_startup_list() {
     let mut fixture = Fixture::new().await;
     fixture.produce(Writer::Rename, "notes/b.md").await;
@@ -619,6 +618,48 @@ async fn renamed_file_stays_in_capture_startup_list() {
     assert!(
         seeded_with(&seed, "notes/b.md", "rename body"),
         "renamed file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// A rename recorded before the file moves, or while the disk still spells the
+/// path another way, claims nothing: capture lists the file only once dohc has
+/// seen its bytes at exactly that path.
+#[tokio::test]
+async fn rename_lists_only_a_file_already_at_its_new_path() {
+    let fixture = Fixture::new().await;
+    fixture.capture("first.md", "first body").await;
+    fixture.capture("Second.md", "second body").await;
+    for (from, to) in [("first.md", "moved.md"), ("Second.md", "second.md")] {
+        fixture
+            .actor
+            .versioned_text_rename(
+                RenameTextFile {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    from_path: from.into(),
+                    to_path: to.into(),
+                    moment_id: format!("rename-{to}"),
+                    request_id: Some(format!("rename-{to}")),
+                    metadata_origin: "local-file".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 30,
+                },
+                fixture.root().into(),
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap();
+    }
+    let seed = fixture.seeded().await;
+    assert!(
+        !seed
+            .iter()
+            .any(|(path, _)| path == "moved.md" || path == "second.md"),
+        "a rename the disk has not made is listed: {seed:?}"
     );
 }
 
@@ -941,10 +982,10 @@ rollback        own-conflict   ...Y.
 rollback        own-cancelled  ...Y.
 rollback        newer-complete ...Y.
 rollback        newer-pending  .....
-rename          as-written     ...Y.
-rename          own-pending    n/a
-rename          own-conflict   n/a
-rename          own-cancelled  n/a
+rename          as-written     YY.Y.
+rename          own-pending    .....
+rename          own-conflict   ...Y.
+rename          own-cancelled  ...Y.
 rename          newer-complete ...Y.
 rename          newer-pending  .....
 duplicate       as-written     YY.Y.
