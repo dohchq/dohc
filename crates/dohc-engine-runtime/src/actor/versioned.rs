@@ -1165,10 +1165,11 @@ fn versioned_binary_write_conditioned_on_store(
 
 /// Before a publish that names the file's bytes, capture takes in that version
 /// when History holds other bytes at the path, so the publish lands over the
-/// file instead of beside it. Only the version on disk qualifies, and only when
-/// that drops nothing: no job at the path is queued, none is in conflict except
-/// a publication that never landed, and there is no capture hold. Capture's
-/// refusals leave the publish to decide.
+/// file instead of beside it. Only the version on disk of a file History tracks
+/// at the path the publish stores qualifies, and only when that drops nothing:
+/// no job at the path is queued, none is in conflict except a publication that
+/// never landed, and no capture hold covers it. Capture's refusals leave the
+/// publish to decide.
 #[allow(clippy::too_many_arguments)]
 fn take_in_named_disk(
     store: &mut EngineStore,
@@ -1181,26 +1182,34 @@ fn take_in_named_disk(
     faults: &dyn FaultInjector,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
-    use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
+    use dohc_engine_files::materialize::{
+        PublicationTarget, placement_is_held_in, read_publication_target,
+    };
     let Some(expected) = expected_sha256 else {
         return Ok(());
     };
-    let PublicationTarget::Bytes(bytes) = read_publication_target(root, path)? else {
+    let Ok(path) = dohc_engine_domain::validate_plaintext_storable_path(path) else {
+        return Ok(());
+    };
+    let path = path.as_str();
+    if placement_is_held_in(store, workspace_id, path)? {
+        return Ok(());
+    }
+    let Ok(PublicationTarget::Bytes(bytes)) = read_publication_target(root, path) else {
         return Ok(());
     };
     let ahead: bool = store.read_with(|conn| {
         conn.query_row(
             "SELECT ?2 IS COALESCE((SELECT version_id FROM active_versions WHERE workspace_id=?1),
                  (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))
-               AND NOT EXISTS(SELECT 1 FROM path_aliases a
+               AND EXISTS(SELECT 1 FROM path_aliases a
                  JOIN snapshots s USING (workspace_id, version_id, object_id)
                  WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3
                    AND CASE COALESCE(s.content_kind,'text') WHEN 'binary' THEN s.binary_sha256
-                       ELSE s.blob_sha256 END=?4)
+                       ELSE s.blob_sha256 END IS NOT ?4)
                AND NOT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
                  AND target_path=?3 AND (status='pending' OR (status='conflict'
-                   AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')))
-               AND NOT EXISTS(SELECT 1 FROM capture_file_holds WHERE workspace_id=?1 AND path=?3)",
+                   AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')))",
             params![workspace_id, version_id, path, expected],
             |row| row.get(0),
         )

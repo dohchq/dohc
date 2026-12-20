@@ -542,7 +542,7 @@ export interface WorkspaceEngineCapture {
   // unavailable or stopping, it refuses the path, or, with
   // `expectedContentHash`, History does not yet hold that text for the path.
   // Without `typedNotReady`, a file holding a version History has not taken
-  // in throws HistoryBehindDiskError, having written and recorded nothing.
+  // in throws HistoryBehindDiskError, having written nothing to the file or History.
   // With `expectedContentHash`, it first settles every change
   // the daemon has seen, so none lands over this write, then writes only
   // while the file on disk still hashes to it, and otherwise throws
@@ -1297,8 +1297,9 @@ export class AuthoredTextChangedError extends Error {
   }
 }
 
-// The file holds a version History has not taken in, so the engine wrote and
-// recorded nothing. A write that names the file's hash takes that version in first.
+// The file holds a version History has not taken in, so the engine wrote
+// nothing to the file or History. A write that names the file's hash takes that
+// version in first.
 export class HistoryBehindDiskError extends AuthoredTextChangedError {
   constructor(path: string) {
     super(path);
