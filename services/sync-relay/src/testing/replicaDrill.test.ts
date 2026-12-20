@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "vitest";
 import { initializeRelayDeployment, openRelayDeployment } from "../relayDeployment";
-import { checkReplica, confirmedPoint, mount, requireObservation } from "./replicaDrill";
+import {
+  checkReplica,
+  confirmedPoint,
+  isolatedAndSuspended,
+  mount,
+  requireObservation,
+} from "./replicaDrill";
 
 function observation(node: 0 | 1) {
   const uuid = randomUUID();
@@ -95,6 +101,23 @@ it("requires the named replicated volume, durable settings, quorum and a current
     assert.throws(input.check);
   }
 });
+
+it.each(["StandAlone", "Connecting"])(
+  "reports an unsafe isolated writer immediately with peers %s",
+  (state) => {
+    const { status } = observation(0);
+    status.connections[0]["connection-state"] = state;
+    assert.equal(isolatedAndSuspended(status), false);
+    status.connections[1]["connection-state"] = state;
+    assert.throws(() => isolatedAndSuspended(status), /UNSAFE/);
+    status.devices[0].quorum = false;
+    assert.throws(() => isolatedAndSuspended(status), /UNSAFE/);
+    assert.equal(
+      isolatedAndSuspended({ ...status, suspended: true, "suspended-quorum": true }),
+      true,
+    );
+  },
+);
 
 it("an old copy of both stores passes local opening but fails the recorded confirmation", () => {
   const directory = mkdtempSync(join(tmpdir(), "relay-replica-"));

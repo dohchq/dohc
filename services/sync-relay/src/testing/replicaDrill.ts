@@ -114,26 +114,53 @@ const json = (tool: string, ...args: string[]) =>
   JSON.parse(execFileSync(tool, args, { encoding: "utf8", timeout: 10000 }));
 const status = (): Resource[] => json("drbdsetup", "status", resource, "--json");
 
+export function isolatedAndSuspended(local: Resource) {
+  assert.equal(local.name, resource);
+  assert.equal(local["node-id"], 0);
+  assert.equal(local.role, "Primary");
+  assert.equal(local.devices.length, 1);
+  assert.equal(local.devices[0].volume, 0);
+  assert.equal(local.devices[0].minor, 77);
+  const states = local.connections.map((peer) => peer["connection-state"]);
+  if (states.includes("Connected")) return false;
+  const quorum = local.devices[0].quorum;
+  if (local.suspended !== true || local["suspended-quorum"] !== true || quorum !== false)
+    assert.fail(
+      `UNSAFE: isolated primary lacks quorum suspension. Peer states=[${states}], quorum=${quorum}, suspended=${local.suspended}, suspended-quorum=${local["suspended-quorum"]}`,
+    );
+  return true;
+}
+
 export async function waitForPartition() {
+  const fault = process.env.DOHC_LAB_FAULT;
+  assert.ok(fault === "orderly" || fault === "abrupt", "Set DOHC_LAB_FAULT to orderly or abrupt");
+  const [before] = status();
+  assert.equal(before.connections.length, 2);
+  assert.ok(
+    before.connections.every((p) => p["connection-state"] === "Connected"),
+    "Start with both peers connected",
+  );
   const deadline = Date.now() + 120000;
-  console.log("Isolate node 0 from both peers on the disposable replication network.");
+  console.log(
+    fault === "orderly"
+      ? "Orderly disconnect: cleanly disconnect one peer at a time."
+      : "Abrupt partition: interrupt both replication links together without DRBD disconnect.",
+  );
   do {
     const [local] = status();
-    assert.equal(local.name, resource);
-    assert.equal(local["node-id"], 0);
-    assert.equal(local.role, "Primary");
-    if (
-      local["suspended-quorum"] === true &&
-      local.devices[0].quorum === false &&
-      local.connections.length === 2 &&
-      local.connections.every((p) => p["connection-state"] !== "Connected")
-    ) {
-      console.log("Primary suspended for lack of quorum. Starting the request.");
-      return;
+    try {
+      if (isolatedAndSuspended(local)) {
+        console.log(fault, "Primary suspended for lack of quorum. Starting the request.");
+        return;
+      }
+    } catch (error) {
+      // Record the unsafe sample even if cleanup subsequently blocks on disk I/O.
+      console.error(fault, error);
+      throw error;
     }
     await delay(250);
   } while (Date.now() < deadline);
-  assert.fail("No loss of quorum observed");
+  assert.fail("Isolation not observed. At least one peer still reported Connected.");
 }
 
 export function checkLab(node: 0 | 1) {

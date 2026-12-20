@@ -59,9 +59,16 @@ Preserve the result and the evidence of fencing and resynchronization. The obser
 
 ## Interrupt protection on an active writer
 
-Repeat the preparation with fresh fixtures for each of `repeat-edit`, `repeat-order` and `new-order` in place of `seed`.
-At the prompt isolate node 0 from both replication peers, leaving the observer and console available.
-Keep the partition in place until the observer records the outcome. The test waits for actual loss of quorum and suspended I/O before making the request.
+Run each of `repeat-edit`, `repeat-order` and `new-order` in place of `seed` twice, starting each run with a fresh fixture and both peers connected.
+Leave the observer and console available. Use a separate log for each fault.
+
+1. Set `DOHC_LAB_FAULT=orderly`. At the prompt disconnect node 2 cleanly through DRBD, record the state, then disconnect node 1 cleanly.
+   A negotiated departure can change which disks count toward quorum.
+2. Set `DOHC_LAB_FAULT=abrupt`. At the prompt interrupt both replication links to node 0 together on the disposable network, without a DRBD disconnect, demotion or graceful shutdown.
+
+Keep the fault in place until the observer records the outcome. Save the controller events and DRBD status for each case.
+Once no peer reports a connection, a primary still reporting quorum or failing to suspend I/O for lack of quorum is **UNSAFE**. Stop that run immediately.
+Only a suspended primary proceeds to the request. A timeout with a peer still connected leaves the fault unverified.
 Any **UNPROTECTED CONFIRMATION** fails the exercise, including a replay from memory.
 Record a blocked request as pending, an explicit denial as refused and a crash, timeout or missing observation as inconclusive.
 An unanswered operation may be present later. Reconcile by the original operation identity.
