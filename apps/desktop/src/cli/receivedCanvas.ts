@@ -58,6 +58,8 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
   if (!record || record.layout.deleted) throw unavailable();
   const { title, cards } = record.layout;
   const visible = new Map<string, WorkReferenceView>();
+  const descriptions = new Map<string, DatasetDescription | null>();
+  const lists = new Map<string, DatasetDescription>();
   const references = [...new Set(workReferences(cards))].filter(
     (ref) => !requested || requested.includes(ref),
   );
@@ -79,15 +81,31 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
       if (source?.kind === "list") {
         // A previously pulled reference can remain after the owner removes
         // the list grant. Only a live description can authorize this table.
-        const list = await session.describeList(source.datasetId).catch(() => null);
+        const { datasetId, tableId } = source;
+        if (!descriptions.has(datasetId))
+          descriptions.set(datasetId, await session.describeList(datasetId).catch(() => null));
+        const list = descriptions.get(datasetId);
         if (
           !list ||
+          list.datasetId !== datasetId ||
           list.archived ||
+          !list.tables.some((table) => table.tableId === tableId) ||
           !list.operations.some(
             (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
           )
         )
           continue;
+        // A grant may cover more tables than the widgets in this request.
+        const included = lists.get(datasetId) ?? { ...list, tables: [], operations: [] };
+        if (!included.tables.some((table) => table.tableId === tableId)) {
+          included.tables.push(...list.tables.filter((table) => table.tableId === tableId));
+          included.operations.push(
+            ...list.operations.filter(
+              (op) => op.tableId === tableId && (op.readOnly || selector.access === "edit"),
+            ),
+          );
+          lists.set(datasetId, included);
+        }
       } else if (source?.kind !== "file" || !(await availableFile(source.path))) continue;
       visible.set(link.reference, link);
     }
@@ -101,6 +119,7 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
   const drawn = await availableFile(drawing);
   await check();
   return {
+    lists,
     grant: { grantId: pin.grantId, generation: pin.generation, access: selector.access },
     canvas: {
       title,

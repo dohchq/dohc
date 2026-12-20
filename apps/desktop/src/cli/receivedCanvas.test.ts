@@ -79,6 +79,48 @@ it.each(["view", "comment", "edit"] as const)(
         null,
         null,
       ]);
+      const datasetId = randomUUID();
+      const tables = references.map(() => ({ tableId: randomUUID() }));
+      const list = {
+        datasetId,
+        tables,
+        operations: tables.flatMap(({ tableId }) => [
+          { tableId, kind: "read", readOnly: true },
+          { tableId, kind: "edit", readOnly: false },
+        ]),
+      };
+      const lists = {
+        ...session,
+        describe: async (refs: string[]) => ({
+          links: refs.map((reference) => ({
+            reference,
+            kind: "collection" as const,
+            label: "Stock",
+            open: {
+              to: "data" as const,
+              datasetId,
+              tableId: tables[references.indexOf(reference)]!.tableId,
+            },
+          })),
+        }),
+      };
+      session.describeList.mockResolvedValue(list);
+      const selected = await readReceivedCanvas(lists, references.slice(0, 2));
+      expect(session.describeList).toHaveBeenCalledTimes(1);
+      expect(selected.lists.get(datasetId)).toEqual({
+        ...list,
+        tables: tables.slice(0, 2),
+        operations: list.operations.slice(0, 4).filter((op) => op.readOnly || access === "edit"),
+      });
+      for (const rejected of [
+        { ...list, archived: true },
+        { ...list, operations: list.operations.filter((op) => !op.readOnly) },
+        { ...list, operations: list.operations.slice(2) },
+        null,
+      ]) {
+        session.describeList.mockResolvedValueOnce(rejected);
+        expect((await readReceivedCanvas(lists, references.slice(0, 1))).lists.size).toBe(0);
+      }
       session.fetchInfo
         .mockResolvedValueOnce(info)
         .mockResolvedValueOnce({ ...info, receivedIdentity: { ...pin, generation: 3 } });

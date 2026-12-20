@@ -8418,7 +8418,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
     relayJson: relayShareJsonWithCredentials,
   });
   const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
-  return readReceivedCanvas(
+  const result = await readReceivedCanvas(
     {
       rootPath: workspace.rootPath,
       scope,
@@ -8433,6 +8433,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
     },
     requested,
   );
+  return { ...result, data };
 }
 const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents> = {
   chatLinks: (operation, input) => workspaceChatLinks(operation.workspace.workspaceId, input),
@@ -12065,6 +12066,20 @@ function registerIpcHandlers(): AgentDoors {
     WorkspaceAuthorityOperation<RegistryEntry, DesktopWorkspaceAuthorityState>
   >({
     ...datasetDependencies,
+    receivedListData: async (operation, request) => {
+      const { lists, data } = await receivedCanvasForAgent(operation);
+      const list = lists.get(request.datasetId);
+      if (
+        !list ||
+        (request.action === "invoke" &&
+          !list.operations.some((op) => op.operationId === request.operationId))
+      )
+        throw new Error(
+          "This list or operation isn't available on the shared canvas. Check your access.",
+        );
+      // Use the same live session as the canvas check, without the window's offline cache.
+      return { ...data, describe: async () => list };
+    },
     withWorkspaceOperation: inAdmittedOperation,
     callerKey: (caller) => caller.key,
     exportArchive: async (workspace, input, signal, authorize) => {

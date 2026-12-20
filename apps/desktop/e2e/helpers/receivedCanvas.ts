@@ -1,0 +1,267 @@
+import { expect } from "@playwright/test";
+import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { randomBytes } from "node:crypto";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./dohcCli";
+import { claimRelayWorkspace } from "./relayPeer";
+import { spawnSyncRelay, type SyncRelayHandle } from "./syncRelay";
+import {
+  canvasWidget,
+  cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
+  createTempWorkspace,
+  openWorkspaceFromFirstRun,
+  seedCloudCredentials,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
+  waitForWorkspaceFile,
+  writeWorkspaceFiles,
+} from "./workspace";
+
+type ApiWindow = { dohcDesktop: DohcDesktopBridge };
+export type Described = {
+  dataset: {
+    datasetId: string;
+    revision: number;
+    revisionSha256: string;
+    tables: Array<{ fields: Array<{ fieldId: string; name: string }> }>;
+    operations: Array<{ operationId: string; kind: string }>;
+  };
+};
+const OWNER = "e2e-canvas-owner";
+const RECIPIENT = "e2e-canvas-recipient";
+const OWNER_WS = "shared-canvas-owner";
+
+type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha256"> & {
+  datasetPath: string;
+  field: string;
+  op(kind: string): { operationId: string };
+};
+
+export async function withReceivedCanvas(
+  check: (share: {
+    owner: LaunchedDesktopApp;
+    page: LaunchedDesktopApp["page"];
+    title: string;
+    folder: string;
+    pagePath: string;
+    reference: string;
+    shared: { shareId: string };
+    grantId: string;
+    stock: List;
+    prices: List;
+    dataset<T>(input: Record<string, unknown>): Promise<T>;
+    cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
+  }) => Promise<void>,
+) {
+  const ownerTemp = await createTempWorkspace();
+  const recipientTemp = await createTempWorkspace();
+  let relay: SyncRelayHandle | null = null;
+  let owner: LaunchedDesktopApp | null = null;
+  let recipient: LaunchedDesktopApp | null = null;
+  try {
+    // A relay serves the widgets' references to a share only with a link key, as a deployed one does.
+    relay = await spawnSyncRelay({
+      dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
+      linkBoundary: {
+        linkKey: randomBytes(32).toString("base64url"),
+        relayExchangeKey: randomBytes(32).toString("base64url"),
+        publicViewerOrigin: "http://127.0.0.1:4199",
+      },
+    });
+    await claimRelayWorkspace({
+      baseUrl: relay.baseUrl,
+      token: `test:${OWNER}`,
+      workspaceId: OWNER_WS,
+    });
+    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
+    await seedWorkspaceRegistry(ownerTemp, [
+      {
+        workspaceId: OWNER_WS,
+        rootPath: ownerTemp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(ownerTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+
+    owner = await launchDesktopApp({ workspace: ownerTemp });
+    await openWorkspaceFromFirstRun(owner.page, ownerTemp);
+    const title = await createCanvas(owner.page);
+    const id = await owner.page
+      .locator("[data-current-canvas]")
+      .getAttribute("data-current-canvas");
+    const folder = `canvas-${id}`;
+    const pagePath = `${folder}/Plan.md`;
+    // New widgets cascade, so Stock, placed last, sits above Prices.
+    await createCanvasList(owner.page, "Prices");
+    await createCanvasList(owner.page, "Stock");
+    const dataset = <T>(input: Record<string, unknown>) =>
+      owner!.page.evaluate(
+        async (request) =>
+          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        { workspaceId: OWNER_WS, ...input },
+      );
+    // Each list keeps its Collection in the Library, outside the shared folder.
+    const pathOf = async (name: string) =>
+      (
+        await dataset<{ datasets: Array<{ datasetPath: string; name: string }> }>({
+          action: "list",
+        })
+      ).datasets.find((entry) => entry.name === name)?.datasetPath;
+    const seeded = async (name: string, value: string) => {
+      await expect.poll(() => pathOf(name), { timeout: 30_000 }).toBeTruthy();
+      const datasetPath = (await pathOf(name))!;
+      expect(datasetPath.startsWith(folder)).toBe(false);
+      const { dataset: described } = await dataset<Described>({ action: "describe", datasetPath });
+      const op = (kind: string) => described.operations.find((entry) => entry.kind === kind)!;
+      const pinned = {
+        datasetPath,
+        revision: described.revision,
+        revisionSha256: described.revisionSha256,
+      };
+      const field = described.tables[0]!.fields.find((entry) => entry.name === "Name")!.fieldId;
+      await dataset({
+        action: "invoke",
+        ...pinned,
+        operationId: op("create").operationId,
+        input: { values: { [field]: value } },
+        idempotencyKey: `seed-${name}`,
+      });
+      return { ...pinned, datasetId: described.datasetId, op, field };
+    };
+    const stock = await seeded("Stock", "Lanterns");
+    const prices = await seeded("Prices", "Secret price");
+    await writeWorkspaceFiles(ownerTemp, [
+      { path: pagePath, contents: "# Plan\n\nBring the float to the fair.\n" },
+    ]);
+    await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    const cli = async <V extends keyof CliResultByVerb>(
+      ...args: string[]
+    ): Promise<CliResultByVerb[V]> =>
+      JSON.parse((await runDohcCli(ownerTemp, ["--json", ...args])).stdout);
+    // The file list can show the page before the engine tracks it, so link once it does.
+    let reference = "";
+    await expect
+      .poll(
+        async () => {
+          reference =
+            (await cli<"link">("chat", "link", "--path", pagePath).catch(() => null))?.reference ??
+            "";
+          return reference;
+        },
+        { timeout: 30_000, intervals: [500] },
+      )
+      .not.toBe("");
+    expect((await cli<"canvasPlace">("canvas", "place", "--", reference)).status).toBe("placed");
+    await expect(canvasWidget(owner.page, "Plan")).toContainText("Bring the float to the fair.");
+
+    const shared = await owner.page.evaluate(
+      async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
+      {
+        workspaceId: OWNER_WS,
+        recipientEmail: `${RECIPIENT}@dohc.test`,
+        paths: [folder],
+        access: "edit" as const,
+      },
+    );
+    // The owner grants the recipient reading and changing Stock's records.
+    // Prices gets no grant.
+    const { DatabaseSync } = createRequire(import.meta.url)(
+      "node:sqlite",
+    ) as typeof import("node:sqlite");
+    const db = new DatabaseSync(relay.dbPath, { readOnly: true });
+    const { grant_id: grantId } = db
+      .prepare(
+        "SELECT grant_id FROM sync_relay_share_grants WHERE share_id = ? AND status = 'active' AND (principal_user_id = ? OR principal_email = ?)",
+      )
+      .get(shared.shareId, RECIPIENT, `${RECIPIENT}@dohc.test`) as { grant_id: string };
+    db.close();
+    await dataset({
+      action: "setGrant",
+      datasetPath: stock.datasetPath,
+      grantId,
+      grant: {
+        revision: stock.revision,
+        revisionSha256: stock.revisionSha256,
+        operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
+        discover: true,
+      },
+    });
+    // The owner pushes on its own cadence. Wait until the share serves the
+    // layout and the references of the page and the granted list, so the
+    // recipient's first pull has them. Prices' reference is never served.
+    await expect
+      .poll(
+        async () => {
+          const log = await fetch(
+            `${relay!.baseUrl}/sync/shares/${encodeURIComponent(shared.shareId)}/log?since=0&limit=500&includeReferences=true`,
+            { headers: { authorization: `Bearer test:${RECIPIENT}` } },
+          );
+          if (log.status !== 200) return `status:${log.status}`;
+          const { ops, workReferences = [] } = (await log.json()) as {
+            ops: Array<{ payload: { path?: string; payloadAfterPath?: string } }>;
+            workReferences?: Array<{ reference: string }>;
+          };
+          const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
+          return paths.has(pagePath) &&
+            paths.has(`${folder}/canvas.dohc.json`) &&
+            workReferences.some((mapping) => mapping.reference === reference) &&
+            workReferences.length === 2
+            ? "served"
+            : "";
+        },
+        { timeout: 90_000, intervals: [1_000] },
+      )
+      .toBe("served");
+
+    await seedCloudCredentials(recipientTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${RECIPIENT}@dohc.test`,
+      userId: RECIPIENT,
+      token: `test:${RECIPIENT}`,
+    });
+    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    const page = recipient.page;
+    await page.getByTestId("first-run-open-share").click();
+    await page.getByTestId("open-share-code").fill(shared.shareCode);
+    await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
+    await page.getByTestId("open-share-start").click();
+    const view = page.getByTestId("shared-workspace-view");
+    await expect(view).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    await expect(page.locator(".cv-shell")).toHaveCount(0);
+
+    await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await check({
+      owner,
+      page,
+      title,
+      folder,
+      pagePath,
+      reference,
+      shared,
+      grantId,
+      stock,
+      prices,
+      dataset,
+      cli,
+    });
+  } finally {
+    await relay?.stop();
+    await cleanupDesktopWorkspace(recipient, recipientTemp);
+    await cleanupDesktopWorkspace(owner, ownerTemp);
+  }
+}
