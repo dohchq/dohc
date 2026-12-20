@@ -22,6 +22,8 @@ mod capture_file_hold_placements;
 mod capture_recovery;
 #[path = "chat_cancellation.rs"]
 mod chat_cancellation;
+#[path = "disk_ownership.rs"]
+mod disk_ownership;
 #[path = "fts_mutation_paths.rs"]
 mod fts_mutation_paths;
 #[path = "fts_sync_and_conflict_paths.rs"]
