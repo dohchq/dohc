@@ -1709,7 +1709,7 @@ describe("CanvasRuntimeHost", () => {
   it("opens a section link from a page at that section", async () => {
     const texts: Record<string, string> = {
       "a.md": "See [[b#Plan]] next.\n",
-      "b.md": "# B\n\nIntro.\n\n## Plan\n\nSteps.\n",
+      "b.md": "# B\n\nIntro, see [[#plan]].\n\n## Plan\n\nSteps.\n",
     };
     setupBridge({
       listWorkspaceFiles: vi.fn(async () => ({
@@ -1748,22 +1748,29 @@ describe("CanvasRuntimeHost", () => {
       renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
       await waitFor(() => expect(runtime).toBeDefined());
 
+      const follow = async (target: string) => {
+        const link = await waitFor(() => {
+          const found = document.querySelector<HTMLElement>(`[data-wikilink-target="${target}"]`);
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        // jsdom can't place a pointer, so hand the editor the click ProseMirror
+        // would after finding where it landed.
+        const { view } = (link.closest(".ProseMirror") as HTMLElement & { editor: Editor }).editor;
+        act(() => {
+          const event = new MouseEvent("click", { bubbles: true });
+          link.dispatchEvent(event);
+          view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
+        });
+      };
       act(() => runtime!.openHomeFile("a.md"));
-      const link = await waitFor(() => {
-        const found = document.querySelector<HTMLElement>("[data-wikilink-target]");
-        expect(found).not.toBeNull();
-        return found!;
-      });
-      // jsdom can't place a pointer, so hand the editor the click ProseMirror
-      // would after finding where it landed.
-      const { view } = (document.querySelector(".ProseMirror") as HTMLElement & { editor: Editor })
-        .editor;
-      act(() => {
-        const event = new MouseEvent("click", { bubbles: true });
-        link.dispatchEvent(event);
-        view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
-      });
+      await follow("b#Plan");
       await screen.findByText("Steps.");
+      await waitFor(() => expect(scrolled).toContain("Plan"));
+
+      // The page's own link to that section, right after opening there, lands too.
+      scrolled.length = 0;
+      await follow("#plan");
       await waitFor(() => expect(scrolled).toContain("Plan"));
     } finally {
       if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
