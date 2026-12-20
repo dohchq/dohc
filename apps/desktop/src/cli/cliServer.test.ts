@@ -292,6 +292,9 @@ describe("CLI socket server", () => {
   let agentRunSlot: AgentRunSlot;
   // Whether main reports an agent run active in any workspace.
   let anyAgentRun: boolean;
+  // Whether main reports a Room run or an automation in another workspace.
+  // The fixture workspace's own slot counts too, as main counts it.
+  let anyRoomOrAutomationRun: boolean;
   // This computer's agents: Nova and Codex, which dohc starts, and Terminal,
   // which you run.
   let agentSettings: Pick<DesktopUserSettings, "agents">;
@@ -524,6 +527,7 @@ describe("CLI socket server", () => {
     };
     agentRunSlot = null;
     anyAgentRun = false;
+    anyRoomOrAutomationRun = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
     agentSettings = {
       agents: {
@@ -580,6 +584,8 @@ describe("CLI socket server", () => {
       localUserDisplayName: () => "Sam",
       agentRunSlot: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentRunSlot : null),
       anyAgentRun: () => anyAgentRun,
+      anyRoomOrAutomationRun: () =>
+        anyRoomOrAutomationRun || !!agentRunSlot?.run.room || (agentRunSlot?.run.depth ?? 0) > 0,
       agentRunWorkspace: (runId) =>
         agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
           ? WORKSPACE_ID
@@ -4026,6 +4032,8 @@ describe("CLI socket server", () => {
     });
 
     beforeEach(async () => {
+      // No run is dispatched, so a run secret would be one whose run ended.
+      callerRunSecret = undefined;
       await mkdir(join(workspaceRoot, `canvas-${canvasId}`), { recursive: true });
       await writeFile(
         join(workspaceRoot, `canvas-${canvasId}`, "canvas.dohc.json"),
@@ -4062,7 +4070,7 @@ describe("CLI socket server", () => {
     it("fills in the canvas folder, its Room, its title and each list's rules", async () => {
       await expect(
         invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
-      ).resolves.toEqual(share);
+      ).resolves.toEqual({ canvas: { folder: `canvas-${canvasId}`, title: "Shop" }, ...share });
       expect(create).toHaveBeenCalledWith({
         canvasFolder: `canvas-${canvasId}`,
         channelWireId: "room-wire-1",
@@ -4105,14 +4113,120 @@ describe("CLI socket server", () => {
       );
     });
 
-    it("refuses a list it can't find and a canvas it can't name", async () => {
-      await expect(
-        invokeAny("shareCanvas", args({ lists: [{ datasetId: "elsewhere" }] })),
-      ).rejects.toThrow("Only lists you own in this home can come with a canvas.");
+    it("refuses a canvas it can't name once, or one with no Room", async () => {
       await expect(invokeAny("shareCanvas", args({ canvas: "Print fair" }))).rejects.toThrow(
         "No canvas matches Print fair.",
       );
+      const twin = "9a14e45f-ceea-467a-9a36-dedd4bea2543";
+      const write = (roomId: string | null) =>
+        writeFile(
+          join(workspaceRoot, `canvas-${twin}`, "canvas.dohc.json"),
+          JSON.stringify({
+            version: 1,
+            id: twin,
+            title: "shop",
+            channelName: "x",
+            roomId,
+            cards: [],
+          }),
+        );
+      await mkdir(join(workspaceRoot, `canvas-${twin}`));
+      await write("room-wire-2");
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        "Several canvases match shop. Pass a folder from dohc canvas list.",
+      );
+      await write(null);
+      await expect(invokeAny("shareCanvas", args({ canvas: `canvas-${twin}` }))).rejects.toThrow(
+        "This canvas has no Room yet.",
+      );
       expect(create).not.toHaveBeenCalled();
+    });
+
+    it("finds each list in one pass over every page, and says how far it looked", async () => {
+      const page = (from: number, nextCursor: string | null) => ({
+        kind: "list",
+        datasets: Array.from({ length: 100 }, (_, at) => ({
+          datasetId: `list-${from + at}`,
+          datasetPath: `lists/list-${from + at}/dataset.json`,
+        })),
+        nextCursor,
+      });
+      dataset.mockImplementation(async (request: { action: string; after?: string }) =>
+        request.action === "permissions"
+          ? { kind: "permissions", rules }
+          : page(Number(request.after ?? 0), String(Number(request.after ?? 0) + 100)),
+      );
+      const lists = [{ datasetId: "list-250" }, { datasetId: "list-5" }];
+      await invokeAny("shareCanvas", args({ lists }));
+      expect(dataset.mock.calls.filter(([request]) => request.action === "list")).toHaveLength(3);
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lists: [
+            expect.objectContaining({ datasetId: "list-250" }),
+            expect.objectContaining({ datasetId: "list-5" }),
+          ],
+        }),
+      );
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "list-9999" }] })),
+      ).rejects.toThrow(
+        "A share looks through at most 2000 lists. dohc checked 2000 lists without finding list-9999.",
+      );
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "a" }, { datasetId: "a" }] })),
+      ).rejects.toThrow("Name each list once.");
+    });
+
+    it("says why a list can't come: missing, refused, unapproved or with nothing to read", async () => {
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "elsewhere" }] })),
+      ).rejects.toThrow("No list elsewhere in this home. dohc dataset list shows its lists.");
+      const words = "Collections on this computer aren't available right now.";
+      dataset.mockResolvedValueOnce({
+        kind: "collections-refused",
+        refusal: { kind: "unreadable", words },
+      });
+      await expect(
+        invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+      ).rejects.toThrow(words);
+      const answers = [
+        [
+          { kind: "refused", code: "not_owner", message: "Only the list's owner sees its rules." },
+          "Only the list's owner sees its rules.",
+        ],
+        [{ kind: "permissions" }, "stock has no approved rules yet"],
+        [
+          { kind: "permissions", rules: { ...rules, actions: [rules.actions[1]] } },
+          "stock has no read operations to share. Name the operations it should bring",
+        ],
+      ] as const;
+      for (const [answer, message] of answers) {
+        dataset.mockImplementation(async (request: { action: string }) =>
+          request.action === "list"
+            ? {
+                kind: "list",
+                datasets: [{ datasetId: "stock", datasetPath: "lists/stock/dataset.json" }],
+                nextCursor: null,
+              }
+            : answer,
+        );
+        await expect(
+          invokeAny("shareCanvas", args({ lists: [{ datasetId: "stock" }] })),
+        ).rejects.toThrow(message);
+      }
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("leaves an operation the list doesn't offer to the relay's words", async () => {
+      await invokeAny(
+        "shareCanvas",
+        args({ lists: [{ datasetId: "stock", operationIds: ["owner_only"] }] }),
+      );
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lists: [expect.objectContaining({ operationIds: ["owner_only"] })],
+        }),
+      );
     });
 
     it("refuses in a read-only view and a joined workspace", async () => {
@@ -4141,19 +4255,27 @@ describe("CLI socket server", () => {
       );
     });
 
-    // Anyone who can post in a Room can steer its agent, so a Room run never
-    // shares, re-levels or ends a share. A person and an agent you run still can.
-    describe("with the Room's agent", () => {
-      const refusal = "The Room's agent can't share canvases.";
-      const verbs = (caller: Record<string, unknown>) => {
-        const grant = { cwd: workspaceRoot, actor: "agent" as const, ...caller };
-        const ids = { shareId: "share-1", grantId: "grant-1" };
+    // Anyone who can post in a Room can steer its agent, and an automation acts
+    // on what it receives, so neither shares, re-levels or ends a share. While
+    // either works on this computer, only an agent you run gets through.
+    describe("with a Room run or an automation", () => {
+      const byRun = "A Room's agent or an automation can't share canvases.";
+      const unproven = "While a Room run or an automation is working on this computer";
+      const ids = { shareId: "share-1", grantId: "grant-1" };
+      const requests = (caller: Record<string, unknown>) => {
+        const grant = { cwd: workspaceRoot, actor: "agent" as const, ...caller, ...ids };
         return [
-          () => invokeAny("shareCanvas", args(caller)),
-          () => invokeAny("shareLevel", { ...grant, ...ids, level: "edit" }),
-          () => invokeAny("shareEnd", { ...grant, ...ids }),
+          ["shareCanvas", args(caller)],
+          ["shareLevel", { ...grant, level: "edit" }],
+          ["shareEnd", grant],
         ] as const;
       };
+      const verbs = (caller: Record<string, unknown>) =>
+        requests(caller).map(
+          ([verb, verbArgs]) =>
+            () =>
+              invokeAny(verb, verbArgs),
+        );
       function holdRoomRun() {
         holdRun("room-run");
         agentRunSlot!.run.room = { folder: `canvas-${canvasId}`, wireId: "room-wire-1" };
@@ -4163,18 +4285,17 @@ describe("CLI socket server", () => {
         expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
         expect(context.canvasShares!.end).not.toHaveBeenCalled();
       }
+      function expectEachShared() {
+        expect(create).toHaveBeenCalledOnce();
+        expect(context.canvasShares!.setLevel).toHaveBeenCalledOnce();
+        expect(context.canvasShares!.end).toHaveBeenCalledOnce();
+      }
 
-      it("refuses a proven Room run", async () => {
-        holdRoomRun();
-        for (const run of verbs({})) await expect(run()).rejects.toThrow(refusal);
-        expectNoRelayCall();
-      });
-
-      it("refuses a caller it can't prove while a Room run works here", async () => {
-        holdRoomRun();
-        for (const caller of [{}, { actor: "human" }]) {
-          callerRunSecret = undefined;
-          for (const run of verbs(caller)) await expect(run()).rejects.toThrow(refusal);
+      it("refuses a proven Room run and a proven automation run", async () => {
+        for (const hold of [holdRoomRun, () => holdRun("chained-run", "default", 1)]) {
+          hold();
+          callerRunSecret = RUN_SECRET;
+          for (const run of verbs({})) await expect(run()).rejects.toThrow(byRun);
         }
         expectNoRelayCall();
       });
@@ -4188,17 +4309,7 @@ describe("CLI socket server", () => {
           agentRunSlot: () => null,
           agentRunBySecret: (secret) => (secret === roomSlot.secret ? roomSlot : null),
         };
-        const grant = {
-          cwd: workspaceRoot,
-          actor: "agent",
-          shareId: "share-1",
-          grantId: "grant-1",
-        };
-        for (const [verb, verbArgs] of [
-          ["shareCanvas", args({})],
-          ["shareLevel", { ...grant, level: "edit" }],
-          ["shareEnd", grant],
-        ] as const) {
+        for (const [verb, verbArgs] of requests({})) {
           const line = await handleCliRequestLine(
             JSON.stringify({
               token,
@@ -4212,26 +4323,49 @@ describe("CLI socket server", () => {
           );
           expect(JSON.parse(line)).toMatchObject({
             ok: false,
-            error: expect.stringContaining(refusal),
+            error: expect.stringContaining(byRun),
           });
         }
         expectNoRelayCall();
       });
 
-      it("lets an agent you run share while a Room run works here", async () => {
-        holdRoomRun();
-        callerRunSecret = undefined;
-        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
-        expect(create).toHaveBeenCalledOnce();
-        expect(context.canvasShares!.setLevel).toHaveBeenCalledOnce();
-        expect(context.canvasShares!.end).toHaveBeenCalledOnce();
+      it("refuses the secret of a run that ended", async () => {
+        callerRunSecret = RUN_SECRET;
+        for (const run of verbs({}))
+          await expect(run()).rejects.toThrow(
+            "This agent run ended. Start a new run to try again.",
+          );
+        expectNoRelayCall();
       });
 
-      it("lets a person share with no Room run", async () => {
-        callerRunSecret = undefined;
+      it("refuses a caller it can't prove while a Room run works here", async () => {
+        holdRoomRun();
+        for (const caller of [{}, { actor: "human" }])
+          for (const run of verbs(caller)) await expect(run()).rejects.toThrow(unproven);
+        expectNoRelayCall();
+      });
+
+      it("refuses a caller it can't prove while a Room run or an automation works elsewhere", async () => {
+        anyRoomOrAutomationRun = true;
+        for (const caller of [{}, { actor: "human" }])
+          for (const run of verbs(caller)) await expect(run()).rejects.toThrow(unproven);
+        expectNoRelayCall();
+      });
+
+      it("lets an agent you run share while a Room run works here or elsewhere", async () => {
+        holdRoomRun();
+        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+        vi.clearAllMocks();
+        agentRunSlot = null;
+        anyRoomOrAutomationRun = true;
+        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+      });
+
+      it("lets a person share with no Room run or automation", async () => {
         for (const run of verbs({ actor: "human" })) await expect(run()).resolves.toBeTruthy();
-        expect(create).toHaveBeenCalledOnce();
-        expect(context.canvasShares!.end).toHaveBeenCalledOnce();
+        expectEachShared();
       });
     });
   });

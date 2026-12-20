@@ -456,6 +456,8 @@ interface DesktopCliServerDependencies<State> {
   agentCommented?: CliServerOptions["agentCommented"];
   /** Whether an agent run is active in any workspace (main.ts). */
   anyAgentRun(): boolean;
+  /** Whether a Room run or an automation-chained run is active in any workspace (main.ts). */
+  anyRoomOrAutomationRun(): boolean;
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
   agentSetup?: CliServerOptions["agentSetup"];
   updates?: CliServerOptions["updates"];
@@ -1724,6 +1726,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       notices: dependencies.notices,
       ...(dependencies.agentCommented ? { agentCommented: dependencies.agentCommented } : {}),
       anyAgentRun: dependencies.anyAgentRun,
+      anyRoomOrAutomationRun: dependencies.anyRoomOrAutomationRun,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.updates ? { updates: dependencies.updates } : {}),
       // Each declared read runs in the workspace the request resolved to.

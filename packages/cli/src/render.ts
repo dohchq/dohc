@@ -649,13 +649,8 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       return renderMembers(result as CliResultByVerb["members"]);
     case "shareDisconnect":
       return `Disconnected ${(result as CliResultByVerb["shareDisconnect"]).connectionId}`;
-    case "shareCanvas": {
-      const shared = result as CliResultByVerb["shareCanvas"];
-      return [
-        `Shared at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
-        ...(shared.browserInvitationUrl ? [`Invite link: ${shared.browserInvitationUrl}`] : []),
-      ].join("\n");
-    }
+    case "shareCanvas":
+      return renderSharedCanvas(result as CliResultByVerb["shareCanvas"]);
     case "shareLevel":
     case "shareEnd": {
       const grant = result as CliResultByVerb["shareLevel"];
@@ -1260,4 +1255,25 @@ function renderWorkspaceSearch(result: CliResultByVerb["workspaceSearch"]): stri
     lines.push(`Note: ${notices.join("; ")}.`);
   }
   return lines.join("\n");
+}
+
+function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
+  const link = shared.browserInvitationUrl;
+  const limit = shared.invitationEmailLimit;
+  const stillWorks = link ? " The invite link still works." : "";
+  const email =
+    shared.invitationEmail === "sent"
+      ? "Emailed the invitation."
+      : shared.invitationEmail === "limit" && limit
+        ? `No email sent: ${limit.sent} of ${limit.limit} invitation emails used in the last ${limit.windowHours} ${limit.windowHours === 1 ? "hour" : "hours"}.${stillWorks}`
+        : shared.invitationEmail === "failed"
+          ? `dohc could not send the email.${stillWorks}`
+          : shared.invitationEmail
+            ? `No email sent.${link ? " Send them the invite link." : ""}`
+            : undefined;
+  return [
+    `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
+    ...(email ? [email] : []),
+    ...(link ? [`Invite link: ${link}`] : []),
+  ].join("\n");
 }

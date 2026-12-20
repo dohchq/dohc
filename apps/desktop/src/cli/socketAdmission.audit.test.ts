@@ -7,7 +7,7 @@
 // how the request counts as a tool outcome, and what the handler reached, so a
 // change to admission cannot hide a changed refusal.
 import { CLI_PROTOCOL_VERSION, type CliVerb } from "@dohc/cli/protocol";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestScratch, removeTestScratch } from "../workspaces/testTemp";
@@ -33,10 +33,13 @@ interface Situation {
   // "none": every optional port is absent, on the options and the workspace.
   ports?: "none";
   // An agent run in another workspace, one in this workspace that the caller
-  // does not prove it is, or the caller's own run, proven by its secret.
-  run?: "elsewhere" | "here" | "proven";
-  // The run is a Room's. Elsewhere, the caller holds that Room run's secret.
+  // does not prove it is, the caller's own run, proven by its secret, or a run
+  // that ended, whose secret the caller still sends.
+  run?: "elsewhere" | "here" | "proven" | "ended";
+  // The run is a Room's. Elsewhere, the caller holds that Room run's secret
+  // unless the situation is unproven. Any other run is an automation's.
   room?: true;
+  unproven?: true;
   // The request names its workspace by id, so it runs from the workspace's folder.
   namesWorkspace?: true;
   args?: (args: Args) => Args;
@@ -115,6 +118,22 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
     cwd: "subfolder",
     run: "here",
     room: true,
+    args: asAgentYouRun,
+  },
+  "agent run ended, caller sends its secret": { cwd: "subfolder", run: "ended" },
+  "a person, automation run elsewhere": { cwd: "subfolder", run: "elsewhere", args: asPerson },
+  "a person, Room agent run elsewhere": {
+    cwd: "subfolder",
+    run: "elsewhere",
+    room: true,
+    unproven: true,
+    args: asPerson,
+  },
+  "agent you run, Room agent run elsewhere": {
+    cwd: "subfolder",
+    run: "elsewhere",
+    room: true,
+    unproven: true,
     args: asAgentYouRun,
   },
 };
@@ -289,6 +308,20 @@ beforeAll(async () => {
     outside: join(scratch, "outside"),
   };
   for (const folder of Object.values(folders)) await mkdir(folder, { recursive: true });
+  // The canvas the share samples name, so an allowed caller reaches the share.
+  const canvas = join(root, "canvas-8f14e45f-ceea-467a-9a36-dedd4bea2543");
+  await mkdir(canvas);
+  await writeFile(
+    join(canvas, "canvas.dohc.json"),
+    JSON.stringify({
+      version: 1,
+      id: "8f14e45f-ceea-467a-9a36-dedd4bea2543",
+      title: "Shop",
+      channelName: "shop",
+      roomId: "room-1",
+      cards: [],
+    }),
+  );
 });
 
 afterAll(async () => {
@@ -307,7 +340,8 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     joined: situation.view === "joined",
   };
   const runHere = situation.run === "here" || situation.run === "proven";
-  const roomElsewhere = situation.run === "elsewhere" && situation.room === true;
+  const roomElsewhere =
+    situation.run === "elsewhere" && situation.room === true && !situation.unproven;
   const runSlot: AgentRunSlot = {
     run: {
       agentId: "agent-1",
@@ -348,7 +382,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         : null;
     },
     agentRunSlot: (): AgentRunSlot => (runHere ? runSlot : null),
-    anyAgentRun: () => situation.run !== undefined,
+    anyAgentRun: () => situation.run !== undefined && situation.run !== "ended",
+    // Every run here is a Room's or an automation's.
+    anyRoomOrAutomationRun: () => situation.run !== undefined && situation.run !== "ended",
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>
       (runHere || roomElsewhere) && secret === RUN_SECRET ? runSlot : null,
@@ -384,7 +420,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     JSON.stringify({
       token: TOKEN,
       protocolVersion: CLI_PROTOCOL_VERSION,
-      ...(situation.run === "proven" || roomElsewhere ? { runSecret: RUN_SECRET } : {}),
+      ...(situation.run === "proven" || situation.run === "ended" || roomElsewhere
+        ? { runSecret: RUN_SECRET }
+        : {}),
       ...(situation.namesWorkspace ? { workspaceId: WORKSPACE_ID } : {}),
       verb,
       args: { cwd: folders[situation.cwd], actor: "agent", ...args },

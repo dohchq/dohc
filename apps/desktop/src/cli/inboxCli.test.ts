@@ -165,6 +165,7 @@ async function startInboxServer(options: { readOnly?: boolean } = {}) {
     localPersonId: () => localPerson.humanId,
     agentRunSlot: () => null,
     anyAgentRun: () => false,
+    anyRoomOrAutomationRun: () => false,
     agentRunWorkspace: () => undefined,
     agentRunBySecret: () => null,
     connectedAgent: async () => null,

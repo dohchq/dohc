@@ -83,21 +83,41 @@ it("sends level and end with only the grant and level", async () => {
   expect(ended.stdout).toContain("Ended grant grant.");
 });
 
-it("prints the share, grant and invite link", async () => {
-  const result = await executeCli({
-    argv: ["share", "canvas", "Shop", "--to", "sam@example.com"],
+const shared = {
+  canvas: { folder: "canvas-1", title: "Shop" },
+  shareId: "share",
+  grantId: "grant",
+  access: "view",
+  browserInvitationUrl: "https://share.test/i/grant",
+};
+const shareShop = (reply: object, json = false) =>
+  executeCli({
+    argv: ["share", "canvas", "Shop", "--to", "sam@example.com", ...(json ? ["--json"] : [])],
     cwd: "/workspace",
     env: {},
-    request: async () => ({
-      shareId: "share",
-      grantId: "grant",
-      access: "view",
-      browserInvitationUrl: "https://share.test/i/grant",
-    }),
+    request: async () => ({ ...shared, ...reply }),
   });
-  expect(result.stdout).toBe(
-    "Shared at view. Share share, grant grant.\nInvite link: https://share.test/i/grant\n",
+
+it.each([
+  [{ invitationEmail: "sent" }, "Emailed the invitation."],
+  [
+    { invitationEmail: "limit", invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 } },
+    "No email sent: 20 of 20 invitation emails used in the last 24 hours. The invite link still works.",
+  ],
+  [{ invitationEmail: "failed" }, "dohc could not send the email. The invite link still works."],
+  [{ invitationEmail: "unavailable" }, "No email sent. Send them the invite link."],
+])("prints the canvas, the share, the email (%j) and the invite link", async (reply, email) => {
+  expect((await shareShop(reply)).stdout).toBe(
+    `Shared Shop (canvas-1) at view. Share share, grant grant.\n${email}\nInvite link: https://share.test/i/grant\n`,
   );
+});
+
+it("keeps the invitation email's status in JSON", async () => {
+  const reply = {
+    invitationEmail: "limit",
+    invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+  };
+  expect(JSON.parse((await shareShop(reply, true)).stdout)).toMatchObject(reply);
 });
 
 it.each(["canvasFolder", "channelWireId", "subjectName", "workspaceId", "recipientUserId"])(

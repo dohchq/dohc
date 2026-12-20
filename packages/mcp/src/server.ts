@@ -510,7 +510,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_share_canvas",
     {
       description:
-        "Share a canvas (folder, id or title) with one person by email at view, comment or edit (default view), with its Room and the lists you own that you name. A list without operationIds brings its read operations; below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share; the Room's agent can't. Returns shareId, grantId and any invite link.",
+        "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link and whether the invitation was emailed.",
       inputSchema: ShareCanvasInput.shape,
       annotations: ADD_SERVER,
     },
@@ -521,7 +521,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_set_share_level",
     {
       description:
-        "Change a share's level to view, comment or edit. A canvas share's Room and lists follow. The Room's agent can't.",
+        "Change a share's level to view, comment or edit. A canvas share's Room and lists follow. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
       inputSchema: ShareLevelInput.shape,
       annotations: CHANGE_SERVER,
     },
@@ -532,7 +532,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_end_share",
     {
       description:
-        "End a share, with a canvas share's Room and lists. To undo, share again. The Room's agent can't.",
+        "End a share, with a canvas share's Room and lists. To undo, share again. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.",
       inputSchema: ShareGrantInput.shape,
       annotations: CHANGE_SERVER,
     },

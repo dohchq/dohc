@@ -1027,7 +1027,12 @@ describe("share tools", () => {
   it("sends each tool's verb through the CLI with only what the caller names", async () => {
     const request = vi.fn(async ({ verb }: { verb: string }) =>
       verb === "shareCanvas"
-        ? { shareId: "share", grantId: "grant", access: "view" }
+        ? {
+            canvas: { folder: "canvas-1", title: "Shop" },
+            shareId: "share",
+            grantId: "grant",
+            access: "view",
+          }
         : { grantId: "grant", access: "edit", status: verb === "shareEnd" ? "revoked" : "active" },
     );
     const { names, client } = await connectedToolNames({

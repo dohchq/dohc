@@ -310,6 +310,7 @@ function fixture(
     workspaceVersions: createWorkspaceVersionActions(workspaceVersionDependencies),
     notices: vi.fn(async () => []),
     anyAgentRun: vi.fn(() => false),
+    anyRoomOrAutomationRun: vi.fn(() => false),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
       chatFileMentions: vi.fn(async () => null),

@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -59,8 +61,14 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     });
     owner = await launchDesktopApp({ workspace: ownerTemp });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
-    const title = await createCanvas(owner.page);
-    await createCanvasList(owner.page, "Stock");
+    await waitForCliEndpoint(ownerTemp.homeDir);
+    const cli = async <V extends keyof CliResultByVerb>(...args: string[]) =>
+      JSON.parse((await runDohcCli(ownerTemp, ["--json", ...args])).stdout) as CliResultByVerb[V];
+    const cliRefusal = (...args: string[]) =>
+      runDohcCli(ownerTemp, ["--json", ...args]).then(
+        ({ stdout }) => `succeeded: ${stdout}`,
+        (error: { stdout?: string }) => error.stdout || String(error),
+      );
     const dataset = <T>(input: Record<string, unknown>) =>
       owner!.page.evaluate(
         async (request) =>
@@ -73,22 +81,54 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
           datasets: Array<{ datasetId: string; datasetPath: string; name: string }>;
         }>({ action: "list" })
       ).datasets.find((entry) => entry.name === "Stock");
-    await expect.poll(stock, { timeout: 30_000 }).toBeTruthy();
+
+    const title = await createCanvas(owner.page);
+    await createCanvasList(owner.page, "Stock");
+    const folder = `canvas-${await owner.page.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
+    const layoutPath = join(ownerTemp.rootPath, folder, "canvas.dohc.json");
+    const cards = await owner.page.locator("[data-cv-id]").count();
+    await expect
+      .poll(async () => JSON.parse(await readFile(layoutPath, "utf8")).cards.length)
+      .toBe(cards);
+    await expect.poll(stock).toBeTruthy();
     const { datasetId, datasetPath } = (await stock())!;
+    // The canvas, its Room and the list were only just made, and sync hasn't
+    // sent them yet. Sharing sends what this computer recorded first, so the
+    // person gets the layout as it is now, with the list's widget on it.
+    const layoutSha = createHash("sha256")
+      .update(await readFile(layoutPath))
+      .digest("hex");
+    const shared = await cli<"shareCanvas">(
+      "share",
+      "canvas",
+      title,
+      "--to",
+      `${RECIPIENT}@dohc.test`,
+      "--list",
+      datasetId,
+    );
+    const { shareId, grantId } = shared;
+    expect(shared).toMatchObject({ canvas: { folder, title }, access: "view" });
+
+    // The person reads the layout the owner had when they shared.
+    const log = (await (
+      await fetch(
+        `${relay.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=500`,
+        { headers: { authorization: `Bearer test:${RECIPIENT}` } },
+      )
+    ).json()) as {
+      ops: Array<{ payload: { payloadAfterPath?: string; payloadAfterBlobSha256?: string } }>;
+    };
+    const layouts = log.ops.filter(
+      (op) => op.payload.payloadAfterPath === `${folder}/canvas.dohc.json`,
+    );
+    expect(layouts.at(-1)?.payload.payloadAfterBlobSha256).toBe(layoutSha);
+
+    // Below Edit, a list's writes are refused before the relay is asked.
     const { dataset: described } = await dataset<{
       dataset: { operations: Array<{ operationId: string; kind: string }> };
     }>({ action: "describe", datasetPath });
     const create = described.operations.find((entry) => entry.kind === "create")!.operationId;
-    await waitForCliEndpoint(ownerTemp.homeDir);
-    const cli = async <V extends keyof CliResultByVerb>(...args: string[]) =>
-      JSON.parse((await runDohcCli(ownerTemp, ["--json", ...args])).stdout) as CliResultByVerb[V];
-    const cliRefusal = (...args: string[]) =>
-      runDohcCli(ownerTemp, ["--json", ...args]).then(
-        ({ stdout }) => `succeeded: ${stdout}`,
-        (error: { stdout?: string }) => error.stdout || String(error),
-      );
-
-    // Below Edit, a list's writes are refused before the relay is asked.
     expect(
       await cliRefusal(
         "share",
@@ -100,35 +140,6 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
         `${datasetId}=${create}`,
       ),
     ).toContain("At View or Comment, a list can only be read.");
-
-    // The owner pushes the Room's channel and the list on its own cadence;
-    // the relay grants the canvas once it has both.
-    let shared: CliResultByVerb["shareCanvas"] | null = null;
-    let lastRefusal = "";
-    await expect
-      .poll(
-        async () => {
-          try {
-            shared = await cli<"shareCanvas">(
-              "share",
-              "canvas",
-              title,
-              "--to",
-              `${RECIPIENT}@dohc.test`,
-              "--list",
-              datasetId,
-            );
-            return "shared";
-          } catch (error) {
-            lastRefusal = String((error as { stdout?: string }).stdout ?? error);
-            return lastRefusal;
-          }
-        },
-        { timeout: 90_000, intervals: [2_000] },
-      )
-      .toBe("shared");
-    const { shareId, grantId } = shared!;
-    expect(shared!.access).toBe("view");
 
     const recipientLog = () =>
       fetch(`${relay!.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=1`, {

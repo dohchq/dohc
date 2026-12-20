@@ -18,7 +18,9 @@ export const ShareCanvasInput = z
     level: ShareLevel.default("view"),
     // No operationIds: the list comes with its read operations.
     lists: z
-      .array(z.object({ datasetId: Id, operationIds: z.array(Id).min(1).max(128).optional() }))
+      .array(
+        z.object({ datasetId: Id, operationIds: z.array(Id).min(1).max(128).optional() }).strict(),
+      )
       .max(64)
       .optional(),
   })
@@ -27,10 +29,21 @@ export type ShareCanvasInput = z.infer<typeof ShareCanvasInput>;
 
 export const ShareCanvasResult = z
   .object({
+    canvas: z.object({ folder: z.string().min(1).max(256), title: z.string().max(256) }).strict(),
     shareId: Id,
     grantId: Id,
     access: ShareLevel,
     browserInvitationUrl: z.string().url().optional(),
+    // Whether the relay emailed the invitation. The invite link works either way.
+    invitationEmail: z.enum(["sent", "unavailable", "limit", "failed"]).optional(),
+    invitationEmailLimit: z
+      .object({
+        limit: z.number().int().positive(),
+        windowHours: z.number().int().positive(),
+        sent: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type ShareCanvasResult = z.infer<typeof ShareCanvasResult>;

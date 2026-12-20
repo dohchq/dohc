@@ -8183,6 +8183,8 @@ const canvasShares = createCanvasShareActions<RegistryEntry>({
   relayShareErrorCopy,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
+  throwIfEnded: (response) => relayShareResponses.throwIfEnded(response),
+  pushRecorded: activity.pushRecorded,
   sharesChanged: (workspaceId) => {
     receivedShareAcquisition.invalidate();
     invalidateHistoryLabels(workspaceId);
@@ -8359,6 +8361,14 @@ const anyAgentRun = () =>
         workspaceActivity.hasAgentRun(lease.state.activity),
       ),
     );
+const anyRoomOrAutomationRun = () =>
+  workspaceAuthorities.workspaceIds().some((workspaceId) => {
+    const run = withWorkspaceActivityState(
+      workspaceId,
+      (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
+    );
+    return !!run && (!!run.room || run.depth > 0);
+  });
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
 const describeWorkReferences = createDescribeWorkReferencesHandler<
@@ -8439,6 +8449,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
       }),
     ),
   anyAgentRun,
+  anyRoomOrAutomationRun,
   agentSetup: {
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>

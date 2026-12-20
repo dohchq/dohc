@@ -35,46 +35,39 @@ export async function shareCanvas(
     throw new CliCommandError("This canvas has no Room yet. Open it in dohc, then share it.");
 
   const lists: CanvasShareBody["lists"] = [];
+  const paths = await listPaths(context, dataset, input.lists ?? []);
   for (const list of input.lists ?? []) {
-    const workspaceId = context.workspaceId;
-    let datasetPath: string | null = null;
-    for (let after: string | undefined, page = 0; datasetPath === null && page < 20; page++) {
-      const listed = await dataset({ action: "list", workspaceId, limit: 100, after }, null);
-      if (listed.kind !== "list") break;
-      datasetPath =
-        listed.datasets.find((each) => each.datasetId === list.datasetId)?.datasetPath ?? null;
-      if (!listed.nextCursor) break;
-      after = listed.nextCursor;
-    }
-    const access =
-      datasetPath &&
-      (await dataset(
-        {
-          action: "permissions",
-          workspaceId,
-          datasetPath,
-          expectedDatasetId: list.datasetId,
-          limit: 1,
-        },
-        null,
-      ));
-    if (!access || access.kind !== "permissions" || !access.rules)
+    const access = await dataset(
+      {
+        action: "permissions",
+        workspaceId: context.workspaceId,
+        datasetPath: paths.get(list.datasetId)!,
+        expectedDatasetId: list.datasetId,
+        limit: 1,
+      },
+      null,
+    );
+    if (access.kind === "refused") throw new CliCommandError(access.message);
+    if (access.kind !== "permissions" || !access.rules)
       throw new CliCommandError(
-        `Only lists you own in this home can come with a canvas. dohc dataset list shows them.`,
+        `${list.datasetId} has no approved rules yet, so it can't come with a canvas. Approve its rules, then share it.`,
       );
     const { actions, revision, revisionSha256 } = access.rules;
     const operationIds =
       list.operationIds ?? actions.filter((each) => each.readOnly).map((each) => each.operationId);
-    const chosen = operationIds.map((id) => actions.find((each) => each.operationId === id));
-    if (!operationIds.length || chosen.some((each) => !each))
+    if (!operationIds.length)
       throw new CliCommandError(
-        "A list has no such operation. Choose from its current operations.",
+        `${list.datasetId} has no read operations to share. Name the operations it should bring, and share at Edit if any of them change it.`,
       );
-    if (input.level !== "edit" && chosen.some((each) => !each!.readOnly))
-      throw new CliCommandError(READ_ONLY_LISTS);
+    // The relay refuses an operation the list doesn't offer, an owner-only
+    // one, or a webhook's, in its own words.
+    const writes = operationIds.some(
+      (id) => actions.find((each) => each.operationId === id)?.readOnly === false,
+    );
+    if (input.level !== "edit" && writes) throw new CliCommandError(READ_ONLY_LISTS);
     lists.push({ datasetId: list.datasetId, operationIds, revision, revisionSha256 });
   }
-  return canvasShares.create({
+  const shared = await canvasShares.create({
     canvasFolder: folder,
     channelWireId: layout.roomId,
     access: input.level,
@@ -82,4 +75,45 @@ export async function shareCanvas(
     lists,
     recipientEmail: input.to,
   });
+  return { canvas: { folder, title: layout.title }, ...shared };
+}
+
+const LIST_PAGE = 100;
+const LIST_PAGES = 20;
+
+// Each named list's path, from one pass over this home's lists.
+async function listPaths(
+  context: CliWorkspaceContext,
+  dataset: NonNullable<CliWorkspaceContext["dataset"]>,
+  lists: NonNullable<ShareCanvasInput["lists"]>,
+): Promise<Map<string, string>> {
+  const wanted = new Set(lists.map((list) => list.datasetId));
+  if (wanted.size !== lists.length) throw new CliCommandError("Name each list once.");
+  const paths = new Map<string, string>();
+  let after: string | undefined;
+  let checked = 0;
+  for (let page = 0; wanted.size > paths.size; page++) {
+    if (page === LIST_PAGES)
+      throw new CliCommandError(
+        `A share looks through at most ${LIST_PAGES * LIST_PAGE} lists. dohc checked ${checked} lists without finding ${[...wanted].filter((id) => !paths.has(id)).join(", ")}.`,
+      );
+    const listed = await dataset(
+      { action: "list", workspaceId: context.workspaceId, limit: LIST_PAGE, after },
+      null,
+    );
+    if (listed.kind === "collections-refused") throw new CliCommandError(listed.refusal.words);
+    if (listed.kind !== "list") throw new CliCommandError("dohc could not list this home's lists.");
+    checked += listed.datasets.length;
+    for (const each of listed.datasets)
+      if (wanted.has(each.datasetId) && each.datasetPath)
+        paths.set(each.datasetId, each.datasetPath);
+    if (!listed.nextCursor) break;
+    after = listed.nextCursor;
+  }
+  const missing = [...wanted].filter((id) => !paths.has(id));
+  if (missing.length)
+    throw new CliCommandError(
+      `No list ${missing.join(", ")} in this home. dohc dataset list shows its lists.`,
+    );
+  return paths;
 }

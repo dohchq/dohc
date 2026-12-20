@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { createCanvasShareActions, type CanvasShareBody } from "./canvasShareActions";
+import {
+  createCanvasShareActions,
+  SHARED_THEN_CHANGED,
+  type CanvasShareBody,
+} from "./canvasShareActions";
+import { createRelayShareGrantActions } from "./relayShareGrantActions";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
+import { SERVER_SESSION_ENDED } from "../workspaces/relayShareResponses";
 
 const credentials: CloudCredentials = {
   serverUrl: "https://account.test",
@@ -17,27 +23,74 @@ const body: CanvasShareBody = {
   lists: [],
   recipientEmail: "sam@example.com",
 };
+const created = {
+  ok: true,
+  shareId: "share-1",
+  grantId: "grant-1",
+  roomShareId: "share-2",
+  roomGrantId: "grant-2",
+  access: "view",
+  browserInvitationUrl: "https://share.test/s/view/grant-1",
+  generation: 1,
+  createdAtMs: 1,
+  invitationEmail: "limit",
+  invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+};
+const retuned = {
+  ok: true,
+  grantId: "grant-1",
+  access: "edit",
+  generation: 2,
+  status: "active",
+  revokedAtMs: null,
+  parentGrantId: null,
+};
+const revoked = {
+  ok: true,
+  grantId: "grant-1",
+  access: "edit",
+  generation: 3,
+  status: "revoked",
+  revokedAtMs: 5,
+  parentGrantId: null,
+  undo: { undoId: "undo-1", expiresAtMs: 9 },
+};
+const grant = { shareId: "share-1", grantId: "grant-1" };
 
 type Dependencies = Parameters<typeof createCanvasShareActions>[0];
 
-// A stub relay: each call answers with the next reply.
-function harness(reply: { status: number; json: unknown }) {
+// A stub relay that answers each call with `reply`. `signOutDuring` changes
+// the session while the relay answers, after it made the change.
+function harness(reply: { status: number; json: unknown }, signOutDuring = false) {
+  let generation = 1;
   const relayResponse = vi.fn(
-    async (_credentials: CloudCredentials, _path: string, _init: RequestInit) =>
-      new Response(JSON.stringify(reply.json), { status: reply.status }),
+    async (_credentials: CloudCredentials, _path: string, _init: RequestInit) => {
+      if (signOutDuring) generation += 1;
+      return new Response(JSON.stringify(reply.json), { status: reply.status });
+    },
   );
   // The Share dialog's relay call, which answers its own refusals in dohc's words.
   const relayShareJsonWithCredentials = vi.fn(
     async (_credentials: CloudCredentials, _path: string, _init?: RequestInit) => {
+      if (signOutDuring) generation += 1;
       if (reply.status >= 400) throw new Error("That share is no longer available.");
       return reply.json;
     },
   );
+  const remoteForWorkspace = vi.fn(async (_workspace: unknown, _options?: unknown) => ({
+    credentials,
+    credentialGeneration: 1,
+  }));
+  const pushRecorded = vi.fn(async (_workspaceId: string) => {});
   const sharesChanged = vi.fn();
   const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
-    remoteForWorkspace: async () => ({ credentials, credentialGeneration: 1 }),
-    currentCredentialGeneration: () => 1,
+    remoteForWorkspace,
+    currentCredentialGeneration: () => generation,
     relayResponse,
+    throwIfEnded: (response) => {
+      if (response.status === 401) throw new Error(SERVER_SESSION_ENDED);
+    },
+    pushRecorded,
     relayShareJsonWithCredentials:
       relayShareJsonWithCredentials as Dependencies["relayShareJsonWithCredentials"],
     relayShareErrorCopy: () => "dohc could not update this share.",
@@ -47,30 +100,35 @@ function harness(reply: { status: number; json: unknown }) {
     workspace: { workspaceId: "ws 1", shareView },
     assertCurrent: () => {},
   });
-  return { actions, relayResponse, relayShareJsonWithCredentials, sharesChanged, operation };
+  return {
+    actions,
+    relayResponse,
+    relayShareJsonWithCredentials,
+    remoteForWorkspace,
+    pushRecorded,
+    sharesChanged,
+    operation,
+  };
 }
 
-it("posts the canvas share as the desktop built it and returns the share", async () => {
-  const { actions, relayResponse, sharesChanged, operation } = harness({
+it("sends what sync recorded, then posts the canvas share as the desktop built it", async () => {
+  const { actions, relayResponse, pushRecorded, sharesChanged, operation } = harness({
     status: 200,
-    json: {
-      ok: true,
-      shareId: "share-1",
-      grantId: "grant-1",
-      roomShareId: "share-2",
-      roomGrantId: "grant-2",
-      access: "view",
-      browserInvitationUrl: "https://share.test/s/view/grant-1",
-      generation: 1,
-      createdAtMs: 1,
-    },
+    json: created,
   });
   await expect(actions.create(operation(), body)).resolves.toEqual({
     shareId: "share-1",
     grantId: "grant-1",
     access: "view",
     browserInvitationUrl: "https://share.test/s/view/grant-1",
+    invitationEmail: "limit",
+    invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
   });
+  // The relay shares a Room only once it has the Room's channel.
+  expect(pushRecorded).toHaveBeenCalledWith("ws 1");
+  expect(pushRecorded.mock.invocationCallOrder[0]).toBeLessThan(
+    relayResponse.mock.invocationCallOrder[0]!,
+  );
   const [, path, init] = relayResponse.mock.calls[0]!;
   expect(path).toBe("/sync/ws%201/canvas-shares");
   expect(JSON.parse(init.body as string)).toEqual(body);
@@ -87,38 +145,92 @@ it("returns a relay refusal in the relay's own words", async () => {
   expect(sharesChanged).not.toHaveBeenCalled();
 });
 
-it("changes a grant's level on the Share dialog's route", async () => {
-  const { actions, relayShareJsonWithCredentials, sharesChanged, operation } = harness({
-    status: 200,
-    json: {
-      ok: true,
-      grantId: "grant-1",
-      access: "edit",
-      generation: 2,
-      status: "active",
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+it("says to sign in again when the relay ends the session", async () => {
+  const { actions, operation } = harness({
+    status: 401,
+    json: { ok: false, code: "unauthorized", error: "Sign in." },
   });
-  await expect(
-    actions.setLevel(operation(), { shareId: "share-1", grantId: "grant-1", level: "edit" }),
-  ).resolves.toEqual({ grantId: "grant-1", access: "edit", status: "active" });
-  const [, path, init] = relayShareJsonWithCredentials.mock.calls[0]!;
-  expect(path).toBe("/sync/shares/share-1/grants/grant-1/retune");
-  expect(JSON.parse(init!.body as string)).toEqual({ workspaceId: "ws 1", access: "edit" });
+  await expect(actions.create(operation(), body)).rejects.toThrow(SERVER_SESSION_ENDED);
+});
+
+it("says the canvas may already be shared when the session changes after the relay shared it", async () => {
+  const { actions, sharesChanged, operation } = harness({ status: 200, json: created }, true);
+  await expect(actions.create(operation(), body)).rejects.toThrow(SHARED_THEN_CHANGED);
   expect(sharesChanged).toHaveBeenCalledWith("ws 1");
 });
 
-it("never asks the relay from a share someone gave you", async () => {
-  const { actions, relayResponse, relayShareJsonWithCredentials, operation } = harness({
-    status: 200,
-    json: {},
+it("changes a grant's level on the Share dialog's route, without reaching a paused home", async () => {
+  const { actions, relayShareJsonWithCredentials, remoteForWorkspace, sharesChanged, operation } =
+    harness({ status: 200, json: retuned });
+  await expect(actions.setLevel(operation(), { ...grant, level: "edit" })).resolves.toEqual({
+    grantId: "grant-1",
+    access: "edit",
+    status: "active",
   });
+  const [, path, init] = relayShareJsonWithCredentials.mock.calls[0]!;
+  expect(path).toBe("/sync/shares/share-1/grants/grant-1/retune");
+  expect(JSON.parse(init!.body as string)).toEqual({ workspaceId: "ws 1", access: "edit" });
+  expect(remoteForWorkspace.mock.calls[0]![1]).toBeUndefined();
+  expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+});
+
+it("ends a grant on the Share dialog's route, even while the home's sync is paused", async () => {
+  const { actions, relayShareJsonWithCredentials, remoteForWorkspace, sharesChanged, operation } =
+    harness({ status: 200, json: revoked });
+  await expect(actions.end(operation(), grant)).resolves.toEqual({
+    grantId: "grant-1",
+    access: "edit",
+    status: "revoked",
+  });
+  const [, path, init] = relayShareJsonWithCredentials.mock.calls[0]!;
+  expect(path).toBe("/sync/shares/share-1/grants/grant-1/revoke");
+  expect(JSON.parse(init!.body as string)).toEqual({ workspaceId: "ws 1" });
+  expect(remoteForWorkspace.mock.calls[0]![1]).toEqual({ allowPaused: true });
+  expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+});
+
+it("tells Sharing a grant changed even when the session changes after the relay changed it", async () => {
+  for (const [json, change] of [
+    [retuned, "setLevel"],
+    [revoked, "end"],
+  ] as const) {
+    const { actions, sharesChanged, operation } = harness({ status: 200, json }, true);
+    const run =
+      change === "setLevel"
+        ? actions.setLevel(operation(), { ...grant, level: "edit" })
+        : actions.end(operation(), grant);
+    await expect(run).rejects.toThrow("Your server session changed.");
+    expect(sharesChanged).toHaveBeenCalledWith("ws 1");
+  }
+});
+
+it("never asks the relay from a share someone gave you", async () => {
+  const { actions, relayResponse, relayShareJsonWithCredentials, pushRecorded, operation } =
+    harness({ status: 200, json: {} });
   const view = { shareId: "share", granterUserId: "owner" };
   await expect(actions.create(operation(view), body)).rejects.toThrow("shared view");
-  await expect(actions.end(operation(view), { shareId: "s", grantId: "g" })).rejects.toThrow(
-    "shared view",
-  );
+  await expect(actions.end(operation(view), grant)).rejects.toThrow("shared view");
+  expect(pushRecorded).not.toHaveBeenCalled();
   expect(relayResponse).not.toHaveBeenCalled();
   expect(relayShareJsonWithCredentials).not.toHaveBeenCalled();
+});
+
+it("gives the Share dialog every field of a retuned or ended grant", async () => {
+  for (const json of [retuned, revoked]) {
+    const grants = createRelayShareGrantActions({
+      remoteForWorkspace: async () => ({ credentials, credentialGeneration: 1 }),
+      currentCredentialGeneration: () => 1,
+      relayShareJsonWithCredentials: (async () =>
+        json) as Dependencies["relayShareJsonWithCredentials"],
+      relayShareErrorCopy: () => "dohc could not update this share.",
+      sharesChanged: () => {},
+    });
+    const operation = { workspace: { workspaceId: "ws 1" }, assertCurrent: () => {} };
+    const { ok: _ok, ...fields } = json;
+    await expect(
+      json === retuned
+        ? grants.retune(operation, { ...grant, access: "edit" })
+        : grants.revoke(operation, grant),
+    ).resolves.toEqual(fields);
+  }
 });

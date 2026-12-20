@@ -1082,7 +1082,7 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ### `dohc_share_canvas`
 
-Share a canvas (folder, id or title) with one person by email at view, comment or edit (default view), with its Room and the lists you own that you name. A list without operationIds brings its read operations; below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share; the Room's agent can't. Returns shareId, grantId and any invite link.
+Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, any invite link and whether the invitation was emailed.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1091,11 +1091,11 @@ Sharing belongs to the original workspace and its owner. Shared profiles do not 
 - `level`: `"view" | "comment" | "edit"`
 - `lists`: `({ datasetId: string, operationIds?: string[] })[]`
 
-Returns `{ shareId, grantId, access, browserInvitationUrl? }`.
+Returns `{ canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent } }`.
 
 ### `dohc_set_share_level`
 
-Change a share's level to view, comment or edit. A canvas share's Room and lists follow. The Room's agent can't.
+Change a share's level to view, comment or edit. A canvas share's Room and lists follow. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1107,7 +1107,7 @@ Returns `{ grantId, access, status }`.
 
 ### `dohc_end_share`
 
-End a share, with a canvas share's Room and lists. To undo, share again. The Room's agent can't.
+End a share, with a canvas share's Room and lists. To undo, share again. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -2101,13 +2101,13 @@ dohc share canvas <canvas> [options]
 
 Share a canvas, its Room and the lists you name with one person by email.
 
-<canvas> is a folder, id or title from dohc canvas list. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read. You or an agent you run can share. The Room's agent can't, since anyone who posts in the Room can ask it.
+<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read. You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
 
 - `--to <email>`: The person to share with.
 - `--level <view|comment|edit>`: What they can do. Default: view.
-- `--list <datasetId[=operationId,...]>`: Include a list you own, with these operations or its read operations. Repeat for each list.
+- `--list <datasetId[=operationId,...]>`: Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.
 
-With `--json`, prints `{ schemaVersion, shareId, grantId, access, browserInvitationUrl? }`.
+With `--json`, prints `{ schemaVersion, canvas: { folder, title }, shareId, grantId, access, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent } }`.
 
 #### `dohc share level`
 
@@ -2116,6 +2116,8 @@ dohc share level <shareId> <grantId> <view|comment|edit> [options]
 ```
 
 Change a share's level. A canvas share's Room and lists follow.
+
+You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
 
 With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 
@@ -2126,6 +2128,8 @@ dohc share end <shareId> <grantId> [options]
 ```
 
 End a share, with a canvas share's Room and lists. To undo, share again.
+
+You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
 
 With `--json`, prints `{ schemaVersion, grantId, access, status }`.
 

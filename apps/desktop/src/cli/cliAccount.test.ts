@@ -30,6 +30,7 @@ function options(serverAccount?: CliServerOptions["serverAccount"]) {
     localPersonId: () => "person",
     agentRunSlot: () => null,
     anyAgentRun: () => false,
+    anyRoomOrAutomationRun: () => false,
     agentRunWorkspace: () => undefined,
     agentRunBySecret: () => null,
     connectedAgent: async () => null,

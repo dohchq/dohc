@@ -2913,6 +2913,8 @@ function withDeclaredVerbs(
 }
 
 /** Every command and verb the CLI dispatches. Help reads this table too. */
+const SHARE_WHO =
+  "You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.";
 const SHARE_CANVAS_ISSUES: Record<string, string> = {
   canvas: "Provide a canvas.",
   to: "Provide the person's email with --to.",
@@ -3287,13 +3289,13 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           {
             name: "--list",
             value: "datasetId[=operationId,...]",
-            text: "Include a list you own, with these operations or its read operations. Repeat for each list.",
+            text: "Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.",
           },
         ],
         notes: [
-          "<canvas> is a folder, id or title from dohc canvas list.",
+          "<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title.",
           "They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read.",
-          "You or an agent you run can share. The Room's agent can't, since anyone who posts in the Room can ask it.",
+          SHARE_WHO,
         ],
         parse: (input) => {
           const [canvas, ...extra] = input.operands;
@@ -3323,6 +3325,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         capabilityId: "share.grant.access.set",
         summary: "Change a share's level. A canvas share's Room and lists follow.",
         operands: "<shareId> <grantId> <view|comment|edit>",
+        notes: [SHARE_WHO],
         parse: (input) => {
           const [shareId, grantId, level, ...extra] = input.operands;
           noExtraArgs(extra, "share level");
@@ -3337,6 +3340,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         capabilityId: "share.grant.revoke",
         summary: "End a share, with a canvas share's Room and lists. To undo, share again.",
         operands: "<shareId> <grantId>",
+        notes: [SHARE_WHO],
         parse: (input) => {
           const [shareId, grantId, ...extra] = input.operands;
           noExtraArgs(extra, "share end");

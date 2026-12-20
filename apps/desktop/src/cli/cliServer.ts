@@ -632,7 +632,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   canvasShares?: {
     create(
       body: import("../ipc/canvasShareActions").CanvasShareBody,
-    ): Promise<CliResultByVerb["shareCanvas"]>;
+    ): Promise<Omit<CliResultByVerb["shareCanvas"], "canvas">>;
     setLevel(
       input: import("@dohc/workspace-contracts/canvas-share").ShareLevelInput,
     ): Promise<CliResultByVerb["shareLevel"]>;
@@ -880,6 +880,8 @@ export interface CliServerOptions {
   agentRunSlot(workspaceId: string): AgentRunSlot;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
+  // Whether a Room run or an automation-chained run is active in any workspace.
+  anyRoomOrAutomationRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
   browser?(): CliBrowser | undefined;
   agentRunWorkspace(runId: string): string | undefined;
@@ -1057,13 +1059,20 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
   }
 }
 
-// Anyone who can post in a Room can ask its agent, so a Room run never
-// shares, re-levels or ends a share: not here, and not with its secret from
-// another home. While one works here, only an agent you run gets through.
-function refuseRoomAgentShare(context: CliWorkspaceContext): void {
-  if ((context.inRoomRun && !context.connected) || context.callerRun?.room)
+// Anyone who can post in a Room can ask its agent, and an automation acts on
+// what it receives, so neither shares, re-levels or ends a share, in any home.
+// While either works on this computer, the socket can't tell a person from
+// them, so only a run that proves it is neither, or an agent you run, gets through.
+function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions): void {
+  if (context.unmatchedRunSecret)
+    throw new CliCommandError("This agent run ended. Start a new run to try again.");
+  if (context.callerRun?.room || context.chainedRun)
     throw new CliCommandError(
-      "The Room's agent can't share canvases. Share it yourself, ask an agent you run, or try again after the Room's run ends.",
+      "A Room's agent or an automation can't share canvases. Share it yourself or ask an agent you run.",
+    );
+  if (!context.run && !context.connected && (context.inRoomRun || options.anyRoomOrAutomationRun()))
+    throw new CliCommandError(
+      "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
     );
 }
 
@@ -2899,7 +2908,7 @@ async function dispatchWorkspace(
         connectionId: request.args.connectionId,
       });
     case "shareCanvas":
-      refuseRoomAgentShare(context);
+      refuseRunShare(context, options);
       return shareCanvas(context, {
         canvas: request.args.canvas,
         to: request.args.to,
@@ -2908,7 +2917,7 @@ async function dispatchWorkspace(
       });
     case "shareLevel":
     case "shareEnd": {
-      refuseRoomAgentShare(context);
+      refuseRunShare(context, options);
       if (context.readOnly || !context.canvasShares)
         throw new CliCommandError("Open the original workspace to change its shares.");
       const grant = { shareId: request.args.shareId, grantId: request.args.grantId };
