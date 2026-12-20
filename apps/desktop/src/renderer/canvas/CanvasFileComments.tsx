@@ -143,7 +143,7 @@ export function FileCommentsColumn(props: {
   } | null>(null);
   const [posting, setPosting] = useState(false);
   const column = useRef<HTMLElement | null>(null);
-  const [scrollTo, setScrollTo] = useState<string | null>(null);
+  const [scrollTo, setScrollTo] = useState<{ threadId: string; messageId?: string } | null>(null);
   // Opens Resolved for the comment a Notice or highlight asked for, not for any selection.
   const [requested, setRequested] = useState<string | null>(null);
   // A card moves between the open list and Resolved, so its typed reply lives here.
@@ -160,17 +160,25 @@ export function FileCommentsColumn(props: {
     else {
       const threadId = request.threadIds[0] ?? null;
       setSelected(threadId);
-      setScrollTo(threadId);
+      setScrollTo(
+        threadId === null
+          ? null
+          : { threadId, ...(request.messageId ? { messageId: request.messageId } : {}) },
+      );
       setRequested(threadId);
     }
   }, [onOpen, path, request, workspaceId]);
   // A Notice can open the window before its comments load, so scroll once the card is there.
+  // A card can be taller than the column, so a reply's Notice scrolls to that reply.
   useEffect(() => {
     const card = [
       ...(column.current?.querySelectorAll<HTMLElement>("[data-thread-id]") ?? []),
-    ].find((each) => each.dataset.threadId === scrollTo);
+    ].find((each) => each.dataset.threadId === scrollTo?.threadId);
     if (!card) return;
-    card.scrollIntoView({ block: "nearest" });
+    const reply = [...card.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (each) => each.dataset.messageId === scrollTo?.messageId,
+    );
+    (reply ?? card).scrollIntoView({ block: "nearest" });
     setScrollTo(null);
   }, [scrollTo, threads.ready]);
 
@@ -466,6 +474,7 @@ function CommentCard(props: {
           <li
             key={message.id}
             data-testid="file-comment-message"
+            data-message-id={message.id}
             data-author-kind={message.authorKind}
           >
             <div className="flex items-center gap-1.5 text-[12px]">
