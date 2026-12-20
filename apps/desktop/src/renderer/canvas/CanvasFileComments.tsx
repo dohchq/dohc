@@ -36,6 +36,8 @@ type Comment = {
   messages: ChatMessageRecord[];
   resolvedBy: string[];
   resolvedByMe: boolean;
+  // A ✅ only its author takes back keeps the comment resolved.
+  resolvedByOthers: boolean;
 };
 type Read = { kind: "ready"; canStart: boolean; comments: Comment[] } | { kind: "updating" };
 
@@ -66,14 +68,15 @@ export function useFileCommentThreads(props: {
           const marks = reactions.filter(
             (each) => each.messageId === last?.id && each.emoji === RESOLVED,
           );
+          // Your agent's ✅ is its own reaction, so you take it back by replying.
+          const mine = (each: (typeof marks)[number]) =>
+            each.authorId === viewerAuthorId && each.authorKind === "human";
           return {
             thread,
             messages,
             resolvedBy: marks.map((each) => each.authorDisplayName),
-            // Your agent's ✅ is its own reaction, so you take it back by replying.
-            resolvedByMe: marks.some(
-              (each) => each.authorId === viewerAuthorId && each.authorKind === "human",
-            ),
+            resolvedByMe: marks.some(mine),
+            resolvedByOthers: marks.some((each) => !mine(each)),
           };
         }),
       );
@@ -408,6 +411,22 @@ function CommentCard(props: {
       props.report("dohc could not change the comment.", error);
     }
   };
+  // Taking back your ✅ opens the comment only when no one else's is there.
+  // Otherwise a reply opens it for everyone, as any reply does.
+  const openAgain = async (event: MouseEvent) => {
+    if (!props.comment.resolvedByOthers) return mark(event, "removed");
+    event.stopPropagation();
+    try {
+      await bridge().sendChatMessage({
+        workspaceId: props.workspaceId,
+        threadId: thread.id,
+        body: "Opened again",
+      });
+      props.onRead();
+    } catch (error) {
+      props.report("dohc could not open the comment again.", error);
+    }
+  };
   const send = async () => {
     const body = reply.trim();
     if (!body || sending) return;
@@ -438,7 +457,7 @@ function CommentCard(props: {
           {props.comment.resolvedByMe ? (
             <button
               type="button"
-              onClick={(event) => void mark(event, "removed")}
+              onClick={(event) => void openAgain(event)}
               className="cursor-pointer rounded-md px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink"
             >
               Open again
