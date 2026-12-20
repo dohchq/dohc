@@ -179,12 +179,13 @@ export default function Arrange(props: Props) {
       // The server refuses the whole save for an added App that is no longer approved as it was when added. Read the
       // catalog again, and save once more with each added App as it is now and one no longer approved left out.
       if (!result.ok && !drawingDraft && apps && added.some((a) => a.source.kind === "app")) {
-        await apps.refresh().catch(() => undefined);
+        await apps.refresh();
         if (!valid()) return;
         const { apps: catalog, problem } = apps.state();
-        const now = problem
-          ? null
-          : arrangement.approvedNow(cards, arrangement.appChoices(catalog));
+        const now =
+          problem || !catalog
+            ? null
+            : arrangement.approvedNow(cards, arrangement.appChoices(catalog));
         if (now) {
           ({ cards, left } = now);
           requestId = pending.current = randomUUID();
@@ -221,14 +222,16 @@ export default function Arrange(props: Props) {
       close();
     } catch {
       if (valid())
+        // The latest save, which sends the draft as it is now: a save may have changed it.
         report(notice, words.saveFailed, undefined, () => {
-          if (valid()) void save();
+          if (valid()) void saveLatest.current();
         });
     } finally {
       busy.current = false;
       if (valid()) setSaving(false);
     }
   }
+  const saveLatest = useLatest(save);
   const ordered = useMemo(
     () => [...cards].sort((a, b) => (a.id === selection ? 1 : b.id === selection ? -1 : a.z - b.z)),
     [cards, selection],
