@@ -121,6 +121,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     const otherPage = await otherBrowser.newPage();
     await openDesktopApproval(right, otherPage, stack.account.origin);
     await approveDesktop(otherPage, account);
+    await right.page.getByRole("button", { name: "Use a workspace code" }).click();
     await expect(right.page.getByTestId("join-sync-code")).toBeEnabled();
     await right.page.getByTestId("join-sync-code").fill(syncCode);
     await chooseJoinFolder(right.page);

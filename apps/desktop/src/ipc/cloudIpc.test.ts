@@ -383,6 +383,7 @@ async function harness() {
     handlers.get(channel)!({ sender: "window", trusted }, payload);
   const joinPayload = {
     rootPath,
+    sessionKey: chatShareSessionKey(credentials),
     syncCode: buildSyncCode({ workspaceId: "joined", relayUrl: credentials.relayUrl! }),
   };
   return {
@@ -667,6 +668,41 @@ describe("registered cloud handlers", () => {
       passphrase: "relink passphrase",
     });
     expect(h.steps).toEqual(["claim", "enroll", "collections", "remote", "enable", "unlocked"]);
+  });
+
+  it("rejects a choice from a different account on the same server before reading it", async () => {
+    const h = await harness();
+    h.login.credentials.mockResolvedValue({ ...credentials, userId: "other" });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /session changed/,
+    );
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.mkdir).not.toHaveBeenCalled();
+  });
+
+  it("stops a join when the account changes during folder confirmation", async () => {
+    const h = await harness();
+    h.confirmFolder.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, userId: "other" });
+      return true;
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /session changed/,
+    );
+    expect(h.mkdir).not.toHaveBeenCalled();
+  });
+
+  it("rolls back a pending join when the account changes during the first pull", async () => {
+    const h = await harness();
+    h.enable.mockImplementationOnce(async () => {
+      h.cache.clear();
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /Files stay in/,
+    );
+    expect(h.steps).not.toContain("complete");
+    expect(h.registry.has("joined")).toBe(false);
+    expect(h.removeJoinedWorkspace).toHaveBeenCalledOnce();
   });
 
   it("validates protected-file passphrase before confirming or creating the join folder", async () => {

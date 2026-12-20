@@ -455,8 +455,7 @@ export function registerCloudIpcHandlers<
     },
   );
 
-  // Join a synced workspace on this machine: sync code from the
-  // machine that already has it + a locally picked empty folder. Everything
+  // Join a synced workspace on this machine. Everything
   // is validated before any local state is created, so a mistyped code can
   // never mint an empty workspace; the first pull brings files, history,
   // and chats through the same engine sync path every later pull uses.
@@ -470,6 +469,16 @@ export function registerCloudIpcHandlers<
       );
     }
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
+    function assertJoinSession() {
+      if (
+        dependencies.sessionChanging() ||
+        currentCredentials() !== credentials ||
+        chatShareSessionKey(credentials) !== input.sessionKey
+      ) {
+        throw new Error("Your server session changed. Choose the home again.");
+      }
+    }
+    assertJoinSession();
     if (!credentials.relayUrl || !relayUrlsMatch(credentials.relayUrl, parsed.relayUrl)) {
       // Security gate, not cosmetics: the session token is only ever sent to
       // the relay this machine signed in with — never to a URL that arrived
@@ -504,6 +513,7 @@ export function registerCloudIpcHandlers<
           "That workspace has not synced anything yet. Check that sync is on for it on the other computer, then try again.",
         );
       }
+      assertJoinSession();
       const envelopeJson = await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay });
       if (envelopeJson !== null) {
         await verifyWorkspacePassphrase({
@@ -523,6 +533,7 @@ export function registerCloudIpcHandlers<
       }
       throw error;
     }
+    assertJoinSession();
     if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, event))) {
       throw cloudSyncFolderCancelledError();
     }
@@ -530,13 +541,16 @@ export function registerCloudIpcHandlers<
     // The bootstrap binds the engine's relay client, and a join can start
     // before the daemon handshake now that the window loads during it.
     await engineDaemonStartup();
+    assertJoinSession();
     await mkdir(rootPath, { recursive: true });
+    assertJoinSession();
     let summary!: ReturnType<typeof WorkspaceSummary.parse>;
     desktopMarks.mark("workspace-join-start");
     await createJoinedWorkspace({
       workspaceId: parsed.workspaceId,
       rootPath,
       prepare: async (created) => {
+        assertJoinSession();
         summary = WorkspaceSummary.parse(created);
         // Bootstrap the relay coordinate through a capture-free daemon session
         // before registration exposes the workspace or activity.open can build
@@ -559,6 +573,7 @@ export function registerCloudIpcHandlers<
             await installWorkspaceDataKey(created.rootPath, unwrapped),
         });
 
+        assertJoinSession();
         return { ...created, joinBootstrapPending: true };
       },
       populate: async (created) => {
@@ -572,11 +587,14 @@ export function registerCloudIpcHandlers<
         await openWorkspaceActivity(created, {
           afterActivityOpen: () =>
             withWorkspaceSyncTransition(created.workspaceId, async () => {
+              assertJoinSession();
               await setWorkspaceRemote(created.workspaceId, {
                 serverUrl: credentials.serverUrl,
                 ownerUserId: credentials.userId,
               });
+              assertJoinSession();
               await activity.enableCloud(created, { joinBootstrap: true });
+              assertJoinSession();
               completeWorkspaceJoinBootstrap(created.workspaceId);
             }),
         });

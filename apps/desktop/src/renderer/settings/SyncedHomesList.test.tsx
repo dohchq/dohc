@@ -5,15 +5,7 @@ import { deferred } from "../../testing/deferred";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { SyncedHomesList } from "./SyncedHomesList";
 
-type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
-const sessionListeners = new Set<(event: SessionEvent) => void>();
-const bridgeMock = {
-  listCloudSyncedHomes: vi.fn(),
-  onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
-    sessionListeners.add(listener);
-    return () => sessionListeners.delete(listener);
-  }),
-};
+const bridgeMock = { listCloudSyncedHomes: vi.fn() };
 vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
 
 const RELAY = "https://relay.example.test";
@@ -23,7 +15,6 @@ const listed = (...homes: { workspaceId: string; name: string | null }[]) => ({
 
 beforeEach(() => {
   bridgeMock.listCloudSyncedHomes.mockReset();
-  sessionListeners.clear();
 });
 afterEach(cleanup);
 
@@ -45,12 +36,29 @@ describe("SyncedHomesList", () => {
     expect(onPick).toHaveBeenCalledWith(buildSyncCode({ workspaceId: "home-a", relayUrl: RELAY }));
   });
 
-  it("shows nothing when the server can't list homes", async () => {
-    const failed = Promise.reject(new Error("offline"));
-    bridgeMock.listCloudSyncedHomes.mockReturnValue(failed);
+  it("distinguishes loading, failure and an empty list, and retries in place", async () => {
+    const first = deferred<ReturnType<typeof listed>>();
+    bridgeMock.listCloudSyncedHomes
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(listed());
     render(<SyncedHomesList account="a" onPick={vi.fn()} />);
-    await failed.catch(() => undefined);
-    expect(screen.queryByTestId("synced-homes")).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("Looking for synced homes");
+    await act(async () => first.reject(new Error("offline")));
+    expect(screen.getByRole("alert").textContent).toContain("could not load");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/No other synced homes/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(bridgeMock.listCloudSyncedHomes).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes two homes with the same name", async () => {
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue(
+      listed({ workspaceId: "home-a", name: "Studio" }, { workspaceId: "home-b", name: "Studio" }),
+    );
+    const onPick = vi.fn();
+    render(<SyncedHomesList account="a" onPick={onPick} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Studio.*home-b/ }));
+    expect(onPick).toHaveBeenCalledWith(buildSyncCode({ workspaceId: "home-b", relayUrl: RELAY }));
   });
 
   it("clears one account's homes at once when another signs in, and lists the new account's", async () => {
@@ -68,41 +76,6 @@ describe("SyncedHomesList", () => {
     expect(screen.getByText("Garage")).toBeTruthy();
   });
 
-  it("clears the list when this computer signs out elsewhere, and reads it again once settled", async () => {
-    bridgeMock.listCloudSyncedHomes
-      .mockResolvedValueOnce(listed({ workspaceId: "home-a", name: "Studio" }))
-      .mockResolvedValueOnce(listed());
-    render(<SyncedHomesList account="a" onPick={vi.fn()} />);
-    await screen.findByText("Studio");
-    act(() => {
-      for (const listener of sessionListeners) listener({ sessionKey: null, phase: "changing" });
-    });
-    expect(screen.queryByText("Studio")).toBeNull();
-    await act(async () => {
-      for (const listener of sessionListeners) listener({ sessionKey: null, phase: "ready" });
-    });
-    expect(bridgeMock.listCloudSyncedHomes).toHaveBeenCalledTimes(2);
-    expect(screen.queryByTestId("synced-homes")).toBeNull();
-  });
-
-  it("drops an in-flight read from the old account when changing fires before ready", async () => {
-    const first = deferred<ReturnType<typeof listed>>();
-    bridgeMock.listCloudSyncedHomes
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(listed({ workspaceId: "home-b", name: "Garage" }));
-    render(<SyncedHomesList account="a" onPick={vi.fn()} />);
-    act(() => {
-      for (const listener of sessionListeners) listener({ sessionKey: null, phase: "changing" });
-    });
-    await act(async () => first.resolve(listed({ workspaceId: "home-a", name: "Studio" })));
-    expect(screen.queryByText("Studio")).toBeNull();
-    await act(async () => {
-      for (const listener of sessionListeners) listener({ sessionKey: "b", phase: "ready" });
-    });
-    expect(await screen.findByText("Garage")).toBeTruthy();
-    expect(screen.queryByText("Studio")).toBeNull();
-  });
-
   it("paints nothing when the list answers after the page closed", async () => {
     const late = deferred<ReturnType<typeof listed>>();
     bridgeMock.listCloudSyncedHomes.mockReturnValue(late.promise);
@@ -112,7 +85,7 @@ describe("SyncedHomesList", () => {
     await act(async () => late.resolve(listed({ workspaceId: "home-a", name: "Studio" })));
     expect(screen.queryByText("Studio")).toBeNull();
     expect(errors).not.toHaveBeenCalled();
-    expect(sessionListeners.size).toBe(0);
+
     errors.mockRestore();
   });
 });

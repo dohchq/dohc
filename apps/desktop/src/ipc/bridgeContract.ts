@@ -4713,10 +4713,10 @@ export const workspaceSyncOperations = {
   },
 } as const satisfies OperationTable;
 
-// Join a synced workspace on this machine: a sync code copied from
-// the machine that already has the workspace, plus a local folder chosen
-// through the picker (main re-validates the approved-root provenance).
+// The same join handles a home picked by name and a pasted code. The session
+// stamp only rejects stale choices. Main supplies the account and relay.
 export const CloudJoinWorkspacePayload = z.object({
+  sessionKey: z.string().min(1),
   syncCode: z.string().min(1).max(4096),
   rootPath: z.string().min(1).max(4096),
   passphrase: z.string().max(4096).optional(),

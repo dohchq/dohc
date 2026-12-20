@@ -48,6 +48,7 @@ export function CanvasFirstRun(props: {
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
 }) {
   const [route, setRoute] = useState<"share" | "join" | null>(null);
+  const [joining, setJoining] = useState(false);
   const [retryServerUrl, setRetryServerUrl] = useState("");
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
@@ -256,15 +257,17 @@ export function CanvasFirstRun(props: {
             </div>
           </Overlay>
         ) : route === "join" ? (
-          <Overlay onClose={closeRoute} panelProps={dialogPanel("Join a synced workspace")}>
-            <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-              <JoinSyncedWorkspace
-                onWorkspaceReady={props.onWorkspaceReady}
-                onBack={closeRoute}
-                onConnectionError={connectionNotices.reporter(reopen("join"))}
-                initialServerUrl={retryServerUrl}
-              />
-            </div>
+          <Overlay
+            onClose={joining ? undefined : closeRoute}
+            panelProps={dialogPanel("Join a synced workspace")}
+          >
+            <JoinSyncedWorkspace
+              onWorkspaceReady={props.onWorkspaceReady}
+              onJoiningChange={setJoining}
+              onBack={closeRoute}
+              onConnectionError={connectionNotices.reporter(reopen("join"))}
+              initialServerUrl={retryServerUrl}
+            />
           </Overlay>
         ) : null}
         {privacyOpen && effectivePrivacy ? (
