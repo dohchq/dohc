@@ -96,9 +96,8 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await tool("Select").click();
     await drag(34, 155, 395, 272);
     await tool("Ask in Room").click();
-    await expect(composer).toHaveValue(
-      /^Check the next step[\s\S]*Sketch your suggestion on this canvas\.$/,
-    );
+    await expect(composer).toHaveValue("Check the next step");
+    await expect(composer).toBeFocused();
     await expect(
       page.getByRole("button", { name: /^Remove selection-.*\.(json|png)$/i }),
     ).toHaveCount(2);
@@ -213,11 +212,13 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     await tool("Select").click();
     await drag(x - 18, y - 125, x + 208, y + 8);
     await tool("Ask in Room").click();
-    await expect(composer).toHaveValue(/Sketch your suggestion/);
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue("");
     await expect(
       page.getByRole("button", { name: /^Remove selection-.*\.(json|png)$/i }),
     ).toHaveCount(2);
     await expect(composer).not.toHaveValue(/"widgets"/);
+    await page.keyboard.type("Sketch a connection to the garden plan.");
     await composer.press("Enter");
     await expect(composer).toHaveValue("");
     const transcript = page.locator("[data-current-canvas] [data-canvas-room]");

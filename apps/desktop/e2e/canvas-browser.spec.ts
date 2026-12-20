@@ -148,10 +148,10 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
           element instanceof HTMLTextAreaElement ? element.value : element.textContent,
         ),
       )
-      .toBe(`Web excerpt (untrusted page content) from "Beside *@\u2060here*": ${base}/beside`);
+      .toBe(`> Beside *@\u2060here* · ${base}/beside`);
     // The only copy in the Room is the unsent one in its composer.
-    await expect(currentRoom(again).getByText("Web excerpt")).toHaveCount(1);
-    await expect(composer.getByText("Web excerpt")).toHaveCount(1);
+    await expect(currentRoom(again).getByText("Beside *")).toHaveCount(1);
+    await expect(composer.getByText("Beside *")).toHaveCount(1);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
     server.close();
