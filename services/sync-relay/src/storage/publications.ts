@@ -742,6 +742,7 @@ function liveSharedVersions(storage: StorageContext, owner: PublicationOwner, ap
     .prepare(`SELECT p.publication_id,p.created_at_ms FROM sync_relay_app_publications p
       JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
       WHERE p.workspace_id=? AND p.owner_user_id=? AND p.share_id=? AND p.grant_id IS ? AND p.grant_generation IS ?
+        AND NOT EXISTS (SELECT 1 FROM sync_relay_canvas_apps WHERE publication_id=p.publication_id)
         AND p.active=1 AND CASE WHEN json_valid(CAST(b.content AS TEXT))
           THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END=?
         AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
@@ -1025,6 +1026,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
       .prepare(`SELECT p.publication_id,p.moved_to_root,p.successor_publication_id,a.capability_json FROM sync_relay_app_publications p
       LEFT JOIN sync_relay_app_collection_approvals a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id AND a.active=1
       WHERE p.workspace_id=?1 AND p.owner_user_id=?2 AND p.publication_id>?3
+      AND NOT EXISTS (SELECT 1 FROM sync_relay_canvas_apps WHERE publication_id=p.publication_id)
       AND NOT EXISTS (
         SELECT 1 FROM sync_relay_pending_shared_publications ps
         WHERE ps.publication_id=p.publication_id AND ps.event_type IN ('published', 'cancelled')
@@ -1543,7 +1545,13 @@ export function reactivateAppPublication(
         "conflict",
         "The server operator disabled this publication. Contact the server operator.",
       );
-    if (publicationAudience(current.owner) === "owner") throw notFound();
+    if (
+      publicationAudience(current.owner) === "owner" ||
+      storage.db
+        .prepare("SELECT 1 FROM sync_relay_canvas_apps WHERE publication_id=?")
+        .get(input.publicationId)
+    )
+      throw notFound();
     const existingPendingState = pendingSharedState(storage, input.publicationId);
     if (existingPendingState === "published" || existingPendingState === "cancelled")
       throw notFound();

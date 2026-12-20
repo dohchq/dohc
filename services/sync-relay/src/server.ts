@@ -14,6 +14,7 @@ import { normalizeLinkRefusal } from "./linkRefusal";
 import type { AppPublicationLimits } from "@dohc/security-contract/app-publication";
 import type { AppBackendAdmissionLimits } from "./appBackendAdmission";
 import { createDatasetAppRoutes, createDatasetRoutes } from "./datasetRoutes";
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-host";
 import { createAppEventWaits } from "./appEventWaits";
 import { createDatasetReplicaRoutes } from "./datasetReplicaRoutes";
 import { createDatasetRecoveryExport } from "./datasetRecoveryExport";
@@ -163,6 +164,8 @@ import {
 import { createShareSummaries } from "./shareSummaries";
 import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
 import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
+import { canvasAppFor } from "./storage/canvasApps";
+import type { StorageContext } from "./storage/context";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
@@ -1520,6 +1523,7 @@ export function createSyncRelayHandler({
     ...(datasetHost
       ? {
           readiness: datasetHost.publicationReadiness,
+          publishCanvasApp: datasetHost.publishCanvasApp,
           isOwnerPublicationServable(
             workspaceId: string,
             ownerUserId: string,
@@ -1636,6 +1640,89 @@ export function createSyncRelayHandler({
     );
     return await respond(request, route, { kind: "user", userId: actor.userId });
   };
+  const respondToCanvasApp: RelayRouteHandler<"canvas-app"> | undefined =
+    datasetHost && respondToDatasetApp && appPublicationLimits && accountUsageSessions
+      ? async (request, route) => {
+          const session = () => bearerAccountSession(storage, accountUsageSessions, request);
+          const caller = await session();
+          if (caller.clientKind !== "desktop") throw notFound();
+          const { grant, share } = requireShareAction(route.shareId, caller.userId, "read");
+          const publicationId = canvasAppFor(
+            storage as StorageContext,
+            grant.grantId,
+            route.reference,
+          );
+          if (!publicationId) throw notFound();
+          const auth = {
+            kind: "named" as const,
+            workspaceId: share.workspaceId,
+            userId: caller.userId,
+            grantId: grant.grantId,
+            canvas: { reference: route.reference, sessionId: caller.sessionId },
+            launch: {
+              authorizeOperation: check,
+              async recheck() {
+                const again = await session();
+                if (
+                  again.sessionId !== caller.sessionId ||
+                  again.userId !== caller.userId ||
+                  again.clientKind !== "desktop"
+                )
+                  throw notFound();
+                check();
+              },
+            },
+          };
+          const resolve = () => {
+            try {
+              return datasetHost.servedPublication(auth, publicationId);
+            } catch (error) {
+              if (error instanceof DatasetHostError) throw notFound();
+              throw error;
+            }
+          };
+          const app = resolve();
+          const accessRevision = app?.authority.authorityToken;
+          if (!app || !accessRevision || app.local || app.authority.caller.kind !== "named")
+            throw notFound();
+          function check() {
+            if (resolve()?.authority.authorityToken !== accessRevision) throw notFound();
+          }
+          if (route.action === "descriptor") {
+            if (request.method !== "GET" || new URL(request.url).search) throw notFound();
+            await auth.launch.recheck();
+            return Response.json(
+              {
+                publicationId,
+                authorityRevision: app.authorityRevision,
+                accessRevision,
+                files: app.candidate.files,
+              },
+              { headers: { "cache-control": "private, no-store" } },
+            );
+          }
+          if (request.headers.get("x-dohc-canvas-revision") !== accessRevision) throw notFound();
+          const answer = await respondToDatasetApp(
+            request,
+            {
+              route: "app-backend",
+              publicationId,
+              workspaceId: share.workspaceId,
+              action: route.action,
+              sha256: route.sha256,
+            },
+            auth,
+            true,
+          );
+          try {
+            await auth.launch.recheck();
+            return answer;
+          } catch (error) {
+            await answer.body?.cancel().catch(() => {});
+            throw error;
+          }
+        }
+      : undefined;
   const respondToNamedDataset: RelayRouteHandler<"named-dataset"> | undefined = respondToDataset
     ? async (request, route) => {
         const authorization = request.headers.get("authorization");
@@ -1984,6 +2071,7 @@ export function createSyncRelayHandler({
     "link-log": respondToLinkRead,
     "link-blob": respondToLinkRead,
     "named-dataset": respondToNamedDataset,
+    "canvas-app": respondToCanvasApp,
     dataset: respondToWorkspaceDataset,
     "dataset-replica": respondToWorkspaceDataset,
     "member-apps":

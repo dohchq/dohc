@@ -11,6 +11,8 @@ export type AppBackendAuth =
       workspaceId: string;
       userId: string;
       grantId?: string;
+      /** Set only by the received canvas handler after resolving the recipient's share. */
+      canvas?: { reference: string; sessionId: string };
       /** The owner's agent making this change, as the owner's computer reports it. Provenance only. */
       agent?: { depth: number; agentId?: string };
       /**
@@ -18,11 +20,11 @@ export type AppBackendAuth =
        * phone launch, only these reach an Owner Publication.
        */
       device?: "phone" | "desktop";
-      /** A phone launch's binding, which the owner's authority checks at admission, before each commit, and inside it. */
+      /** A phone or received canvas launch, checked at admission, before each commit and inside it. */
       launch?: PhoneAppLaunchGuard;
     };
 
-/** What a phone launch is bound to, checked again while its request works. */
+/** What an app launch is bound to, checked again while its request works. */
 export interface PhoneAppLaunchGuard {
   /** Reads only relay storage, so it runs inside a commit. Throws not-found once the launch's reach has ended. */
   authorizeOperation(): void;

@@ -108,7 +108,49 @@ export function fixture() {
       )
       .run(),
   );
-  const bytes = Buffer.from("document.body.textContent='app'");
+  const { candidate, bytes } = appBuild();
+  const publication = storage.publishAppPublication({
+    workspaceId: "w",
+    ownerUserId: "owner",
+    shareId: "s",
+    grantId: "g",
+    generation: 1,
+    candidate,
+    limits,
+    nowMs: 5,
+    blobs: [{ sha256: sha(bytes), bytes }],
+  });
+  return {
+    get storage() {
+      return storage;
+    },
+    publicationId: publication.publicationId,
+    restart() {
+      storage.close();
+      storage = openSyncRelayStorage(path) as StorageContext;
+    },
+    link(id: string, expiresAtMs = 1000): AppBackendAuth {
+      storage.mintLinkSession({
+        session: {
+          sessionId: `session-${id}`,
+          capabilityHash: `capability-${id}`,
+          grantId: "g",
+          generation: 1,
+          mintedAtMs: 2,
+          expiresAtMs,
+        },
+      });
+      return {
+        kind: "link",
+        capabilityHash: `capability-${id}`,
+        profileTokenHash: `profile-${id}`,
+      };
+    },
+  };
+}
+
+export function appBuild(text = "document.body.textContent='app'") {
+  const bytes = Buffer.from(text);
   const candidate = parseAppPublicationCandidate(
     {
       versionId: "main",
@@ -152,42 +194,5 @@ export function fixture() {
     compiler: candidate.compilerIdentity,
     bundleDigest: candidate.bundleDigest,
   });
-  const publication = storage.publishAppPublication({
-    workspaceId: "w",
-    ownerUserId: "owner",
-    shareId: "s",
-    grantId: "g",
-    generation: 1,
-    candidate,
-    limits,
-    nowMs: 5,
-    blobs: [{ sha256: sha(bytes), bytes }],
-  });
-  return {
-    get storage() {
-      return storage;
-    },
-    publicationId: publication.publicationId,
-    restart() {
-      storage.close();
-      storage = openSyncRelayStorage(path) as StorageContext;
-    },
-    link(id: string, expiresAtMs = 1000): AppBackendAuth {
-      storage.mintLinkSession({
-        session: {
-          sessionId: `session-${id}`,
-          capabilityHash: `capability-${id}`,
-          grantId: "g",
-          generation: 1,
-          mintedAtMs: 2,
-          expiresAtMs,
-        },
-      });
-      return {
-        kind: "link",
-        capabilityHash: `capability-${id}`,
-        profileTokenHash: `profile-${id}`,
-      };
-    },
-  };
+  return { candidate, bytes };
 }
