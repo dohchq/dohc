@@ -684,7 +684,9 @@ fn create_sync_identity(
 /// impossible to create the stale Comment-only identity shape this function
 /// once supported for the removed received-chat push lane. A Comment view's
 /// chat now mints its own identity on its first post, as a member's does, and
-/// `push_share_view_groups` sends it, setting aside each op the relay refuses.
+/// `push_share_view_groups` sends it. An op the relay refuses on its own is
+/// set aside; a push refused whole, as when the share ended or dropped to
+/// View, leaves the posts queued.
 ///
 /// Idempotent by design — the caller runs it on every open and every refresh.
 /// An existing identity wins, so a later call cannot re-mint an origin and
