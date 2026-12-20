@@ -1217,6 +1217,27 @@ function Desk({
       height: Math.max(room.y + room.height, b.y + b.height) - y,
     });
   }, [current, expanded]);
+  // A Room opened at a message comes into view once its canvas has restored its own view.
+  const [roomReveal, setRoomReveal] = useState<{ canvas: string; card: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!roomReveal) return;
+    setRoomReveal(null);
+    const card = current?.layout.cards.find((c) => c.id === roomReveal.card);
+    if (roomReveal.canvas !== id || !card || !stage.current) return;
+    const { bounds: b } = card;
+    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const center = stage.current.center();
+    const { zoom } = cameraFor(roomReveal.canvas);
+    const halfW = area.width / (2 * zoom),
+      halfH = area.height / (2 * zoom);
+    if (
+      b.x < center.x - halfW ||
+      b.x + b.width > center.x + halfW ||
+      b.y < center.y - halfH ||
+      b.y + b.height > center.y + halfH
+    )
+      stage.current.centerOn(b);
+  }, [roomReveal, id, current]);
 
   function select(canvas: string) {
     if (!live.current) return;
@@ -1746,6 +1767,7 @@ function Desk({
     if (roomCanvas && roomCard) {
       select(roomCanvas.layout.id);
       setActive(roomCard.id);
+      setRoomReveal({ canvas: roomCanvas.layout.id, card: roomCard.id });
       setRoomFocus(
         messageId || threadId
           ? {
