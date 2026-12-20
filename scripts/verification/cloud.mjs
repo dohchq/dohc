@@ -295,6 +295,7 @@ export async function runJavascript(
         "--retries=1",
         "--reporter=list,json",
         ...(task.tag ? ["--grep", task.tag] : []),
+        ...(task.file ? [task.file] : []),
       ];
       const executable =
         task.kind === "accounts"

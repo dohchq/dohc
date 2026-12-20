@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { affectedPackages, packageReferences, readWorkspacePackages } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
@@ -297,6 +297,23 @@ export function nativeTestFiles(
   return new Set(files.filter((file) => native.has(file)));
 }
 
+/** The desktop spec files that mention a proof tag, as Playwright's --grep would find its tests. */
+export function desktopProofFiles(tag, directory = join(repoRoot, "apps/desktop/e2e")) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isFile() &&
+        entry.name.endsWith(".spec.ts") &&
+        // apps/desktop/playwright.config.ts ignores these folders.
+        !/(?:^|[\\/])(?:profiling|together)(?:[\\/]|$)/u.test(
+          relative(directory, entry.parentPath),
+        ) &&
+        readFileSync(join(entry.parentPath, entry.name), "utf8").includes(tag),
+    )
+    .map((entry) => fileId(join(entry.parentPath, entry.name)))
+    .sort();
+}
+
 export function manifestTasks(
   root,
   script,
@@ -471,8 +488,23 @@ export async function javascriptTasks({
       } finally {
         await ctx.close();
       }
-      for (const tag of desktopProofTags().required)
-        tasks.push({ id: `desktop:${tag}`, kind: "desktop", tag, native: true, weight: 35 });
+      for (const tag of desktopProofTags().required) {
+        // A proof whose tests sit in several spec files runs one file per task, so its files
+        // can go to different workers instead of adding up on one.
+        const files = desktopProofFiles(tag);
+        if (files.length < 2)
+          tasks.push({ id: `desktop:${tag}`, kind: "desktop", tag, native: true, weight: 35 });
+        else
+          for (const file of files)
+            tasks.push({
+              id: `desktop:${tag}:${file}`,
+              kind: "desktop",
+              tag,
+              file,
+              native: true,
+              weight: 35,
+            });
+      }
       tasks.push({ id: "accounts", kind: "accounts", native: true, weight: 20 });
     }
     for (const task of tasks) task.weight = durations[task.id] ?? task.weight;

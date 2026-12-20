@@ -934,3 +934,40 @@ for (const kind of ["desktop", "accounts"]) {
     },
   );
 }
+
+test("cloud desktop proof split by file runs the tag's tests in that file only", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cloud-desktop-file-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = "apps/desktop/e2e/proof.spec.ts";
+  const task = { id: `desktop:@proof:${file}`, kind: "desktop", tag: "@proof", file };
+  const record = { steps: [], tests: [], completed: [], flaky: [] };
+  const commands = [];
+  const executeCommand = async (_command, args, options) => {
+    commands.push(args);
+    writeFileSync(
+      options.env.PLAYWRIGHT_JSON_OUTPUT_NAME,
+      JSON.stringify({
+        stats: { expected: 1, flaky: 0, unexpected: 0, skipped: 0 },
+        suites: [
+          {
+            specs: [
+              {
+                file: "proof.spec.ts",
+                title: "@proof passes",
+                ok: true,
+                tests: [{ status: "expected", results: [{ status: "passed", retry: 0 }] }],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+  };
+  await runJavascript([{ ...task, tasks: [task], weight: 1 }], record, () => {}, undefined, {
+    executeCommand,
+    directory: root,
+  });
+  assert.equal(commands.length, 1);
+  assert.deepEqual(commands[0].slice(commands[0].indexOf("--grep")), ["--grep", "@proof", file]);
+  assert.deepEqual(record.completed, [task.id]);
+});
