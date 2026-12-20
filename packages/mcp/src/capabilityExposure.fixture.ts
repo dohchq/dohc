@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createDohcMcpServer } from "./server";
 
 export async function connectDesktopMcp({ command, args }: { command: string; args: string[] }) {
   const client = new Client({ name: "desktop-profile", version: "1" });
@@ -12,6 +11,7 @@ export async function connectDesktopMcp({ command, args }: { command: string; ar
 
 // Test-only transport. Listing tools performs no workspace reads or writes.
 export async function advertisedCapabilityTools(shareAccess?: "view" | "comment" | "edit") {
+  const { createDohcMcpServer } = await import("./server");
   const server = createDohcMcpServer({
     root: "/capability-snapshot",
     home: "/capability-home",

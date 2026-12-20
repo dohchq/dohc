@@ -358,9 +358,10 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         ]),
       );
       expect(JSON.stringify(resolved)).not.toContain(prices.datasetId);
-      expect(JSON.parse((await recipientCli("canvas", "show")).stdout)).toEqual(
-        read.structuredContent,
-      );
+      expect(JSON.parse((await recipientCli("canvas", "show")).stdout)).toEqual({
+        ...parseCliResult("canvasRead", read.structuredContent),
+        schemaVersion: expect.any(Number),
+      });
       await expect(recipientCli("canvas", "place", "--", reference)).rejects.toThrow(/read-only/);
       await cli("share", "end", shared.shareId, grantId);
       expect((await call("dohc_read_canvas")).isError).toBe(true);
