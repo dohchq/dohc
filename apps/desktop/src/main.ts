@@ -414,6 +414,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { webhookListingOf, webhooksAShareWouldPause } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -461,7 +462,7 @@ import { listCloudSyncedHomes } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
-import { createLocalChangeAuthor, stripWindowsAliasSuffix } from "@dohc/workspace-core";
+import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { CreateCollectionRecordPayload } from "./ipc/bridgeContract";
 import {
   collectionRecordWrites,
@@ -509,7 +510,7 @@ import {
 } from "./workspaces/relayShareJson";
 import { movedCollectionRemote } from "./workspaces/movedCollectionRemote";
 import {
-  listIncomingWebhooks,
+  readIncomingWebhooks,
   parseIncomingWebhooksList,
   relayErrorMessage,
 } from "./workspaces/incomingWebhooksRelay";
@@ -823,6 +824,7 @@ import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace"
 import {
   createOwnerLiveDocumentActions,
   createRelaySharesIpcHandlers,
+  pushRecordedFirst,
   stopNamedOwnerLiveDocument,
   type OwnerLiveDocumentActionDependencies,
 } from "./ipc/relaySharesIpc";
@@ -6426,9 +6428,14 @@ async function resolveIncomingWebhooksRelay(workspaceId: string, requireWritable
 }
 
 async function listIncomingWebhooksState(workspaceId: string): Promise<IncomingWebhooksState> {
+  return (await readIncomingWebhooksState(workspaceId)).state;
+}
+
+async function readIncomingWebhooksState(workspaceId: string) {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, false);
-  if (connection.kind !== "connected") return connection;
-  return listIncomingWebhooks(
+  if (connection.kind !== "connected")
+    return { state: connection, canvasListFolders: null, none: false };
+  return readIncomingWebhooks(
     { workspaceId, ...connection },
     {
       relay: relayShareResponses,
@@ -6583,40 +6590,23 @@ async function deleteIncomingWebhookState(
   };
 }
 
-function looseSharePathKey(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replaceAll("\\", "/")
-    .replace(/^\/+|\/+$/gu, "")
-    .normalize("NFC")
-    .split("/")
-    .map((segment) =>
-      stripWindowsAliasSuffix(segment).toLowerCase().toUpperCase().toLowerCase().normalize("NFC"),
-    )
-    .join("/");
-}
-
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
-): Promise<Array<{ webhookId: string; name: string; collectionPath: string }>> {
-  const state = await listIncomingWebhooksState(workspaceId).catch(() => null);
-  if (!state || state.kind !== "ready") return [];
-  const normalizedPaths = sharePaths.map((path) => looseSharePathKey(path));
-  return state.webhooks
-    .filter((webhook) => {
-      if (webhook.paused) return false;
-      const hookPath = looseSharePathKey(webhook.collectionPath);
-      return normalizedPaths.some(
-        (path) =>
-          path === "" || path === "." || hookPath === path || hookPath.startsWith(`${path}/`),
-      );
-    })
-    .map((webhook) => ({
-      webhookId: webhook.webhookId,
-      name: webhook.name,
-      collectionPath: webhook.collectionPath,
-    }));
+): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
+  // The server's own list folders, which a canvas share leaves out. Without
+  // them every webhook within a shared path counts.
+  const reached = await webhooksAShareWouldPause(sharePaths, {
+    pushRecorded: () =>
+      pushRecordedFirst(() => activity.pushRecorded(workspaceId), "a share's webhook check"),
+    list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
+  });
+  if (reached === "unknown") return "unknown";
+  return reached.map((webhook) => ({
+    webhookId: webhook.webhookId,
+    name: webhook.name,
+    collectionPath: webhook.collectionPath,
+  }));
 }
 
 const RelayHttpApprovals = z.object({

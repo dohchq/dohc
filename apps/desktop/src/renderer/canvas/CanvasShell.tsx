@@ -50,6 +50,7 @@ import {
   Table2,
   Waypoints,
   Palette,
+  UserPlus,
   Maximize,
   Trash2,
   RotateCcw,
@@ -1365,6 +1366,20 @@ function Desk({
         label: "Canvas style",
         icon: <Palette size={15} />,
         onSelect: () => show({ action: "style", canvas }),
+      },
+      {
+        id: "share",
+        label: "Share canvas…",
+        icon: <UserPlus size={15} />,
+        onSelect: () => {
+          close();
+          runtime.openShareTarget({
+            kind: "paths",
+            paths: [canvasFolder(canvas)],
+            label: record.layout.title,
+            canvas: { id: canvas },
+          });
+        },
       },
       "separator",
       {

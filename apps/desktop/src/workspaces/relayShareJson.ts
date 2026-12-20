@@ -54,6 +54,32 @@ export function relayShareErrorCopy(
   }
 }
 
+// The relay's words for a code when it has nothing more to say
+// (RELAY_ERROR_MESSAGES in services/sync-relay/src/errors.ts).
+const RELAY_DEFAULT_WORDS: Readonly<Record<string, string>> = {
+  bad_request: "bad request",
+  conflict: "conflict",
+  invalid_chat: "chat is not shareable",
+  invalid_path: "path is invalid",
+  not_found: "not found",
+};
+
+// A canvas share's own refusals say what happened, such as a list whose rules
+// changed. The relay's bare defaults get canvas words, and its Group is a Room here.
+export function canvasShareErrorCopy(
+  status: number,
+  data: Parameters<typeof relayShareErrorCopy>[1],
+): string {
+  const said = data?.error?.trim() ?? "";
+  const bare = said === "" || said === RELAY_DEFAULT_WORDS[data?.code ?? ""];
+  if (bare && data?.code === "invalid_chat") return "This canvas's Room can't be shared.";
+  if (bare && data?.code === "not_found")
+    return "Your server doesn't have this canvas or its lists yet. Wait for them to sync.";
+  if (status >= 500) return relayShareErrorCopy(status, data);
+  if (bare) return "dohc could not share this canvas. Try again.";
+  return said.replace(/\bgroup\b/gu, "Room").replace(/\bGroup\b/gu, "Room");
+}
+
 export type RelayShareRetainedDependentSetResult<T> =
   | { kind: "success"; body: T }
   | { kind: "dependents-changed"; body: unknown; status: number };
@@ -153,9 +179,12 @@ export function createRelayShareJson(dependencies: {
       ) {
         return { kind: "unavailable" };
       }
+      const words = path.endsWith("/canvas-shares")
+        ? canvasShareErrorCopy(response.status, data)
+        : relayShareErrorCopy(response.status, data);
       const failure =
         liveStopRelayError(data) ??
-        Object.assign(new Error(relayShareErrorCopy(response.status, data)), {
+        Object.assign(new Error(words), {
           status: response.status,
         });
       throw datasetRoute

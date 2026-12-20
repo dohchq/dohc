@@ -55,6 +55,9 @@ import {
 } from "./workspaceSecretCrypto";
 
 export const MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES = 16 * 1024;
+// A home's canvases hold a few dozen lists; 2,000 list folders, including ones
+// that once held a list, is far past healthy use and keeps the listing small.
+export const MAX_LISTED_CANVAS_LIST_FOLDERS = 2_000;
 const UNKNOWN_TOKEN_PROBE_CAPACITY = 120;
 const UNKNOWN_TOKEN_PROBE_REFILL_PER_SECOND = 2;
 const ADMIN_BUCKET_CAPACITY = 30;
@@ -657,15 +660,25 @@ export function createIncomingWebhookRoutes(options: {
               ok: false,
               error:
                 "Incoming webhooks require server-hosted automations, which are not enabled on this server.",
+              // There are none, so a share pauses none.
+              webhooks: [],
             },
             503,
           );
         }
+        // The folders a canvas share leaves out, including ones that once held a
+        // list, so the owner's desktop can tell which webhooks a share would pause.
+        // Past the budget the field is left out, and the desktop then counts every
+        // webhook within a shared path rather than trust part of the list.
+        const canvasListFolders = options.storage.canvasListFolders(route.workspaceId);
         return webhookJson(
           {
             ok: true,
             webhooks,
             limit: MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
+            ...(canvasListFolders.length <= MAX_LISTED_CANVAS_LIST_FOLDERS
+              ? { canvasListFolders }
+              : {}),
           },
           200,
         );

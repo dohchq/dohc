@@ -102,6 +102,50 @@ function reportClosed(
     },
   });
 }
+/** The actions a Collection can give a person: never its owner-only or webhook ones. */
+export const shareableOperations = (dataset: Pick<DatasetDescription, "operations">) =>
+  dataset.operations.filter(
+    (operation) => operation.access !== "owner" && operation.access !== "webhook",
+  );
+/** Picks a person's actions one by one. A read says Read, any other action Change records. */
+export function OperationPicker(props: {
+  operations: DatasetDescription["operations"];
+  selected: readonly string[];
+  disabled?: boolean;
+  legend: string;
+  onChange(selected: string[]): void;
+}) {
+  const { selected } = props;
+  return (
+    <fieldset disabled={props.disabled} className="flex flex-col gap-2 border-0 p-0">
+      <legend className="mb-2 text-[12px] text-muted">{props.legend}</legend>
+      {props.operations.map((operation) => (
+        <label key={operation.operationId} className="flex items-center gap-2 text-[13px] text-ink">
+          <input
+            type="checkbox"
+            checked={selected.includes(operation.operationId)}
+            onChange={(event) =>
+              props.onChange(
+                event.target.checked
+                  ? [...selected, operation.operationId]
+                  : selected.filter((id) => id !== operation.operationId),
+              )
+            }
+          />
+          {operation.label}
+          <span className="text-[12px] text-muted">
+            {operation.readOnly ? "Read" : "Change records"}
+          </span>
+        </label>
+      ))}
+      {!props.operations.length ? (
+        <p className="m-0 text-[12px] text-muted">
+          This Collection has no shareable actions. Add one in the Collection source.
+        </p>
+      ) : null}
+    </fieldset>
+  );
+}
 export function CollectionPermissionsDialog(props: Props) {
   // New rules remount the form below while the dialog stays open, so whether
   // it is open, and the failure it shows in place, live here.
@@ -166,9 +210,7 @@ function Permissions({
     request = useRef(0),
     locked = useRef(false);
   const target: Target = { workspaceId, datasetPath, expectedDatasetId: dataset.datasetId };
-  const actions = dataset.operations.filter(
-    (operation) => operation.access !== "owner" && operation.access !== "webhook",
-  );
+  const actions = shareableOperations(dataset);
   async function load(after?: string) {
     if (!alive.current || locked.current) return;
     const token = ++request.current;
@@ -400,36 +442,13 @@ function Permissions({
               Share a workspace file or folder with a person first. They must accept the invitation.
             </p>
           ) : null}
-          <fieldset disabled={busy} className="flex flex-col gap-2 border-0 p-0">
-            <legend className="mb-2 text-[12px] text-muted">Allowed actions</legend>
-            {actions.map((operation) => (
-              <label
-                key={operation.operationId}
-                className="flex items-center gap-2 text-[13px] text-ink"
-              >
-                <input
-                  type="checkbox"
-                  checked={selected.includes(operation.operationId)}
-                  onChange={(event) =>
-                    setSelected((previous) =>
-                      event.target.checked
-                        ? [...previous, operation.operationId]
-                        : previous.filter((id) => id !== operation.operationId),
-                    )
-                  }
-                />
-                {operation.label}
-                <span className="text-[12px] text-muted">
-                  {operation.readOnly ? "Read" : "Change records"}
-                </span>
-              </label>
-            ))}
-            {!actions.length ? (
-              <p className="m-0 text-[12px] text-muted">
-                This Collection has no shareable actions. Add one in the Collection source.
-              </p>
-            ) : null}
-          </fieldset>
+          <OperationPicker
+            operations={actions}
+            selected={selected}
+            disabled={busy}
+            legend="Allowed actions"
+            onChange={setSelected}
+          />
           <p className="m-0 text-[12px] text-muted">
             Saving replaces this person's allowed actions for this Collection. Source permissions
             remain separate.

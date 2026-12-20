@@ -265,20 +265,22 @@ export interface OwnerLiveChangeRecord<Workspace> {
 }
 
 /**
- * Sends what sync recorded before an action that starts hosting notes for
- * editing. A note opened here has live-editing history that sync may not have
- * sent yet, and without it the server can't start the note. Waits at most
- * 10 s: a push that fails or takes longer lets the action go ahead without it.
+ * Sends what sync recorded before an action the server judges by it: hosting
+ * notes for editing, which needs their live-editing history, a canvas share,
+ * which needs its Room, and a share's webhook check, which needs the list
+ * folders the share will meet. Waits at most 10 s: a push that fails or takes
+ * longer lets the action go ahead without it.
  */
-async function pushRecordedFirst(push: () => Promise<void>): Promise<void> {
+export async function pushRecordedFirst(
+  push: () => Promise<void>,
+  before = "live hosting",
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       Promise.resolve()
         .then(push)
-        .catch((error: unknown) =>
-          console.warn("[desktop] sync before live hosting failed:", error),
-        ),
+        .catch((error: unknown) => console.warn(`[desktop] sync before ${before} failed:`, error)),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, 10_000);
       }),
@@ -1226,11 +1228,37 @@ export function createRelaySharesIpcHandlers<
         "This came to you through a share. Copy it into your own files to share it onward.",
       );
     }
+    const { canvas } = input;
+    if (canvas && (input.paths?.length !== 1 || input.versionId))
+      throw new Error("Share one canvas at a time.");
     return ownerRelayShareOperation(
       operation,
       async (operation, credentials, session) => {
-        await beforeEditHosting(operation, input.access);
         const workspace = operation.workspace;
+        // A new canvas's Room reaches the relay with what sync recorded, so it can be shared at once.
+        await (canvas
+          ? pushRecordedFirst(
+              () => dependencies.pushRecorded(workspace.workspaceId),
+              "a canvas share",
+            )
+          : beforeEditHosting(operation, input.access));
+        const base = `/sync/${encodeURIComponent(workspace.workspaceId)}`;
+        const { recipientEmail, access } = input;
+        // A canvas comes with its Room and the lists the owner included, in one relay operation.
+        const [path, body] = canvas
+          ? [
+              `${base}/canvas-shares`,
+              { recipientEmail, access, canvasFolder: input.paths![0], ...canvas },
+            ]
+          : [
+              `${base}/shares`,
+              {
+                recipientEmail,
+                access,
+                ...(input.paths ? { paths: input.paths } : {}),
+                ...(input.versionId ? { versionId: input.versionId } : {}),
+              },
+            ];
         const created = await session.run(
           changingGrants(workspace.workspaceId, () =>
             relayShareJsonWithCredentials<{
@@ -1239,15 +1267,7 @@ export function createRelaySharesIpcHandlers<
               browserInvitationUrl?: string;
               invitationEmail?: unknown;
               invitationEmailLimit?: unknown;
-            }>(credentials, `/sync/${encodeURIComponent(workspace.workspaceId)}/shares`, {
-              method: "POST",
-              body: JSON.stringify({
-                recipientEmail: input.recipientEmail,
-                access: input.access,
-                ...(input.paths ? { paths: input.paths } : {}),
-                ...(input.versionId ? { versionId: input.versionId } : {}),
-              }),
-            }),
+            }>(credentials, path, { method: "POST", body: JSON.stringify(body) }),
           ),
         );
         const shareCode = buildShareCode({

@@ -12,6 +12,7 @@ import {
   saveChanges,
   newCanvas,
   resolveCards,
+  resolveCardsReporting,
 } from "./canvasStore";
 
 const desk = vi.hoisted(() => {
@@ -265,6 +266,11 @@ it("keeps the widgets a lookup answered when another batch of them fails", async
       } as never;
     });
   expect((await resolveCards(home, references)).size).toBe(64);
+  // A reader that must not lose a widget learns that a batch went unread.
+  const reported = await resolveCardsReporting(home, references);
+  expect(reported.sources.size).toBe(64);
+  expect(reported.missed).toBe(true);
+  expect((await resolveCardsReporting(home, references.slice(0, 64))).missed).toBe(false);
   const running = { kind: "app", path: "apps/stock" } as never;
   const kept = new Map([[references[64]!, running]]);
   expect((await resolveCards(home, references, kept)).get(references[64]!)).toBe(running);

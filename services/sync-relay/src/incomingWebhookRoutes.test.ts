@@ -24,6 +24,8 @@ import {
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
+import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./storage/canvasListFolders";
 import { initializeIncomingWebhookSchema } from "./storage/incomingWebhooks";
 import {
   resealWorkspaceSecrets,
@@ -1399,6 +1401,8 @@ describe("incoming webhooks relay routes and drain", () => {
     const disabled = await setup({ automationServerEnabled: false });
     const getDisabled = await disabled.handler(request("owner", "/sync/ws-1/webhooks"));
     expect(getDisabled.status).toBe(503);
+    // It says there are none, so a share's check knows it pauses none.
+    expect(await getDisabled.json()).toMatchObject({ webhooks: [] });
     const createDisabled = await disabled.handler(
       request("owner", "/sync/ws-1/webhooks", {
         ...jsonBody({ name: "No Server", collectionPath: "Incoming" }),
@@ -2161,6 +2165,42 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
     expect(home.paused()).toEqual({ "Leads Hook": false });
     return { ...home, ...created, listObjectId };
   }
+
+  it("lists the canvas list folders with the webhooks, only for the owner", async () => {
+    const { handler, commit } = await canvasListWebhook();
+    commit(`${CANVAS}/Old/dataset.json`, "{}");
+    await createShare(handler, "owner", "ws-1", {
+      recipientUserId: "editor-1",
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const listed = await handler(request("owner", "/sync/ws-1/webhooks"));
+    expect(listed.status).toBe(200);
+    expect(
+      ((await listed.json()) as { canvasListFolders: string[] }).canvasListFolders.sort(),
+    ).toEqual([`${CANVAS}/Old`, LIST].sort());
+    // Someone the canvas is shared with can't read them.
+    expect((await handler(request("editor-1", "/sync/ws-1/webhooks"))).status).toBe(404);
+  });
+
+  it("leaves the list folders out past their budget rather than send part of them", async () => {
+    const { storage, handler } = await canvasListWebhook();
+    const insert = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
+    // The home already has one list folder.
+    for (let i = 1; i < MAX_LISTED_CANVAS_LIST_FOLDERS; i++)
+      insert.run("ws-1", `${CANVAS}/List ${i}`);
+    const folders = async () =>
+      (await (await handler(request("owner", "/sync/ws-1/webhooks"))).json()) as {
+        canvasListFolders?: string[];
+        webhooks: unknown[];
+      };
+    const atBudget = await folders();
+    expect(atBudget.canvasListFolders).toHaveLength(MAX_LISTED_CANVAS_LIST_FOLDERS);
+    insert.run("ws-1", `${CANVAS}/One more`);
+    const past = await folders();
+    expect(past).not.toHaveProperty("canvasListFolders");
+    expect(past.webhooks).toHaveLength(1);
+  });
 
   it("keeps running and delivering when the owner shares the canvas at Edit", async () => {
     const { storage, handler, createWebhook, paused, webhook, token, listObjectId } =

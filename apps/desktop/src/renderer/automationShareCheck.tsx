@@ -35,6 +35,7 @@ export function automationShareWarning(
   stops: AutomationShareImpactResult["stops"],
   recipient: string | null,
   pausedWebhooks: AutomationShareImpactResult["pausedWebhooks"] = [],
+  webhooksUnchecked = false,
 ): string | null {
   const parts: string[] = [];
   if (stops.length > 0) {
@@ -56,6 +57,10 @@ export function automationShareWarning(
       `This share pauses ${what} because incoming webhooks run only in private Collections.`,
     );
   }
+  if (webhooksUnchecked)
+    parts.push(
+      "dohc could not check this server's incoming webhooks, so this share may pause ones on lists it shares.",
+    );
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
@@ -113,6 +118,7 @@ export function useAutomationShareCheck(workspaceId: string, target: RelayShareT
         result.stops,
         share.recipientName ?? share.recipientEmail,
         result.pausedWebhooks,
+        result.webhooksUnchecked,
       );
       setChecked({ key, warning, failed: false });
       return warning === null;

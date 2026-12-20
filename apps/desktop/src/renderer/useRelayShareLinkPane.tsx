@@ -3198,6 +3198,12 @@ export function useRelayShareLinkPane(props: {
         <SectionLabel as="h3" id="share-links-heading" className="m-0">
           Anyone with the link
         </SectionLabel>
+        {props.target.kind === "paths" && props.target.canvas ? (
+          <p data-testid="canvas-share-link-terms" className="m-0 text-[12px] leading-4 text-muted">
+            A link shares the canvas files and its layout as it is, with saved searches, filters and
+            web addresses, but not the Room or lists.
+          </p>
+        ) : null}
 
         {mintedElsewhere ? (
           <div data-testid="share-link-new" className="flex flex-col gap-1">

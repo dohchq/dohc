@@ -474,3 +474,58 @@ describe("owner operation admission", () => {
     },
   );
 });
+
+describe("sharing a canvas", () => {
+  const canvas = {
+    channelWireId: "room-wire",
+    subjectName: "Print fair",
+    lists: [
+      {
+        datasetId: "list-1",
+        operationIds: ["op-read"],
+        revision: 3,
+        revisionSha256: "a".repeat(64),
+      },
+    ],
+  };
+  const input = {
+    workspaceId,
+    paths: ["canvas-11111111-2222-4333-8444-555555555555"],
+    recipientEmail: "friend@dohc.test",
+    access: "view",
+    canvas,
+  };
+
+  it("sends what sync recorded, then makes one canvas share with its Room and lists, at View too", async () => {
+    const h = harness();
+    h.request.mockResolvedValue({ shareId: "share-1", grantId: "grant-1" });
+    await h.invoke(relayShareOperations.createRelayShare.channel, input);
+    expect(h.pushRecorded).toHaveBeenCalledExactlyOnceWith(workspaceId);
+    expect(h.request).toHaveBeenCalledTimes(1);
+    const [, path, init] = h.request.mock.calls[0]!;
+    expect(path).toBe(`/sync/${workspaceId}/canvas-shares`);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      recipientEmail: "friend@dohc.test",
+      access: "view",
+      canvasFolder: input.paths[0],
+      ...canvas,
+    });
+    expect(h.pushRecorded.mock.invocationCallOrder[0]!).toBeLessThan(
+      h.request.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("shares one canvas at a time, never at a version", async () => {
+    const h = harness();
+    for (const wrong of [
+      { ...input, paths: [...input.paths, "notes.md"] },
+      { ...input, paths: undefined, versionId: "v1" },
+      { ...input, versionId: "v1" },
+    ])
+      await expect(h.invoke(relayShareOperations.createRelayShare.channel, wrong)).rejects.toThrow(
+        "Share one canvas at a time.",
+      );
+    expect(h.pushRecorded).not.toHaveBeenCalled();
+    expect(h.request).not.toHaveBeenCalled();
+  });
+});

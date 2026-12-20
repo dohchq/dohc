@@ -115,6 +115,15 @@ async function openIndexed(
   return { layout, hash, channel };
 }
 
+/** The wire id of the canvas's Room, or null while the Room has none. */
+export async function readRoomWire(workspaceId: string, id: string): Promise<string | null> {
+  const [{ layout }, { channels }] = await Promise.all([
+    readLayout(workspaceId, id),
+    bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
+  ]);
+  return matchingRoom(layout, channels)?.wireId ?? null;
+}
+
 export function openCanvas(
   workspaceId: string,
   id: string,
@@ -345,6 +354,16 @@ export async function resolveCards<S = Source>(
   kept: ReadonlyMap<string, S> = new Map(),
   toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
 ) {
+  return (await resolveCardsReporting(workspaceId, references, kept, toSource)).sources;
+}
+
+/** As `resolveCards`, also saying whether any batch of references went unread. */
+export async function resolveCardsReporting<S = Source>(
+  workspaceId: string,
+  references: string[],
+  kept: ReadonlyMap<string, S> = new Map(),
+  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
+) {
   const sources = new Map<string, S>();
   let failure: { error: unknown } | null = null;
   let answered = false;
@@ -368,5 +387,5 @@ export async function resolveCards<S = Source>(
     }
   }
   if (failure && !answered) throw failure.error;
-  return sources;
+  return { sources, missed: failure !== null };
 }
