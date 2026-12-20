@@ -186,6 +186,8 @@ const EndedGrantSchema = z
   .object({
     ...BASE,
     status: z.literal("revoked"),
+    // When it ended, so a Room's agent can leave out what was asked while it was shared.
+    revokedAtMs: z.number().int().nonnegative().optional().catch(undefined),
     selector: z
       .union([
         GroupGrant.shape.selector,

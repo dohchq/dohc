@@ -1000,8 +1000,8 @@ describe("CLI socket server", () => {
       home: stateDir,
       request: (req) => invokeAny(req.verb, req.args),
     };
-    context.checkRoom = async (wire) => {
-      expect(wire).toBe(wireId);
+    context.checkRoom = async (room) => {
+      expect(room).toEqual({ wireId, folder });
       return () => {};
     };
     const page = "P".repeat(43);

@@ -298,7 +298,7 @@ window.addEventListener("message",event=>{
     const listShows = async (table: Locator, text: string) =>
       expect(table).toContainText(text, { timeout: 30_000 });
 
-    const { shop, fair, roomId } =
+    const { shop, fair, room } =
       await test.step("Place the same list on Shop and Print fair, with the app, a file and Room on Shop", async () => {
         const shop = await createCanvas(page);
         await addFromLibrary(LIST, /^Add Requests .+, table/);
@@ -342,7 +342,7 @@ window.addEventListener("message",event=>{
         await expect(widget("table")).toContainText(canaries.row);
         await expect(widget("app")).toHaveCount(0);
         await showCanvas(shop);
-        return { shop, fair, roomId: layout.roomId as string };
+        return { shop, fair, room: { wireId: layout.roomId as string, folder } };
       });
 
     await test.step("Closing the review publishes nothing", async () => {
@@ -379,9 +379,9 @@ window.addEventListener("message",event=>{
       const home = registry.workspaces.find((entry) => entry.workspaceId === workspaceId);
       expect(home?.remote).toBeUndefined();
       expect(home?.pausedRemote).toBeUndefined();
-      expect(() => assertPrivateRoom(home ?? null, roomId)).not.toThrow();
+      expect(() => assertPrivateRoom(home ?? null, room)).not.toThrow();
       expect(() =>
-        assertPrivateRoom({ remote: { ownerUserId: OWNER, serverUrl: proxy.origin } }, roomId),
+        assertPrivateRoom({ remote: { ownerUserId: OWNER, serverUrl: proxy.origin } }, room),
       ).toThrow();
       await expect(dialog.getByRole("button", { name: "End link", exact: true })).toBeVisible();
       await closePanel();

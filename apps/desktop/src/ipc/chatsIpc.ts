@@ -40,6 +40,7 @@ import {
   ArchiveChatBookmarkResult,
 } from "./bridgeContract";
 import { chatFileLinkScope } from "../workspaces/chatFileLinkScope";
+import { roomChannel, roomOf, roomSharing, type RoomWorkspace } from "../workspaces/room";
 import { registerOperations, type OperationHandlers } from "./operationTable";
 import { ipcWireError } from "./errorWords";
 import { listFileChatsForIpc } from "./fileChatsIpc";
@@ -116,6 +117,16 @@ function automationForIpc(
 
 function linkAgentForIpc(author: ChatMessage["author"]): { linkAgent?: true } {
   return author.kind === "link" && author.agentConnectionId ? { linkAgent: true } : {};
+}
+
+// A canvas Room that anyone else reads, by any share that reaches it.
+function sharedRoom(
+  workspace: RoomWorkspace,
+  channel: Parameters<typeof roomChannel>[0]["channel"],
+  wireId: string | null,
+): boolean {
+  const room = roomOf(roomChannel({ thread: { lane: "chat" }, channel }), wireId);
+  return room !== null && roomSharing(workspace, room) === "shared";
 }
 
 export function chatThreadWorkForIpc(work: ChatThreadWork): ChatThreadWorkRecord {
@@ -947,6 +958,9 @@ export function registerChatsIpcHandlers<
         wireId: wireIds.get(channel.id) ?? null,
         ...(shares
           ? { fileLinks: chatFileLinkScope(shares, channel, wireIds.get(channel.id) ?? null) }
+          : {}),
+        ...(shares && sharedRoom(workspace, channel, wireIds.get(channel.id) ?? null)
+          ? { roomShared: true }
           : {}),
       })),
       fileThreads: fileThreads.map((thread) => ({

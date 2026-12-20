@@ -86,6 +86,9 @@ export function recoveryLayout({ base, draft, disk }: Recovery) {
   }
 }
 
+// Who reads a Room, as its channel listing tells it.
+const sharing = (channel: CanvasRecord["channel"]) =>
+  `${channel.roomShared === true}:${channel.fileLinks?.kind ?? ""}`;
 const REFRESH_FAILED = "canvas-refresh";
 const unreadableIdentity = (id: string) => "canvas-unreadable:" + id;
 
@@ -308,7 +311,12 @@ export function useCanvasLayouts(
         setRecoveries((all) => all.filter((r) => r !== review));
         continue;
       }
-      if (before.hash === disk.hash && !dirty && !review) continue;
+      if (before.hash === disk.hash && !dirty && !review) {
+        // A share can reach the Room while its layout stays the same.
+        if (sharing(local.channel) !== sharing(disk.channel))
+          publish({ ...local, channel: disk.channel });
+        continue;
+      }
       const draft = local.layout;
       // A newly opened local app can be absent on disk but survive the merge.
       const proposed = { draft, disk, base: before.layout };

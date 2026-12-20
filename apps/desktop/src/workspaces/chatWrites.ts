@@ -36,7 +36,7 @@ import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-
 import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
-import { assertPrivateRoom, roomChannel, roomOf } from "./room";
+import { assertPrivateRoom, roomChannel, roomOf, type Room } from "./room";
 import type {
   AnswerOutcome,
   AnswerStages,
@@ -122,7 +122,7 @@ type ChatWorkspace = Pick<
 // undefined until a joined channel makes the lookup necessary.
 interface Admission {
   target: ChatRelayIdentityTarget;
-  roomId?: string;
+  room?: Room;
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -527,7 +527,7 @@ export function createChatWrites(dependencies: {
       throw new Error(SESSION_CHANGED);
     }
     signal?.throwIfAborted();
-    if (admission.roomId) assertPrivateRoom(findWorkspace(place.workspaceId), admission.roomId);
+    if (admission.room) assertPrivateRoom(findWorkspace(place.workspaceId), admission.room);
     return write();
   }
 
@@ -662,8 +662,8 @@ export function createChatWrites(dependencies: {
             };
       const room = roomOf(roomChannel({ thread, channel }), wireId);
       if (!room) throw new Error("Choose an agent in a room.");
-      assertPrivateRoom(findWorkspace(workspaceId), room.wireId);
-      admission.roomId = room.wireId;
+      assertPrivateRoom(findWorkspace(workspaceId), room);
+      admission.room = room;
       const agent = (await dependencies.readRoomAgents?.())?.find(
         ({ id }) => id === writer.targetAgentId,
       );

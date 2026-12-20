@@ -2652,9 +2652,12 @@ const shareRosters = createShareRosters({
   logError: (workspaceId, error) =>
     console.warn(`[desktop] share roster refresh failed for ${workspaceId}:`, error),
   // The renderer re-reads what each Group's messages may link, which the
-  // roster decides.
+  // roster decides. A Room run stops once its canvas is shared.
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
+    void chatDispatchService.stopSharedRoomRun(workspaceId).catch((error) => {
+      console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
+    });
     notifyRenderer({ workspaceId });
   },
 });

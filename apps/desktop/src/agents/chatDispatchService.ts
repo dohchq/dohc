@@ -22,9 +22,12 @@ import {
   assertPrivateRoom,
   canvasTitleOffer,
   offersCanvasTitle,
+  ownRoomMessage,
   roomChannel,
   roomOf,
   roomRunInstructions,
+  roomSessionKey,
+  roomSharing,
   type CanvasBuildCheck,
   type CanvasTitleOffer,
   type Room,
@@ -365,7 +368,7 @@ interface ChatDispatchThreadState {
 interface LiveRun {
   // The run's one chance to name its canvas, or null.
   canvasTitle: CanvasTitleOffer | null;
-  roomFolder?: string;
+  room: Room | null;
   workspace: ChatDispatchWorkspace;
   claim: AgentDispatchClaim;
   agentName: string;
@@ -1257,11 +1260,11 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   // This decides only what a Room run is told. The run's start checks the
   // Room's privacy again, and each canvas command checks it again.
-  async function mayBuildOnCanvas(workspace: ChatDispatchWorkspace, wireId: string) {
+  async function mayBuildOnCanvas(workspace: ChatDispatchWorkspace, room: Room) {
     const check = options.canvasBuildCheck;
     if (!check) return false;
     try {
-      (await check(workspace, wireId))();
+      (await check(workspace, room))();
       return true;
     } catch {
       return false;
@@ -1308,9 +1311,21 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         if (!room) throw new Error("Cannot verify this room.");
       }
       const checkRoom = () => {
-        if (room) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, room.wireId);
+        if (room) assertPrivateRoom(options.roomWorkspace?.(workspaceId) ?? null, room);
       };
       checkRoom();
+      // Each share that ended gives the Room a new session. A request sent
+      // while the canvas was shared waits for the person to send it again.
+      const roomHome = options.roomWorkspace?.(workspaceId) ?? null;
+      const session = room ? roomSessionKey(roomHome, room) : null;
+      if (session?.sharedUntilMs != null) {
+        const trigger = await store.getMessage({
+          workspaceId,
+          messageId: claim.run.triggerMessageId,
+        });
+        if (trigger.createdAtMs <= session.sharedUntilMs)
+          throw new Error("This was sent while the canvas was shared. Send it again.");
+      }
       await options.setRunAttribution(workspace, {
         agentId: agent.id,
         agentRunId: claim.run.runId,
@@ -1327,6 +1342,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         workspaceId: workspace.workspaceId,
         threadId: claim.run.threadId,
         askingMessageId: claim.run.triggerMessageId,
+        ...(room ? { keep: ownRoomMessage(roomHome) } : {}),
         ...(replyFormFor(profile?.tool) === "argument"
           ? { readEarlier: `dohc chat show ${claim.run.threadId} --peek` }
           : dohcTools === "all"
@@ -1342,7 +1358,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           ? await options.agentMemory.take({
               workspaceId: workspace.workspaceId,
               agentId: agent.id,
-              roomId: room?.wireId,
+              roomId: session?.roomId,
               memoryId: agentMemoryId(
                 room ? `${profile.tool}:${agent.memory ?? ""}` : agent.memory,
                 profile,
@@ -1361,8 +1377,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
             profile.tool,
           )
         : undefined;
-      const inRoom =
-        !!room && dohcTools === "all" && (await mayBuildOnCanvas(workspace, room.wireId));
+      const inRoom = !!room && dohcTools === "all" && (await mayBuildOnCanvas(workspace, room));
       const canNameCanvas =
         !!room &&
         !!channel &&
@@ -1414,7 +1429,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const tool = profile ? profileTool(profile.tool) : null;
       const live: LiveRun = {
         canvasTitle: canNameCanvas ? canvasTitleOffer(claim.run.runId, claim.run.threadId) : null,
-        roomFolder: room?.folder,
+        room,
         workspace,
         claim,
         agentName: agent.name,
@@ -1438,6 +1453,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       };
       liveRuns.set(workspace.workspaceId, live);
       runReservations.delete(workspace.workspaceId);
+      // A share listed while the runner started finds no live run to stop.
+      if (room) void stopSharedRoomRun(workspaceId).catch(reportError);
       if (memory)
         child.onExit(() => {
           const ended = live.endMemory().finally(() => memoryEnds.delete(ended));
@@ -1520,7 +1537,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       });
       const room = roomOf(channel, wireId);
       if (!room) return false;
-      assertPrivateRoom(options.roomWorkspace?.(workspace.workspaceId) ?? null, room.wireId);
+      assertPrivateRoom(options.roomWorkspace?.(workspace.workspaceId) ?? null, room);
       const trigger = await store.getMessage({
         workspaceId: workspace.workspaceId,
         messageId: triggerMessageId,
@@ -1966,6 +1983,16 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     return stoppedRun;
   }
 
+  // A Room run started while its canvas was private. Once anyone else reads
+  // the Room, the run stops.
+  async function stopSharedRoomRun(workspaceId: string): Promise<boolean> {
+    const live = liveRuns.get(workspaceId);
+    if (!live?.room) return false;
+    if (roomSharing(options.roomWorkspace?.(workspaceId) ?? null, live.room) === "private")
+      return false;
+    return stopAgentRun(workspaceId, live.claim.run.runId);
+  }
+
   async function resumeThreadDispatch(workspaceId: string, threadId: string): Promise<void> {
     await enqueue(workspaceId, async () => {
       const workspace = options.workspaceFor(workspaceId);
@@ -2050,7 +2077,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
               agentId: busy.claim.run.agentId,
               name: busy.agentName,
               triggerMessageIds: waiting,
-              ...(busy.roomFolder && !running ? { roomFolder: busy.roomFolder } : {}),
+              ...(busy.room && !running ? { roomFolder: busy.room.folder } : {}),
             },
           }
         : {}),
@@ -2547,6 +2574,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     recordTrigger,
     betweenScans,
     stopAgentRun,
+    stopSharedRoomRun,
     resumeThreadDispatch,
     dispatchStateForThread,
     retryStoppedRun,

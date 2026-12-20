@@ -105,6 +105,18 @@ it("deletes and restores the exact saved layout and refuses a stale deletion", a
   await waitFor(() => expect(result.current.records[0]!.layout).toEqual(desk.disk));
 });
 
+it("picks up a Room's new sharing when its layout hasn't changed", async () => {
+  const { desk, open } = fixture();
+  const { result } = open();
+  const [listed] = (await desk.listChatChannels()).channels;
+  vi.spyOn(desk, "listChatChannels").mockResolvedValue({
+    channels: [{ ...listed!, roomShared: true }],
+  });
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.records[0]!.channel.roomShared).toBe(true));
+  expect(result.current.records[0]!.layout).toEqual(desk.disk);
+});
+
 it("holds a remote deletion for review when it would close an open app", async () => {
   const { desk, id, card, open } = fixture();
   const app = { ...card, reference: "a".repeat(43) };

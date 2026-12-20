@@ -6,11 +6,17 @@
 //
 // Two rules stay apart on purpose. A private Room may ask a local agent.
 // Building on the canvas also needs a local home on Main.
+import { createHash } from "node:crypto";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
-import type { ChatChannel, ChatThread, LinkedChatStore } from "@dohc/workspace-contracts/engine";
+import type {
+  ChatChannel,
+  ChatMessage,
+  ChatThread,
+  LinkedChatStore,
+} from "@dohc/workspace-contracts/engine";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import { isCanvasFolder } from "../canvasFolder";
-import { chatFileLinkScope } from "./chatFileLinkScope";
+import { joinedSharedChannelForWireId } from "./sharedChannels";
 import type { RegistryEntry } from "./registryStore";
 import { awaitingTitle, readRoomLayout } from "./roomLayout";
 
@@ -56,19 +62,93 @@ function isLocalRoomHome(workspace: RoomWorkspace | null): workspace is RoomWork
   return !!workspace && !workspace.remote && !workspace.pausedRemote && !workspace.shareView;
 }
 
+type Roster = NonNullable<RoomWorkspace["shareRoster"]>;
+type Selector = Extract<Roster, { grants: unknown[] }>["grants"][number]["selector"];
+
+// Whether a share's selector reaches a Room: its channel, the canvas folder or
+// anything in it, an ancestor of it, or the whole home. A selector that can't
+// be read reaches everything.
+function reachesRoom(selector: Selector | undefined, room: Room): boolean {
+  if (!selector || selector.kind === "workspace") return true;
+  if (selector.kind === "chat") return selector.channelWireId === room.wireId;
+  if (selector.kind === "group" && selector.channelWireId === room.wireId) return true;
+  if (selector.paths.length === 0) return true;
+  return selector.paths.some(
+    (path) =>
+      path === room.folder ||
+      room.folder.startsWith(`${path}/`) ||
+      path.startsWith(`${room.folder}/`),
+  );
+}
+
+/**
+ * Whether anyone else reads a Room now. Any share that reaches the canvas
+ * makes its Room shared: a Group or chat grant on its channel, a path grant or
+ * a link on its folder. A home that syncs but hasn't listed its shares can't
+ * tell, and neither can one whose listing couldn't be read.
+ */
+export function roomSharing(
+  workspace: RoomWorkspace | null,
+  room: Room,
+): "private" | "shared" | "unknown" {
+  if (!workspace || workspace.shareView !== undefined) return "shared";
+  if (joinedSharedChannelForWireId(workspace.sharedChannels, room.wireId)) return "shared";
+  const roster = workspace.shareRoster;
+  if (!roster) return workspace.remote || workspace.pausedRemote ? "unknown" : "private";
+  if (roster.grants === null) return "unknown";
+  const live = [
+    ...roster.grants.filter((grant) => grant.status === "active"),
+    ...roster.links.filter((link) => !link.ended).map((link) => link.grant),
+  ];
+  return live.some((grant) => reachesRoom(grant.selector, room)) ? "shared" : "private";
+}
+
 // A local agent can work across the home. A room with other readers cannot grant that access.
-export function assertPrivateRoom(workspace: RoomWorkspace | null, wireId: string): void {
-  const roster = workspace?.shareRoster;
-  if (
-    !workspace ||
-    workspace.shareView !== undefined ||
-    ((workspace.remote || workspace.pausedRemote) && !roster?.grants) ||
-    roster?.grants === null ||
-    roster?.grants.some((g) => g.status === "active" && g.selector.kind === "workspace") ||
-    roster?.links.some((link) => !link.ended && link.grant.selector.kind === "workspace") ||
-    chatFileLinkScope(workspace, { kind: "channel" }, wireId).kind !== "any"
-  )
+export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {
+  if (roomSharing(workspace, room) !== "private")
     throw new Error("You can only ask a local agent in a private room.");
+}
+
+/**
+ * The key an agent's session in a Room is kept under, and when the Room was
+ * last shared. Each share that reached the Room and ended, at each
+ * generation, gives the Room a new key, so the agent starts fresh after it.
+ */
+export function roomSessionKey(
+  workspace: RoomWorkspace | null,
+  room: Room,
+): { roomId: string; sharedUntilMs: number | null } {
+  const roster = workspace?.shareRoster;
+  if (!roster || roster.grants === null) return { roomId: room.wireId, sharedUntilMs: null };
+  const ended = [
+    ...roster.endedGrants,
+    ...roster.formerGrants.map((former) => former.grant),
+    ...roster.links.filter((link) => link.ended).map((link) => link.grant),
+  ].filter((grant) => reachesRoom(grant.selector, room));
+  if (ended.length === 0) return { roomId: room.wireId, sharedUntilMs: null };
+  const marks = ended.map((grant) => `${grant.grantId}:${grant.generation}`).sort();
+  const times = ended.flatMap((grant) =>
+    "revokedAtMs" in grant && typeof grant.revokedAtMs === "number" ? [grant.revokedAtMs] : [],
+  );
+  return {
+    roomId: `${room.wireId} ${createHash("sha256").update(marks.join("\n")).digest("hex").slice(0, 16)}`,
+    sharedUntilMs: times.length > 0 ? Math.max(...times) : null,
+  };
+}
+
+/**
+ * Whether a Room run may read a message: the owner's own, by the user id the
+ * relay checked on every message it carries. A message with none was written
+ * on this home before it synced, unless it's a link's post.
+ */
+export function ownRoomMessage(
+  workspace: RoomWorkspace | null,
+): (message: Pick<ChatMessage, "author" | "authorUserId">) => boolean {
+  const owner = (workspace?.remote ?? workspace?.pausedRemote)?.ownerUserId;
+  return (message) =>
+    message.authorUserId === undefined
+      ? message.author.kind !== "link"
+      : message.authorUserId === owner;
 }
 
 // Why an agent may not build on this canvas, in words for the agent.
@@ -90,10 +170,10 @@ export interface CanvasBuildHost {
 // May an agent build on this canvas: a local home, on Main, with a private Room.
 // The answer is a synchronous check that all of it still holds, for the moment
 // the build happens.
-export type CanvasBuildCheck = (home: CanvasBuildHome, wireId: string) => Promise<() => void>;
+export type CanvasBuildCheck = (home: CanvasBuildHome, room: Room) => Promise<() => void>;
 
 export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck {
-  return async (home, wireId) => {
+  return async (home, room) => {
     const localHome = () => {
       const owner = host.home(home.workspaceId);
       if (!isLocalRoomHome(owner)) throw new CanvasBuildRefusal("Choose a private local home.");
@@ -103,7 +183,7 @@ export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck 
     if ((await host.activeVersionId(home)) !== "main")
       throw new CanvasBuildRefusal("Open the owning home on Main and ask again.");
     return () => {
-      assertPrivateRoom(localHome(), wireId);
+      assertPrivateRoom(localHome(), room);
     };
   };
 }

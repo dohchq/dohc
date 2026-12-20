@@ -3095,6 +3095,8 @@ export const ChatChannelRecord = z.object({
   // What its messages may link, as the send reads it. The channel list always
   // sets it; a record built elsewhere may omit it.
   fileLinks: ChatFileLinkScope.optional(),
+  // A canvas Room that a share of the canvas reaches, so the owner's agent is off there.
+  roomShared: z.literal(true).optional(),
 });
 export type ChatChannelRecord = z.infer<typeof ChatChannelRecord>;
 

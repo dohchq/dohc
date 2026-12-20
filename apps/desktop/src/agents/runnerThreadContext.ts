@@ -33,6 +33,8 @@ interface RunnerThreadContextInput {
   askingMessageId: string;
   /** How this run reads what was left out, when it can. */
   readEarlier?: string;
+  /** Leaves out the messages a run may not read, such as other people's in a Room. */
+  keep?: (message: ChatMessage) => boolean;
 }
 
 function messageForMarkdown(
@@ -94,13 +96,14 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     input.store.listThreadDecisions(workspaceId, threadId),
     readThreadDispatchState(input.dispatchStore, workspaceId, threadId),
   ]);
-  let messages = newestMessages;
+  const keep = input.keep ?? (() => true);
+  let messages = newestMessages.filter(keep);
   // A request asked in a thread of a conversation reads that thread: the
   // message it hangs from and every reply, wherever they sit in the stream.
   let inThread = false;
   const asking = messages.find((message) => message.id === input.askingMessageId);
   if (asking === undefined || (thread.lane === "chat" && asking.parentMessageId)) {
-    const all = await read(null, Number.POSITIVE_INFINITY);
+    const all = (await read(null, Number.POSITIVE_INFINITY)).filter(keep);
     const branch = thread.lane === "chat" ? threadBranch(all, input.askingMessageId) : null;
     inThread = branch !== null;
     messages =
