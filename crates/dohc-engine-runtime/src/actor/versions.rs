@@ -1527,9 +1527,9 @@ impl ActorHandle {
                 .get_active_version(&workspace_id)?
                 .version_id;
             let paths: Vec<String> = changes
-                .into_iter()
+                .iter()
                 .filter(|change| change.version_id == active && change.operation == "write")
-                .map(|change| change.path)
+                .map(|change| change.path.clone())
                 .collect();
             if paths.is_empty() {
                 return Ok(());
@@ -1543,7 +1543,8 @@ impl ActorHandle {
                 &holds,
                 &paths,
                 now_ms,
-            )
+            )?;
+            record_page_on_disk(store, &workspace_id, &root_dir, &changes, now_ms)
         })
         .await
     }
@@ -1559,6 +1560,7 @@ pub(super) fn materialize_relay_page_on_store(
     now_ms: i64,
     token: &CancellationToken,
 ) -> Result<(), RuntimeError> {
+    let page = changes.clone();
     materialize_page_on_store(
         store,
         workspace_id,
@@ -1568,7 +1570,59 @@ pub(super) fn materialize_relay_page_on_store(
         self_writes,
         now_ms,
         token,
-    )
+    )?;
+    record_page_on_disk(store, workspace_id, root_dir, &page, now_ms)
+}
+
+/// Record each file the page wrote for the version on disk when the disk now
+/// holds its head under exactly its path, so capture tracks it from the next
+/// start. This looks at the disk, never at job status: a held or stale
+/// projection completes unwritten.
+fn record_page_on_disk(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    root_dir: &std::path::Path,
+    changes: &[dohc_engine_sync::MomentMaterializationChange],
+    now_ms: i64,
+) -> Result<(), RuntimeError> {
+    if store.is_passive() {
+        return Ok(());
+    }
+    let version = VersionedTextStore::new(store)
+        .get_active_version(workspace_id)?
+        .version_id;
+    let seen: Vec<(&String, String)> = changes
+        .iter()
+        .filter(|change| change.version_id == version && change.operation == "write")
+        .map(|change| &change.path)
+        .filter(
+            |path| matches!(disk_spelling(root_dir, path), Ok(Some(stored)) if stored == **path),
+        )
+        .filter_map(|path| {
+            let sha = dohc_engine_files::materialize::write_precondition_sha256(root_dir, path);
+            Some((path, sha.ok().flatten()?))
+        })
+        .collect();
+    if seen.is_empty() {
+        return Ok(());
+    }
+    let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+        for (path, sha) in &seen {
+            dohc_engine_domain::record_head_observed_in_tx(
+                tx,
+                workspace_id,
+                &version,
+                path,
+                sha,
+                now_ms,
+            )?;
+        }
+        Ok::<_, DomainError>(())
+    })?;
+    if matches!(outcome, TxnOutcome::Crashed { .. }) {
+        return Err(RuntimeError::OperationCrashed);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
