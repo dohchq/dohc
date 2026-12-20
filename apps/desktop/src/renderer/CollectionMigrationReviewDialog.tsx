@@ -657,18 +657,20 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                     <p className="m-0 text-muted">
                       Saved views and automations that use a removed field may stop working.
                       {!preservesAccess &&
-                        " Undo may not restore access for apps or collaborators."}
+                        (owner
+                          ? " Restoring the field may not restore access for apps or collaborators."
+                          : " Apps or collaborators may lose access.")}
                     </p>
                   )}
                   <p className="m-0 text-muted">
                     {removedField && owner
-                      ? "History can restore the field and its values until the next record is saved. To keep a copy, discard this review and choose Export recovery first."
+                      ? "Use History to restore the field and its values before anyone saves a record or changes the list again. To keep a copy, discard this review and choose Export recovery first."
                       : hasConfirmedLoss
                         ? owner
-                          ? "You can undo this change from History until a record is saved after it. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
+                          ? "You can undo this change from History before anyone saves a record or changes the list again. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
                           : "Removed records, dropped fields, and cleared or overwritten values can't be restored after approval."
                         : owner
-                          ? "Check the record preview to confirm your values moved. You can undo this change from History until a record is saved after it. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
+                          ? "Check the record preview to confirm your values moved. You can undo this change from History before anyone saves a record or changes the list again. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
                           : "Check the record preview to confirm your values moved. Removed or overwritten values can't be restored after approval."}
                   </p>
                 </div>

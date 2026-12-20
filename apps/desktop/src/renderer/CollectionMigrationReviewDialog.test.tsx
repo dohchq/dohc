@@ -174,28 +174,43 @@ describe("CollectionMigrationReviewDialog", () => {
         .disabled,
     ).toBe(true);
   });
-  it("puts a removed field and the risk to saved views and app access before the technical details", () => {
-    const removal = prep();
-    removal.previousRevision.definition.tables[0]!.fields =
-      removal.revision.definition.tables[0]!.fields;
-    removal.revision.definition.tables[0]!.fields =
-      removal.revision.definition.tables[0]!.fields.slice(0, 1);
-    removal.preservesAccess = false;
-    setup({ initialPreparation: removal, canvas: true, generatedChange: true });
-    const warning = screen.getByTestId("migration-destructive-warning");
-    expect(warning.textContent).toContain("This change removes the Receipt field.");
-    expect(warning.textContent).toContain("Saved views and automations");
-    expect(warning.textContent).toContain("Undo may not restore access");
-    expect(warning.textContent).toContain("until the next record is saved");
-    expect(warning.textContent).not.toContain("removed records");
-    expect(
-      warning.compareDocumentPosition(screen.getByText("Show migration SQL")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve change" }).disabled).toBe(
-      true,
-    );
-  });
+  it.each(["owner", "admin"] as const)(
+    "shows %s the loss and recovery limits before the technical details",
+    (reviewer) => {
+      const removal = prep();
+      removal.previousRevision.definition.tables[0]!.fields =
+        removal.revision.definition.tables[0]!.fields;
+      removal.revision.definition.tables[0]!.fields =
+        removal.revision.definition.tables[0]!.fields.slice(0, 1);
+      removal.preservesAccess = false;
+      const table = removal.candidate.preview.tables[0]!;
+      table.beforeValues = { receipt: 2 };
+      table.clearedValues = { receipt: 2 };
+      setup({ initialPreparation: removal, canvas: true, generatedChange: true, reviewer });
+      const warning = screen.getByTestId("migration-destructive-warning");
+      expect(warning.textContent).toContain(
+        "This change clears 2 existing values and removes the Receipt field.",
+      );
+      expect(warning.textContent).toContain("Saved views and automations");
+      if (reviewer === "owner") {
+        expect(warning.textContent).toContain("Restoring the field may not restore access");
+        expect(warning.textContent).toContain(
+          "before anyone saves a record or changes the list again",
+        );
+        expect(warning.textContent).not.toContain("removed records");
+      } else {
+        expect(warning.textContent).toContain("Apps or collaborators may lose access");
+        expect(warning.textContent).not.toMatch(/Undo|History|Export recovery/);
+      }
+      expect(
+        warning.compareDocumentPosition(screen.getByText("Show migration SQL")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Approve change" }).disabled,
+      ).toBe(true);
+    },
+  );
 
   it("warns clearly, uses DangerButton, and names Export recovery on confirmed data loss even when another column is added", () => {
     const destructive = prep();
@@ -229,7 +244,7 @@ describe("CollectionMigrationReviewDialog", () => {
     expect(screen.queryByText(/reverse rule changes/i)).toBeNull();
     expect(
       screen.getAllByText(
-        /You can undo this change from History until a record is saved after it\./,
+        /You can undo this change from History before anyone saves a record or changes the list again\./,
       ).length,
     ).toBe(1);
   });
