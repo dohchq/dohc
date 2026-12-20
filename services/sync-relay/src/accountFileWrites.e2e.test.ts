@@ -152,6 +152,7 @@ async function startRealStack(
     maxVisibleSeq?: () => number | null;
     onLogFetch?: () => void;
     saveEveryMs?: number;
+    phoneSignedOut?: () => boolean;
   } = {},
 ) {
   const root = await realpath(await tempRoot("file-writes-e2e"));
@@ -215,6 +216,7 @@ async function startRealStack(
   };
 
   const resolvePhoneSessionLocal: ResolveAccountSession = async (request) => {
+    if (options.phoneSignedOut?.()) throw new UnauthorizedError();
     const base = await resolvePhoneSession(request);
     return { ...base, expiresAtMs: sessionExpiry };
   };
@@ -409,8 +411,9 @@ async function startRealStack(
     editorLimits: profile.editor,
   });
 
-  const startCopies = async () => {
+  const startCopies = async (onReconciled?: () => void) => {
     const started = await startServerCopies({
+      onReconciled,
       storage,
       root: copiesRoot,
       engineExecutable: engine.require(),
@@ -570,10 +573,10 @@ async function startRealStack(
     };
   };
 
-  const restartCopies = async () => {
+  const restartCopies = async (onReconciled?: () => void) => {
     await copies?.close();
     copies = undefined;
-    await startCopies();
+    await startCopies(onReconciled);
   };
 
   return {
@@ -646,7 +649,8 @@ describe.skipIf(engine.missing)(
     it(
       "resumes an interrupted phone canvas without adopting an occupied folder or bypassing access",
       async () => {
-        const stack = await startRealStack();
+        let signedOut = false;
+        const stack = await startRealStack({ phoneSignedOut: () => signedOut });
         const requestId = randomUUID();
         const args = { requestId, title: "My agent notes" };
         const create = () => stack.requestOp("createCanvas", args);
@@ -674,21 +678,26 @@ describe.skipIf(engine.missing)(
           .mockImplementationOnce(async function (this: VersionedLiveAdapter, input) {
             const result = await write.call(this, input);
             reserved = result.object.id;
-            show(false);
+            // Hiding the workspace would let the server discard its only copy of
+            // the unpublished layout. End the sign-in before Room creation instead.
+            signedOut = true;
             return result;
           });
         try {
-          expect((await create()).status).toBe(404);
+          expect((await create()).status).toBe(401);
           expect(interrupted).toHaveBeenCalledOnce();
         } finally {
           interrupted.mockRestore();
-          show(true);
+          signedOut = false;
         }
-        await stack.restartCopies();
+        // Let startup cleanup finish before the phone can open the copy again.
+        const firstPass = Promise.withResolvers<void>();
+        await stack.restartCopies(firstPass.resolve);
+        await firstPass.promise;
         const { data, signIn, model } = openPhoneCanvases(stack);
         await expect
-          .poll(() => model.snapshot().canvases[0]?.status, { timeout: 5000 })
-          .toBe("unfinished");
+          .poll(() => model.snapshot().canvases, { timeout: 5000 })
+          .toMatchObject([{ id: requestId, status: "unfinished", title: args.title }]);
         const entry = model.snapshot().canvases[0]!;
         if (entry.status !== "unfinished") throw new Error("No canvas to finish");
         expect(
