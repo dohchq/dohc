@@ -566,6 +566,34 @@ impl Fixture {
         version
     }
 
+    /// Hold `path` as capture does for a file it cannot take in, or release it,
+    /// with the workspace closed meanwhile.
+    fn hold(&mut self, path: &str, observed: &str, held: bool) {
+        use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
+        self.supervisor.close(&self.db).unwrap();
+        let mut store = EngineStore::open(&self.db, 40).unwrap();
+        let hold = CaptureFileHold {
+            workspace_id: WS.into(),
+            source_version_id: "main".into(),
+            object_id: format!("object-{path}"),
+            path: path.into(),
+            observed_sha256: sha(observed),
+            observed_size: observed.len() as u64,
+            reason: capture_file_holds::NOT_REPRESENTABLE.into(),
+            observed_at_ms: 40,
+            attempt_count: 1,
+            retry_requested: false,
+        };
+        store
+            .write_with(&NoFaults, |tx| match held {
+                true => capture_file_holds::record_in(tx, &hold),
+                false => capture_file_holds::clear_in(tx, WS, path),
+            })
+            .unwrap();
+        drop(store);
+        self.actor = self.supervisor.open(&self.db, 40).unwrap().actor;
+    }
+
     async fn seeded(&self) -> Vec<(String, String)> {
         self.actor
             .capture_manifest_seed(WS.into(), "main".into())
@@ -678,6 +706,51 @@ async fn merged_and_resolved_files_stay_in_capture_startup_list() {
     assert!(
         seeded_with(&seed, "resolved.md", "resolve body"),
         "resolved file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// A synced page whose file waits behind a capture hold is not listed with the
+/// synced bytes: dohc records only bytes it finds at the path, and a hold means
+/// they may still move.
+#[tokio::test]
+async fn synced_file_behind_a_hold_stays_off_the_startup_list() {
+    let mut fixture = Fixture::new().await;
+    let page = || {
+        vec![MomentMaterializationChange {
+            version_id: "main".into(),
+            path: "held.md".into(),
+            operation: "write",
+            content_kind: "text",
+        }]
+    };
+    for (body, moment, held) in [
+        ("first body", "first", false),
+        ("sync body", "second", true),
+    ] {
+        if held {
+            fixture.put("held.md", b"local body");
+            fixture.hold("held.md", "local body", true);
+        }
+        let input = WriteText {
+            object_id: "object-held.md".into(),
+            ..write("main", "held.md", body, moment, "sync")
+        };
+        let actor = &fixture.actor;
+        actor
+            .versioned_text_write(input, Arc::new(NoFaults), token())
+            .await
+            .unwrap();
+        let root = fixture.root().into();
+        actor
+            .materialize_relay_page(WS.into(), root, page(), Arc::new(()), 30, token())
+            .await
+            .unwrap();
+    }
+    fixture.hold("held.md", "local body", false);
+    let seed = fixture.seeded().await;
+    assert!(
+        !seeded_with(&seed, "held.md", "sync body"),
+        "a synced file behind a hold is listed: {seed:?}"
     );
 }
 
