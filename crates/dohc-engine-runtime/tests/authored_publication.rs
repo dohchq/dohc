@@ -413,3 +413,105 @@ async fn inactive_publication_refuses_before_recording_and_can_retry_after_activ
     );
     supervisor.close(&db).unwrap();
 }
+
+async fn seeded(actor: &ActorHandle) -> Vec<(String, String)> {
+    actor
+        .capture_manifest_seed("publish".into(), "main".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.path, entry.sha256))
+        .collect()
+}
+
+fn retired(store: &mut dohc_engine_storage::EngineStore, path: &str, delete: bool) -> bool {
+    let input = dohc_engine_domain::CaptureRetire {
+        workspace_id: "publish".into(),
+        version_id: "main".into(),
+        path: path.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        now_ms: 50,
+        request_id: None,
+        only_if_text_head: false,
+        only_if_capture_origin: true,
+        allow_ydoc_origin: delete,
+    };
+    let outcome = store.write_with(&NoFaults, |tx| {
+        dohc_engine_domain::capture_retire_in_tx(tx, &input)
+    });
+    match outcome.unwrap() {
+        dohc_engine_storage::TxnOutcome::Committed(result) => result.retired.is_some(),
+        dohc_engine_storage::TxnOutcome::Crashed { .. } => unreachable!("no faults"),
+    }
+}
+
+/// Capture's startup manifest holds a file dohc placed itself, so an edit made
+/// while dohc was closed counts as a change. A publication that never reached
+/// disk, or one a newer job at its path replaced, stays out.
+#[tokio::test]
+async fn capture_seed_holds_only_publications_that_reached_disk() {
+    let scratch = ScratchDir::new().unwrap();
+    let root = scratch.path();
+    let db = engine_db_path(&scratch).unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    let placed = text("placed", "placed.txt", "placed body");
+    let placed_sha = dohc_engine_storage::hex_sha256(placed.text.as_bytes());
+    let outcome = publish(&actor, root, placed, create(), Arc::new(NoFaults)).await;
+    assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Applied);
+    let asset = binary("asset");
+    let asset_sha = dohc_engine_storage::hex_sha256(&asset.bytes);
+    let outcome = publish_binary(&actor, root, asset, create(), Arc::new(NoFaults)).await;
+    assert_eq!(outcome, Outcome::Applied);
+    let crash = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
+    let pending = text("pending", "pending.txt", "never placed");
+    let outcome = publish(&actor, root, pending, create(), crash).await;
+    assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Error);
+    std::fs::write(root.join("taken.txt"), "outside").unwrap();
+    let taken = text("taken", "taken.txt", "refused");
+    let outcome = publish(
+        &actor,
+        root,
+        taken,
+        WriteConditions::default(),
+        Arc::new(NoFaults),
+    )
+    .await;
+    assert_eq!(outcome.unwrap().materialize_outcome, Outcome::Conflict);
+    assert_eq!(
+        seeded(&actor).await,
+        [("asset.bin", asset_sha), ("placed.txt", placed_sha)].map(|(p, s)| (p.to_owned(), s))
+    );
+
+    // A newer job at the path means the disk may hold something else.
+    supervisor.close(&db).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+               preimage_present, preimage_sha256, target_generation, status, created_at_ms, \
+               completed_at_ms, operation, workspace_id) \
+             SELECT 'newer', target_path, content_sha256, preimage_present, preimage_sha256, \
+               target_generation + 100, 'complete', created_at_ms, completed_at_ms, operation, \
+               workspace_id FROM materialization_jobs WHERE job_id = 'authored-mat_moment-placed'",
+            [],
+        )
+        .unwrap();
+    let actor = supervisor.open(&db, 2).unwrap().actor;
+    let paths: Vec<String> = seeded(&actor)
+        .await
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(paths, ["asset.bin"]);
+    supervisor.close(&db).unwrap();
+
+    // A file gone from disk retires the same heads, and only for a delete:
+    // a placed file capture can no longer track keeps its head.
+    let mut store = dohc_engine_storage::EngineStore::open(&db, 3).unwrap();
+    assert!(!retired(&mut store, "pending.txt", true));
+    assert!(!retired(&mut store, "placed.txt", true));
+    assert!(!retired(&mut store, "asset.bin", false));
+    assert!(retired(&mut store, "asset.bin", true));
+}
