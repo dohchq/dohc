@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -149,6 +150,40 @@ test("a desktop proof whose tests sit in several spec files runs one task per fi
     desktop.length,
     desktopProofTags().required.flatMap((tag) => desktopProofFiles(tag)).length,
   );
+  // The files are the ones Playwright itself finds each proof's tests in, so a split drops none.
+  const listing = spawnSync(
+    process.execPath,
+    [
+      "apps/desktop/scripts/run-playwright.mjs",
+      "--config",
+      "apps/desktop/playwright.config.ts",
+      "--list",
+      "--reporter=json",
+      "--grep",
+      desktopProofTags().required.join("|"),
+    ],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  assert.equal(listing.status, 0, listing.stderr);
+  const listed = JSON.parse(listing.stdout).suites.flatMap((suite) => {
+    const titles = [];
+    const walk = (node, path) => {
+      for (const spec of node.specs ?? [])
+        titles.push([...path, spec.title, ...spec.tags.map((tag) => `@${tag}`)].join(" "));
+      for (const child of node.suites ?? []) walk(child, [...path, child.title]);
+    };
+    walk(suite, []);
+    const file = `apps/desktop/e2e/${suite.file.replaceAll("\\", "/")}`;
+    return titles.map((title) => ({ file, title }));
+  });
+  for (const tag of desktopProofTags().required)
+    assert.deepEqual(
+      [
+        ...new Set(listed.filter(({ title }) => title.includes(tag)).map(({ file }) => file)),
+      ].sort(),
+      desktopProofFiles(tag),
+      tag,
+    );
 });
 
 test("desktop proof files are the spec files Playwright runs that mention the tag", (t) => {
