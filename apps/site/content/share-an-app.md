@@ -4,9 +4,9 @@ Publish a link so someone else can use your app in a browser. They don't need to
 
 ## Connect a server
 
-Use [dohc Drive](/#drive) if you have an invite. Otherwise, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). It's off by default.
+[dohc Drive](/#drive) is paused. To publish now, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). Keep the server online so people can open the app and save changes.
 
-Connect your workspace and turn on sync. Keep the server online so people can open the app and save changes.
+If your desktop and server support [publishing a local form](/docs/self-host#publish-apps), you can collect text responses without syncing your workspace. For other apps, connect your workspace and turn on sync, then follow the steps below.
 
 ## Choose what to share
 

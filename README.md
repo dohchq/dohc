@@ -49,7 +49,7 @@ Try the [handoff board](examples/handoff-board/README.md) to check evidence with
 
 You can [run an app locally](docs/how-to/app-backend.md#approve-and-open-the-local-app) without an account or server. You choose which workspace data and actions the app can use. An app's frontend can still send data over the network. Check where it sends data before you approve it.
 
-Publish an app to a share link so people can use it in a browser without installing dohc. Publishing requires [dohc Drive](#where-it-is-today) (invite-only) or a [self-hosted server with publishing enabled](docs/how-to/self-host.md#publish-apps). The default self-hosted bundle has publishing turned off.
+Publish an app to a share link so people can use it in a browser without installing dohc. Publishing currently requires a [self-hosted server with publishing enabled](docs/how-to/self-host.md#publish-apps). The default self-hosted bundle has publishing turned off.
 
 Running a local Collection-backed app or publishing from the desktop requires Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled. See the [desktop requirements](docs/reference/desktop-capabilities.md).
 
@@ -76,9 +76,9 @@ The desktop app currently includes:
   <img src="social-assets/readme/graph-light.png" alt="The graph view of a sample workspace: linked notes, Collection records, chat threads, and an app with its data.">
 </picture>
 
-Local work needs no account or server. Sync and sharing use a server you operate or dohc Drive. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to that server to save changes.
+Local work needs no account or server. Sync and sharing currently require a self-hosted server. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to that server to save changes.
 
-**dohc Drive is in invite-only alpha.** It is the managed service, with a planned free tier, and it hosts the apps you publish. dohc handles hosting, setup, and maintenance. [Request an invite](https://dohc.computer/#drive). If you have one, connect the desktop app to `https://drive.dohc.computer`. Self-hosting provides the same collaboration capabilities; you operate the services and choose who can reach them.
+**dohc Drive is paused.** Sync, sharing and app hosting through Drive are unavailable, including for invited accounts. [Get updates by email](https://dohc.computer/#drive).
 
 Follow the [self-hosting guide](docs/how-to/self-host.md) to set up a server and connect the desktop app.
 
