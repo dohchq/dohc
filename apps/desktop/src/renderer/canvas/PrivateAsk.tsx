@@ -50,8 +50,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
 
   useLayoutEffect(() => {
     if (!draft.value) return;
-    const saved = questions.get(session)?.get(draft.value.revision);
-    if (saved) setQuestion((current) => current || saved);
+    setQuestion(questions.get(session)?.get(draft.value.draftKey) ?? "");
     editor.current?.focus();
   }, [session, draft.value]);
 
@@ -68,8 +67,8 @@ function Question({ source, close, addToDraft, setup }: Props) {
     setQuestion(value);
     if (!draft.value) return;
     const held = questions.get(session) ?? new Map<string, string>();
-    if (value) held.set(draft.value.revision, value);
-    else held.delete(draft.value.revision);
+    if (value) held.set(draft.value.draftKey, value);
+    else held.delete(draft.value.draftKey);
     questions.set(session, held);
   }
 
@@ -110,7 +109,7 @@ function Question({ source, close, addToDraft, setup }: Props) {
         requestId,
       });
       if (active.current === run && !run.stopping) {
-        questions.get(session)?.delete(draft.value.revision);
+        questions.get(session)?.delete(draft.value.draftKey);
         setAnswer(result.answer);
       }
     } catch (error) {

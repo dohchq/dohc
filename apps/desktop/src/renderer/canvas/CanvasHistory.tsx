@@ -107,7 +107,7 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
           return [entry.moment];
         }) ?? [],
       );
-  const canAsk = (m: Moment) => !m.protected && m.versionId === "main";
+  const canAsk = (m: Moment) => !m.protected && !m.fromOutsideFolder && m.versionId === "main";
   const visible = changes.filter(canAsk).map((m) => m.id);
   // Reads the newest page again. Older pages reload on demand, as in the home's History.
   // A fresh page shows no rows until it answers, for rows that may be another version's.

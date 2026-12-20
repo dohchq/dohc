@@ -1,4 +1,6 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createTestScratch } from "../workspaces/testTemp";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { cliRequestSchema, CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
@@ -75,6 +77,7 @@ function fixture(tool: "claude" | "codex" = "claude") {
     paused: () => false,
     version: async () => "2.1.348",
     agents: async () => [agent],
+    draftAccount: () => selected.identity,
     select: async () => selected,
     report: vi.fn(),
   });
@@ -305,3 +308,30 @@ it.each(["stop", "switch", "revoked", "disabled", "quit"])(
     expect(run.requests.active()).toBe(false);
   },
 );
+
+it("explains an incompatible Claude provider before send and refuses a changed configuration", async () => {
+  const run = fixture();
+  const dir = await createTestScratch("dohc-ask-settings-");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+  const initial = await run.prepare();
+  expect(initial.agents[0]?.reason).toBeUndefined();
+  writeFileSync(
+    join(dir, "settings.json"),
+    JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://example.invalid" } }),
+  );
+  expect.soft((await run.prepare()).agents[0]?.reason).toContain("provider configuration");
+  await expect(run.ask(initial.revision)).rejects.toThrow("provider configuration");
+  expect(run.spawn).not.toHaveBeenCalled();
+});
+
+it("keeps the same draft for a changed canvas but binds the send to the current selection", async () => {
+  const run = fixture();
+  const first = await run.prepare();
+  run.selected.targets = [];
+  const changed = await run.prepare();
+  expect(changed.draftKey).toBeTruthy();
+  expect(changed.draftKey).toBe(first.draftKey);
+  expect(changed.revision).not.toBe(first.revision);
+  run.selected.identity = "bob";
+  expect((await run.prepare()).draftKey).not.toBe(first.draftKey);
+});

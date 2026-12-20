@@ -46,6 +46,8 @@ Suppose the printer says there are 18 shirts left and the draft order is for 20.
 3. To change the order, start another question and choose **Allow edits for this question**. Ask for the correction, then check the saved quantity in the list. Your agent can only use edits available to you on the listed work. Others with access can see saved edits.
 4. Copy the answer to share a conclusion. If you own the shared Room, you can also choose **Add to Room draft**, edit the draft and send it yourself.
 
+If Claude Code needs custom provider settings that private questions can’t use, dohc explains why before you send so you can choose another agent.
+
 Each question starts fresh. Your agent and its provider receive the question, the quote and the results of any tools it uses. The exchange stays out of the Room. Mentioning another person's agent in a shared Room won't start it.
 
 ## Install the public dohc Agent Skill

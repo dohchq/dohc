@@ -310,7 +310,15 @@ export function createHistoryTimeline() {
       engineRows.push(
         ...engineState.page.moments.map((moment) => ({
           kind: "file" as const,
-          moment: engineMomentForIpc(moment, reads.names),
+          moment: {
+            ...engineMomentForIpc(moment, reads.names),
+            // Keep incoming moves visible without disclosing the previous path.
+            ...(requestedPathPrefix &&
+            moment.beforePath &&
+            !moment.beforePath.startsWith(requestedPathPrefix + "/")
+              ? { fromOutsideFolder: true as const }
+              : {}),
+          },
         })),
         ...engineState.page.versionMarkers.map((version) => ({
           kind: "version" as const,

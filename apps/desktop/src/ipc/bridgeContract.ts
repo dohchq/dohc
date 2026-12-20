@@ -2200,6 +2200,7 @@ export const EngineMomentAuthor = z.union([
 ]);
 
 const EngineMomentFields = z.object({
+  fromOutsideFolder: z.literal(true).optional(),
   id: OPAQUE_ID,
   versionId: OPAQUE_ID,
   path: PATH_STRING,
@@ -7265,6 +7266,7 @@ const PrivateAskSource = z.strictObject({
 });
 export type PrivateAskSource = z.infer<typeof PrivateAskSource>;
 const PrivateAskDraft = z.strictObject({
+  draftKey: z.string().min(1),
   preview: z.string(),
   evidence: z.string(),
   work: z.array(

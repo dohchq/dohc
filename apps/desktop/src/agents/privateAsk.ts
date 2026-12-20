@@ -14,6 +14,7 @@ import type {
 import type { OperationHandlers } from "../ipc/operationTable";
 import type { Agent } from "../settings/userSettings";
 import { launchProfile, supportsAgentProfile, type AgentLaunchProfile } from "./agentToolCatalog";
+import { privateClaudeModel } from "./claudeCodeDriver";
 import { AgentModelId, ownModel, withRunModel } from "./agentModels";
 import {
   createChatRunnerProcess,
@@ -120,6 +121,15 @@ function choice(agent: Agent) {
       reason:
         "This command has extra flags. Choose an agent with just a model or no extra flags in Settings.",
     };
+  if (profile.tool === "claude") {
+    try {
+      privateClaudeModel({ env: process.env, model });
+    } catch (error) {
+      return {
+        reason: error instanceof Error ? error.message : "Check your Claude Code settings.",
+      };
+    }
+  }
   return { profile, model };
 }
 
@@ -175,6 +185,7 @@ type WindowOperation = {
 export function createPrivateAsks<Operation extends WindowOperation>(deps: {
   runner: ChatRunnerProcessOptions;
   agents(): Promise<Agent[]>;
+  draftAccount(): string;
   paused(): boolean;
   version(profile: AgentLaunchProfile): Promise<string | null>;
   select(
@@ -206,6 +217,10 @@ export function createPrivateAsks<Operation extends WindowOperation>(deps: {
         evidence: selected.evidence,
         work,
         canEdit: work.some((t) => t.canEdit),
+        // Unsent text belongs to the person and origin, even when canvas work changes.
+        draftKey: createHash("sha256")
+          .update(JSON.stringify([deps.draftAccount(), source]))
+          .digest("hex"),
         revision: revision(source, selected, available),
         agents: available.map((a) => ({ id: a.id, name: a.name, reason: choice(a).reason })),
       };

@@ -10622,6 +10622,7 @@ const chatScope = createChatScopeCapability({
 });
 
 const privateAsks = createPrivateAsks<DesktopRendererWorkspaceOperation>({
+  draftAccount: () => chatShareSessionKey(cachedCredentials) ?? localUserId(),
   runner: {
     stateDir,
     appRoot: desktopPackageRootInDev,

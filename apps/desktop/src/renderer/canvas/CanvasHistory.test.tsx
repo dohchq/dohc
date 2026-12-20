@@ -272,8 +272,15 @@ it("keeps the question editable on a refused send and never displays a stopped a
     { id: "nova", name: "Nova" },
   ];
   preparePrivateAsk
-    .mockResolvedValueOnce({ revision: "old", evidence: "First version", canEdit: true, agents })
     .mockResolvedValueOnce({
+      draftKey: "flyer",
+      revision: "old",
+      evidence: "First version",
+      canEdit: true,
+      agents,
+    })
+    .mockResolvedValueOnce({
+      draftKey: "flyer",
       revision: "new",
       evidence: "Current version",
       preview: "flyer.pdf saved",
@@ -316,6 +323,7 @@ it("restores an unsent question only for the same selection and closes a private
     preview: "Saved",
     evidence: "> Saved",
     canEdit: true,
+    draftKey: origin.momentIds.join(","),
     revision: origin.momentIds.join(","),
     agents: [{ id: "nova", name: "Nova" }],
   }));
@@ -340,4 +348,72 @@ it("restores an unsent question only for the same selection and closes a private
   expect(screen.queryByText("Private order details")).toBeNull();
   expect((await open("flyer.pdf")).value).toBe("");
   expect(localStorage.length).toBe(0);
+});
+
+it("keeps an unsent question across context refresh and clears it for every revision after send", async () => {
+  listHistory.mockResolvedValue(timelinePage([file(source)]));
+  let revision = "before";
+  let draftKey = "alice";
+  preparePrivateAsk.mockImplementation(async () => ({
+    preview: revision,
+    evidence: "> Saved",
+    canEdit: true,
+    revision,
+    draftKey,
+    agents: [{ id: "nova", name: "Nova" }],
+  }));
+  askPrivately.mockRejectedValueOnce(new Error("Changed")).mockResolvedValue({ answer: "Done" });
+  setup();
+  const open = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Ask my agent about flyer.pdf" }));
+    return screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Question" });
+  };
+  const close = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+  const send = () => fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+  fireEvent.change(await open(), { target: { value: "Check stock" } });
+  revision = "with Stock";
+  send();
+  fireEvent.click(await screen.findByText("Refresh context"));
+  await screen.findByText(revision);
+  close();
+  draftKey = "bob";
+  expect((await open()).value).toBe("");
+  close();
+  draftKey = "alice";
+  const question = await open();
+  expect.soft(question.value).toBe("Check stock");
+  fireEvent.change(question, { target: { value: "Check the stock" } });
+  send();
+  await screen.findByText("Done");
+  close();
+  revision = "before";
+  expect((await open()).value).toBe("");
+});
+
+it("keeps a move from outside visible and asks only about the other changes", async () => {
+  listHistory.mockResolvedValue(
+    timelinePage([
+      file(source, { id: "safe" }),
+      file(folder + "/Plan.md", { id: "moved", operation: "rename", fromOutsideFolder: true }),
+    ]),
+  );
+  preparePrivateAsk.mockResolvedValue({
+    draftKey: "me",
+    preview: "Saved",
+    revision: "now",
+    canEdit: false,
+    evidence: "> Saved",
+    agents: [{ id: "nova", name: "Nova" }],
+  });
+  setup();
+  await screen.findByText("Plan.md renamed");
+  expect.soft(screen.queryByRole("button", { name: "Ask my agent about Plan.md" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+  await screen.findByRole("textbox", { name: "Question" });
+  expect(preparePrivateAsk).toHaveBeenCalledWith(
+    expect.objectContaining({
+      origin: { kind: "history", momentIds: ["safe"] },
+    }),
+  );
 });

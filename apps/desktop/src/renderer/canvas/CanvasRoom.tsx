@@ -149,7 +149,7 @@ export function appendDrawingDraft(
 // Keep mentions and file links in quoted material inert.
 const inert = (text: string) => text.replace(/@/g, "@\u2060");
 
-export function appendPrivateAnswer(draft: TextDraft, answer: string) {
+function appendPrivateAnswer(draft: TextDraft, answer: string) {
   const { text, files } = splitComposerDraft(draft.get());
   const block = inert(answer)
     .split(/\r\n?|\n|\u2028|\u2029/u)
@@ -331,7 +331,7 @@ function RoomAgent(props: {
 }
 
 // Both sides of a share ask through their own window. A read-only Room has no draft.
-export function useRoomQuestion({
+function useRoomQuestion({
   workspaceId,
   folder,
   draft,

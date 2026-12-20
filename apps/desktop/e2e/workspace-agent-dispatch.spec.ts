@@ -1286,7 +1286,12 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
   try {
     await seedWorkspaceManifest(temp, "private-ask-e2e");
     const env = await installPrivateAgent(temp);
-    desktop = await launchDesktopApp({ workspace: temp, env });
+    const config = join(temp.baseDir, "claude-settings");
+    await mkdir(config);
+    desktop = await launchDesktopApp({
+      workspace: temp,
+      env: { ...env, CLAUDE_CONFIG_DIR: config },
+    });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
     const room = await openAgentRoom(page);
@@ -1334,6 +1339,18 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     await history.getByRole("button", { name: "Close", exact: true }).click();
     await expect(composer).toHaveValue("I'll check with the printer.");
     await expect(message).toHaveCount(1);
+    await writeFile(
+      join(config, "settings.json"),
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: "https://example.invalid" },
+      }),
+    );
+    await message.hover();
+    await message.getByRole("button", { name: "Ask my agent" }).click();
+    await expect(ask).toContainText("provider configuration");
+    await expect(question).toHaveValue("");
+    await question.fill("Check my order");
+    await expect(ask.getByRole("button", { name: "Ask Nova" })).toBeDisabled();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

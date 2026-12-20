@@ -135,7 +135,7 @@ function ownerDohcTools(run: ToolRun): string[] {
 
 // --restricted ignores user settings. Keep the model, but never copy the
 // person's settings or fall back to a different provider without telling them.
-function privateModel(run: ToolRun) {
+export function privateClaudeModel(run: Pick<ToolRun, "env" | "model">) {
   const home = toolHome({ env: run.env }, "CLAUDE_CONFIG_DIR", ".claude");
   const incompatible = () =>
     Error(
@@ -189,7 +189,7 @@ export const claudeCodeDriver: AgentToolDriver = {
         run.readOnly,
         run.shell,
         run.memory,
-        run.privateAsk ? privateModel(run) : run.model,
+        run.privateAsk ? privateClaudeModel(run) : run.model,
         run.privateAsk,
       ),
       env: run.env,
