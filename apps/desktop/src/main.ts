@@ -414,7 +414,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { webhooksAShareReaches } from "./ipc/incomingWebhookShareReach";
+import { webhookListingOf, webhooksAShareWouldPause } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -823,6 +823,7 @@ import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace"
 import {
   createOwnerLiveDocumentActions,
   createRelaySharesIpcHandlers,
+  pushRecordedFirst,
   stopNamedOwnerLiveDocument,
   type OwnerLiveDocumentActionDependencies,
 } from "./ipc/relaySharesIpc";
@@ -6431,7 +6432,8 @@ async function listIncomingWebhooksState(workspaceId: string): Promise<IncomingW
 
 async function readIncomingWebhooksState(workspaceId: string) {
   const connection = await resolveIncomingWebhooksRelay(workspaceId, false);
-  if (connection.kind !== "connected") return { state: connection, canvasListFolders: null };
+  if (connection.kind !== "connected")
+    return { state: connection, canvasListFolders: null, none: false };
   return readIncomingWebhooks(
     { workspaceId, ...connection },
     {
@@ -6590,16 +6592,15 @@ async function deleteIncomingWebhookState(
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
-): Promise<Array<{ webhookId: string; name: string; collectionPath: string }>> {
-  const listed = await readIncomingWebhooksState(workspaceId).catch(() => null);
-  if (!listed || listed.state.kind !== "ready") return [];
+): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
   // The server's own list folders, which a canvas share leaves out. Without
   // them every webhook within a shared path counts.
-  const reached = webhooksAShareReaches(
-    listed.state.webhooks,
-    sharePaths,
-    listed.canvasListFolders,
-  );
+  const reached = await webhooksAShareWouldPause(sharePaths, {
+    pushRecorded: () =>
+      pushRecordedFirst(() => activity.pushRecorded(workspaceId), "a share's webhook check"),
+    list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
+  });
+  if (reached === "unknown") return "unknown";
   return reached.map((webhook) => ({
     webhookId: webhook.webhookId,
     name: webhook.name,

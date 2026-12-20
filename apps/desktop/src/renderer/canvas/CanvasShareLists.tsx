@@ -58,7 +58,8 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   const room = useWorkspaceQuery(session, {
     key: `canvas-share-room:${canvasId}`,
     manual: canvasId === null,
-    load: () => readRoomWire(workspaceId, canvasId!),
+    // A new object for each read that answers, even with the same wire id.
+    load: async () => ({ wire: await readRoomWire(workspaceId, canvasId!) }),
   });
   const { retry: reread } = room;
   useEffect(() => {
@@ -80,7 +81,9 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,
     /** The Room's wire id, null while it has none, undefined before the first read. */
-    room: room.value,
+    room: room.value?.wire,
+    /** Changes with each read of the Room that answers. */
+    roomRead: room.value,
     roomFailed: room.error !== null,
     retryRoom: (): void => void reread(),
     /** Reads the Room's wire id now. */

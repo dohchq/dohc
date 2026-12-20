@@ -61,7 +61,12 @@ export async function readIncomingWebhooks(
     serverOrigin: string;
   },
   dependencies: { relay: RelayShareResponses; currentGeneration(): number; timeoutMs: number },
-): Promise<{ state: IncomingWebhooksState; canvasListFolders: string[] | null }> {
+): Promise<{
+  state: IncomingWebhooksState;
+  canvasListFolders: string[] | null;
+  /** The server said it has no incoming webhooks for this workspace. */
+  none: boolean;
+}> {
   const { credentials, credentialGeneration, serverOrigin } = connection;
   const listed = await dependencies.relay
     .response(credentials, `/sync/${encodeURIComponent(connection.workspaceId)}/webhooks`, {
@@ -84,6 +89,7 @@ export async function readIncomingWebhooks(
         message: "dohc could not reach your server to load incoming webhooks.",
       },
       canvasListFolders: null,
+      none: false,
     };
   }
   dependencies.relay.throwIfEnded(listed.response);
@@ -100,6 +106,7 @@ export async function readIncomingWebhooks(
         ),
       },
       canvasListFolders: null,
+      none: isEmptyList((listed.body as { webhooks?: unknown } | undefined)?.webhooks),
     };
   }
   if (listed.status !== 200) {
@@ -110,5 +117,8 @@ export async function readIncomingWebhooks(
   return {
     state: parseIncomingWebhooksList(listed.body, serverOrigin),
     canvasListFolders: parseCanvasListFolders(listed.body),
+    none: false,
   };
 }
+
+const isEmptyList = (value: unknown) => Array.isArray(value) && value.length === 0;

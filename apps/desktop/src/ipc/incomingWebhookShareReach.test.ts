@@ -9,11 +9,13 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "../../../../services/sync-relay/src/testing";
+import { readIncomingWebhooks } from "../workspaces/incomingWebhooksRelay";
+import { createRelayShareResponses } from "../workspaces/relayShareResponses";
 import {
-  parseCanvasListFolders,
-  parseIncomingWebhooksList,
-} from "../workspaces/incomingWebhooksRelay";
-import { webhooksAShareReaches } from "./incomingWebhookShareReach";
+  webhookListingOf,
+  webhooksAShareReaches,
+  webhooksAShareWouldPause,
+} from "./incomingWebhookShareReach";
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const hook = (name: string, collectionPath: string, paused = false) => ({
@@ -35,6 +37,11 @@ describe("which incoming webhooks a new share pauses", () => {
     // The relay refuses an absolute path, so this one only warns more.
     expect(reached([`/${CANVAS}/`])).toEqual(["Stock"]);
     expect(reached([CANVAS], [`${CANVAS}/stock`])).toEqual([]);
+  });
+
+  it("reads a shared path in the form the relay stores it", () => {
+    expect(reached([`${CANVAS}/./Stock`])).toEqual(["Stock"]);
+    expect(reached([`${CANVAS}//Stock`])).toEqual(["Stock"]);
   });
 
   it("pauses it when the share names that list folder, a folder above the canvas, or a list outside", () => {
@@ -73,14 +80,19 @@ const ownerSession: NonNullable<HandlerOverrides["resolvePhoneCapableAccountSess
 
 // A real relay holding `files` on main, then `deleted` removed again, with an
 // incoming webhook on each list in `hooks`.
-async function relayHome(input: { files: string[]; deleted?: string[]; hooks: string[] }) {
+async function relayHome(input: {
+  files: string[];
+  deleted?: string[];
+  hooks: string[];
+  automationServer?: boolean;
+}) {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
   const handler = testHandler(storage, {
     nowMs: () => 1_760_000_000_000,
     relayPublicOrigin: "https://sync.example.com",
     resolvePhoneCapableAccountSession: ownerSession,
-    automationServer: { label: "dohc server" },
+    ...(input.automationServer === false ? {} : { automationServer: { label: "dohc server" } }),
   });
   let seq = 0;
   const objects = new Map<string, string>();
@@ -103,9 +115,8 @@ async function relayHome(input: { files: string[]; deleted?: string[]; hooks: st
         },
       ],
     });
-    return originSeq;
   };
-  for (const path of [`${CANVAS}/canvas.dohc.json`, ...input.files]) {
+  const write = (path: string) => {
     const bytes = new TextEncoder().encode(path.endsWith(".yaml") ? "id: col_x\nname: X\n" : "{}");
     const sha = createHash("sha256").update(bytes).digest("hex");
     storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
@@ -120,10 +131,10 @@ async function relayHome(input: { files: string[]; deleted?: string[]; hooks: st
       payloadAfterContentKind: "text",
       payloadAfterByteLength: bytes.byteLength,
     });
-  }
-  for (const path of input.deleted ?? []) {
-    append({ objectId: objects.get(path), operation: "delete" });
-  }
+  };
+  const remove = (path: string) => append({ objectId: objects.get(path), operation: "delete" });
+  for (const path of [`${CANVAS}/canvas.dohc.json`, ...input.files]) write(path);
+  for (const path of input.deleted ?? []) remove(path);
   for (const collectionPath of input.hooks) {
     const created = await handler(
       request("owner", "/sync/ws-1/webhooks", {
@@ -133,16 +144,39 @@ async function relayHome(input: { files: string[]; deleted?: string[]; hooks: st
     );
     expect(created.status, await created.clone().text()).toBe(201);
   }
-  const listed = await handler(request("owner", "/sync/ws-1/webhooks"));
-  expect(listed.status).toBe(200);
-  const body: unknown = await listed.json();
-  const state = parseIncomingWebhooksList(body, "https://sync.example.com");
-  if (state.kind !== "ready") throw new Error("webhooks not ready");
+  // The desktop reads the owner's webhooks from this relay as it does from any server.
+  const relay = createRelayShareResponses({
+    fetch: async (url, init) => handler(new Request(url, init)),
+    unauthorized: async () => false,
+    sessionEnded: () => false,
+  });
+  const list = async () =>
+    webhookListingOf(
+      await readIncomingWebhooks(
+        {
+          workspaceId: "ws-1",
+          credentials: {
+            serverUrl: "https://sync.example.com",
+            relayUrl: "https://sync.example.com",
+            userId: "owner",
+            token: "user:owner",
+          },
+          credentialGeneration: 0,
+          serverOrigin: "https://sync.example.com",
+        },
+        { relay, currentGeneration: () => 0, timeoutMs: 5_000 },
+      ),
+    );
   return {
-    folders: parseCanvasListFolders(body),
-    // The desktop's preview, then what the relay pauses once the share exists.
-    preview: (paths: string[], folders = parseCanvasListFolders(body)) =>
-      webhooksAShareReaches(state.webhooks, paths, folders).map((webhook) => webhook.name),
+    write,
+    remove,
+    list,
+    // The desktop's preview, sending `pushRecorded` first as a share's check does.
+    preview: async (paths: string[], pushRecorded: () => Promise<void> = async () => {}) => {
+      const paused = await webhooksAShareWouldPause(paths, { pushRecorded, list });
+      return paused === "unknown" ? paused : paused.map((webhook) => webhook.name);
+    },
+    // What the relay pauses once the share exists.
     share: async (paths: string[]) => {
       await createShare(handler, "owner", "ws-1", {
         recipientUserId: "recipient",
@@ -164,7 +198,7 @@ async function expectRelayAgrees(
   paused: string[],
 ) {
   const relay = await relayHome(home);
-  expect(relay.preview(paths)).toEqual(paused);
+  expect(await relay.preview(paths)).toEqual(paused);
   expect(await relay.share(paths)).toEqual(paused);
 }
 
@@ -181,8 +215,22 @@ describe("the preview against the relay's own decision", () => {
       deleted: [`${CANVAS}/dataset.json`],
       hooks: [STOCK],
     };
-    expect((await relayHome(home)).folders).toEqual(expect.arrayContaining([CANVAS, STOCK]));
+    const listing = await (await relayHome(home)).list();
+    expect(listing.kind === "listed" && listing.canvasListFolders).toEqual(
+      expect.arrayContaining([CANVAS, STOCK]),
+    );
     await expectRelayAgrees(home, [CANVAS], [STOCK]);
+  });
+
+  it("judges the list folders sync records just before the share", async () => {
+    // A list's file came and went at the canvas root, and sync hadn't sent it yet.
+    const relay = await relayHome({ files: [`${STOCK}/collection.yaml`], hooks: [STOCK] });
+    const pushRecorded = async () => {
+      relay.write(`${CANVAS}/dataset.json`);
+      relay.remove(`${CANVAS}/dataset.json`);
+    };
+    expect(await relay.preview([CANVAS], pushRecorded)).toEqual([STOCK]);
+    expect(await relay.share([CANVAS])).toEqual([STOCK]);
   });
 
   it("pauses a list whose folder once held another list when that folder is shared", async () => {
@@ -196,21 +244,11 @@ describe("the preview against the relay's own decision", () => {
   });
 
   it("reads a shared path the way the relay stores it", async () => {
-    await expectRelayAgrees(
-      { files: [`${STOCK}/collection.yaml`], hooks: [STOCK] },
-      [`${CANVAS}/`],
-      [],
-    );
-    await expectRelayAgrees(
-      { files: [`${STOCK}/collection.yaml`], hooks: [STOCK] },
-      [`${CANVAS}\\`],
-      [],
-    );
-    await expectRelayAgrees(
-      { files: [`${STOCK}/collection.yaml`], hooks: [STOCK] },
-      [`${CANVAS.toUpperCase()}/stock`],
-      [STOCK],
-    );
+    const home = { files: [`${STOCK}/collection.yaml`], hooks: [STOCK] };
+    await expectRelayAgrees(home, [`${CANVAS}/`], []);
+    await expectRelayAgrees(home, [`${CANVAS}\\`], []);
+    await expectRelayAgrees(home, [`${CANVAS.toUpperCase()}/stock`], [STOCK]);
+    await expectRelayAgrees(home, [`${CANVAS}/./Stock`], [STOCK]);
   });
 
   it("leaves a list under a plain subfolder running, and counts a marker at the canvas root", async () => {
@@ -228,6 +266,27 @@ describe("the preview against the relay's own decision", () => {
 
   it("warns for every webhook in the share when the folders can't be read", async () => {
     const relay = await relayHome({ files: [`${STOCK}/collection.yaml`], hooks: [STOCK] });
-    expect(relay.preview([CANVAS], null)).toEqual([STOCK]);
+    const listing = await relay.list();
+    if (listing.kind !== "listed") throw new Error("not listed");
+    expect(webhooksAShareReaches(listing.webhooks, [CANVAS], null).map((w) => w.name)).toEqual([
+      STOCK,
+    ]);
+  });
+
+  it("knows a server without hosted automations has none, and can't tell when the listing fails", async () => {
+    const none = await relayHome({ files: [], hooks: [], automationServer: false });
+    expect(await none.preview([CANVAS])).toEqual([]);
+    const failing = await webhooksAShareWouldPause([CANVAS], {
+      pushRecorded: async () => undefined,
+      list: () => Promise.reject(new Error("server error")),
+    });
+    expect(failing).toBe("unknown");
+    expect(
+      webhookListingOf({
+        state: { kind: "unavailable", message: "x" },
+        canvasListFolders: null,
+        none: false,
+      }),
+    ).toEqual({ kind: "unknown" });
   });
 });

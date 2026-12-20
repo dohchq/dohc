@@ -6759,6 +6759,8 @@ export interface IncomingWebhookSharePause {
 export type AutomationShareImpactResult = {
   stops: CollectionAutomationShareStop[];
   pausedWebhooks?: IncomingWebhookSharePause[];
+  /** The server's incoming webhooks couldn't be read, so the share may pause some. */
+  webhooksUnchecked?: true;
 };
 
 // The fields in one Collection that switched-on automations set, for the

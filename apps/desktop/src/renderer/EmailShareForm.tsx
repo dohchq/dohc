@@ -34,6 +34,7 @@ const NO_LISTS: CanvasListsRead = {
   retry: () => undefined,
   pending: false,
   room: null,
+  roomRead: undefined,
   roomFailed: false,
   retryRoom: () => undefined,
   readRoom: async () => null,
@@ -112,10 +113,12 @@ export function EmailShareForm(props: {
   useEffect(() => {
     setPicked((now) => pickedAt(lists.lists, now, access));
   }, [lists.lists, access]);
-  // The Room arrived, so the line saying it hadn't no longer holds.
+  // The Room answered, so the line saying it hadn't arrived no longer holds.
   useEffect(() => {
     if (lists.room) setError((now) => (now?.words === NO_ROOM ? null : now));
-  }, [lists.room]);
+  }, [lists.room, lists.roomRead]);
+  // The lists a refusal was made under, until a read of them answers.
+  const [refusedUnder, setRefusedUnder] = useState<CanvasListsRead["lists"] | null>(null);
   useLayoutEffect(() => {
     const focused = document.activeElement;
     const free = focused === null || focused === document.body;
@@ -125,7 +128,9 @@ export function EmailShareForm(props: {
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
-  const waiting = noRoom || (!!canvas && lists.pending);
+  const waiting =
+    noRoom ||
+    (!!canvas && (lists.pending || (refusedUnder !== null && refusedUnder === lists.lists)));
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -143,11 +148,12 @@ export function EmailShareForm(props: {
 
   async function createShare() {
     if (busy || waiting) return;
+    // Any try at an address, even one that isn't an email, ties the picks to it.
+    if (share.recipientEmail) setTried(true);
     if (!isEmail(share.recipientEmail)) {
       setError({ words: "Enter an email address, like name@example.com.", address: true });
       return;
     }
-    setTried(true);
     const token = requests.next();
     const current = () => requests.isCurrent(token);
     const asked = { ...share };
@@ -204,7 +210,10 @@ export function EmailShareForm(props: {
       if (!current()) return;
       setError({ words: ipcErrorMessage(cause), address: false });
       // A refusal can mean a list's rules changed: read them again, so the owner picks anew.
-      if (canvas && sent) lists.retry();
+      if (canvas && sent) {
+        setRefusedUnder(lists.lists);
+        lists.retry();
+      }
     } finally {
       if (current()) setPhase("idle");
     }
@@ -284,7 +293,7 @@ export function EmailShareForm(props: {
               {NO_ROOM}
             </p>
           ) : null}
-          {lists.roomFailed && lists.room === undefined ? (
+          {lists.roomFailed ? (
             <RetryRow testId="canvas-share-room-failed" onRetry={lists.retryRoom}>
               dohc couldn't read this canvas's Room.
             </RetryRow>

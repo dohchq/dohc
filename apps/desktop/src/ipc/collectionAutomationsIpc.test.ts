@@ -42,6 +42,10 @@ function fixture(
     fileOnly?: boolean;
     /** The relay's answers to the owner's server routes; null: this computer cannot ask as the owner. */
     server?: (request: ServerRequest) => ServerReply | Promise<ServerReply>;
+    /** The incoming webhooks main says a share would pause. */
+    webhookStops?: () => Promise<
+      Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"
+    >;
   } = {},
 ) {
   const handlers = new Map<string, (event: { sender: string }, payload: unknown) => unknown>();
@@ -196,6 +200,7 @@ function fixture(
     watchPress: () => undefined,
     serverRuns,
     relayUnreachable: (error) => error instanceof TypeError,
+    ...(options.webhookStops ? { incomingWebhookShareStops: options.webhookStops } : {}),
   });
   const write = (payload: Record<string, unknown>) =>
     handlers.get(CHANNELS.writeCollectionAutomations)!(
@@ -300,6 +305,28 @@ describe("finding an automation's Collection for a Notice", () => {
     await expect(find("collection:Gone#stamp")).resolves.toEqual({ status: "missing" });
     await expect(find("collection:Tasks#stamp", true)).resolves.toEqual({
       status: "unavailable",
+    });
+  });
+});
+
+describe("checking what a share would pause", () => {
+  const ask = (fixtureOptions: Parameters<typeof fixture>[0]) =>
+    fixture(fixtureOptions).call(CHANNELS.automationShareImpact, {
+      paths: ["Trip"],
+      access: "view",
+      recipientEmail: "ana@dohc.test",
+    });
+
+  it("names the incoming webhooks it pauses, and says when they couldn't be checked", async () => {
+    const paused = { webhookId: "wh-1", name: "Orders", collectionPath: "Trip" };
+    await expect(ask({ webhookStops: async () => [paused] })).resolves.toEqual({
+      stops: [],
+      pausedWebhooks: [paused],
+    });
+    await expect(ask({ webhookStops: async () => [] })).resolves.toEqual({ stops: [] });
+    await expect(ask({ webhookStops: async () => "unknown" })).resolves.toEqual({
+      stops: [],
+      webhooksUnchecked: true,
     });
   });
 });

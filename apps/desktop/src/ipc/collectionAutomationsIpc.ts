@@ -110,7 +110,7 @@ export function registerCollectionAutomationsIpc<
   incomingWebhookShareStops?(
     workspaceId: string,
     paths: readonly string[],
-  ): Promise<IncomingWebhookSharePause[]>;
+  ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
   // Offline, the server's lists have nothing to show; a relay that answered
@@ -513,6 +513,7 @@ export function registerCollectionAutomationsIpc<
                 .catch(unlessOffline([]))
             : Promise.resolve([]),
         ]);
+        if (pausedWebhooks === "unknown") return { stops, webhooksUnchecked: true };
         return {
           stops,
           ...(pausedWebhooks.length > 0 ? { pausedWebhooks } : {}),

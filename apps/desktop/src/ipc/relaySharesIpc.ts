@@ -265,12 +265,13 @@ export interface OwnerLiveChangeRecord<Workspace> {
 }
 
 /**
- * Sends what sync recorded before an action that starts hosting notes for
- * editing. A note opened here has live-editing history that sync may not have
- * sent yet, and without it the server can't start the note. Waits at most
- * 10 s: a push that fails or takes longer lets the action go ahead without it.
+ * Sends what sync recorded before an action the server judges by it: hosting
+ * notes for editing, which needs their live-editing history, a canvas share,
+ * which needs its Room, and a share's webhook check, which needs the list
+ * folders the share will meet. Waits at most 10 s: a push that fails or takes
+ * longer lets the action go ahead without it.
  */
-async function pushRecordedFirst(
+export async function pushRecordedFirst(
   push: () => Promise<void>,
   before = "live hosting",
 ): Promise<void> {
