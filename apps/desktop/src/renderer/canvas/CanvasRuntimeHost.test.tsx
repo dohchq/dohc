@@ -1694,12 +1694,17 @@ describe("CanvasRuntimeHost", () => {
     act(() => emitActivity([]));
     await waitFor(() => expect(screen.queryByTestId("markdown-save-state-action")).toBeNull());
     expect(editable()).toBe("false");
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({})] };
+    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
     act(() => emitActivity([]));
     await screen.findByTestId("markdown-save-state-action");
     // Its Notice's Try again sends the kept edits again.
     fireEvent.click(await screen.findByTestId("owner-live-refused-edits-toast-action"));
-    await waitFor(() => expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledTimes(3));
+    expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      objectId: "object-2",
+      incident: "incident-2",
+    });
     await waitFor(() =>
       expect(api.retryOwnerLiveQuarantine).toHaveBeenCalledWith({
         workspaceId: WORKSPACE.workspaceId,
