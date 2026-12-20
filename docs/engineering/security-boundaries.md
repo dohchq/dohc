@@ -112,8 +112,8 @@ Ending access stops further canvas reads. It cannot recall copies already delive
 
 Only a send from the active desktop window starts a private question. The desktop
 looks up the selected Room message or unprotected changes on Main and checks the
-canvas, account, access and agent again at send. History in a received canvas
-requires Edit. A shared view stays isolated. A question never starts a Room run,
+canvas, account, access and agent again at send. The owner can select a Room
+message. A recipient can select History with Edit access. A shared view stays isolated. A question never starts a Room run,
 and its answer goes only to the requesting window. Posting takes a separate send.
 
 Each question starts a fresh local Claude Code or Codex process in an empty
