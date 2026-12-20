@@ -18,7 +18,15 @@ const CanvasListFolders = z
   .array(z.string().min(1).max(4_096).refine(inCanvasFolder))
   .max(MAX_CANVAS_LIST_FOLDERS);
 // The relay's own refusal, as a server without incoming webhooks gives it.
-const RelayRefusal = z.object({ ok: z.literal(false), error: z.string() });
+// Its standard errors carry a `code`, such as a busy server's, so they don't match.
+const RelayRefusal = z
+  .object({
+    ok: z.literal(false),
+    error: z.string(),
+    webhooks: z.array(z.unknown()).optional(),
+    canvasListFolders: z.unknown().optional(),
+  })
+  .strict();
 
 const EndedHolder = z.object({
   grantId: z.string().min(1).max(256),
@@ -464,6 +472,21 @@ const byGrantId = (left: { grantId: string }, right: { grantId: string }) =>
  * Each answer is read as it arrives. Damage or a refusal decides the listing
  * at once, whatever happens to the requests after it.
  */
+/**
+ * A relay response for `listRosterGrants`. A body cut off after the headers
+ * throws, as no answer. A whole body that isn't JSON reads as undefined.
+ */
+export async function rosterResponse(
+  response: Response,
+): Promise<{ status: number; body: unknown }> {
+  const text = await response.text();
+  try {
+    return { status: response.status, body: JSON.parse(text) };
+  } catch {
+    return { status: response.status, body: undefined };
+  }
+}
+
 export async function listRosterGrants(
   workspaceId: string,
   get: (path: string) => Promise<{ status: number; body: unknown }>,
@@ -547,9 +570,10 @@ export async function listRosterGrants(
     if (cursors.has(cursor)) return UNUSABLE_ROSTER;
     cursors.add(cursor);
   }
-  // The canvas list folders, from the owner's webhook listing. One that
-  // gets no answer leaves the last listing standing, as above. It counts
-  // against the owner's webhook-management rate limit, so a 429 is no answer.
+  // The canvas list folders, from the owner's webhook listing. The shares
+  // answered, so one that gets no answer makes the roster unknown until a
+  // listing answers. It counts against the owner's webhook-management rate
+  // limit, so a 429 is no answer.
   const folders = await ask(`/sync/${encodeURIComponent(workspaceId)}/webhooks`, true);
   if (!folders.ok) return folders.answer;
   const canvasListFolders = canvasListFoldersIn(folders.response);

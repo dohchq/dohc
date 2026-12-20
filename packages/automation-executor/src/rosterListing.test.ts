@@ -6,6 +6,7 @@ import {
   lookupHistoryAccounts,
   ownerRoster,
   readStoredRoster,
+  rosterResponse,
 } from "./rosterListing";
 
 const WORKSPACE = "ws-trip";
@@ -844,7 +845,7 @@ describe("lists a canvas share leaves out", () => {
     expect(readStoredRoster({ ...saved, canvasListFolders: ["Shop/Orders"] })).toBeNull();
   });
 
-  it("leaves the last listing standing when the folders get no answer", async () => {
+  it("gives no answer, so the roster is unknown, when the folders get none", async () => {
     for (const webhooks of [
       new Error("offline"),
       { status: 401, body: {} },
@@ -853,11 +854,37 @@ describe("lists a canvas share leaves out", () => {
       { status: 500, body: {} },
       { status: 502, body: "Bad gateway" },
       { status: 503, body: null },
+      // The relay's standard errors carry a code, and a busy server tries again.
+      { status: 503, body: { ok: false, error: "Try again.", code: "server_busy" } },
+      { status: 503, body: { ok: false, error: "Try again.", code: "storage_unavailable" } },
     ] satisfies Page[])
       expect(
         await listRosterGrants(WORKSPACE, listing(webhooks)),
         JSON.stringify(webhooks),
       ).toMatchObject({ kind: "unanswered", partial: true });
+  });
+
+  it("counts a body cut off after the headers as no answer, and a whole body that isn't JSON as none", async () => {
+    const cutOff = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"canvasListFolders": ['));
+            controller.error(new Error("connection reset"));
+          },
+        }),
+        { status: 200 },
+      );
+    await expect(rosterResponse(cutOff())).rejects.toThrow("connection reset");
+    expect(await rosterResponse(new Response("<html>", { status: 200 }))).toEqual({
+      status: 200,
+      body: undefined,
+    });
+    const shares = listing({ status: 200, body: {} });
+    const answer = await listRosterGrants(WORKSPACE, async (path) =>
+      path.endsWith("/webhooks") ? rosterResponse(cutOff()) : shares(path),
+    );
+    expect(answer).toMatchObject({ kind: "unanswered", partial: true });
   });
 
   it("leaves a canvas's lists out of a Group's folder there too, and holds what the Group wrote", async () => {

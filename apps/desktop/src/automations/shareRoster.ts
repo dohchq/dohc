@@ -369,9 +369,9 @@ export function createShareRosters(dependencies: {
     return await known(workspaceId, state, overlapped());
   }
 
-  // Resolves once no pull is running, or after SHARE_PULL_WAIT_MS.
+  // Resolves once no pull is running, the workspace closed, or after SHARE_PULL_WAIT_MS.
   function pullsSettled(state: RosterState): Promise<void> {
-    if (state.pullsRunning === 0) return Promise.resolve();
+    if (state.retired || state.pullsRunning === 0) return Promise.resolve();
     return new Promise((resolve) => {
       const settle = () => {
         clearTimeout(timer);

@@ -638,7 +638,11 @@ import {
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { syncPauseFor } from "./workspaces/syncPauseFor";
 import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
-import { listRosterGrants, lookupHistoryAccounts } from "@dohc/automation-executor/roster-listing";
+import {
+  listRosterGrants,
+  lookupHistoryAccounts,
+  rosterResponse,
+} from "@dohc/automation-executor/roster-listing";
 import {
   canAutoUpdateApp,
   decideLiveBuild,
@@ -2614,12 +2618,9 @@ const shareRosters = createShareRosters({
         partial: false,
       };
     }
-    return listRosterGrants(workspace.workspaceId, async (path) => {
-      const response = await relayShareResponseWithCredentials(credentials, path, {
-        method: "GET",
-      });
-      return { status: response.status, body: await response.json().catch(() => undefined) };
-    });
+    return listRosterGrants(workspace.workspaceId, async (path) =>
+      rosterResponse(await relayShareResponseWithCredentials(credentials, path, { method: "GET" })),
+    );
   },
   localUserId: async () => {
     await warmCredentialCache().catch(() => undefined);
