@@ -408,6 +408,40 @@ describe("live editing Notices", () => {
     expect(within(row).queryByRole("button", { name: "Stop live editing" })).toBeNull();
   });
 
+  it("names the pages a Stop puts in the file when the server keeps the edits for others", async () => {
+    const user = userEvent.setup();
+    const [here] = keptEditsStatus({}).ownerLiveQuarantines!;
+    const server = {
+      ...here!,
+      objectId: "object-2",
+      path: "Plans/Budget.md",
+      storedOn: "server" as const,
+    };
+    const third = { ...here!, objectId: "object-3", path: "Plans/Trip.md" };
+    const { rerender } = renderNotices({
+      syncStatus: { ...keptEditsStatus({}), ownerLiveQuarantines: [here!, server] },
+      onRetryRefusedEdits: vi.fn(),
+      onStopRefusedPages: vi.fn(),
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = () => screen.getByTestId("notice-owner-live-refused-edits");
+    expect(row().textContent).toContain(
+      "The server refused live edits to 2 pages. Your edits are kept. Try again, or stop live editing for Plan.md to put its edits in the file.",
+    );
+    expect(within(row()).getByRole("button", { name: "Stop live editing" })).toBeTruthy();
+
+    rerender(
+      noticeElement({
+        syncStatus: { ...keptEditsStatus({}), ownerLiveQuarantines: [here!, server, third] },
+        onRetryRefusedEdits: vi.fn(),
+        onStopRefusedPages: vi.fn(),
+      }),
+    );
+    expect(row().textContent).toContain(
+      "The server refused live edits to 3 pages. Your edits are kept. Try again, or stop live editing for 2 of them to put their edits in the file.",
+    );
+  });
+
   it("announces a page the server refuses again after its Try again", async () => {
     const user = userEvent.setup();
     const steps = { onRetryRefusedEdits: vi.fn(), onStopRefusedPages: vi.fn() };
