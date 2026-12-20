@@ -19,6 +19,7 @@ import { type AutomationFormulaEvaluator } from "@dohc/automation-executor/autom
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
+  id,
   BUDGET,
   TABLE,
   PAID,
@@ -45,6 +46,137 @@ describe("dataset agent wakes", () => {
             person: ${person}
 `;
   const ASK = `collection:${BUDGET}#ask`;
+
+  it("keeps a public form submission without waking the agent on the owner's computer", async () => {
+    const f = await world({ groups: true });
+    await f.writeAutomations(ask("record-added: null"));
+    await f.executor.open();
+    const deploymentId = id(50);
+    f.host.intakes.save({
+      deploymentId,
+      appRoot: "form",
+      serverUrl: "http://127.0.0.1:8787",
+      relayUrl: "http://localhost:8787/relay",
+      userId: "user-owner",
+      digest: "a".repeat(64),
+      listName: "Invoices",
+      fields: [{ fieldId: NOTES, name: "Notes", required: false }],
+      action: "Create record",
+      files: ["form/index.html", "form/app.publish.json"],
+      local: {
+        kind: "dataset",
+        datasetId: BUDGET,
+        revision: f.approved.revision,
+        revisionSha256: f.approved.revisionSha256,
+        operationIds: [CREATE],
+        createFields: [{ operationId: CREATE, fieldIds: [NOTES] }],
+      },
+      remote: { revision: 1, revisionSha256: "b".repeat(64), readId: id(60), deleteId: id(61) },
+      phase: "live",
+    });
+    await f.host.intakes.deliver({
+      deploymentId,
+      rowId: "row-1",
+      values: { [NOTES]: "Public" },
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    });
+    await f.until(() => f.host.automations.claims(ASK).claims[0]?.state === "done");
+    expect(f.host.automations.claims(ASK).claims[0]?.actor.kind).toBe("link");
+    expect(await f.records()).toHaveLength(1);
+    expect(f.messages).toEqual([]);
+    expect((await f.executor.runs(ASK)).runs[0]?.writes).toEqual([{ kind: "wake-skipped" }]);
+    await f.executor.dispose();
+  });
+
+  it.each(["schedule:1234", "run-now:schedule-skipped:w:ask:1234"])(
+    "keeps %s and its dataset writes eligible",
+    async (key) => {
+      const f = await world({ groups: true });
+      await f.writeAutomations(
+        ask("record-added: null") +
+          `  - id: morning
+    name: Morning
+    when: {schedule: day, at: '09:00', timezone: UTC}
+    do:
+      - wake-agent: Start today
+        person: user-owner
+      - add-record: {Notes: Morning}
+        operation: invoices.create
+`,
+      );
+      const claim = engineClaim(
+        "atc_morning",
+        "pending",
+        Date.now(),
+        `collection:${BUDGET}#morning`,
+      );
+      claim.trigger = { key };
+      f.engineClaims.push(claim);
+      await f.executor.open();
+      await f.until(() => claim.state === "done" || claim.state === "failed");
+      await f.executor.idle();
+      expect(f.errors).toEqual([]);
+      expect(claim).toMatchObject({ state: "done" });
+      expect(f.host.automations.claims(ASK).claims).toMatchObject([
+        { actor: { kind: "automation", parentClaimId: claim.claimId }, state: "done" },
+      ]);
+      expect(f.messages.map((message) => message.body)).toEqual(["Start today", "Review this"]);
+      await f.executor.dispose();
+    },
+  );
+
+  it.each([
+    ["human", "user-guest", false],
+    ["automation", "user-owner", false],
+    ["human", "user-owner", true],
+  ] as const)(
+    "checks a %s Group post by %s before waking, and still adds the record",
+    async (authorKind, user, allowed) => {
+      const f = await world({ groups: true });
+      await f.writeAutomations(
+        ask("group-message: Team") +
+          `      - add-record: {Notes: From Team}
+        operation: invoices.create
+`,
+      );
+      const claim = engineClaim("atc_team", "pending", Date.now(), ASK);
+      claim.trigger = { key: "message:post" };
+      claim.change = {
+        kind: "message",
+        actorKind: authorKind,
+        authorOriginId: null,
+        onBehalfOf: user,
+        sharedAuthor: null,
+        liveCursor: null,
+        fields: [],
+        fieldsOmitted: 0,
+        message: {
+          id: "post",
+          threadId: "thread",
+          groupId: "team",
+          lane: "posts",
+          authorKind,
+          authorDisplayName: "Sender",
+          createdAtMs: 1,
+          body: "Review this",
+        },
+      };
+      f.engineClaims.push(claim);
+      await f.executor.open();
+      await f.until(() => claim.state === "done" || claim.state === "failed");
+      await f.executor.idle();
+      expect(f.errors).toEqual([]);
+      expect(claim).toMatchObject({ state: "done" });
+      expect(await f.records()).toHaveLength(1);
+      expect(f.messages).toHaveLength(allowed ? 1 : 0);
+      if (!allowed)
+        expect((await f.executor.runs(ASK)).runs[0]?.writes).toContainEqual({
+          kind: "wake-skipped",
+        });
+      await f.executor.dispose();
+    },
+  );
 
   it.each(["document and Group"] as const)(
     "preserves depth through an app-mediated agent chain from %s and stops at 4",
@@ -217,7 +349,7 @@ automations:
           kind: "removed",
           actorKind: "human",
           authorOriginId: null,
-          onBehalfOf: null,
+          onBehalfOf: "user-owner",
           sharedAuthor: null,
           liveCursor: null,
           fields: [],

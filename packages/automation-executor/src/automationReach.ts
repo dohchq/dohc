@@ -291,7 +291,7 @@ export function looseKey(path: string): string {
     .join("/");
 }
 
-function memberLevel(files: FileScope, path: string): ShareAccess | null {
+export function memberLevel(files: FileScope, path: string): ShareAccess | null {
   const reach = files.memberReach;
   if (!reach) return null;
   const rules = accessRuleSet(

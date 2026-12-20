@@ -31,7 +31,10 @@ import {
   isNormalizedRelativePath,
   parseCollectionSchema,
 } from "@dohc/workspace-contracts/collection-values";
-import { AUTOMATION_NEVER_STARTED_REFUSAL } from "@dohc/app-backend-runtime/dataset-automation-claims";
+import {
+  AUTOMATION_NEVER_STARTED_REFUSAL,
+  DATASET_AUTOMATION_CHAIN_DEPTH,
+} from "@dohc/app-backend-runtime/dataset-automation-claims";
 import {
   AUTOMATION_HOST_REACH_MAX_BYTES,
   AUTOMATION_SERVER_OFF,
@@ -92,6 +95,7 @@ import {
 } from "./automationPlan";
 import {
   checkAutomationReach,
+  memberLevel,
   reachStepId,
   shareImpactOf,
   type ReachCollection,
@@ -4026,6 +4030,7 @@ export class CollectionAutomations {
           input.field,
           await this.options.cachedRoster(),
           describe,
+          input.pressedBy,
         );
       } catch (error) {
         checkMoved();
@@ -4286,7 +4291,7 @@ export class CollectionAutomations {
 
   private async datasetButton(
     collectionPath: string,
-    button: { field: string; table: string | null },
+    button: { field: string; table: string | null; pressedBy?: string },
     description: DatasetDescription,
     roster: ReachRoster,
     describe: (datasetId: string) => Promise<DatasetDescription>,
@@ -4341,6 +4346,7 @@ export class CollectionAutomations {
       roster,
       table.name,
       describe,
+      button.pressedBy,
     );
     if (state.kind !== "ready") return { state };
     return {
@@ -4956,7 +4962,7 @@ export class CollectionAutomations {
         id.collectionPath,
         automation,
         roster,
-        inventory.reach,
+        inventory.reach.filter((step) => step.kind !== "personal"),
       );
       if (state.kind !== "ready") {
         return denied(
@@ -5014,6 +5020,7 @@ export class CollectionAutomations {
     field: string,
     roster: ReachRoster,
     describe?: (datasetId: string) => Promise<DatasetDescription>,
+    pressedBy?: string,
   ): Promise<AutomationButtonState> {
     const resolved = resolveButton(
       this.files.get(collectionPath)?.file ?? null,
@@ -5030,6 +5037,7 @@ export class CollectionAutomations {
       roster,
       collectionNamed(collectionPath).name,
       describe,
+      pressedBy,
     );
   }
 
@@ -5039,6 +5047,7 @@ export class CollectionAutomations {
     roster: ReachRoster,
     accessName: string,
     describe?: (datasetId: string) => Promise<DatasetDescription>,
+    pressedBy?: string,
   ): Promise<AutomationButtonState> {
     let inventory: AutomationInventory;
     try {
@@ -5048,6 +5057,15 @@ export class CollectionAutomations {
     }
     if (!(await canPressInventory(inventory, describe)))
       return { kind: "disabled", reason: noAccessReason(accessName) };
+    // An outside press skips the wake. Keep checking every operation and
+    // other step, including outbound HTTP, with the presser's actual access.
+    if (
+      pressedBy !== undefined &&
+      roster.kind === "owner" &&
+      pressedBy !== roster.ownerUserId &&
+      pressedBy !== roster.localPersonId
+    )
+      inventory.reach = inventory.reach.filter((step) => step.kind !== "personal");
     const state = await this.runnableButtonState(
       collectionPath,
       automation,
@@ -7763,6 +7781,87 @@ export class CollectionAutomations {
     }
   }
 
+  // Document creation and Group posts carry the automation id but no parent
+  // claim. Only a matching durable receipt on this host links them to a run.
+  // Don't search unbounded history or infer the origin from a post's sender.
+  private async receiptParent(claim: AutomationClaimSummary, automationId: string) {
+    const message =
+      claim.change.kind === "message" && "key" in claim.trigger ? claim.trigger.key : null;
+    if (!message && claim.change.kind !== "added") return null;
+    const page = await this.claimPage(automationId, { limit: CLAIM_PAGE_LIMIT });
+    for (const candidate of page?.claims ?? []) {
+      if (candidate.trigger.depth + 1 !== claim.depth) continue;
+      const { runs } = await this.options.store.runsOf(automationId, candidate.claimId);
+      if (
+        stepWritesOf(runs).some(
+          ({ write }) =>
+            !write.unconfirmed &&
+            (message
+              ? write.kind === "message" && message === `message:${write.messageId}`
+              : write.kind === "created" && write.recordId === claim.recordId),
+        )
+      )
+        return candidate.claimId;
+    }
+    return null;
+  }
+
+  /** Follow host claims, never the user an intermediate automation acted for. */
+  private async ownerStarted(
+    claim: AutomationClaimSummary | DatasetAutomationClaim,
+    roster: Exclude<ReachRoster, { kind: "unknown" }>,
+  ): Promise<boolean> {
+    if (roster.kind !== "owner" || claim.depth >= DATASET_AUTOMATION_CHAIN_DEPTH) return false;
+    let automationId: string;
+    let parentId: string | undefined | null;
+    if ("actor" in claim) {
+      const { actor } = claim;
+      // The dataset host derives these callers from its own authority,
+      // including for invocations through apps and agent tools.
+      if (actor.kind !== "automation") return actor.kind === "owner" || actor.kind === "agent";
+      automationId = actor.automationId;
+      parentId = actor.parentClaimId;
+    } else {
+      const { change } = claim;
+      if (change.sharedAuthor !== null || boundPress(claim)) return false;
+      if (change.kind === "schedule") return true;
+      // A member's file edit can carry a declared author. Check the source
+      // Collection even when a later automation writes somewhere private.
+      if (
+        claim.collectionPath !== null &&
+        roster.grants.some(
+          ({ files }) => files && memberLevel(files, claim.collectionPath!) === "edit",
+        )
+      )
+        return false;
+      if (change.actorKind !== "automation") {
+        if (claim.parentClaimId) return false;
+        if (change.onBehalfOf === null)
+          return (
+            roster.localPersonId !== undefined && change.liveCursor === null && claim.depth === 0
+          );
+        return (
+          (change.actorKind === "human" || change.actorKind === "agent") &&
+          (change.onBehalfOf === roster.ownerUserId || change.onBehalfOf === roster.localPersonId)
+        );
+      }
+      if (!change.authorOriginId || change.authorOriginId.startsWith("webhook:")) return false;
+      automationId = change.authorOriginId;
+      parentId = claim.parentClaimId ?? (await this.receiptParent(claim, automationId));
+    }
+    if (!parentId || claim.depth < 1) return false;
+    const claimId = parentId;
+    const parent = claimId.startsWith("atc_")
+      ? (await this.withLiveEngine((engine) => engine.getAutomationClaim({ claimId })))?.claim
+      : await this.withLiveHost((ledger) => ledger.claim(automationId, claimId));
+    return (
+      !!parent &&
+      parent.automationId === automationId &&
+      parent.depth + 1 === claim.depth &&
+      this.ownerStarted(parent, roster)
+    );
+  }
+
   private async executeHeld(held: HeldClaim, stop: AbortSignal): Promise<ClaimAction | null> {
     const release = { kind: "release" } as const;
     const { claim } = held;
@@ -7933,6 +8032,12 @@ export class CollectionAutomations {
     moved = locationChanged();
     if (moved !== null) return moved;
     if (!takenVerdicts) return { kind: "release", waitsFor: "roster" };
+    const ownerStarted =
+      stepsInOrder(automation).some(({ step }) => step.kind === "wake-agent") &&
+      (await this.ownerStarted(claim, roster).catch((error: unknown) => {
+        this.options.onError("check who started an agent wake", error);
+        return false;
+      }));
     // The coordinator follows saved destinations before it records reach.
     if (stop.aborted) return release;
     // A relayed press runs only on the computer that still runs the
@@ -7968,7 +8073,15 @@ export class CollectionAutomations {
                 bound?.hostPressId,
                 verifiedCodeDigest,
               ),
-              { claim: runner.claim, automation, collection, roster, signal, stopped: stop },
+              {
+                claim: runner.claim,
+                automation,
+                collection,
+                roster,
+                ownerStarted,
+                signal,
+                stopped: stop,
+              },
             )
           : runDatasetAutomation(
               {
@@ -7984,7 +8097,15 @@ export class CollectionAutomations {
                 withHost: (work) => this.withLiveHost(work),
                 cachedRoster: () => this.options.cachedRoster(),
               },
-              { held: runner.held, automation, collection, roster, signal, stopped: stop },
+              {
+                held: runner.held,
+                automation,
+                collection,
+                roster,
+                ownerStarted,
+                signal,
+                stopped: stop,
+              },
             ),
       hostHold,
     );

@@ -14,6 +14,7 @@ import {
 } from "@dohc/automation-executor/collection-automations";
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
+import { chatDirectoryOf } from "@dohc/automation-executor/automation-chat";
 import { fixture as baseFixture, limits } from "./datasetTestFixture";
 import { createRelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
@@ -296,6 +297,7 @@ it("uses registered callers, scopes authority, and preserves chain depth and rec
       kind: "automation",
       automationId: "collection:People#writer",
       userId: "editor",
+      parentClaimId: "test",
       depth: 3,
     },
   });
@@ -723,7 +725,7 @@ async function executorFor(
       readMessageBody: async () => "",
       chat: {
         hasMessage: async () => false,
-        directory: async () => null,
+        directory: async (roster) => chatDirectoryOf([], roster),
         write: async () => {
           throw Error("Unexpected chat");
         },
@@ -766,6 +768,61 @@ async function executorFor(
     recipientEngine,
   };
 }
+
+it.each([
+  ["granted operation", null],
+  ["shared app", { kind: "named", userId: "editor", appId: "shared" }],
+  ["link", { kind: "link", appId: "public" }],
+  ["webhook", { kind: "webhook", webhookId: "webhook", depth: 1 }],
+  [
+    "legacy chain",
+    { kind: "automation", automationId: "collection:Tasks#first", userId: "owner", depth: 1 },
+  ],
+] as const)(
+  "a %s still runs the ordinary step but cannot wake the owner's agent",
+  async (_, actor) => {
+    const f = await fixture();
+    f.addEditor();
+    await f.create();
+    // Use the granted operation's real ledger entry and replay the other
+    // host actor shapes when the executor takes it.
+    if (actor) {
+      const next = f.ledger.next.bind(f.ledger);
+      vi.spyOn(f.ledger, "next").mockImplementation(() => {
+        const claim = next();
+        return claim && { ...claim, actor, depth: "depth" in actor ? actor.depth : 0 };
+      });
+    }
+    const run = await executorFor(f, false, undefined, undefined, {
+      "People/automations.yaml": `version: 1
+automations:
+  - id: name
+    name: Rename
+    when: {field-changed: Name}
+    do:
+      - wake-agent: Check
+        person: owner
+      - set: {Name: After}
+        operation: edit
+`,
+    });
+    await f.host.invoke(editor, {
+      ...scope,
+      ...rules,
+      operationId: EDIT,
+      input: { id: "record", expectedVersion: 1, values: { [NAME]: "Guest" } },
+      idempotencyKey: "guest-edit",
+    });
+    await vi.waitFor(() => expect(f.ledger.claims(automationId).claims[0]?.state).toBe("done"), {
+      timeout: 30_000,
+    });
+    expect(run.errors).toEqual([]);
+    expect((await run.executor.runs(automationId)).runs[0]?.writes).toMatchObject([
+      { kind: "wake-skipped" },
+      { kind: "dataset-edit" },
+    ]);
+  },
+);
 
 async function acceptedShared(
   f: Awaited<ReturnType<typeof fixture>>,

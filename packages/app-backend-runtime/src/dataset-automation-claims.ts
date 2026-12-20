@@ -94,7 +94,13 @@ export type DatasetActor =
   | { kind: "owner"; userId?: string; appId?: string; agent?: PressingAgent }
   | { kind: "named"; userId: string; appId?: string; agent?: PressingAgent }
   | { kind: "link"; appId?: string }
-  | { kind: "automation"; automationId: string; depth: number; userId?: string }
+  | {
+      kind: "automation";
+      automationId: string;
+      depth: number;
+      userId?: string;
+      parentClaimId?: string;
+    }
   // An incoming webhook, at its delivery's chain depth.
   | { kind: "webhook"; webhookId: string; depth: number }
   // The owner's agent, at its run's chain depth, its id when the person runs it

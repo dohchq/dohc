@@ -1186,6 +1186,105 @@ const BUMP = [
   "        collection: Log",
 ].join("\n");
 
+describe("personal automation steps", () => {
+  const tasks = `  - id: ask
+    name: Ask
+    when: {field-changed: Status}
+    do:
+      - wake-agent: Check
+        person: user-owner
+      - set: {Note: saved}
+`;
+  const id = "collection:Tasks#ask";
+  const guest = { kind: "named", userId: "guest", grantId: "g", grantGeneration: 1 } as const;
+  const link = { kind: "link", principalId: "p", grantId: "g", grantGeneration: 1 } as const;
+  it("rechecks the origin before delivering a wake saved by an older executor", async () => {
+    const w = await world({ automations: { Tasks: tasks } });
+    const record = w.addRecord("Tasks", "task", { Status: "Done" });
+    const claim = w.claim(id, record, { onBehalfOf: "user-owner" });
+    w.beforeChatWrite(async () => {
+      throw new AutomationChatSessionWait();
+    });
+    await w.executor.open();
+    await w.until(() => w.events.includes(`released ${claim.claimId}`));
+    // Simulate the old executor's saved plan for a guest claim.
+    claim.change.sharedAuthor = guest;
+    claim.change.onBehalfOf = guest.userId;
+    w.beforeChatWrite(null);
+    w.executor.sessionChanged();
+    await w.settledClaim(claim);
+    expect(w.messages).toEqual([]);
+    expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
+    expect((await w.executor.runs(id)).runs[0]?.writes).toContainEqual({ kind: "wake-skipped" });
+    await w.executor.dispose();
+  });
+
+  it("keeps local file edits working without a signed-in account", async () => {
+    const w = await world({ automations: { Tasks: tasks.replace("user-owner", "local") } });
+    w.setRoster({ kind: "owner", ownerUserId: null, localPersonId: "local", grants: [] });
+    const claim = w.claim(id, w.addRecord("Tasks", "task", { Status: "Done" }), {
+      actorKind: null,
+    });
+    await w.executor.open();
+    await w.settledClaim(claim);
+    expect(w.messages).toHaveLength(1);
+    await w.executor.dispose();
+  });
+
+  it.each([true, false])(
+    "follows a record write to its original claim (schedule %s)",
+    async (schedule) => {
+      const w = await world({ automations: { Tasks: tasks } });
+      const record = w.addRecord("Tasks", "task", { Status: "Done" });
+      const parent = w.claim(
+        "collection:Tasks#first",
+        record,
+        schedule
+          ? { kind: "schedule", actorKind: null }
+          : { sharedAuthor: guest, onBehalfOf: guest.userId },
+      );
+      if (schedule) parent.trigger = { key: "schedule:1234" };
+      const claim = w.claim(id, record, {
+        actorKind: "automation",
+        authorOriginId: parent.automationId,
+        onBehalfOf: "user-owner",
+      });
+      claim.depth = 1;
+      claim.parentClaimId = parent.claimId;
+      await w.executor.open();
+      await w.settledClaim(claim);
+      expect(w.messages).toHaveLength(schedule ? 1 : 0);
+      expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
+      await w.executor.dispose();
+    },
+  );
+  it.each([
+    ["a named grant", { sharedAuthor: guest, onBehalfOf: "guest" }, false],
+    ["an Edit link", { sharedAuthor: link }, false],
+    ["an unattributed submission", { actorKind: null }, false],
+    [
+      "an incoming webhook",
+      { actorKind: "automation", authorOriginId: "webhook:orders", onBehalfOf: "user-owner" },
+      false,
+    ],
+    ["a missing parent", { actorKind: "automation", onBehalfOf: "user-owner" }, false],
+    ["the owner", { onBehalfOf: "user-owner" }, true],
+    ["the owner's agent", { actorKind: "agent", onBehalfOf: "user-owner" }, true],
+  ] as const)("checks %s without losing the next step", async (_, change, allowed) => {
+    const w = await world({ automations: { Tasks: tasks } });
+    const record = w.addRecord("Tasks", "task", { Status: "Done" });
+    const claim = w.claim(id, record, change);
+    await w.executor.open();
+    await w.settledClaim(claim);
+    expect(claim).toMatchObject({ state: "done" });
+    expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
+    expect(w.messages).toHaveLength(allowed ? 1 : 0);
+    if (!allowed)
+      expect((await w.executor.runs(id)).runs[0]?.writes).toContainEqual({ kind: "wake-skipped" });
+    await w.executor.dispose();
+  });
+});
+
 describe("Collection automations", () => {
   describe("Apply saved change", () => {
     const definition =

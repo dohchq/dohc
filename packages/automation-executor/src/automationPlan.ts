@@ -2053,9 +2053,7 @@ export function planStep(
   if ("then" in entry) return done([], { kind: "if", branch: Boolean(answers.get("if")) });
   switch (step.kind) {
     case "wake-agent": {
-      // Any change can wake the agent. The wake message carries the claim's
-      // depth plus one, and the agent's writes one more, so the chain stops
-      // at the cap like any other.
+      // A wake adds one to the chain's depth and the agent's writes add another.
       const body = messageBody(answers.get("text") ?? null, ordinal);
       if (typeof body !== "string") return body;
       const effectId = `${seed}/wake`;

@@ -140,6 +140,8 @@ function valueText(value: unknown): string {
 }
 
 function writeText(write: RunWrite): ReactNode {
+  if (write.kind === "wake-skipped")
+    return "Skipped your agent because dohc couldn’t verify that you or your schedule started this run.";
   if (write.kind === "notice") return `Notified ${write.name}`;
   if (write.kind === "message") return `Sent a message to ${write.name}`;
   if (write.kind === "dataset-action") return `Ran ${write.name}`;
@@ -236,6 +238,7 @@ function runSummary(run: Run): string {
   ).length;
   const actions = run.writes.filter((write) => write.kind === "dataset-action").length;
   const parts = [
+    ...(run.writes.some((write) => write.kind === "wake-skipped") ? ["skipped your agent"] : []),
     ...(actions > 0 ? [`ran ${count(actions, "action", "actions")}`] : []),
     ...(notices > 0 ? [`sent ${count(notices, "notice", "notices")}`] : []),
     ...(messages > 0 ? [`sent ${count(messages, "message", "messages")}`] : []),

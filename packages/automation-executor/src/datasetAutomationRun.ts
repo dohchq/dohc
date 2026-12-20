@@ -204,6 +204,7 @@ export type DatasetRunClaim =
   | { source: "engine"; claim: AutomationClaim; datasetId: string };
 
 export interface DatasetAutomationRunInput {
+  ownerStarted?: boolean;
   held: DatasetRunClaim;
   automation: Automation;
   /** The Collection whose folder holds the dataset. */

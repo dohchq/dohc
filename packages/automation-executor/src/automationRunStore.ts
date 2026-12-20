@@ -163,6 +163,7 @@ const EffectSchema = z.union([
     body: z.string(),
     byFormula: z.boolean().optional(),
   }),
+  z.object({ kind: z.literal("wake-skipped") }),
   z.object({
     kind: z.literal("wake"),
     effectId: z.string(),
@@ -354,6 +355,7 @@ export const WriteSchema = z.union([
     recordId: DatasetRecordIdSchema,
     reason: z.string(),
   }),
+  z.object({ kind: z.literal("wake-skipped") }),
   // A post the automation wrote, and where it went.
   z.object({ kind: z.literal("message"), messageId: z.string(), name: z.string() }),
   // A notice the automation sent, and to whom.
@@ -604,7 +606,9 @@ export interface StoredStep {
     rules: { datasetId: string; revision: number; revisionSha256: string } | null;
   }>;
   ordinal: number;
-  effects: Array<PlannedEffect | DatasetEffect | LegacyDirectMessageEffect>;
+  effects: Array<
+    PlannedEffect | DatasetEffect | LegacyDirectMessageEffect | { kind: "wake-skipped" }
+  >;
   output?: StepOutput;
   /**
    * Each document Collection the step writes that the run had not named

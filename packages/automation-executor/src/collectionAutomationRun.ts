@@ -290,7 +290,7 @@ export interface AutomationChatDependencies {
   write(
     signal: AbortSignal,
     message: AutomationChatMessage,
-    run: Pick<StoredRun, "claimId" | "keySeed" | "startedAtMs">,
+    run: Pick<StoredRun, "claimId" | "keySeed" | "startedAtMs"> & { wakeFor?: string },
   ): Promise<unknown>;
 }
 
@@ -328,6 +328,7 @@ export type CollectionAutomationRunOutcome =
     };
 
 export interface CollectionAutomationRunInput {
+  ownerStarted?: boolean;
   claim: AutomationClaim;
   automation: Automation;
   collection: ReachCollection;
@@ -710,16 +711,11 @@ export async function applyDocumentEffect(
     automationName: string;
     depth: number;
   },
-  effect: PlannedEffect | LegacyDirectMessageEffect,
+  effect: Extract<PlannedEffect, { kind: "set" | "add" | "invoke" }>,
   mode: EffectMode,
 ): Promise<RunWrite[]> {
   const { run, author, signal, ordinal } = context;
-  if (effect.kind === "message" || effect.kind === "wake" || effect.kind === "notice")
-    return await applyChatEffect(dependencies, context, effect);
-  // A document Collection's automation that names an action never runs (unsupportedReason).
   if (effect.kind === "invoke") throw new Error("Only a dataset Collection has actions.");
-  if (effect.kind === "http")
-    throw new Error("Outbound HTTP steps are handled by the run backend.");
   const key = stepKey(run.claimId, run.keySeed, ordinal);
   const seam = (
     edit: CollectionRecordWrites,
@@ -864,7 +860,12 @@ export async function applyChatEffect(
         },
         body: effect.body,
       },
-      run,
+      {
+        claimId: run.claimId,
+        keySeed: run.keySeed,
+        startedAtMs: run.startedAtMs,
+        wakeFor: effect.person,
+      },
     );
     return result instanceof AutomationWakeSent
       ? [

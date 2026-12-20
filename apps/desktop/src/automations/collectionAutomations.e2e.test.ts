@@ -36,6 +36,8 @@ import {
   type CollectionAutomationEngine,
 } from "@dohc/automation-executor/collection-automations";
 
+import { chatDirectoryOf } from "@dohc/automation-executor/automation-chat";
+
 const engine = requireEngineBinaryOrSkip();
 const sharedEvaluator = createAutomationFormulaEvaluator();
 afterAll(() => sharedEvaluator.close());
@@ -45,6 +47,7 @@ async function harness(
   automations: string,
   run: (context: {
     root: string;
+    wakes: string[];
     settled: () => Promise<{ claimId: string; state: string; error?: string }>;
     withEngine: <T>(
       work: (adapter: CollectionAutomationEngine & VersionedLiveAdapter) => Promise<T>,
@@ -116,13 +119,21 @@ async function harness(
     });
   const editContext = (signal: AbortSignal) => recordContext(person, signal);
   const errors: string[] = [];
+  const wakes: string[] = [];
+  const roster = async () => ({
+    kind: "owner" as const,
+    ownerUserId: null,
+    localPersonId: person.humanId,
+    grants: [],
+  });
   const executor = new CollectionAutomations({
     withEngine,
     chat: {
       hasMessage: async () => false,
-      directory: async () => null,
-      write: async () => {
-        throw new Error("No chat in this test.");
+      directory: async (current) => chatDirectoryOf([], current),
+      write: async (_, message) => {
+        if (message.target.kind !== "agent") throw new Error("Unexpected post");
+        wakes.push(message.body);
       },
     },
     groupHost: async () => null,
@@ -155,8 +166,8 @@ async function harness(
         () => true,
         () => false,
       ),
-    roster: async () => ({ kind: "owner", ownerUserId: null, grants: [] }),
-    cachedRoster: async () => ({ kind: "owner", ownerUserId: null, grants: [] }),
+    roster,
+    cachedRoster: roster,
     evaluator,
     store: createAutomationRunStore(preparedAutomationStoreFolder(root)),
     onRunsChanged: () => undefined,
@@ -184,6 +195,7 @@ async function harness(
     let seen = 0;
     await run({
       root,
+      wakes,
       withEngine,
       settled: async () => {
         while (settles.length <= seen) await new Promise<void>((resolve) => waiting.push(resolve));
@@ -209,6 +221,30 @@ async function harness(
     await lifecycle.stop().catch(() => undefined);
   }
 }
+
+it.skipIf(engine.missing)(
+  "a local edit can wake the owner's agent through a newly created document",
+  async () => {
+    await harness(
+      `  - id: add
+    name: Add
+    when: {field-changed: Status, to: Done}
+    do: [{add-record: {Status: Ready}}]
+  - id: ask
+    name: Ask
+    when: record-added
+    do: [{wake-agent: Review, person: 'local:test'}]
+`,
+      async ({ settled, personSets, wakes }) => {
+        await personSets({ Status: "Done" });
+        expect(await settled()).toMatchObject({ state: "done" });
+        expect(await settled()).toMatchObject({ state: "done" });
+        expect(wakes).toEqual(["Review"]);
+      },
+    );
+  },
+  120_000,
+);
 
 it.skipIf(engine.missing)(
   "gives each step what the steps before it wrote through the real engine: a Find sees a field just set and a record just added",

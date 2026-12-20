@@ -108,6 +108,34 @@ const savedRun = (): StoredRun => ({
 const runStore = { supersedeWake: async () => undefined };
 
 describe("an automation's messages on this server", () => {
+  it("requires the executor's checked recipient before queueing a personal wake", async () => {
+    const storage = await testStorage();
+    storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: "owner", createdAtMs: 1 });
+    const chat = replicaAutomationChat({
+      runStore,
+      storage,
+      nowMs: () => 10_000,
+      replica: replica(),
+      store: chatStore().store,
+      ownerName: async () => "Ice",
+    });
+    const send = (wakeFor?: string) =>
+      chat.write(new AbortController().signal, message({ kind: "agent" }), {
+        ...savedRun(),
+        wakeFor,
+      });
+    await expect(send()).rejects.toThrow("workspace owner");
+    await expect(send("guest")).rejects.toThrow("workspace owner");
+    await send("owner");
+    expect(
+      storage.readNoticeChanges({
+        recipientUserId: "owner",
+        cursor: null,
+        limit: 10,
+        nowMs: 10_000,
+      }).notices,
+    ).toMatchObject([{ wake: { ...automation, body: "Packed." } }]);
+  });
   it("posts in a Group as the automation, for the owner, at its depth, under its effect id", async () => {
     const { store, writes } = chatStore();
     const chat = replicaAutomationChat({

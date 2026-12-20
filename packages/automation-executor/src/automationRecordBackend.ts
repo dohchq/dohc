@@ -320,6 +320,8 @@ export async function prepareRecordBackend(
     if (!(await resolves(...savedRules))) return { outcome: failed(RULES_CHANGED_ERROR) };
   }
   const readable = new Set<string>();
+  if (!input.ownerStarted)
+    inventory.reach = inventory.reach.filter((step) => step.kind !== "personal");
   // Existing messages need no new permission. Unsent saved messages check
   // their own reach against the current roster immediately before sending.
   if (current !== null)
@@ -1452,6 +1454,10 @@ export async function prepareRecordBackend(
       return "unapproved";
     },
     async apply(run, effect, place, chat) {
+      // Saved plans, including ones prepared before the origin check, can
+      // arrive here without passing through the step planner again.
+      if (effect.kind === "wake-skipped" || (effect.kind === "wake" && !input.ownerStarted))
+        return [{ kind: "wake-skipped" }];
       if (
         current !== null &&
         (effect.kind === "message" || effect.kind === "wake") &&

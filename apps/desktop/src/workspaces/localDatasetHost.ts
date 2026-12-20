@@ -1014,6 +1014,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           caller: { kind: "automation", automationId: automation.automationId },
           principalKey: automationKey(automation.automationId),
           chainDepth: automation.depth,
+          parentClaimId: automation.claimId,
           authorizeOperation: automation.authorizeOperation,
           ...(automation.person === null ? {} : { person: automation.person }),
         };
