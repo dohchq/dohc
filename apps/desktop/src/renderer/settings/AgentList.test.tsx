@@ -30,6 +30,8 @@ let _listeningListener: ((event: AgentsListeningEvent) => void) | null = null;
 
 let _personalListener: ((event: PersonalAgentsEvent) => void) | null = null;
 const bridgeMock = {
+  issueAgentSecret: vi.fn(async (_payload: { agentId: string }) => ({ secret: "c".repeat(64) })),
+  readAgentSecrets: vi.fn(async (_payload: object) => ({ agentIds: ["terminal"] as string[] })),
   getUserSettings: vi.fn(async (): Promise<DesktopUserSettingsResult> => ({
     settings: SETTINGS,
     source: "stored",
@@ -318,6 +320,25 @@ it("toggles Commands directly with explicit allowShell: false and defaults new C
   expect(added?.allowShell).toBe(true);
 });
 
+it("asks to reconnect an agent you run until its config is copied with a secret", async () => {
+  bridgeMock.readAgentSecrets.mockResolvedValueOnce({ agentIds: [] });
+  renderList({
+    config: { command: "dohc-mcp", args: [], workspacePath: "C:\\Work", home: "C:\\State" },
+  });
+  await waitFor(() =>
+    expect(row("Claude in Terminal").textContent).toContain("Reconnect: copy its config again"),
+  );
+  expect(row("Claude Code").textContent).not.toContain("Reconnect");
+
+  const page = await openAgent("Claude in Terminal");
+  await userEvent.click(page.getByTestId("mcp-config-copy"));
+  await waitFor(() =>
+    expect(bridgeMock.issueAgentSecret).toHaveBeenCalledWith({ agentId: "terminal" }),
+  );
+  await userEvent.click(screen.getByTestId("agent-back"));
+  await waitFor(() => expect(row("Claude in Terminal").textContent).not.toContain("Reconnect"));
+});
+
 it("registers an external MCP agent when copying its config with refreshed settings and custom name", async () => {
   const writeText = vi.fn(async () => undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -354,6 +375,23 @@ it("registers an external MCP agent when copying its config with refreshed setti
   await userEvent.click(form.getByTestId("agent-add-config-copy"));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"--agent-id"'));
+  // The config carries the secret main made for the agent just saved.
+  const savedId = Object.keys(onSave.mock.calls[0]![0].agents).find(
+    (id) => !(id in SETTINGS.agents),
+  );
+  expect(bridgeMock.issueAgentSecret).toHaveBeenCalledWith({ agentId: savedId });
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining(`"DOHC_AGENT_SECRET": "${"c".repeat(64)}"`),
+  );
+  expect(form.getByTestId("mcp-config").textContent).toContain("c".repeat(64));
+  // Copying again, as for a second workspace, makes another secret for the same agent.
+  bridgeMock.issueAgentSecret.mockResolvedValueOnce({ secret: "d".repeat(64) });
+  await userEvent.click(form.getByTestId("agent-add-config-copy"));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("d".repeat(64))),
+  );
+  expect(bridgeMock.issueAgentSecret).toHaveBeenLastCalledWith({ agentId: savedId });
+  expect(onSave).toHaveBeenCalledTimes(1);
   expect(form.getByTestId("agent-add-summary-name").textContent).toBe("My Cursor");
   expect(form.getByTestId("agent-add-confirm").textContent).toBe("Done");
   await userEvent.click(form.getByTestId("agent-add-confirm"));
@@ -365,8 +403,13 @@ it("registers an external MCP agent when copying its config with refreshed setti
   form = within(screen.getByTestId("agent-add-sheet"));
   await userEvent.click(form.getByTestId("agent-runs-with-mcp"));
   await userEvent.click(form.getByTestId("agent-add-next"));
+  // A secret that fails leaves the agent added once; copying again makes one.
+  bridgeMock.issueAgentSecret.mockRejectedValueOnce(new Error("disk full"));
   await userEvent.click(form.getByTestId("agent-add-config-copy"));
-  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(bridgeMock.issueAgentSecret).toHaveBeenCalledTimes(3));
+  await userEvent.click(form.getByTestId("agent-add-config-copy"));
+  await waitFor(() => expect(bridgeMock.issueAgentSecret).toHaveBeenCalledTimes(4));
+  expect(onSave).toHaveBeenCalledTimes(2);
   expect(form.getByTestId("agent-add-summary-name").textContent).toBe("Agent");
   await userEvent.click(form.getByTestId("agent-add-confirm"));
   await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());

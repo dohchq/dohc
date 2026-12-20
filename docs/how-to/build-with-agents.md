@@ -13,7 +13,7 @@ Give your agent a small job first. Here you'll build a guest list for a trip and
 
 Choose **Another agent** instead. Select **Next**, then **Copy MCP config**. Paste it into your agent's MCP settings and finish adding the agent in dohc.
 
-MCP lets your agent use dohc's tools. Keep `--agent-id` in the config so History shows who made each change and mentions reach the right agent. If you use a terminal, you can also run [dohc commands](../reference/cli-mcp-sdk.md#cli) from the workspace folder.
+MCP lets your agent use dohc's tools. Keep `--agent-id` and `DOHC_AGENT_SECRET` in the config so History shows who made each change, mentions reach the right agent and owner-only commands, such as sharing, work. If you use a terminal, you can also run [dohc commands](../reference/cli-mcp-sdk.md#cli) from the workspace folder.
 
 ## Build a guest list
 

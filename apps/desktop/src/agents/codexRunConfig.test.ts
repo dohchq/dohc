@@ -6,6 +6,7 @@ import {
   type CodexConfigFiles,
   codexConfigFiles,
   codexMayRunWithoutLogin,
+  codexProfileName,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
 } from "./codexRunConfig";
@@ -147,6 +148,82 @@ describe("a dohc Codex run", () => {
     expect(entry(other, "default_permissions=")).not.toBe(`default_permissions=${profile}`);
   });
 
+  it("leaves the person's own dohc servers out of a Room's run and keeps their others", () => {
+    const room = (user: string) =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: { requirements: [], config: [USER], managedPreferences: [] },
+        room: true,
+        realPath: (path) => path,
+        readConfig: (path) => (path === USER ? user : missing(path)),
+      });
+    const entries = room(
+      "[mcp_servers.github]\ncommand = 'gh'\n[mcp_servers.mine]\ncommand = 'node'\nargs = ['/opt/dohc/cli-bin/dohc-mcp.mjs']\n[mcp_servers.secret]\ncommand = 'x'\nenv_vars = ['DOHC_AGENT_SECRET']\n[mcp_servers.dohc]\ncommand = 'dohc-mcp'\n",
+    );
+    expect(entries.filter((entry) => entry.includes(".enabled="))).toEqual([
+      "mcp_servers.mine.enabled=false",
+      "mcp_servers.secret.enabled=false",
+      "mcp_servers.dohc.enabled=false",
+    ]);
+    // A server named dohc is off whatever it runs.
+    expect(
+      room("[mcp_servers.dohc]\ncommand = 'node'\nargs = ['other.js']\n").filter((entry) =>
+        entry.includes(".enabled="),
+      ),
+    ).toEqual(["mcp_servers.dohc.enabled=false"]);
+    expect(() => room("[mcp_servers.'my.dohc']\ncommand = 'dohc-mcp'\n")).toThrow(
+      "dohc can't leave `my.dohc` out of a Room's run.",
+    );
+    // The run's own server has its own name, which no entry of the person's may take.
+    expect(() => room("[mcp_servers.dohc-run]\ncommand = 'x'\n")).toThrow(
+      "Your Codex config.toml names a server `dohc-run`",
+    );
+    // A config dohc can't read is one it can't check.
+    expect(() => room("[mcp_servers.dohc\n")).toThrow("dohc can't read your Codex config.toml");
+    expect(() =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: null,
+        room: true,
+      }),
+    ).toThrow("Set CODEX_HOME to a full folder path");
+  });
+
+  it("leaves the person's dohc servers out of a Room's run when their flags pick a profile", () => {
+    const PROFILE = "/home/sam/.codex/work.config.toml";
+    const room = (profile: string) =>
+      codexRunConfig({
+        rootPath: "/w",
+        runId: "run_1",
+        platform: "linux",
+        files: {
+          requirements: [],
+          config: ["/home/sam/.codex/config.toml"],
+          managedPreferences: [],
+          codexHome: "/home/sam/.codex",
+        },
+        room: true,
+        profile: codexProfileName(["--model", "m", "-p", "work"]),
+        realPath: (path) => path,
+        readConfig: (path) => (path === PROFILE ? profile : missing(path)),
+      });
+    expect(
+      room("[mcp_servers.mine]\ncommand = 'dohc-mcp'\n").filter((entry) =>
+        entry.includes(".enabled="),
+      ),
+    ).toEqual(["mcp_servers.mine.enabled=false"]);
+    expect(() => room("[mcp_servers.mine\n")).toThrow(
+      "dohc can't read your Codex config.toml or work.config.toml",
+    );
+    for (const flags of [["--profile", "work"], ["--profile=work"], ["-pwork"], ["-p=work"]])
+      expect(codexProfileName(flags)).toBe("work");
+    expect(codexProfileName(["--model", "m"])).toBeUndefined();
+  });
+
   it("only reads the workspace when read-only, starts none of the person's own tools, and still doesn't trust the workspace", () => {
     const entries = codexRunConfig({
       rootPath: "C:\\Users\\Sam\\dohc\\personal",
@@ -174,6 +251,8 @@ describe("a dohc Codex run", () => {
       "mcp_servers.org-docs.enabled=false",
       "--config",
       "mcp_servers.github.enabled=false",
+      "--config",
+      "mcp_servers.dohc.enabled=false",
       "--config",
       "web_search='disabled'",
       "--config",

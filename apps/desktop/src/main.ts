@@ -439,6 +439,7 @@ import {
   chatDispatchPauseOperations,
   agentThreadOperations,
   agentsListeningOperations,
+  agentSecretOperations,
   personalAgentsOperations,
   type ScheduleHostResult,
   type NoticeRef,
@@ -1047,6 +1048,7 @@ import {
   type ThemeMode,
 } from "./settings/userSettings";
 import { createAgentWaits } from "./agents/agentWaits";
+import { createAgentSecrets } from "./settings/agentSecrets";
 import { createPersonalAgentRoster } from "./agents/personalAgentRoster";
 import { createSearchRegistry } from "./workspaces/workspaceSearch";
 import { WorkspaceSearchOwner } from "./workspaces/workspaceSearchOwner";
@@ -1056,7 +1058,7 @@ import { createDesktopCliServer, workspaceRequesters } from "./cli/desktopCliSer
 import { createAgentRunUndoActions } from "./ipc/agentRunUndoActions";
 import { type DeclaredReadHandlers, windowReads } from "./ipc/declaredReads";
 import { createWorkspaceVersionActions } from "./ipc/workspaceVersionActions";
-import { startCliServer, type CliRunMessageLink } from "./cli/cliServer";
+import { startCliServer, type AgentSecretHashes, type CliRunMessageLink } from "./cli/cliServer";
 import { makeProcessDiagnosticsNonFatal } from "./process/stdioResilience";
 import {
   adoptLoginShellPath,
@@ -1185,6 +1187,15 @@ const crashReports = createCrashReportStore({
 const forgottenShareViews = createForgottenShareViews({
   file: join(stateDir(), "forgotten-share-views.json"),
 });
+// The secrets agents you run prove themselves with (settings/agentSecrets.ts).
+const agentSecrets = createAgentSecrets(join(stateDir(), "agent-secrets.json"));
+// The hashes an agent you run in settings proves itself against.
+async function agentSecretHashes(agentId: string): Promise<AgentSecretHashes> {
+  const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
+  return agent
+    ? { hashes: await agentSecrets.hashes(agent), thread: !!agent.thread }
+    : { hashes: [] };
+}
 
 // A preview left by a dohc that ended while its dialog was open goes now.
 const crashReportPreview = createCrashReportPreview({
@@ -1944,17 +1955,20 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     read: (store: DesktopLinkedChatStore) => Promise<Result>,
   ) => withWorkspaceAttachmentAsync({ workspaceId }, (lease) => read(linkedChatStoreFor(lease)));
   cachedAgentThreads ??= createAgentThreads({
-    cli: cliForThread(
-      join(
-        resolveDohcCliBinDirectory({
-          appRoot: desktopPackageRootInDev(),
-          isPackaged: app.isPackaged,
-          resourcesPath: process.resourcesPath,
-        }),
-        process.platform === "win32" ? "dohc.cmd" : "dohc",
+    cli: {
+      ...cliForThread(
+        join(
+          resolveDohcCliBinDirectory({
+            appRoot: desktopPackageRootInDev(),
+            isPackaged: app.isPackaged,
+            resourcesPath: process.resourcesPath,
+          }),
+          process.platform === "win32" ? "dohc.cmd" : "dohc",
+        ),
+        process.platform,
       ),
-      process.platform,
-    ),
+      agentSecret: agentSecrets.threadSecret,
+    },
     t3Code: t3Code(),
     chats: {
       listAgentRequestsPage: (input) =>
@@ -8604,6 +8618,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   findWorkspace,
   agentYouRun: async (agentId) =>
     agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId),
+  agentSecretHashes,
   agentWaiting: (agentId) => agentWaits.begin(agentId),
   listWorkspaces,
   openWorkspaceActivity,
@@ -10466,6 +10481,10 @@ const settingsIpc = createSettingsIpc<
     chatWakes.resume();
     // The save comes first, so the pass that follows reads the saved agents.
     agentThreads().settingsChanged();
+    // A removed agent's configs stop working, even if a new agent reuses its id.
+    void agentSecrets
+      .keepOnly(new Set(listAgents(settings.settings).map((agent) => agent.id)))
+      .catch((error: unknown) => console.warn("dohc could not remove an agent's secrets", error));
     phoneAppSender?.settingChanged(settings.settings.apps.sendToPhones);
   },
   publishRunners: () => {
@@ -14141,6 +14160,27 @@ function registerIpcHandlers(): AgentDoors {
 
   registerOperations(operationBoundary, agentsListeningOperations, {
     readAgentsListening: () => ({ agentIds: agentWaits.listening() }),
+  });
+
+  registerOperations(operationBoundary, agentSecretOperations, {
+    issueAgentSecret: async ({ agentId }) => {
+      const agent = agentYouRun((await readCachedUserSettingsFile(stateDir())).settings, agentId);
+      if (!agent || agent.thread)
+        throw new Error(
+          "dohc could not make a secret because this agent isn't one you connect with MCP.",
+        );
+      return { secret: await agentSecrets.issue(agentId) };
+    },
+    readAgentSecrets: async () => {
+      const { settings } = await readCachedUserSettingsFile(stateDir());
+      const agents = listAgents(settings).filter((agent) => !agent.launch && !agent.thread);
+      const proven = await Promise.all(
+        agents.map(async (agent) =>
+          (await agentSecrets.hashes(agent)).length > 0 ? agent.id : null,
+        ),
+      );
+      return { agentIds: proven.filter((id) => id !== null) };
+    },
   });
 
   registerOperations(operationBoundary, personalAgentsOperations, {

@@ -24,6 +24,24 @@ describe("what a forwarded thread is told", () => {
     expect(text).not.toContain("Post progress");
   });
 
+  it("puts the agent's secret in each command, so the thread proves it is the agent", () => {
+    const secret = "c".repeat(64);
+    const text = forwardedMessageText({
+      cli: { ...cli, agentSecret: (agentId) => (agentId === "chief" ? secret : "") },
+      workspace: { id: "ws-1", name: "Shop" },
+      agentId: "chief",
+      place: { kind: "own" },
+      thread: { id: "thread-1", title: "Stock" },
+      author: "Sam",
+      body: "Add a restock column.",
+      note: null,
+    });
+    const commands = text.split("\n").filter((line) => line.includes("--agent-id chief"));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const line of commands)
+      expect(line).toContain(`--agent-id chief --agent-secret ${secret}`);
+  });
+
   it("tells a newly connected thread the same", () => {
     const text = introductionText({ cli, agentName: "Chief" });
     expect(text).toContain("- Finish what they ask on sensible defaults");

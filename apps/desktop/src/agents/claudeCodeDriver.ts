@@ -1,8 +1,10 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { agentProfileArguments } from "./agentToolCatalog";
-import type { AgentToolDriver } from "./agentToolDriver";
+import type { AgentToolDriver, ToolRun } from "./agentToolDriver";
+import { runsDohcMcp } from "./ownerDohcServers";
 import {
   edges,
   field,
@@ -92,6 +94,44 @@ async function claudeFiles(
   return files.flat().sort((a, b) => b.mtime - a.mtime);
 }
 
+// A folder's path as given and with its links resolved, in lower case so
+// any spelling of it matches.
+function folderPaths(folder: string): string[] {
+  const paths = [resolve(folder)];
+  try {
+    paths.push(realpathSync.native(folder));
+  } catch {
+    // A folder that's gone matches only as given.
+  }
+  return paths.map((path) => path.toLowerCase());
+}
+
+// A Room's run uses only the run's own dohc server, so it is denied the tools
+// of the person's servers, for every folder or for this one, that run
+// dohc's MCP server.
+function ownerDohcTools(run: ToolRun): string[] {
+  const dir = run.env.CLAUDE_CONFIG_DIR;
+  const path = join(dir && isAbsolute(dir) ? dir : homedir(), ".claude.json");
+  let config: unknown;
+  try {
+    config = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return [];
+  }
+  const here = folderPaths(run.rootPath);
+  const projects = Object.entries((field(config, "projects") as object | undefined) ?? {});
+  return [
+    field(config, "mcpServers"),
+    ...projects.flatMap(([folder, project]) =>
+      folderPaths(folder).some((path) => here.includes(path)) ? [field(project, "mcpServers")] : [],
+    ),
+  ].flatMap((servers) =>
+    Object.entries((servers as object | undefined) ?? {}).flatMap(([name, entry]) =>
+      name !== "dohc" && runsDohcMcp(entry) ? [`mcp__${name.replace(/[^\w-]/gu, "_")}`] : [],
+    ),
+  );
+}
+
 export const claudeCodeDriver: AgentToolDriver = {
   // Claude Code starts dohc's MCP server in the workspace, from a config file beside the run's log.
   async launch(run) {
@@ -105,7 +145,11 @@ export const claudeCodeDriver: AgentToolDriver = {
     return {
       args: agentProfileArguments(
         run.profile,
-        ["--mcp-config", configPath],
+        [
+          "--mcp-config",
+          configPath,
+          ...(run.room ? ownerDohcTools(run) : []).flatMap((tool) => ["--disallowedTools", tool]),
+        ],
         run.readOnly,
         run.shell,
         run.memory,

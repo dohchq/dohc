@@ -219,8 +219,10 @@ import {
   namesDohc,
   pathFreeFailure,
   pathRuleOf,
+  refuseOwnerOnlyIn,
   refusePathColon,
   resolveCliWorkspace,
+  ROOM_BUILD_ACTIONS,
   tokenMatches,
   versionsUnavailable,
   withCallerPaths,
@@ -266,6 +268,7 @@ export const CLI_ENDPOINT_FILE = "dohc-cli-endpoint";
 const MAX_REQUEST_BYTES = MAX_CLI_REQUEST_BYTES;
 const MAX_FTS_CANDIDATES = 50_000;
 const ADMIN_READS: ReadonlySet<string> = new Set(["list", "describe", "invoke"]);
+const ROOM_IS_WORKING = "A Room agent is working in this home. Try again after the run ends.";
 const LIST_MOMENTS_HARD_LIMIT = 500;
 const MAX_SOCKET_CONNECTIONS = 64;
 const MAX_LARGE_UPLOADS = 4;
@@ -313,6 +316,11 @@ type CliUnreadFileThread = Pick<
   ChatUnreadFileThread,
   "threadId" | "messageCount" | "lastReadSequence"
 >;
+
+export interface AgentSecretHashes {
+  hashes: readonly string[];
+  thread?: boolean;
+}
 
 export interface CliRegistryWorkspace {
   workspaceId: string;
@@ -610,9 +618,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   callerRun?: NonNullable<AgentRunSlot>["run"];
   // True when the request supplied a runSecret that no longer matches any live run.
   unmatchedRunSecret?: boolean;
-  // A Room run or an automation run was working here or in another home when
-  // the socket admitted the request.
-  roomOrAutomationRun?: boolean;
   stopSync?(
     author?: import("@dohc/workspace-contracts/change-author").ChangeAuthor,
   ): Promise<CliResultByVerb["stopSync"]>;
@@ -893,6 +898,10 @@ export interface CliServerOptions {
   // The agent you run with this id in this computer's settings, as it reads
   // and writes in the workspace, or null when no agent you run has the id.
   connectedAgent(workspaceId: string, agentId: string): Promise<CliConnectedAgent | null>;
+  // The SHA-256s of the secrets Settings › Agents gave this agent you run, or
+  // none, such as for one set up before agents had secrets. `thread` is set
+  // for an agent with a thread, whose secret lasts until dohc quits.
+  agentSecretHashes(agentId: string): Promise<AgentSecretHashes>;
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
@@ -1060,28 +1069,6 @@ function refusePersonWork(actor: CliActor, work: unknown): void {
   if (work !== undefined && actor !== "agent") {
     throw new CliCommandError("Only an agent reports work. Add --as-agent, or drop --work.");
   }
-}
-
-// Anyone who can post in a Room can ask its agent, and an automation acts on
-// what it receives, so neither shares, re-levels or ends a share, in any home.
-// While either works on this computer, the socket can't tell a person from
-// them, so only a run that proves it is neither, or an agent you run, gets through.
-// Admission reads runs for these verbs before opening (RUN_REFUSED_SHARES).
-function refuseRunShare(context: CliWorkspaceContext, options: CliServerOptions): void {
-  if (context.unmatchedRunSecret)
-    throw new CliCommandError("This agent run ended. Start a new run to try again.");
-  if (context.callerRun?.room || context.chainedRun)
-    throw new CliCommandError(
-      "A Room's agent or an automation can't share canvases. Share it yourself or ask an agent you run.",
-    );
-  if (
-    !context.run &&
-    !context.connected &&
-    (context.roomOrAutomationRun || options.anyRoomOrAutomationRun())
-  )
-    throw new CliCommandError(
-      "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
-    );
 }
 
 // A person edits documents and records in the app. Through this socket, an
@@ -2916,7 +2903,6 @@ async function dispatchWorkspace(
         connectionId: request.args.connectionId,
       });
     case "shareCanvas":
-      refuseRunShare(context, options);
       return shareCanvas(context, {
         canvas: request.args.canvas,
         to: request.args.to,
@@ -2925,7 +2911,6 @@ async function dispatchWorkspace(
       });
     case "shareLevel":
     case "shareEnd": {
-      refuseRunShare(context, options);
       if (context.readOnly || !context.canvasShares)
         throw new CliCommandError("Open the original workspace to change its shares.");
       const grant = { shareId: request.args.shareId, grantId: request.args.grantId };
@@ -2976,23 +2961,20 @@ async function dispatchWorkspace(
           "workspaceId does not match this workspace. Read workspaceId from .dohc/manifest.json or dohc_list_workspaces.",
         );
       const appRequest = request.args.request;
+      // What publishes an app is owner-only (socketAdmission.ts), except the
+      // Room build that places it on the canvas for its owner's review.
       const roomBuild =
         context.inRoomRun &&
         context.run &&
         context.writer.actor === "agent" &&
-        ["prepareLocal", "approve", "cancel"].includes(appRequest.action);
-      // The handler refuses Room confirmations of deploy and rollback itself, so it's not re-checked here.
+        ROOM_BUILD_ACTIONS.has(appRequest.action);
       if (
         !roomBuild &&
-        ["approve", "approveStaged", "createLink", "updateIsland"].includes(
-          request.args.request.action,
-        ) &&
-        context.inRoomRun
+        context.inRoomRun &&
+        ["approve", "approveStaged", "createLink", "updateIsland"].includes(appRequest.action)
       )
-        throw new CliCommandError(
-          "A Room agent is working in this home. Place the app on the canvas for its owner to review or try again after the run ends.",
-        );
-      if (context.writer.agent.depth > 0)
+        throw new CliCommandError(ROOM_IS_WORKING);
+      if (context.chainedRun || context.writer.agent.depth > 0)
         throw new CliCommandError("Automations cannot use app publication.");
       const agent =
         context.writer.actor === "agent"
@@ -3020,15 +3002,12 @@ async function dispatchWorkspace(
       if (request.args.request.action === "export" && !request.args.request.savePath)
         throw new CliCommandError("Collection export requires an explicit savePath.");
       const action = request.args.request.action;
-      if (
-        context.inRoomRun &&
-        (action === "setGrant" ||
-          action === "setDefaults" ||
-          (context.readOnly && (action === "approve" || action === "approveMigration")))
-      )
-        throw new CliCommandError(
-          "A Room agent is working in this home. Use the list's approved operations or try again after the run ends.",
-        );
+      if (context.inRoomRun && (action === "setGrant" || action === "setDefaults"))
+        throw new CliCommandError(ROOM_IS_WORKING);
+      // Grants are owner-only everywhere (socketAdmission.ts). Approving in
+      // another person's workspace is too.
+      if (context.readOnly && (action === "approve" || action === "approveMigration"))
+        refuseOwnerOnlyIn(context, options);
       if (
         !context.dataset ||
         (context.readOnly &&
@@ -4474,6 +4453,9 @@ async function dispatchWorkspace(
       if (selfTestReplyId !== null)
         return { threadId: request.args.thread, messageId: selfTestReplyId };
       const { threadId, messages } = await readReplyThread(context, chats, request.args.thread);
+      // dohc binds the run's thread when it starts the run, in its home.
+      if (context.chainedRun && (!context.run || threadId !== context.callerRun?.threadId))
+        throw new CliCommandError("An automation's agent replies only in the thread that woke it.");
       const parent = request.args.to
         ? resolveMessageInThread(request.args.to, messages)
         : actor === "agent"
@@ -5186,10 +5168,14 @@ async function handleCliRequest(
 
   try {
     // The caller's door labels counting only; authority never receives it. The
-    // run secret only proves the request is a run's; no verb receives it.
-    const { door: _door, runSecret, workspaceId, ...request } = parsed.data;
+    // run and agent secrets only prove who is asking; no verb receives them.
+    const { door: _door, runSecret, agentSecret, workspaceId, ...request } = parsed.data;
     const completion = { replayed: false };
-    const admitted = await admitSocketCall(request, { runSecret, workspaceId, signal }, options);
+    const admitted = await admitSocketCall(
+      request,
+      { runSecret, agentSecret, workspaceId, signal },
+      options,
+    );
     const unvalidated = await dispatchAdmitted(
       admitted,
       options,

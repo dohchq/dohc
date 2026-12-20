@@ -1,6 +1,6 @@
 import { execFileSync, type spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -73,7 +73,7 @@ async function runnerFixture(
       codexConfigFiles: () => ({ requirements: [], config: [], managedPreferences: [] }),
       runCodexCheck: async (command, args, options) => {
         checks.push({ command, args, cwd: options.cwd, env: options.env });
-        return JSON.stringify([{ name: "dohc", enabled: true }]);
+        return JSON.stringify([{ name: "dohc-run", enabled: true }]);
       },
       ...overrides,
       spawnRunner: (command, args, options) => {
@@ -96,10 +96,12 @@ async function runnerFixture(
     shell = false,
     rootPath = root,
     chained = false,
+    room = false,
   ) =>
     runner.spawnConfiguredRunner({
       shell,
       chained,
+      room,
       rootPath,
       runId: "run-1",
       agentName: "Nova",
@@ -203,10 +205,10 @@ describe("chat runner process", () => {
         expect(checks).toEqual([]);
       } else {
         expect(args).toContain(
-          `mcp_servers.dohc.args=[${serverArgs.map((arg) => `'${arg}'`).join(",")}]`,
+          `mcp_servers.dohc-run.args=[${serverArgs.map((arg) => `'${arg}'`).join(",")}]`,
         );
-        expect(args).toContain("mcp_servers.dohc.default_tools_approval_mode='approve'");
-        expect(args.some((arg) => arg.startsWith("mcp_servers.dohc.tools."))).toBe(false);
+        expect(args).toContain("mcp_servers.dohc-run.default_tools_approval_mode='approve'");
+        expect(args.some((arg) => arg.startsWith("mcp_servers.dohc-run.tools."))).toBe(false);
         const permissions = args.filter(
           (arg) => arg.startsWith("permissions.") || arg.startsWith("default_permissions="),
         );
@@ -268,7 +270,7 @@ describe("chat runner process", () => {
     [
       "another server is on",
       JSON.stringify([
-        { name: "dohc", enabled: true },
+        { name: "dohc-run", enabled: true },
         { name: "owner", enabled: true },
         { name: "off", enabled: false },
       ]),
@@ -320,6 +322,7 @@ describe("chat runner process", () => {
     expect(replyOnly).toEqual([
       "mcp_servers.owner_a.enabled=false",
       "mcp_servers.owner-b.enabled=false",
+      "mcp_servers.dohc.enabled=false",
     ]);
     expect(allTools).toEqual([]);
   });
@@ -443,6 +446,15 @@ describe("chat runner process", () => {
     const env = calls[0]!.options.env;
     expect(env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     expect(env.PATH!.split(delimiter).slice(1)).toEqual([process.cwd(), spaced]);
+  });
+
+  it("gives a run its own secret and not an agent's that dohc was started with", async () => {
+    vi.stubEnv("DOHC_AGENT_SECRET", "agent-secret");
+    const { calls, spawn } = await runnerFixture("linux");
+    await spawn(`"${process.execPath}"`);
+    const env = calls[0]!.options.env;
+    expect(env.DOHC_RUN_SECRET).toEqual(expect.any(String));
+    expect(env.DOHC_AGENT_SECRET).toBeUndefined();
   });
 
   it("refuses a runner Windows can't find on PATH instead of searching the workspace", async () => {
@@ -646,6 +658,54 @@ describe("OpenCode runs", () => {
       expect(checks).toEqual([]);
     },
   );
+
+  it("leaves the person's own dohc servers out of a Room's run and keeps their others", async () => {
+    const mine = { type: "local", command: ["node", "/opt/dohc/cli-bin/dohc-mcp.mjs"] };
+    const { calls, spawn } = await runnerFixture("linux", false, "x64", {
+      runCodexCheck: async (_command, _args, options) => {
+        const run = config(options.env).mcp;
+        return JSON.stringify({
+          mcp: { github: { type: "local", command: ["gh"] }, mine: { ...mine, ...run.mine } },
+        });
+      },
+    });
+    await spawn("", () => undefined, opencode, "all", false, undefined, false, true);
+    const run = config(calls[0]!.options.env);
+    expect(run.mcp.mine).toEqual({ enabled: false });
+    expect(run.mcp.github).toBeUndefined();
+
+    // Claude Code denies the run those servers' tools.
+    const dir = await createTestScratch("dohc-claude-config-");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    const claude = await runnerFixture("linux");
+    // Local-scope entries count for the run's folder, by any path that reaches it.
+    const link = join(dir, "link");
+    symlinkSync(claude.root, link, "junction");
+    writeFileSync(
+      join(dir, ".claude.json"),
+      JSON.stringify({
+        mcpServers: {
+          "my dohc": { command: "node", args: ["/opt/dohc/cli-bin/dohc-mcp.mjs"] },
+          github: { command: "gh" },
+        },
+        projects: {
+          [link]: { mcpServers: { "local dohc": { command: "dohc-mcp" } } },
+          [dir]: { mcpServers: { elsewhere: { command: "dohc-mcp" } } },
+        },
+      }),
+    );
+    const profile = { tool: "claude", executable: process.execPath } as const;
+    await claude.spawn("", () => undefined, profile, "all", false, undefined, false, true);
+    await claude.spawn("", () => undefined, profile, "all");
+    const denied = (args: string[]) =>
+      args.flatMap((arg, at) => (args[at - 1] === "--disallowedTools" ? [arg] : []));
+    expect(denied(claude.calls[0]!.args)).toEqual([
+      "mcp__my_dohc",
+      "mcp__local_dohc",
+      "Edit(/.dohc/**)",
+    ]);
+    expect(denied(claude.calls[1]!.args)).toEqual(["Edit(/.dohc/**)"]);
+  });
 
   it("turns off the person's other OpenCode servers in a reply-only run, which reads and replies only and keeps no session", async () => {
     const checks: { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv }[] = [];

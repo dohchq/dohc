@@ -117,6 +117,7 @@ function buildCliRequest(
       verb,
       actor: _actor,
       agentId: _agentId,
+      agentSecret: _agentSecret,
       workspaceId: _workspaceId,
       json: _json,
       ...fields
@@ -134,6 +135,7 @@ function buildCliRequest(
       verb,
       actor: _actor,
       agentId: _agentId,
+      agentSecret: _agentSecret,
       workspaceId: _workspaceId,
       json: _json,
       ...fields
@@ -884,7 +886,10 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         result = await sendCliRequest<typeof command.verb>(request, {
           ...options.client,
           signal: options.signal ?? options.client?.signal,
-          env,
+          env:
+            parsedCommand.agentSecret === undefined
+              ? env
+              : { ...env, DOHC_AGENT_SECRET: parsedCommand.agentSecret },
         });
       }
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };

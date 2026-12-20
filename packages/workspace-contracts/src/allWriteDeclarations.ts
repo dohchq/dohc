@@ -9,7 +9,7 @@ import { ENVELOPE_FIELDS } from "./operationDeclaration";
 import { PROTECTED_COPY_WRITE_DECLARATIONS } from "./protectedCopyWriteDeclarations";
 import { STOPPED_RUN_WRITE_DECLARATIONS } from "./stoppedRunWriteDeclarations";
 import { UPDATE_WRITE_DECLARATIONS } from "./updateWriteDeclarations";
-import { ADMISSION_RULES, type SocketAdmission, type WriteFamily } from "./writeDeclaration";
+import { ADMISSION_RULES, type WriteFamily } from "./writeDeclaration";
 
 // Every declared write family, listed once. The capability table, the CLI, the
 // CLI socket, the MCP server, and the IPC tables take their families from here,
@@ -32,7 +32,7 @@ for (const family of Object.values<WriteFamily>(WRITE_DECLARATION_FAMILIES)) {
   for (const [name, { access, ipc, socket, mcp }] of Object.entries(family)) {
     if (access !== "write")
       throw new Error(`${name} is declared as ${String(access)}. Only writes are declared here.`);
-    for (const rule of Object.keys(ADMISSION_RULES) as (keyof SocketAdmission)[]) {
+    for (const rule of Object.keys(ADMISSION_RULES) as (keyof typeof ADMISSION_RULES)[]) {
       const allowed: readonly string[] = ADMISSION_RULES[rule];
       if (!allowed.includes(socket.admission[rule]))
         throw new Error(`${name} has no listed ${rule} rule.`);

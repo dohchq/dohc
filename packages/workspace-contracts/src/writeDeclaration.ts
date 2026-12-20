@@ -40,13 +40,18 @@ export interface SocketAdmission {
   readonly readOnlyWorkspace: (typeof READ_ONLY_RULES)[number];
   readonly run: (typeof RUN_RULES)[number];
   readonly paths: (typeof PATH_RULES)[number];
+  // For you and agents you run only: the socket refuses a Room's agent, an
+  // automation, and a caller it can't prove while either works (socketAdmission.ts).
+  readonly ownerOnly?: true;
 }
 export const ADMISSION_RULES = {
   receivedShare: RECEIVED_SHARE_RULES,
   readOnlyWorkspace: READ_ONLY_RULES,
   run: RUN_RULES,
   paths: PATH_RULES,
-} as const satisfies { readonly [Rule in keyof SocketAdmission]: readonly SocketAdmission[Rule][] };
+} as const satisfies {
+  readonly [Rule in Exclude<keyof SocketAdmission, "ownerOnly">]: readonly SocketAdmission[Rule][];
+};
 
 // A door that does not offer the write says why.
 interface NoDoor {

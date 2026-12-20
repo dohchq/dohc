@@ -19,10 +19,12 @@ import {
   type CliServerOptions,
   type CliToolInvocationEvent,
 } from "./cliServer";
+import { secretHash } from "./socketAdmission";
 import { SOCKET_SAMPLES } from "./socketAdmission.samples.testSupport";
 
 const TOKEN = "a".repeat(64);
 const RUN_SECRET = "b".repeat(64);
+const AGENT_SECRET = "c".repeat(64);
 const WORKSPACE_ID = "ws-1";
 const RUN_ID = "run-1";
 
@@ -42,6 +44,9 @@ interface Situation {
   unproven?: true;
   // The request names its workspace by id, so it runs from the workspace's folder.
   namesWorkspace?: true;
+  // A request naming an agent carries that agent's secret unless it sends
+  // none or another.
+  agentSecret?: "none" | "wrong";
   args?: (args: Args) => Args;
 }
 
@@ -134,6 +139,35 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
     run: "elsewhere",
     room: true,
     unproven: true,
+    args: asAgentYouRun,
+  },
+  "Room agent run elsewhere, caller sends no run secret": {
+    cwd: "subfolder",
+    run: "elsewhere",
+    room: true,
+    unproven: true,
+  },
+  // An agent id alone proves nothing: only its secret does.
+  "agent you run, no secret": { cwd: "subfolder", args: asAgentYouRun, agentSecret: "none" },
+  "agent you run, wrong secret": { cwd: "subfolder", args: asAgentYouRun, agentSecret: "wrong" },
+  "agent you run, wrong secret, Room agent run here": {
+    cwd: "subfolder",
+    run: "here",
+    room: true,
+    args: asAgentYouRun,
+    agentSecret: "wrong",
+  },
+  "agent you run, no secret, proven Room agent run": {
+    cwd: "subfolder",
+    run: "proven",
+    room: true,
+    args: asAgentYouRun,
+    agentSecret: "none",
+  },
+  "agent you run, also sends a Room agent run's secret": {
+    cwd: "subfolder",
+    run: "proven",
+    room: true,
     args: asAgentYouRun,
   },
 };
@@ -388,6 +422,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>
       (runHere || roomElsewhere) && secret === RUN_SECRET ? runSlot : null,
+    agentSecretHashes: async (agentId: string) => ({
+      hashes: agentId === AGENT_YOU_RUN ? [secretHash(AGENT_SECRET)] : [],
+    }),
     localUserDisplayName: () => "Sam",
     localPersonId: () => "person-1",
     onRead(_context: unknown, target?: unknown) {
@@ -416,6 +453,10 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     new Set(absent ? [...OPTION_SETTINGS, ...OPTIONAL_PORTS] : OPTION_SETTINGS),
   ) as unknown as CliServerOptions;
   const args = situation.args ? situation.args(sample) : sample;
+  const agentSecret =
+    typeof args.agentId !== "string" || situation.agentSecret === "none"
+      ? {}
+      : { agentSecret: situation.agentSecret === "wrong" ? "e".repeat(64) : AGENT_SECRET };
   const line = await handleCliRequestLine(
     JSON.stringify({
       token: TOKEN,
@@ -424,6 +465,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         ? { runSecret: RUN_SECRET }
         : {}),
       ...(situation.namesWorkspace ? { workspaceId: WORKSPACE_ID } : {}),
+      ...agentSecret,
       verb,
       args: { cwd: folders[situation.cwd], actor: "agent", ...args },
     }),

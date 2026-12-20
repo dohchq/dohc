@@ -17,9 +17,11 @@ import {
 } from "./agentToolThreads";
 import {
   codexConfigFiles,
+  codexProfileName,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
 } from "./codexRunConfig";
+import { CODEX_RUN_NAME } from "./codexTool";
 
 // Codex files its conversations by day, not by folder, so a list reads at
 // most this many of the newest.
@@ -130,15 +132,15 @@ export const codexDriver: AgentToolDriver = {
     const { command, args: serverArgs, cliBin } = run.server;
     const runArguments = [
       ...[
-        `mcp_servers.dohc.command=${tomlString(command)}`,
-        `mcp_servers.dohc.args=[${serverArgs.map(tomlString).join(",")}]`,
-        `mcp_servers.dohc.cwd=${tomlString(cliBin)}`,
-        "mcp_servers.dohc.required=true",
+        `mcp_servers.${CODEX_RUN_NAME}.command=${tomlString(command)}`,
+        `mcp_servers.${CODEX_RUN_NAME}.args=[${serverArgs.map(tomlString).join(",")}]`,
+        `mcp_servers.${CODEX_RUN_NAME}.cwd=${tomlString(cliBin)}`,
+        `mcp_servers.${CODEX_RUN_NAME}.required=true`,
         // Codex passes an MCP server only the variables it names.
-        "mcp_servers.dohc.env_vars=['DOHC_RUN_SECRET']",
+        `mcp_servers.${CODEX_RUN_NAME}.env_vars=['DOHC_RUN_SECRET']`,
         // approval_policy=never refuses a tool that would ask, so every dohc tool,
         // including one added later, is approved.
-        "mcp_servers.dohc.default_tools_approval_mode='approve'",
+        `mcp_servers.${CODEX_RUN_NAME}.default_tools_approval_mode='approve'`,
       ].flatMap((entry) => ["--config", entry]),
       ...codexRunConfig({
         rootPath,
@@ -148,6 +150,8 @@ export const codexDriver: AgentToolDriver = {
         behindCmd,
         readOnly,
         replyOnly: readOnly,
+        room: run.room === true,
+        profile: readOnly ? undefined : codexProfileName(run.profile.arguments ?? []),
       }),
     ];
     const args = agentProfileArguments(
@@ -184,10 +188,10 @@ export const codexDriver: AgentToolDriver = {
             "Codex could not list its MCP servers, so dohc did not start it. Run `codex mcp list` to see why.",
           ),
         );
-        if (enabled === null || !enabled.includes("dohc")) {
+        if (enabled === null || !enabled.includes(CODEX_RUN_NAME)) {
           throw new Error("Codex did not list dohc's MCP server, so dohc did not start it.");
         }
-        const others = enabled.filter((name) => name !== "dohc");
+        const others = enabled.filter((name) => name !== CODEX_RUN_NAME);
         if (others.length > 0) {
           throw new Error(
             `Codex would also start ${others.map((name) => `\`${name}\``).join(", ")}, so dohc did not start it. dohc turns off only the MCP servers named in your Codex config.toml.`,

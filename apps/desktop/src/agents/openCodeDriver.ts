@@ -18,6 +18,7 @@ import {
   type ToolThread,
 } from "./agentToolThreads";
 import { OPENCODE_RUN_NAME } from "./openCodeTool";
+import { runsDohcMcp } from "./ownerDohcServers";
 
 const execFileAsync = promisify(execFile);
 // As long as dohc waits for a tool's own checks before a run.
@@ -312,21 +313,23 @@ export const openCodeDriver: AgentToolDriver = {
     const scrubbed = withoutRelativeOpenCodeConfig(run.env);
     const editFolder = run.readOnly ? "" : await openCodeEditFolder(run.rootPath, scrubbed);
     const env = { ...scrubbed, ...openCodeRunEnvironment(run, editFolder) };
+    // A reply-only run turns off all the person's servers; a Room's, their dohc ones.
+    const turnsOff = run.readOnly ? () => true : run.room ? runsDohcMcp : null;
     return {
       args: agentProfileArguments(run.profile, [], run.readOnly, run.shell, run.memory, run.model),
       env,
-      ...(run.readOnly
+      ...(turnsOff
         ? {
             async confirm() {
-              const others = Object.keys(await openCodeServers(run, env)).filter(
-                (name) => name !== OPENCODE_RUN_NAME,
+              const others = Object.entries(await openCodeServers(run, env)).flatMap(
+                ([name, entry]) => (name !== OPENCODE_RUN_NAME && turnsOff(entry) ? [name] : []),
               );
-              const confirmed = { ...env, ...openCodeRunEnvironment(run, "", others) };
+              const confirmed = { ...env, ...openCodeRunEnvironment(run, editFolder, others) };
               // An organization's settings load after dohc's and can turn a server back on.
               const on = others.length
                 ? Object.entries(await openCodeServers(run, confirmed)).find(
                     ([name, entry]) =>
-                      name !== OPENCODE_RUN_NAME &&
+                      others.includes(name) &&
                       (entry as { enabled?: unknown } | null)?.enabled !== false,
                   )
                 : undefined;

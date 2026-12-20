@@ -24,6 +24,8 @@ const admission: SocketAdmission = {
   run: "never-a-run",
   paths: "none",
 };
+// Sharing an app with members changes who can open it: for you and agents you run only.
+const ownerOnly: SocketAdmission = { ...admission, ownerOnly: true };
 const reason =
   "The server decides each change by the signed-in account's role, at every share level.";
 
@@ -42,7 +44,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       wait: "until-answered",
       input: MemberAppShareInput,
       result: MemberAppShareSocketResult,
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["member-apps", "share"],
@@ -149,7 +151,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       verb: "memberAppWithdraw",
       input: MemberAppWithdrawInput,
       result: MemberAppWithdrawSocketResult,
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["member-apps", "withdraw"],
@@ -183,7 +185,7 @@ export const MEMBER_APPS_WRITE_DECLARATIONS = {
       verb: "memberAppSharing",
       input: MemberAppSharingInput,
       result: MemberAppSharingSocketResult,
-      admission,
+      admission: ownerOnly,
     },
     cli: {
       command: ["member-apps", "sharing"],

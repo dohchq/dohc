@@ -124,6 +124,11 @@ export const SOCKET_SAMPLES: {
     { request: { action: "list" } },
     { request: { action: "level", level: "view" } },
     { request: { action: "folder", change: { folder: "people", members: "view", people: [] } } },
+    { request: { action: "remove", person: "sam@example.com" } },
+    { request: { action: "group", group: "Shop" } },
+    { request: { action: "invite", email: "sam@example.com" } },
+    { request: { action: "link", change: "reset" } },
+    { request: { action: "role", person: "sam@example.com", role: "admin" } },
   ],
   accountDeletePreview: [{}],
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],
@@ -169,12 +174,46 @@ export const SOCKET_SAMPLES: {
         savePath: ABS,
       },
     },
+    {
+      request: {
+        action: "confirmApproval",
+        workspaceId: WORKSPACE,
+        datasetPath: "equipment/dataset.json",
+        revisionSha256: HEX64,
+      },
+    },
     { request: { action: "prepareRecovery", workspaceId: WORKSPACE } },
     { request: { action: "prepareRecovery", workspaceId: WORKSPACE, sourcePath: ABS } },
+    {
+      request: {
+        action: "removeGrant",
+        workspaceId: WORKSPACE,
+        datasetPath: "equipment/dataset.json",
+        principalKey: "person:sam",
+      },
+    },
+    {
+      request: {
+        action: "claimRecovery",
+        workspaceId: WORKSPACE,
+        transferId: ID(8),
+        manifestSha256: HEX64,
+        sourceCursor: {
+          workspaceId: WORKSPACE,
+          datasetId: ID(9),
+          hostEpoch: "epoch-1",
+          approvedRevisionHash: HEX64,
+          revision: 1,
+          digest: HEX64,
+        },
+        oldHostStopped: true,
+      },
+    },
   ],
   appPublication: [
     { request: { action: "stage", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
     { request: { action: "listStaged", workspaceId: WORKSPACE } },
+    { request: { action: "discardStaged", workspaceId: WORKSPACE, stageId: ID(10) } },
     { request: { action: "list", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
     { request: { action: "cancel", workspaceId: WORKSPACE, approvalId: ID(5) } },
     {
@@ -189,6 +228,41 @@ export const SOCKET_SAMPLES: {
     },
     { request: { action: "personalFolder", workspaceId: WORKSPACE } },
     { request: { action: "prepareLocal", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
+    {
+      request: {
+        action: "withdraw",
+        workspaceId: WORKSPACE,
+        publicationId: HEX64,
+        expectedAuthorityRevision: 1,
+      },
+    },
+    {
+      request: {
+        action: "removeUser",
+        workspaceId: WORKSPACE,
+        shareId: "share-1",
+        appUserId: ID(7),
+      },
+    },
+    // A deploy that confirms a review, and the review's approval.
+    {
+      request: {
+        action: "deploy",
+        workspaceId: WORKSPACE,
+        appRoot: "apps/hello",
+        operationId: ID(10),
+        approvalId: ID(11),
+        candidateDigest: HEX64,
+      },
+    },
+    {
+      request: {
+        action: "approve",
+        workspaceId: WORKSPACE,
+        approvalId: ID(11),
+        candidateDigest: HEX64,
+      },
+    },
   ],
   ownerAppResponses: [
     { request: { action: "list", workspaceId: WORKSPACE, grantId: "grant-1", limit: 100 } },

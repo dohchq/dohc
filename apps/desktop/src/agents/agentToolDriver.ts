@@ -19,6 +19,9 @@ export interface ToolRun {
   readOnly: boolean;
   // An automation-chained run (depth > 0), distinct from an owner self-test.
   chained?: boolean;
+  // A Room's own run (depth 0). It uses its own dohc MCP server in place of
+  // the person's dohc entries, and keeps their other servers.
+  room?: boolean;
   shell: boolean;
   // Absent for a reply-only run.
   memory?: MemoryTurn;

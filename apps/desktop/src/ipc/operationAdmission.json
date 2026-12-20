@@ -138,6 +138,8 @@
   "desktop:answer-agent-thread-question": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.question.answer" },
   "desktop:read-chat-dispatch-paused": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "chat.dispatch.pause.read" },
   "desktop:set-chat-dispatch-paused": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "chat.dispatch.pause.switch" },
+  "desktop:issue-agent-secret": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "agent.secret.issue" },
+  "desktop:read-agent-secrets": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "agent.secret.read" },
   "desktop:read-agents-listening": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "agent.listening.read" },
   "desktop:read-personal-agents": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "agent.personal.read" },
   "desktop:change-personal-agent": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "agent.personal.change" },

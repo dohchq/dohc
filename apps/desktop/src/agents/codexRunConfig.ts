@@ -10,6 +10,8 @@ import {
 import { homedir, userInfo } from "node:os";
 import { posix, win32 } from "node:path";
 import { parse } from "smol-toml";
+import { CODEX_RUN_NAME } from "./codexTool";
+import { runsDohcMcp } from "./ownerDohcServers";
 
 type Table = Record<string, unknown>;
 type ConfigTable = { file: string; table: Table };
@@ -26,6 +28,8 @@ export interface CodexConfigFiles {
   // On macOS, where an organization's profile sets Codex's managed
   // preferences, for this computer and then for this person.
   managedPreferences: readonly string[];
+  // CODEX_HOME, where `--profile <name>` also reads <name>.config.toml.
+  codexHome?: string;
 }
 
 // The person's own Codex files. Null when CODEX_HOME is relative, because
@@ -59,7 +63,20 @@ export function codexConfigFiles(
               : [path.join("/Library/Managed Preferences", folder, "com.openai.codex.plist")],
           )
         : [],
+    codexHome,
   };
+}
+
+// The profile the person's own flags pick. The last one wins.
+export function codexProfileName(args: readonly string[]): string | undefined {
+  let name: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--profile" || arg === "-p") name = args[++index];
+    else if (arg.startsWith("--profile=")) name = arg.slice("--profile=".length);
+    else if (/^-p[^-]/u.test(arg)) name = arg.slice(2).replace(/^=/u, "");
+  }
+  return name;
 }
 
 // Every Codex run reads these files, so an account dohc can't look up skips
@@ -449,6 +466,10 @@ export function codexRunConfig(input: {
   files: CodexConfigFiles | null;
   readOnly?: boolean;
   replyOnly?: boolean;
+  // A Room's own run (ToolRun.room).
+  room?: boolean;
+  // The profile the person's flags pick (codexProfileName).
+  profile?: string;
   readConfig?: (path: string) => string;
   realPath?: (path: string) => string;
   readLink?: (path: string) => string | null;
@@ -478,7 +499,27 @@ export function codexRunConfig(input: {
       }),
     listFolder: input.listFolder ?? ((path: string) => readdirSync(path)),
   };
-  const tables = input.files && readConfigTables(input.files.config, read);
+  const { files, profile: own } = input;
+  const path = input.platform === "win32" ? win32 : posix;
+  const config =
+    !files || own === undefined
+      ? files?.config
+      : files.codexHome
+        ? [...files.config, path.join(files.codexHome, `${own}.config.toml`)]
+        : null;
+  const tables = config && readConfigTables(config, read);
+  if (input.room && !tables)
+    throw new Error(
+      files
+        ? `dohc can't read your Codex config.toml${own === undefined ? "" : ` or ${own}.config.toml`}, so it didn't start this Room's run. Run \`codex mcp list\` to see why.`
+        : "dohc didn't start this Room's run because CODEX_HOME isn't a full folder path. Set CODEX_HOME to a full folder path, then try again.",
+    );
+  if (
+    tables?.some(({ table }) => isTable(table.mcp_servers) && CODEX_RUN_NAME in table.mcp_servers)
+  )
+    throw new Error(
+      `Your Codex config.toml names a server \`${CODEX_RUN_NAME}\`, which dohc uses for its runs. Rename it, then try again.`,
+    );
   const requirements =
     input.platform === "win32" && input.files && tables
       ? readConfigTables(input.files.requirements, read)
@@ -514,6 +555,9 @@ export function codexRunConfig(input: {
         : [
             `permissions.${profile}={extends=':workspace',filesystem={${filesystem.join(",")}}${network}}`,
             `default_permissions='${profile}'`,
+            ...(input.room
+              ? ownerDohcServers(tables ?? []).map((name) => `mcp_servers.${name}.enabled=false`)
+              : []),
           ]),
       `projects={${projects.join(",")}}`,
       ...(input.platform === "win32" && input.readOnly
@@ -556,12 +600,29 @@ export const READ_ONLY_DISABLED_FEATURES = [
 
 export const REPLY_ONLY_DISABLED_FEATURES = ["shell_tool", "unified_exec", "view_image"] as const;
 
-// The MCP servers the person's config names, other than dohc's. A --config
+// The person's own entries that run dohc's MCP server.
+function ownerDohcServers(tables: readonly ConfigTable[]): string[] {
+  const names = tables.flatMap(({ table }) =>
+    isTable(table.mcp_servers)
+      ? Object.entries(table.mcp_servers).flatMap(([name, entry]) =>
+          name === "dohc" || runsDohcMcp(entry) ? [name] : [],
+        )
+      : [],
+  );
+  const unnamed = names.find((name) => !/^[A-Za-z0-9_-]+$/u.test(name));
+  if (unnamed !== undefined)
+    throw new Error(
+      `dohc can't leave \`${unnamed}\` out of a Room's run. Rename it in your Codex config.toml using only letters, digits, - and _.`,
+    );
+  return [...new Set(names)];
+}
+
+// The MCP servers the person's config names. A --config
 // key splits at each dot, so a name with other characters stays on, and the
 // check before a read-only run refuses it (codexDriver.ts).
 function ownerServers(tables: readonly ConfigTable[]): string[] {
   const names = tables.flatMap(({ table }) =>
     isTable(table.mcp_servers) ? Object.keys(table.mcp_servers) : [],
   );
-  return [...new Set(names)].filter((name) => name !== "dohc" && /^[A-Za-z0-9_-]+$/u.test(name));
+  return [...new Set(names)].filter((name) => /^[A-Za-z0-9_-]+$/u.test(name));
 }

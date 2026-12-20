@@ -51,6 +51,8 @@ export interface CliForThread {
   refused?: string;
   /** What the thread must know to run it. */
   notes: readonly string[];
+  /** The secret that proves an agent's commands are its own (settings/agentSecrets.ts). */
+  agentSecret?(agentId: string): string;
 }
 
 // What every shell reads as plain text inside double quotes: letters,
@@ -142,7 +144,8 @@ function commandLines(message: ReplyTarget, body = ""): string[] {
     return [
       "dohc can't write its program's path in a command on this computer, so you can't reply there. Do not run another program named dohc.",
     ];
-  const scope = `--workspace ${message.workspace.id} --agent-id ${message.agentId}`;
+  const secret = message.cli.agentSecret?.(message.agentId);
+  const scope = `--workspace ${message.workspace.id} --agent-id ${message.agentId}${secret ? ` --agent-secret ${secret}` : ""}`;
   const target = `${message.thread.id} ${scope}`;
   // Only the scanner's 43-character base64url references can enter the command.
   const refs = extractChatWorkReferenceTokens(body).map((token) => token.reference);

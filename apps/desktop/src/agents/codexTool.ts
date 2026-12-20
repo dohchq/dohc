@@ -1,5 +1,9 @@
 import type { ProfileToolCard } from "./agentToolCatalog";
 
+// The run's own dohc MCP server, named apart from the person's own servers so
+// Codex keeps their settings separate.
+export const CODEX_RUN_NAME = "dohc-run";
+
 const setsCodexFolder = (flag: string) => /^(-C|--cd)(=|$)|^-C./u.test(flag);
 
 export const codexTool = {
@@ -47,7 +51,7 @@ export const codexTool = {
     "--json",
     "-",
   ],
-  serverName: "dohc",
+  serverName: CODEX_RUN_NAME,
   instructions:
     "If the workspace has an AGENTS.override.md file at its root, read it first and follow it. If it has none, do the same with an AGENTS.md file there. ",
   // Codex keeps a thread's folders from its first run.

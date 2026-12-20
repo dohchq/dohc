@@ -183,6 +183,20 @@ function runSecretOf(options: CliClientOptions): { runSecret?: string } {
   return secret !== undefined && /^[a-f0-9]{64}$/u.test(secret) ? { runSecret: secret } : {};
 }
 
+// An agent you run proves its id with the secret Settings › Agents gave it.
+// It goes only with a request that names an agent.
+function agentSecretOf(
+  request: { args: { agentId?: string } },
+  options: CliClientOptions,
+): { agentSecret?: string } {
+  const secret = (options.env ?? process.env).DOHC_AGENT_SECRET?.trim();
+  return request.args.agentId !== undefined &&
+    secret !== undefined &&
+    /^[a-f0-9]{64}$/u.test(secret)
+    ? { agentSecret: secret }
+    : {};
+}
+
 async function readToken(path: string): Promise<string> {
   let text: string;
   try {
@@ -372,6 +386,7 @@ export async function sendCliRequest<Verb extends CliVerb>(
         door: requestWithoutToken.door ?? "cli",
         token,
         ...runSecretOf(options),
+        ...agentSecretOf(requestWithoutToken, options),
       });
       const timeoutMs = options.timeoutMs ?? responseWaitMs(request.verb);
       const rawResponse = options.transport

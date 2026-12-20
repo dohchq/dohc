@@ -204,6 +204,7 @@ export function AddAgentSheet(props: {
   onDetectAgain: () => void;
   hue: AgentHue;
   mcpConfig: (agentId: string) => string | null;
+  copyMcpConfig: (agentId: string) => Promise<string | null>;
   mcpUnavailable: string | null;
   // The id an agent you run would get.
   mcpAgentId: string;
@@ -332,12 +333,10 @@ export function AddAgentSheet(props: {
       : null);
   const error = problem === "Another agent has this name." || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
-  const [savedMcp, setSavedMcp] = useState<{ id: string; name: string; config: string } | null>(
-    null,
-  );
+  const [savedMcp, setSavedMcp] = useState<{ id: string; name: string } | null>(null);
   const displayName = savedMcp?.name ?? name;
   const displayHandle = savedMcp ? agentHandle(savedMcp.name) : handle;
-  const config = choice === "mcp" ? (savedMcp?.config ?? props.mcpConfig(props.mcpAgentId)) : null;
+  const config = choice === "mcp" ? props.mcpConfig(savedMcp?.id ?? props.mcpAgentId) : null;
   const tool = isProfileTool(choice) ? choice : null;
   const state = tool ? props.toolState(tool) : null;
   const link = props.agentLink;
@@ -672,23 +671,27 @@ export function AddAgentSheet(props: {
             config={config}
             unavailable={props.mcpUnavailable}
             copyTestId="agent-add-config-copy"
+            // The first copy adds the agent. Each copy, as on its page, makes a
+            // new secret, so a failed one is tried again without adding it twice.
             getText={async () => {
-              if (savedMcp) return savedMcp.config;
-              if (config === null || props.adding) return null;
-              if (problem) {
-                setShownError(true);
-                return null;
+              let id = savedMcp?.id;
+              if (id === undefined) {
+                if (config === null || props.adding) return null;
+                if (problem) {
+                  setShownError(true);
+                  return null;
+                }
+                const trimmed = preferredNameFromInput(name);
+                if (!trimmed) return null;
+                const added = await props.onAdd(
+                  { name: trimmed, hue, enabled: false, idBase: "agent" },
+                  { keepOpen: true },
+                );
+                if (!added) return null;
+                id = added;
+                setSavedMcp({ id, name: trimmed });
               }
-              const trimmed = preferredNameFromInput(name);
-              if (!trimmed) return null;
-              const id = await props.onAdd(
-                { name: trimmed, hue, enabled: false, idBase: "agent" },
-                { keepOpen: true },
-              );
-              if (!id) return null;
-              const nextConfig = props.mcpConfig(id) ?? config;
-              setSavedMcp({ id, name: trimmed, config: nextConfig });
-              return nextConfig;
+              return props.copyMcpConfig(id);
             }}
           />
         </div>
