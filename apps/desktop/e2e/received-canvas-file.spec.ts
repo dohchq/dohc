@@ -16,7 +16,12 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
         agent.callTool({ name, arguments: args });
       const read = () => call("dohc_read_file", { path });
       const digest = ({ structuredContent: data }: Awaited<ReturnType<typeof read>>) => {
-        if (!data || !("sha256" in data) || typeof data.sha256 !== "string")
+        if (
+          typeof data !== "object" ||
+          !data ||
+          !("sha256" in data) ||
+          typeof data.sha256 !== "string"
+        )
           throw new Error("Missing file hash");
         return data.sha256;
       };
