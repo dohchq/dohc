@@ -161,7 +161,7 @@ async fn conflicted_rename_rollback_terminates_delete_and_capture_sees_survivor(
         .reconcile(&scanner, scratch.path(), &CancellationToken::new())
         .expect("capture surviving file")
     {
-        ReconcileRun::Completed(plan) => plan,
+        ReconcileRun::Completed(plan) => *plan,
         other => panic!("unexpected capture run: {other:?}"),
     };
     assert!(plan.ops.iter().any(|op| matches!(

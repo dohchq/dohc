@@ -149,6 +149,25 @@ impl Fixture {
         db.execute(sql, params).expect("seed");
     }
 
+    fn wait_for_the_link_index(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.read(|db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM link_pending) OR EXISTS(SELECT 1 FROM link_gc) \
+                 OR EXISTS(SELECT 1 FROM link_index_state WHERE seed_phase<>'ready')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("link index work")
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the link index never caught up"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn read<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         let db = rusqlite::Connection::open_with_flags(
             &self.db,
@@ -158,7 +177,11 @@ impl Fixture {
         f(&db)
     }
 
+    /// Every row of every stored table, once the link index has caught up.
+    /// It indexes a new store, and then each capture, on its own thread and
+    /// clock, so its rows can change with no command in between.
     fn durable(&self) -> Durable {
+        self.wait_for_the_link_index();
         self.read(|db| {
             let tables = db
                 .prepare(

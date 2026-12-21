@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 fn plan(run: ReconcileRun) -> dohc_engine_files::ReconcilePlan {
     match run {
-        ReconcileRun::Completed(plan) => plan,
+        ReconcileRun::Completed(plan) => *plan,
         other => panic!("expected Completed, got {other:?}"),
     }
 }

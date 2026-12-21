@@ -13,7 +13,7 @@ mod staged;
 #[cfg(windows)]
 pub use dacl::{Dacl, change_time_at, create_new_with_dacl};
 #[cfg(windows)]
-pub use file_id::volume_and_file_id;
+pub use file_id::{keeps_file_ids, volume_and_file_id};
 #[cfg(windows)]
 pub use private_dir::{
     NotPrivate, NotPrivateReason, ensure_private_dir, ensure_private_dir_leaving,

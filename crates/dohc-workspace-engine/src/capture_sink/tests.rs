@@ -5,7 +5,7 @@ use dohc_engine_domain::{
     VersionedTextStore, get_collection_record, is_record_id, query_collection_records,
 };
 use dohc_engine_files::{
-    CancellationToken, CaptureOp, ReconcilePlan, ScanGeneration, apply_reconcile_plan,
+    CancellationToken, CaptureOp, FileIdentity, ReconcilePlan, ScanGeneration, apply_reconcile_plan,
 };
 use dohc_engine_runtime::WorkspaceSupervisor;
 use dohc_engine_storage::{EngineStore, NoFaults as FilesNoFaults};

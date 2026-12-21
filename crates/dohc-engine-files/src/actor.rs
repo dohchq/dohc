@@ -640,7 +640,7 @@ mod saturation_tests {
         assert!(plan.ops.is_empty());
         handle
             .acknowledge_capture(
-                plan,
+                *plan,
                 CaptureApplyResult {
                     applied_paths: Vec::new(),
                     captured: Vec::new(),

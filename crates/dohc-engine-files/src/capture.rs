@@ -23,6 +23,7 @@
 use crate::CancellationToken;
 use crate::error::FilesError;
 use crate::floor::path_collision_key;
+use crate::identity::FileIdentity;
 use crate::reconcile::{CaptureOp, IngestReason, ReconcileController, ReconcilePlan, Respelling};
 use dohc_engine_storage::FaultInjector;
 #[cfg(feature = "fault-injection")]
@@ -169,6 +170,21 @@ pub struct MovePair {
     pub sha256: String,
     /// The media type of `to`.
     pub media_type: String,
+    /// Which file the scan found at `to`, and its mtime then.
+    pub file_identity: FileIdentity,
+    pub mtime_ms: i64,
+}
+
+impl MovePair {
+    /// Whether `file`, opened at `to`, is still the file the scan found
+    /// there, unchanged: the same identity, size and mtime, and no other
+    /// name.
+    pub fn still_names(&self, file: &std::fs::File) -> bool {
+        file.metadata().is_ok_and(|metadata| {
+            metadata.len() == self.size && crate::hash::mtime_ms(&metadata) == self.mtime_ms
+        }) && FileIdentity::of_file(file) == Some(self.file_identity)
+            && crate::identity::link_count(file) == Some(1)
+    }
 }
 
 /// How a sink disposed of a [`MovePair`]: one outcome for each path.
@@ -380,6 +396,20 @@ pub fn apply_reconcile_plan_cancellable(
             })
             .map_or(ops.len(), |offset| from + offset)
     };
+    // The next move's ingest at or after `from`. A plan with moves has
+    // retires, so it is never reordered, and the boundary only moves forward.
+    let next_move = |ops: &[CaptureOp], from: usize| {
+        if plan.moves.is_empty() {
+            return ops.len();
+        }
+        ops[from..]
+            .iter()
+            .position(
+                |op| matches!(op, CaptureOp::Ingest { path, .. } if plan.moves.contains_key(path)),
+            )
+            .map_or(ops.len(), |offset| from + offset)
+    };
+    let mut move_boundary = next_move(&ops, 0);
     let mut waiting = ops.len();
     let mut waits_known = true;
     let mut cursor = 0;
@@ -403,14 +433,36 @@ pub fn apply_reconcile_plan_cancellable(
             waits_known = true;
         }
         if cursor == waiting {
-            receipt.fail_all(&ops[cursor..=cursor]);
-            cursor += 1;
+            // A move waits whole, so its old path is never retired alone.
+            let unit = if move_at(plan, &ops, cursor).is_some() {
+                2
+            } else {
+                1
+            };
+            receipt.fail_all(&ops[cursor..cursor + unit]);
+            cursor += unit;
             waiting = next_waiting(&ops, cursor, &unretired);
+            continue;
+        }
+        // A move is one unit: its new path's ingest, with its old path's
+        // retire right after it.
+        if let Some(pair) = move_at(plan, &ops, cursor) {
+            let outcome = sink.move_seen(&pair);
+            let applied = outcome.to.is_ok() || outcome.from.is_ok();
+            if applied && should_crash(faults) {
+                return receipt.crashed(&pair.to);
+            }
+            receipt.fold(&ops[cursor], outcome.to.map(Applied::from));
+            receipt.fold(&ops[cursor + 1], outcome.from.map(Applied::from));
+            if applied {
+                committed();
+            }
+            cursor += 2;
             continue;
         }
         let marker_write = crate::is_access_marker(ops[cursor].path())
             && matches!(&ops[cursor], CaptureOp::Ingest { .. });
-        if !alone
+        let batchable = !alone
             && !marker_write
             && matches!(
                 ops[cursor],
@@ -418,12 +470,17 @@ pub fn apply_reconcile_plan_cancellable(
                     reason: IngestReason::Added,
                     ..
                 }
-            )
-        {
-            match sink.ingest_batch(&ops[cursor..waiting]) {
+            );
+        // A batch stops before a move.
+        if batchable && move_boundary < cursor {
+            move_boundary = next_move(&ops, cursor);
+        }
+        let batch_end = waiting.min(move_boundary);
+        if batchable && batch_end > cursor {
+            match sink.ingest_batch(&ops[cursor..batch_end]) {
                 Some(BatchIngestResult::Committed(outcomes)) => {
                     let count = outcomes.len();
-                    if !valid_batch_prefix(&ops[cursor..waiting], count) {
+                    if !valid_batch_prefix(&ops[cursor..batch_end], count) {
                         receipt.fail_all(&ops[cursor..]);
                         break;
                     }
@@ -439,7 +496,7 @@ pub fn apply_reconcile_plan_cancellable(
                     continue;
                 }
                 Some(BatchIngestResult::Uncertain { attempted }) => {
-                    if !valid_batch_prefix(&ops[cursor..waiting], attempted) {
+                    if !valid_batch_prefix(&ops[cursor..batch_end], attempted) {
                         receipt.fail_all(&ops[cursor..]);
                         break;
                     }
@@ -497,6 +554,36 @@ pub fn apply_reconcile_plan_cancellable(
         cursor += 1;
     }
     receipt.finish(plan.degraded)
+}
+
+/// The move the plan pairs at `cursor`: an added path's ingest that the
+/// plan moves from the path retired right after it.
+fn move_at(plan: &ReconcilePlan, ops: &[CaptureOp], cursor: usize) -> Option<MovePair> {
+    let CaptureOp::Ingest {
+        path: to,
+        size,
+        sha256,
+        mtime_ms,
+        media_type,
+        reason: IngestReason::Added,
+    } = ops.get(cursor)?
+    else {
+        return None;
+    };
+    let from = plan.moves.get(to)?;
+    let CaptureOp::Retire { path } = ops.get(cursor + 1)? else {
+        return None;
+    };
+    (path == from).then_some(())?;
+    Some(MovePair {
+        from: from.clone(),
+        to: to.clone(),
+        size: *size,
+        sha256: sha256.clone(),
+        media_type: (*media_type).to_owned(),
+        file_identity: *plan.file_identities.get(to)?,
+        mtime_ms: *mtime_ms,
+    })
 }
 
 fn valid_batch_prefix(ops: &[CaptureOp], count: usize) -> bool {

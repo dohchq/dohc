@@ -926,7 +926,7 @@ fn before_open(relative: &str) {
 fn before_open(_: &str) {}
 
 /// Matches editor noise on the normalized leaf only. Ancestors use the floor.
-fn editor_noise(name: &str) -> bool {
+pub(crate) fn editor_noise(name: &str) -> bool {
     name.ends_with(".tmp")
         || name.find(".tmp.").is_some_and(|i| i + 5 < name.len())
         || name.ends_with(".swp")

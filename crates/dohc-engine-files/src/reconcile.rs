@@ -131,6 +131,10 @@ pub struct ReconcilePlan {
     pub respelled_retires: BTreeMap<String, Respelling>,
     /// What each retired path held when capture last saw its file.
     pub removed_sha256: BTreeMap<String, String>,
+    /// The files the scan found moved, as new path to old path. Each new
+    /// path's ingest is followed at once by its old path's retire, and the
+    /// two apply as one move.
+    pub moves: BTreeMap<String, String>,
     /// Which file each ingested path named when the scan read it, for the
     /// ingests that have one. Acknowledgement records it beside the mtime.
     pub file_identities: BTreeMap<String, FileIdentity>,
@@ -155,11 +159,13 @@ impl ReconcilePlan {
     /// ingested path respells comes before every ingest. `stored_spelling`
     /// gives the spelling a retired path's file is stored under, when that is
     /// another one; the retire is respelled only when the plan ingests that
-    /// exact path.
+    /// exact path. Each of `moves`, new path to old path, puts the old
+    /// path's retire right after the new path's ingest.
     #[allow(clippy::too_many_arguments)]
     fn from_diff(
         diff: ScanDiff,
         stored_spelling: impl Fn(&str) -> Option<String>,
+        moves: BTreeMap<String, String>,
         from_generation: ScanGeneration,
         to_generation: ScanGeneration,
         prepared_from_dirty: bool,
@@ -253,6 +259,42 @@ impl ReconcilePlan {
                 }
             }
         }
+        // A move happens where its new path's ingest sorts, and its old
+        // path's retire goes with it, so a fallback still adds then deletes.
+        let ingests: BTreeSet<&str> = ops
+            .iter()
+            .filter(|op| matches!(op, CaptureOp::Ingest { .. }))
+            .map(CaptureOp::path)
+            .collect();
+        let moves: BTreeMap<String, String> = moves
+            .into_iter()
+            .filter(|(to, from)| {
+                ingests.contains(to.as_str())
+                    && !ingests.contains(from.as_str())
+                    && !respelled_retires.contains_key(from)
+            })
+            .collect();
+        if !moves.is_empty() {
+            let froms: BTreeSet<&str> = moves.values().map(String::as_str).collect();
+            let (retires, rest): (Vec<_>, Vec<_>) = ops.into_iter().partition(
+                |op| matches!(op, CaptureOp::Retire { path } if froms.contains(path.as_str())),
+            );
+            let mut retires: BTreeMap<String, CaptureOp> = retires
+                .into_iter()
+                .map(|op| (op.path().to_owned(), op))
+                .collect();
+            ops = Vec::with_capacity(rest.len() + retires.len());
+            for op in rest {
+                let from = match &op {
+                    CaptureOp::Ingest { path, .. } => moves.get(path),
+                    CaptureOp::Retire { .. } => None,
+                };
+                let retire = from.and_then(|from| retires.remove(from));
+                ops.push(op);
+                ops.extend(retire);
+            }
+            ops.extend(retires.into_values());
+        }
         ReconcilePlan {
             from_generation,
             to_generation,
@@ -261,6 +303,7 @@ impl ReconcilePlan {
             unconfirmed_removed: diff.unconfirmed_removed,
             respelled_retires,
             removed_sha256: BTreeMap::new(),
+            moves,
             file_identities,
             degraded,
             degraded_paths,
@@ -286,7 +329,7 @@ impl ReconcilePlan {
 pub enum ReconcileRun {
     /// The scan completed and produced a prepared plan. No generation or
     /// manifest state advances until capture applies and acknowledges it.
-    Completed(ReconcilePlan),
+    Completed(Box<ReconcilePlan>),
     /// The scan was cancelled mid-way. Nothing was committed: the generation
     /// and manifest are unchanged and the dirty flag is preserved, so the next
     /// reconcile completes the work. No partial capture.
@@ -1069,6 +1112,7 @@ impl ReconcileController {
         if !include_disk_markers(root, &listing, &mut diff, scanner.bounds(), token)? {
             return Ok(ReconcileRun::Cancelled);
         }
+        let moves = crate::moves::pair_moves(root, &self.manifest, &listing, &diff);
         let from = self.generation;
         let to = from.next();
         let prepared_from_dirty = self.dirty;
@@ -1076,6 +1120,7 @@ impl ReconcileController {
         let mut plan = ReconcilePlan::from_diff(
             diff,
             |path| stored_spelling(root, path),
+            moves,
             from,
             to,
             prepared_from_dirty,
@@ -1085,7 +1130,7 @@ impl ReconcileController {
         );
         plan.removed_sha256 = removed_sha256;
         self.outstanding = true;
-        Ok(ReconcileRun::Completed(plan))
+        Ok(ReconcileRun::Completed(Box::new(plan)))
     }
 
     /// Reconcile only if a rescan is pending. Returns [`ReconcileRun::Converged`]
@@ -1558,6 +1603,7 @@ mod ack_receipt_tests {
             unconfirmed_removed: Vec::new(),
             respelled_retires: BTreeMap::new(),
             removed_sha256: Default::default(),
+            moves: Default::default(),
             file_identities: Default::default(),
             degraded: false,
             degraded_paths: Vec::new(),
@@ -1730,7 +1776,7 @@ mod file_identity_tests {
         else {
             panic!("expected a plan");
         };
-        plan
+        *plan
     }
 
     /// The receipt of a sink that captured exactly what the plan ingests.
@@ -2079,6 +2125,7 @@ mod respell_order_tests {
                 let plan = ReconcilePlan::from_diff(
                     diff,
                     |_| proven.then(|| "Notes.md".to_owned()),
+                    BTreeMap::new(),
                     ScanGeneration(0),
                     ScanGeneration(1),
                     false,

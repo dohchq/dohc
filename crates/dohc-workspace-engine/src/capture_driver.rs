@@ -146,6 +146,7 @@ struct CaptureApplyProbeInner {
     import_commit_release: (Mutex<bool>, std::sync::Condvar),
     fail_before_worker_armed: std::sync::atomic::AtomicU32,
     version_scan_count: std::sync::atomic::AtomicU64,
+    second_look_count: std::sync::atomic::AtomicU64,
     manifest_refresh_count: std::sync::atomic::AtomicU64,
     layer_start_count: std::sync::atomic::AtomicU64,
     layer_start_hashed: std::sync::atomic::AtomicU64,
@@ -182,6 +183,7 @@ impl Default for CaptureApplyProbeInner {
             import_commit_release: (Mutex::new(false), std::sync::Condvar::new()),
             fail_before_worker_armed: std::sync::atomic::AtomicU32::new(0),
             version_scan_count: std::sync::atomic::AtomicU64::new(0),
+            second_look_count: std::sync::atomic::AtomicU64::new(0),
             manifest_refresh_count: std::sync::atomic::AtomicU64::new(0),
             layer_start_count: std::sync::atomic::AtomicU64::new(0),
             layer_start_hashed: std::sync::atomic::AtomicU64::new(0),
@@ -387,6 +389,11 @@ impl CaptureApplyProbe {
 
     pub fn version_scan_count(&self) -> u64 {
         self.inner.version_scan_count.load(Ordering::Acquire)
+    }
+
+    /// How many applies waited for a second look at the moves they pair.
+    pub fn second_look_count(&self) -> u64 {
+        self.inner.second_look_count.load(Ordering::Acquire)
     }
 
     pub fn manifest_refresh_count(&self) -> u64 {
@@ -616,6 +623,13 @@ impl CaptureApplyProbe {
         }
     }
 
+    fn record_second_look(&self) {
+        #[cfg(feature = "harness")]
+        {
+            self.inner.second_look_count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn record_manifest_refresh(&self) {
         #[cfg(feature = "harness")]
         {
@@ -725,6 +739,10 @@ const BASELINE_SETTLE_ATTEMPTS: u32 = 3;
 /// forever. The apply is cancelled at this edge and still drained in place so
 /// its worker, apply gate, and mandatory reconcile acknowledgment stay owned.
 const EARLY_IMPORT_APPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long a plan that found files moved waits before it applies. A save
+/// that renames the old file aside and then writes the new one has written
+/// it by then, so the sink finds the old path back and records no move.
+const MOVE_SECOND_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What one driver tick observed about the files layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3608,11 +3626,11 @@ async fn apply_bound_run_with_handle(
     let now_ms = wall_now_ms();
     let RootBoundRun { captured_root, run } = run;
     status.offer_collection_reconcile_after_release(leases, workspace_id);
-    let (plan, collection_reconcile_requested) = match run {
+    let (mut plan, collection_reconcile_requested) = match run {
         ReconcileRun::Completed(plan) => {
             let requested = status.take_collection_reconcile_request()
                 || collection_reconcile_required(root, &plan);
-            (plan, requested)
+            (*plan, requested)
         }
         ReconcileRun::Converged => {
             if status.take_collection_reconcile_request() {
@@ -3743,6 +3761,38 @@ async fn apply_bound_run_with_handle(
             return ApplyOutcome::FAILED;
         }
     };
+    // A move made in dohc has already renamed the file in History, so it is
+    // two separate paths to capture, and needs no second look.
+    if !plan.moves.is_empty() {
+        let moves: Vec<(String, String)> = plan
+            .moves
+            .iter()
+            .map(|(to, from)| (from.clone(), to.clone()))
+            .collect();
+        if let Ok(unrecorded) = actor
+            .capture_moves_unrecorded(workspace_id.to_owned(), version_id.clone(), moves.clone())
+            .await
+        {
+            for ((_, to), unrecorded) in moves.iter().zip(unrecorded) {
+                if !unrecorded {
+                    plan.moves.remove(to);
+                }
+            }
+        }
+    }
+    // The tick holds the apply gate through this wait, so dohc's own file
+    // writes, a version switch and a capture hold wait with it. A cancel
+    // ends it, and the apply then leaves every path for the next pass.
+    if !plan.moves.is_empty() {
+        if let Some(probe) = &apply_probe {
+            probe.record_second_look();
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            () = tokio::time::sleep(MOVE_SECOND_LOOK) => {}
+        }
+    }
     let apply_actor = actor.clone();
     let apply_root = root.to_path_buf();
     let apply_workspace = workspace_id.to_owned();

@@ -9,7 +9,7 @@ use super::{
 use crate::error::DomainError;
 use crate::records::{CaptureMove, CaptureMoveRefusal, RenameTextFile};
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 
 /// Whether a write waits at either path, capture holds a change there, or the
 /// file has an open conflict.
@@ -118,6 +118,26 @@ pub fn capture_move_admit_in_tx(
         author_json: input.author_json.clone(),
         now_ms: input.now_ms,
     }))
+}
+
+/// Which of `moves`, each an old and a new path, History could still record
+/// as a rename: a file at the old path and none at the new one. A move made
+/// in dohc has already renamed the file, so capture's look at it finds none.
+pub fn capture_moves_unrecorded_in(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    moves: &[(String, String)],
+) -> Result<Vec<bool>, DomainError> {
+    moves
+        .iter()
+        .map(|(from, to)| {
+            Ok(
+                alias_object_id(conn, workspace_id, version_id, from)?.is_some()
+                    && alias_object_id(conn, workspace_id, version_id, to)?.is_none(),
+            )
+        })
+        .collect()
 }
 
 /// A plain file capture tracks under exactly this spelling. A folder's access
