@@ -361,7 +361,7 @@ function pageBridge(text: string) {
 // until the canvas decides.
 type CanvasOpens =
   | { surface: string; shows?: string; query?: string }
-  | { desk: "openChat" | "openAgentSettings"; with: unknown };
+  | { desk: "openChat" | "openAgentSettings" | "openCanvasSettings"; with: unknown };
 const CANVAS_TARGETS: {
   [K in NoticeTarget["to"]]: {
     target: Extract<NoticeTarget, { to: K }>;
@@ -431,6 +431,10 @@ const CANVAS_TARGETS: {
   "agents-settings": {
     target: { to: "agents-settings", agent: "agent-7" },
     opens: { desk: "openAgentSettings", with: "agent-7" },
+  },
+  "automations-settings": {
+    target: { to: "automations-settings" },
+    opens: { desk: "openCanvasSettings", with: "automations" },
   },
 };
 
@@ -969,9 +973,9 @@ describe("CanvasRuntimeHost", () => {
           ],
         })),
       });
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn(), openCanvasSettings: vi.fn() };
       let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+      renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
       // The status has loaded, so a too-large document's Notice can open.
       await screen.findByTestId("sharing-declined-toast");
 

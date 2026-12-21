@@ -71,3 +71,51 @@ it("says where to join a Group invitation, since desktop has no Chats", async ()
   expect(openTarget).not.toHaveBeenCalled();
   expect(onSwitchWorkspace).not.toHaveBeenCalled();
 });
+
+// The server pauses an incoming webhook whose List is gone, and only
+// Settings › Automations can resume it; the List may no longer exist.
+it("opens Settings › Automations for a paused incoming webhook, and the List for a failed delivery", async () => {
+  const webhook = (noticeId: string): NoticeRow => ({
+    ...INVITATION,
+    noticeId,
+    kind: "automation-failed",
+    workspaceId: HOME.workspaceId,
+    recipientShareId: null,
+    senderLabel: "dohc server",
+    title: 'Incoming webhook "Leads form" paused',
+    target: { path: "Leads" },
+  });
+  const paused = webhook("incoming-webhook-paused:delivery-1");
+  const failed = webhook("incoming-webhook-failed:delivery-2");
+  vi.stubGlobal("dohcDesktop", {});
+  const openTarget = vi.fn(async () => null);
+  const { result } = renderHook(() =>
+    useSentNoticeProps({
+      sentNotices: {
+        account: "me@example.com",
+        notices: [paused, failed],
+        settled: true,
+        listFailure: null,
+        relist: vi.fn(),
+        toast: null,
+        hideToast: vi.fn(),
+        read: vi.fn(async () => undefined),
+        dismiss: vi.fn(async () => undefined),
+      },
+      workspaceId: HOME.workspaceId,
+      workspaces: [HOME],
+      openTarget,
+      onSwitchWorkspace: vi.fn(),
+      onOpenShare: vi.fn(),
+      reportShellError: vi.fn(),
+      clearShellError: vi.fn(),
+      reportShellFailure: vi.fn(),
+      keptTyping: { settled: true, failure: null, retry: vi.fn() },
+    }),
+  );
+
+  await result.current.onOpenSentNotice!(paused, new AbortController().signal);
+  expect(openTarget).toHaveBeenLastCalledWith({ to: "automations-settings" }, expect.anything());
+  await result.current.onOpenSentNotice!(failed, new AbortController().signal);
+  expect(openTarget).toHaveBeenLastCalledWith({ to: "file", path: "Leads" }, expect.anything());
+});

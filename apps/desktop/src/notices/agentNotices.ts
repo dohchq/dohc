@@ -17,9 +17,13 @@ export interface AgentNotice {
   sender: { kind: NonNullable<NoticeRow["senderKind"]>; label: string | null } | null;
   createdAtMs: number;
   read: boolean;
-  opens: SentNoticeTarget | null;
+  opens: AgentNoticeOpens | null;
   note?: string;
 }
+
+// An older CLI or MCP server reads `opens` strictly, so a settings page the
+// notice's own text names is not one of them.
+export type AgentNoticeOpens = Exclude<SentNoticeTarget, { to: "automations-settings" }>;
 
 /**
  * The rows about one workspace: its own, and those of a share it views or
@@ -59,7 +63,7 @@ function agentNotice(
       notice.senderKind === null ? null : { kind: notice.senderKind, label: notice.senderLabel },
     createdAtMs: notice.createdAtMs,
     read: notice.readAtMs !== null,
-    opens,
+    opens: opens?.to === "automations-settings" ? null : opens,
     ...(note === undefined ? {} : { note }),
   };
 }

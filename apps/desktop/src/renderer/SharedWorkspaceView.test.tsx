@@ -705,6 +705,7 @@ const SHARED_TARGETS: {
   "server-connection": { target: { to: "server-connection" }, says: CANNOT_HERE },
   "privacy-settings": { target: { to: "privacy-settings" }, says: CANNOT_HERE },
   "agents-settings": { target: { to: "agents-settings", agent: "agent-7" }, says: CANNOT_HERE },
+  "automations-settings": { target: { to: "automations-settings" }, says: CANNOT_HERE },
 };
 
 it.each(Object.entries(SHARED_TARGETS))(
