@@ -441,6 +441,74 @@ describe("chat over a file share", () => {
     expect((await json(push)).code).toBe("share_read_only");
   });
 
+  // Comments follow the live files, so only a share of main takes them: the
+  // same rule the desktop and the engine apply to a received share.
+  it("takes a comment, reply or reaction only through a share of main", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await seedWorkspace(h);
+    const pinned = await createShare(h, "comment", ["docs"], "v1");
+    const live = await createShare(h, "comment", ["docs"]);
+    const writes = {
+      comment: {
+        opKind: "chat.thread.create",
+        payload: {
+          threadId: "thread-new",
+          title: "A question",
+          createdAtMs: 5000,
+          linkedAtMs: 5000,
+          linkedPath: "docs/in.md",
+        },
+      },
+      reply: {
+        opKind: "chat.message.append",
+        payload: {
+          messageId: "m-reply",
+          threadId: "thread-in",
+          authorKind: "human",
+          authorDisplayName: "Recipient",
+          authorUserId: RECIPIENT,
+          body: "a reply",
+          createdAtMs: 5000,
+        },
+      },
+      reaction: {
+        opKind: "chat.reaction.set",
+        payload: {
+          reactionId: "reaction-resolve",
+          messageId: "m-in",
+          threadId: "thread-in",
+          emoji: "✅",
+          authorId: RECIPIENT,
+          authorKind: "human",
+          authorDisplayName: "Recipient",
+          state: "added",
+          atMs: 5000,
+        },
+      },
+    };
+    const push = (shareId: string, write: { opKind: string; payload: object }) =>
+      h(
+        request(
+          RECIPIENT,
+          `/sync/shares/${shareId}/log`,
+          jsonBody({
+            originId: `origin-${write.opKind}`,
+            ops: [{ originSeq: 0, recordedAtMs: 5000, ...write }],
+          }),
+        ),
+      );
+
+    for (const [name, write] of Object.entries(writes)) {
+      const refused = await push(pinned, write);
+      expect(refused.status, name).toBe(403);
+      expect((await json(refused)).code, name).toBe("share_read_only");
+      const accepted = await push(live, write);
+      expect(accepted.status, `${name}: ${await accepted.clone().text()}`).toBe(200);
+      expect(await json(accepted), name).toMatchObject({ accepted: 1, inserted: 1 });
+    }
+  });
+
   it("stores a recipient's create bound to the granter's object, not to a path", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -617,9 +685,8 @@ describe("the append gate accepts chat only", () => {
       const storage = await testStorage();
       const h = handler(storage);
       await seedWorkspace(h);
-      // A share pinned to a version still selects paths, so it still accepts
-      // chat appends — and the read filter admits a version.create matching the
-      // pinned id. That pair is what made this op appendable.
+      // The read filter admits a version.create matching a share's pinned id,
+      // so only the append side stands between this op and the owner's log.
       const shareId = await createShare(h, access, ["docs"], "v-shared");
       const before = await ownerLog(h);
 
@@ -629,7 +696,7 @@ describe("the append gate accepts chat only", () => {
       });
 
       expect(push.status, await push.clone().text()).toBe(403);
-      expect((await json(push)).code).toBe("share_op_rejected");
+      expect((await json(push)).code).toBe("share_read_only");
       expect(
         await ownerLog(h),
         "a recipient must not create a version in the granter's workspace",

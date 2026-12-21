@@ -377,6 +377,13 @@ export function namesFiles(selector: ShareSelector): boolean {
   return selector.paths.length > 0 || selector.wholeWorkspace === true;
 }
 
+// A file side a recipient comments through: one that names files on main.
+// Comments are about the live files, so a share of one version takes none.
+// The desktop and the engine apply the same rule to a received share.
+export function takesFileComments(selector: ShareSelector): boolean {
+  return namesFiles(selector) && selector.versionId === null;
+}
+
 export type GroupSelectorValidation =
   | { ok: true; selector: StoredGroupShareSelector }
   | {
@@ -1876,9 +1883,12 @@ export function filterOpForShareAppend(
     if (!groupChannelIsOrdinary(selector, chat)) return { allowed: false };
     return filterChatOpForChannelShare(chatHalfOfGroup(selector), opKind, payload, chat);
   }
-  return isChatChannelSelector(selector)
-    ? filterChatOpForChannelShare(selector, opKind, payload, chat)
-    : filterFileChatOpForPathShare(selector, opKind, payload, chat);
+  if (isChatChannelSelector(selector)) {
+    return filterChatOpForChannelShare(selector, opKind, payload, chat);
+  }
+  return takesFileComments(selector)
+    ? filterFileChatOpForPathShare(selector, opKind, payload, chat)
+    : { allowed: false };
 }
 
 // One change a recipient proposes to one file.
