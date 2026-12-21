@@ -619,14 +619,22 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     // Collection file bytes, beside the store that names them.
     const fileRefs = `SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
       UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`;
+    let fileRefsStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
     const blobs = createDatasetBlobStore({
       root: await localDatasetFolder(localState, "blobs"),
-      referenced: (id, sha256) => db.prepare(fileRefs).get(id, sha256, id, sha256) !== undefined,
+      referenced: (id, sha256) =>
+        (fileRefsStmt ??= db.prepare(fileRefs)).get(id, sha256, id, sha256) !== undefined,
       workspaces: () => [workspaceId],
       busy: () => db.isTransaction,
     });
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
       await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
+    // Build sha256 expression indexes after inline content migration drops legacy columns.
+    transaction(() => {
+      db.exec(`CREATE INDEX IF NOT EXISTS local_dataset_files_sha256 ON local_dataset_files(workspace_id,json_extract(metadata,'$.sha256'));
+      CREATE INDEX IF NOT EXISTS local_dataset_recovery_files_sha256 ON local_dataset_recovery_files(workspace_id,json_extract(metadata,'$.sha256'));`);
+    });
+    fileRefsStmt = db.prepare(fileRefs);
     const hasDatasetFilesStmt = db.prepare(
       "SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? LIMIT 1",
     );

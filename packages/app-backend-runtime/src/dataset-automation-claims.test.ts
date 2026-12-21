@@ -814,3 +814,195 @@ it("refuses an automation through an app, and a chain depth that is missing, out
     "You do not have access to this Collection.",
   );
 });
+
+it("uses the active button partial index and preserves typed equality, lone surrogates, and retry exclusion", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const tx = <T>(run: () => T) => {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const value = run();
+        db.exec("COMMIT");
+        return value;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    };
+    const claims = createDatasetAutomationClaims({ db, transaction: tx, account() {} });
+    const plan = db
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT claim_id FROM dohc_dataset_automation_claims
+        WHERE workspace_id=?1 AND dataset_id=?2 AND table_id=?3
+          AND state IN('pending','running')
+          AND json_extract(fact,'$.kind')='button'
+          AND json_extract(fact,'$.fieldId')=json_extract(?4,'$.fieldId')
+          AND json_extract(fact,'$.recordId')=json_extract(?4,'$.recordId')`,
+      )
+      .all(
+        scope.workspaceId,
+        scope.datasetId,
+        ITEMS,
+        JSON.stringify({ kind: "button", fieldId: "btn", recordId: "5" }),
+      )
+      .map((row) => String(row.detail));
+    expect(
+      plan.some((line) => line.includes("dohc_dataset_automation_claims_active_buttons")),
+    ).toBe(true);
+
+    // Seed a NULL-fact failed row to verify partial index ignores it safely.
+    const now = Date.now();
+    db.prepare(
+      "INSERT INTO dohc_dataset_automation_claims VALUES(?,?,?,?,?,?,?,?,NULL,?,0,'failed',0,1,'err',?,?,256)",
+    ).run(
+      "null-fact-claim",
+      scope.workspaceId,
+      scope.datasetId,
+      "auto-null",
+      "host",
+      999,
+      ITEMS,
+      "rec-null",
+      JSON.stringify({ kind: "owner", userId: "owner" }),
+      now,
+      now,
+    );
+
+    const cursor = { ...scope, hostEpoch: "host", revision: 1 };
+    const ownerPresser = { kind: "owner" as const, userId: "owner" };
+    const otherPresser = { kind: "named" as const, userId: "other" };
+    const defHash = "a".repeat(64);
+    const reqHash = (label: string) => label.padEnd(64, "0").slice(0, 64);
+
+    // Number 5 and string "5" are distinct record IDs.
+    const numPress = claims.press({
+      cursor,
+      pressId: "p-num-5",
+      request: reqHash("1"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "btn",
+      recordId: 5,
+      presser: ownerPresser,
+    });
+    expect(numPress.kind).toBe("claimed");
+
+    const strPress = claims.press({
+      cursor,
+      pressId: "p-str-5",
+      request: reqHash("2"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "btn",
+      recordId: "5",
+      presser: ownerPresser,
+    });
+    expect(strPress.kind).toBe("claimed");
+    if (numPress.kind !== "busy" && strPress.kind !== "busy") {
+      expect(strPress.claim.claimId).not.toBe(numPress.claim.claimId);
+    }
+
+    // Same owner joins active number 5; different presser or different automation sees busy.
+    const joined = claims.press({
+      cursor,
+      pressId: "p-num-5-again",
+      request: reqHash("3"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "btn",
+      recordId: 5,
+      presser: ownerPresser,
+    });
+    expect(joined.kind).toBe("joined");
+    expect(
+      claims.press({
+        cursor,
+        pressId: "p-num-5-busy",
+        request: reqHash("4"),
+        automationId: "auto-b",
+        definitionHash: defHash,
+        tableId: ITEMS,
+        fieldId: "btn",
+        recordId: 5,
+        presser: ownerPresser,
+      }),
+    ).toEqual({ kind: "busy" });
+    expect(
+      claims.press({
+        cursor,
+        pressId: "p-num-5-other-user",
+        request: reqHash("5"),
+        automationId: "auto-a",
+        definitionHash: defHash,
+        tableId: ITEMS,
+        fieldId: "btn",
+        recordId: 5,
+        presser: otherPresser,
+      }),
+    ).toEqual({ kind: "busy" });
+
+    // MAX_SAFE_INTEGER and lone UTF-16 surrogates deduplicate properly.
+    const maxInt1 = claims.press({
+      cursor,
+      pressId: "p-max-1",
+      request: reqHash("6"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "btn",
+      recordId: Number.MAX_SAFE_INTEGER,
+      presser: ownerPresser,
+    });
+    const maxInt2 = claims.press({
+      cursor,
+      pressId: "p-max-2",
+      request: reqHash("7"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "btn",
+      recordId: Number.MAX_SAFE_INTEGER,
+      presser: ownerPresser,
+    });
+    expect(maxInt1.kind).toBe("claimed");
+    expect(maxInt2.kind).toBe("joined");
+
+    const surr1 = claims.press({
+      cursor,
+      pressId: "p-surr-1",
+      request: reqHash("8"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "f\uD800",
+      recordId: "r\uD800",
+      presser: ownerPresser,
+    });
+    const surr2 = claims.press({
+      cursor,
+      pressId: "p-surr-2",
+      request: reqHash("9"),
+      automationId: "auto-a",
+      definitionHash: defHash,
+      tableId: ITEMS,
+      fieldId: "f\uD800",
+      recordId: "r\uD800",
+      presser: ownerPresser,
+    });
+    expect(surr1.kind).toBe("claimed");
+    expect(surr2.kind).toBe("joined");
+
+    // Retry succeeds when the claim itself failed and no other active claim exists for that button+record.
+    const started = claims.next(scope.workspaceId)!;
+    expect(started.claimId).toBe(numPress.kind !== "busy" ? numPress.claim.claimId : "");
+    claims.settle(started, { state: "failed", error: "transient" });
+    const retried = claims.retry({ workspaceId: scope.workspaceId, claimId: started.claimId });
+    expect(retried.state).toBe("pending");
+    expect(retried.run).toBe(2);
+  } finally {
+    db.close();
+  }
+});

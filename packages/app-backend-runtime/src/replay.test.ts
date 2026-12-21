@@ -270,3 +270,112 @@ it("defers a shadow event's foreign-key scan to its replay chunk", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it("scopes shadow staging and rebuild to tables touched by the changeset while preserving FK and table allowlist checks", () => {
+  const directory = mkdtempSync(join(tmpdir(), "dohc-replay-scope-"));
+  const source = new DatabaseSync(":memory:"),
+    target = new DatabaseSync(":memory:");
+  try {
+    const schema = `
+      CREATE TABLE parents(id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+      CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT UNIQUE, parent INTEGER REFERENCES parents(id));
+      CREATE TABLE untouched(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+      INSERT INTO parents VALUES(1, 'p1');
+      INSERT INTO items VALUES(1, 'a', 1), (2, 'b', 1);
+      INSERT INTO untouched VALUES(1, 'keep-1'), (2, 'keep-2');
+    `;
+    source.exec(schema);
+    target.exec(schema);
+
+    // 1. Only `items` conflicts: `parents` and `untouched` must NOT be deleted or rebuilt.
+    const session = source.createSession();
+    try {
+      source.exec(
+        "UPDATE items SET value='tmp' WHERE id=1; UPDATE items SET value='a' WHERE id=2; UPDATE items SET value='b' WHERE id=1;",
+      );
+      const execSpy = vi.spyOn(target, "exec");
+      replayThroughShadow(
+        target,
+        {
+          directory,
+          tables: ["parents", "items", "untouched"],
+          changeset: session.changeset(),
+          databaseBytes: 16 * 1024 * 1024,
+        },
+        () => {},
+      );
+      const deletes = execSpy.mock.calls
+        .map(([sql]) => String(sql))
+        .filter((sql) => sql.startsWith("DELETE FROM "));
+      expect(deletes).toEqual(['DELETE FROM "items"']);
+      execSpy.mockRestore();
+    } finally {
+      session.close();
+    }
+    expect(target.prepare("SELECT id,value FROM items ORDER BY id").all()).toEqual([
+      { id: 1, value: "b" },
+      { id: 2, value: "a" },
+    ]);
+    expect(target.prepare("SELECT id,body FROM untouched ORDER BY id").all()).toEqual([
+      { id: 1, body: "keep-1" },
+      { id: 2, body: "keep-2" },
+    ]);
+
+    // 2. Foreign key violation referencing an untouched table is still caught.
+    const badFkSource = new DatabaseSync(":memory:");
+    try {
+      badFkSource.exec(schema);
+      badFkSource.exec("PRAGMA foreign_keys=OFF;");
+      const badSession = badFkSource.createSession();
+      try {
+        badFkSource.exec("UPDATE items SET parent=999 WHERE id=1;");
+        expect(() =>
+          replayThroughShadow(
+            target,
+            {
+              directory,
+              tables: ["parents", "items", "untouched"],
+              changeset: badSession.changeset(),
+              databaseBytes: 16 * 1024 * 1024,
+            },
+            () => {},
+          ),
+        ).toThrow("foreign key");
+      } finally {
+        badSession.close();
+      }
+    } finally {
+      badFkSource.close();
+    }
+
+    // 3. A changeset touching an unapproved table still rejects cleanly.
+    const extraSource = new DatabaseSync(":memory:");
+    try {
+      extraSource.exec("CREATE TABLE forbidden_tbl(id INTEGER PRIMARY KEY, v TEXT);");
+      const extraSession = extraSource.createSession();
+      try {
+        extraSource.exec("INSERT INTO forbidden_tbl VALUES(1, 'x');");
+        expect(() =>
+          replayThroughShadow(
+            target,
+            {
+              directory,
+              tables: ["parents", "items", "untouched"],
+              changeset: extraSession.changeset(),
+              databaseBytes: 16 * 1024 * 1024,
+            },
+            () => {},
+          ),
+        ).toThrow("cannot reapply");
+      } finally {
+        extraSession.close();
+      }
+    } finally {
+      extraSource.close();
+    }
+  } finally {
+    source.close();
+    target.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

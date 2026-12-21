@@ -422,6 +422,83 @@ function initialize(input: OpenRequest): DatasetCursor {
   return cursor;
 }
 
+function applyEvent(
+  event: Extract<PersistentCommand, { kind: "apply" }>["input"],
+  triggersDropped: boolean,
+): DatasetCursor {
+  if (!db) reject("invalid_state", "The worker is not open.");
+  if (!batching) progress("reapplying a saved change");
+  // Each event passed the app's CPU budget when it was prepared, so each gets the whole budget again.
+  appCharged = 0n;
+  nextCursor(event);
+  const { changeset, changesetSha256 } = event;
+  if (
+    !(changeset instanceof Uint8Array) ||
+    changeset.byteLength > config.limits.databaseBytes ||
+    digest(changeset) !== changesetSha256
+  )
+    reject("invalid_input", "Invalid saved change.");
+  const triggers = triggersDropped
+    ? []
+    : db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'").all();
+  let constraintConflict = false,
+    forbidden = false;
+  // The changeset already contains trigger and foreign-key actions from the writer.
+  // Recovery copies durable host events into a disposable worker, never into the authority store.
+  db.exec("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    transaction = true;
+    for (const trigger of triggers)
+      db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
+    // Applying runs the app's indexes and generated columns.
+    const applied =
+      changeset.byteLength === 0 ||
+      appCode(() =>
+        db!.applyChangeset(changeset, {
+          filter: (table) => {
+            const allowed = config.tables.includes(table);
+            if (!allowed) forbidden = true;
+            return allowed;
+          },
+          onConflict: (kind) => {
+            constraintConflict = kind === changesetConstraint;
+            return constants.SQLITE_CHANGESET_ABORT;
+          },
+        }),
+      );
+    if (!applied || forbidden || (!batching && !foreignKeysHold(db)))
+      reject("invalid_changeset", "dohc cannot apply this saved change to the Collection.");
+    for (const trigger of triggers) db.exec(String(trigger.sql));
+    writeMarker(event);
+    db.exec("COMMIT");
+    transaction = false;
+    sidecar!.record(changeset);
+    cursor = { revision: event.revision, digest: event.digest };
+    return cursor;
+  } catch (error) {
+    rollback();
+    if (!constraintConflict || forbidden) throw error;
+    replayThroughShadow(
+      db,
+      {
+        directory: config.directory,
+        tables: config.tables,
+        changeset,
+        databaseBytes: config.limits.databaseBytes,
+        checkForeignKeys: !batching,
+      },
+      () => writeMarker(event),
+      { progress, datasetCheck },
+    );
+    sidecar!.record(changeset);
+    cursor = { revision: event.revision, digest: event.digest };
+    return cursor;
+  } finally {
+    db.exec("PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF");
+  }
+}
+
 async function handle(command: PersistentCommand): Promise<PersistentResult> {
   if (command.kind === "open") return initialize(command.input);
   if (!db) reject("invalid_state", "The worker is not open.");
@@ -477,12 +554,31 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     )
       reject("invalid_input", "Invalid replay chunk duration.");
     const started = performance.now();
+    // Drop triggers once per batch rather than per event. A failed applyBatch
+    // closes this disposable worker, and every successful prefix restores them
+    // before foreign-key verification or returning.
+    const triggers = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'").all();
+    if (triggers.length) {
+      db.exec("BEGIN IMMEDIATE");
+      transaction = true;
+      for (const trigger of triggers)
+        db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
+      db.exec("COMMIT");
+      transaction = false;
+    }
     // Each event commits its rows and cursor. Return a complete prefix before
     // costly replay consumes the command cap, so the supervisor can save it.
     for (const [index, event] of command.input.entries()) {
       progress(`reapplying saved change ${index + 1} of ${command.input.length}`);
-      await handle({ kind: "apply", input: event });
+      applyEvent(event, true);
       if (command.chunkMs !== undefined && performance.now() - started >= command.chunkMs) break;
+    }
+    if (triggers.length) {
+      db.exec("BEGIN IMMEDIATE");
+      transaction = true;
+      for (const trigger of triggers) db.exec(String(trigger.sql));
+      db.exec("COMMIT");
+      transaction = false;
     }
     // Only the batch's final state is ever served or copied, and a failed batch
     // closes this disposable copy, so one foreign-key check covers every event.
@@ -675,74 +771,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     }
   }
   if (command.kind === "apply") {
-    if (!batching) progress("reapplying a saved change");
-    // Each event passed the app's CPU budget when it was prepared, so each gets the whole budget again.
-    appCharged = 0n;
-    nextCursor(command.input);
-    const { changeset, changesetSha256 } = command.input;
-    if (
-      !(changeset instanceof Uint8Array) ||
-      changeset.byteLength > config.limits.databaseBytes ||
-      digest(changeset) !== changesetSha256
-    )
-      reject("invalid_input", "Invalid saved change.");
-    const triggers = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'").all();
-    let constraintConflict = false,
-      forbidden = false;
-    // The changeset already contains trigger and foreign-key actions from the writer.
-    // Recovery copies durable host events into a disposable worker, never into the authority store.
-    db.exec("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON");
-    try {
-      db.exec("BEGIN IMMEDIATE");
-      transaction = true;
-      for (const trigger of triggers)
-        db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
-      // Applying runs the app's indexes and generated columns.
-      const applied =
-        changeset.byteLength === 0 ||
-        appCode(() =>
-          db!.applyChangeset(changeset, {
-            filter: (table) => {
-              const allowed = config.tables.includes(table);
-              if (!allowed) forbidden = true;
-              return allowed;
-            },
-            onConflict: (kind) => {
-              constraintConflict = kind === changesetConstraint;
-              return constants.SQLITE_CHANGESET_ABORT;
-            },
-          }),
-        );
-      if (!applied || forbidden || (!batching && !foreignKeysHold(db)))
-        reject("invalid_changeset", "dohc cannot apply this saved change to the Collection.");
-      for (const trigger of triggers) db.exec(String(trigger.sql));
-      writeMarker(command.input);
-      db.exec("COMMIT");
-      transaction = false;
-      sidecar!.record(changeset);
-      cursor = { revision: command.input.revision, digest: command.input.digest };
-      return cursor;
-    } catch (error) {
-      rollback();
-      if (!constraintConflict || forbidden) throw error;
-      replayThroughShadow(
-        db,
-        {
-          directory: config.directory,
-          tables: config.tables,
-          changeset,
-          databaseBytes: config.limits.databaseBytes,
-          checkForeignKeys: !batching,
-        },
-        () => writeMarker(command.input),
-        { progress, datasetCheck },
-      );
-      sidecar!.record(changeset);
-      cursor = { revision: command.input.revision, digest: command.input.digest };
-      return cursor;
-    } finally {
-      db.exec("PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF");
-    }
+    return applyEvent(command.input, false);
   }
   if (command.kind === "migrateCheckpoint") {
     progress("copying the Collection for the change");

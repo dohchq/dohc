@@ -15,6 +15,7 @@ import {
   createDatasetHost,
   datasetRevisionsCompatibleWithSources,
   hasGeneratedDatasetSchema,
+  resolveCompatibleDatasetRevision,
   type DatasetAuthority,
   type DatasetHostOptions,
 } from "./dataset-host.ts";
@@ -2156,4 +2157,37 @@ it("preserves compatible apps and grants across generated additive evolutions wh
       idempotencyKey: "helper-after-intervening-break",
     }),
   ).rejects.toThrow("The Collection's rules changed.");
+});
+
+it("short-circuits resolveCompatibleDatasetRevision without querying the catalog when current matches reference", async () => {
+  const f = await fixture();
+  const approved = describeDatasetRevision({
+    definition,
+    revision: 1,
+    schemaSql,
+    operationSource: source,
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision: approved,
+    schemaSql,
+    operationSource: source,
+  });
+  const prepareSpy = vi.spyOn(f.db, "prepare");
+  const resolved = resolveCompatibleDatasetRevision(
+    f.db,
+    scope,
+    { revision: approved.revision, revisionSha256: approved.revisionSha256 },
+    approved,
+  );
+  expect(resolved).toBe(approved);
+  expect(prepareSpy).not.toHaveBeenCalled();
+
+  // When current is omitted, catalog lookup still runs and resolves the revision.
+  const fromCatalog = resolveCompatibleDatasetRevision(f.db, scope, {
+    revision: approved.revision,
+    revisionSha256: approved.revisionSha256,
+  });
+  expect(fromCatalog.revisionSha256).toBe(approved.revisionSha256);
+  expect(prepareSpy).toHaveBeenCalled();
 });

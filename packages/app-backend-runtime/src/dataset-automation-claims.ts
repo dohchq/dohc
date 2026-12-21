@@ -498,9 +498,14 @@ export function createDatasetAutomationClaims(options: {
   ): DatasetAutomationClaim | undefined =>
     db
       .prepare(
-        `SELECT ${COLUMNS} FROM dohc_dataset_automation_claims WHERE workspace_id=? AND state IN('pending','running') AND dataset_id=?`,
+        `SELECT ${COLUMNS} FROM dohc_dataset_automation_claims
+        WHERE workspace_id=?1 AND dataset_id=?2 AND table_id=?3
+          AND state IN('pending','running')
+          AND json_extract(fact,'$.kind')='button'
+          AND json_extract(fact,'$.fieldId')=json_extract(?4,'$.fieldId')
+          AND json_extract(fact,'$.recordId')=json_extract(?4,'$.recordId')`,
       )
-      .all(workspaceId, fact.datasetId)
+      .all(workspaceId, fact.datasetId, fact.tableId, JSON.stringify(fact))
       .map(claim)
       .find(
         ({ claimId, fact: found }) =>
@@ -529,6 +534,7 @@ export function createDatasetAutomationClaims(options: {
     CREATE INDEX IF NOT EXISTS dohc_dataset_automation_claims_pages ON dohc_dataset_automation_claims(workspace_id,automation_id,created_at_ms,claim_id);
     CREATE INDEX IF NOT EXISTS dohc_dataset_automation_claims_expiring ON dohc_dataset_automation_claims(workspace_id,updated_at_ms) WHERE state IN('done','failed');
     CREATE INDEX IF NOT EXISTS dohc_dataset_automation_claims_failed ON dohc_dataset_automation_claims(workspace_id,automation_id,updated_at_ms) WHERE state='failed';
+    CREATE INDEX IF NOT EXISTS dohc_dataset_automation_claims_active_buttons ON dohc_dataset_automation_claims(workspace_id,dataset_id,table_id,json_extract(fact,'$.fieldId'),json_extract(fact,'$.recordId')) WHERE state IN('pending','running') AND json_extract(fact,'$.kind')='button';
     CREATE TABLE IF NOT EXISTS dohc_dataset_automation_failure_generations(
       workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,host_epoch TEXT NOT NULL,automation_id TEXT NOT NULL,
       generation INTEGER NOT NULL CHECK(generation>0),storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),

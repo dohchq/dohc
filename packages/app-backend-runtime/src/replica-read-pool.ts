@@ -26,6 +26,19 @@ export function createReplicaReadPool<T extends ReadResource>(capacity = 4, idle
     await entry.value.close();
     entries.delete(key);
   }
+  function scheduleIdle(key: symbol, entry: Entry<T>): void {
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      void enqueue(async () => {
+        if (entries.get(key) === entry && !entry.busy && Date.now() - entry.used >= idleMs)
+          await remove(key);
+      }).catch(() => {});
+    }, idleMs);
+    entry.timer.unref?.();
+  }
+  function oldestIdle(): [symbol, Entry<T>] | undefined {
+    return [...entries].filter(([, value]) => !value.busy).sort((a, b) => a[1].used - b[1].used)[0];
+  }
   return {
     acquire(key: symbol, open: () => Promise<T>) {
       if (queued >= 64) return Promise.reject(Error("Collection copies are busy. Try again."));
@@ -35,9 +48,7 @@ export function createReplicaReadPool<T extends ReadResource>(capacity = 4, idle
         if (entry?.busy) throw Error("This Collection copy is busy. Try again.");
         if (!entry) {
           if (entries.size >= capacity) {
-            const idle = [...entries]
-              .filter(([, value]) => !value.busy)
-              .sort((a, b) => a[1].used - b[1].used)[0];
+            const idle = oldestIdle();
             if (!idle) throw Error("Collection copies are busy. Try again.");
             await remove(idle[0]);
           }
@@ -55,21 +66,56 @@ export function createReplicaReadPool<T extends ReadResource>(capacity = 4, idle
             released = true;
             captured.busy = false;
             captured.used = Date.now();
-            captured.timer = setTimeout(() => {
-              void enqueue(async () => {
-                if (
-                  entries.get(key) === captured &&
-                  !captured.busy &&
-                  Date.now() - captured.used >= idleMs
-                )
-                  await remove(key);
-              }).catch(() => {});
-            }, idleMs);
-            captured.timer.unref?.();
+            scheduleIdle(key, captured);
           },
         };
       }).finally(() => {
         queued--;
+      });
+    },
+    /** Exclusively remove and transfer ownership of an idle worker, or return undefined. */
+    take(key: symbol): Promise<T | undefined> {
+      return enqueue(async () => {
+        const entry = entries.get(key);
+        if (!entry) return undefined;
+        if (entry.busy) throw Error("This Collection copy is still reading.");
+        clearTimeout(entry.timer);
+        entries.delete(key);
+        return entry.value;
+      });
+    },
+    /** Admit an idle worker into the pool, evicting the oldest idle worker or closing it if all slots are busy. */
+    put(key: symbol, value: T): Promise<void> {
+      return enqueue(async () => {
+        const existing = entries.get(key);
+        if (existing?.busy) {
+          await value.close().catch(() => {});
+          throw Error("This Collection copy is still reading.");
+        }
+        if (existing) {
+          try {
+            await remove(key);
+          } catch (error) {
+            await value.close().catch(() => {});
+            throw error;
+          }
+        }
+        if (entries.size >= capacity) {
+          const idle = oldestIdle();
+          if (!idle) {
+            await value.close();
+            return;
+          }
+          try {
+            await remove(idle[0]);
+          } catch (error) {
+            await value.close().catch(() => {});
+            throw error;
+          }
+        }
+        const entry: Entry<T> = { value, busy: false, used: Date.now() };
+        entries.set(key, entry);
+        scheduleIdle(key, entry);
       });
     },
     invalidate(key: symbol) {

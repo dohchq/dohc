@@ -400,6 +400,7 @@ it("catches up where a folder can't be flushed, and keeps the previous copy when
     await replica.catchUp(f.remote);
     expect(replica.state()?.cursor.revision).toBe(1);
     f.add("second");
+    await f.transition();
     folderSync.code = "EIO";
     await expect(replica.catchUp(f.remote)).rejects.toThrow("EIO");
   } finally {
@@ -582,4 +583,232 @@ it("returns verified snapshot bytes for preview seeding and fails closed if tamp
   const snapshotName = (await readdir(replicaDir)).find((name) => name.endsWith(".sqlite"))!;
   await writeFile(join(replicaDir, snapshotName), Buffer.from("corrupted"));
   await expect(replica.snapshot()).rejects.toThrow("Collection copy changed");
+});
+
+it("persists incremental edits in the WAL tail, reopens cold, compacts at threshold, and scrubs revoked bytes", async () => {
+  const f = await fixture();
+  const copyDir = join(f.directory, "copy");
+  const listSnapshots = async () =>
+    (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
+
+  const replica = await f.open();
+  await replica.catchUp(f.remote);
+  const [baseSnapshot] = await listSnapshots();
+  expect(baseSnapshot).toBeTruthy();
+
+  // Apply 3 small edits: base snapshot stays unchanged and edits persist in `tail`.
+  const marker = "SUPER_SECRET_TAIL_MARKER_987654321";
+  f.add("one");
+  await replica.catchUp(f.remote);
+  f.add(marker);
+  await replica.catchUp(f.remote);
+  f.add("three");
+  await replica.catchUp(f.remote);
+  expect(await listSnapshots()).toEqual([baseSnapshot]);
+
+  // Warm read & warm snapshot match head.
+  expect((await replica.read(f.read)).result).toEqual([
+    { id: 1, value: "one" },
+    { id: 2, value: marker },
+    { id: 3, value: "three" },
+  ]);
+  const warmSnap = await replica.snapshot();
+  expect(warmSnap?.cursor).toEqual(f.head());
+
+  // Close & reopen cold: cold read and cold snapshot replay the tail identically.
+  await replica.close();
+  const reopened = await f.open();
+  expect(reopened.state()?.cursor).toEqual(f.head());
+  expect((await reopened.read(f.read)).result).toEqual([
+    { id: 1, value: "one" },
+    { id: 2, value: marker },
+    { id: 3, value: "three" },
+  ]);
+  const coldSnap = await reopened.snapshot();
+  expect(coldSnap?.cursor).toEqual(f.head());
+
+  // EIO during threshold compaction (>64 events) preserves prior base + tail and leaves no orphan snapshot.
+  for (let n = 4; n <= 65; n++) f.add(`item-${n}`);
+  try {
+    folderSync.code = "EIO";
+    await expect(reopened.catchUp(f.remote)).rejects.toThrow("EIO");
+  } finally {
+    folderSync.code = undefined;
+  }
+  expect(await listSnapshots()).toEqual([baseSnapshot]);
+
+  // Compaction succeeds once folder sync is healthy, replacing base snapshot and emptying tail.
+  await reopened.catchUp(f.remote);
+  const afterCompact = await listSnapshots();
+  expect(afterCompact).toHaveLength(1);
+  expect(afterCompact[0]).not.toBe(baseSnapshot);
+  expect((await reopened.read(f.read)).result).toHaveLength(65);
+
+  // Add one more tail event containing a unique marker, then revoke and verify physical scrubbing.
+  const revokeMarker = "REVOKED_TAIL_BYTES_MARKER_123456789";
+  f.add(revokeMarker);
+  await reopened.catchUp(f.remote);
+  await reopened.revoke();
+  await reopened.close();
+  expect(await listSnapshots()).toEqual([]);
+  const metaBytes = await readFile(join(copyDir, "replica.sqlite"));
+  expect(metaBytes.includes(Buffer.from(revokeMarker))).toBe(false);
+  expect(metaBytes.includes(Buffer.from(marker))).toBe(false);
+  const walExists = await stat(join(copyDir, "replica.sqlite-wal")).catch(() => null);
+  if (walExists && walExists.size > 0) {
+    const walBytes = await readFile(join(copyDir, "replica.sqlite-wal"));
+    expect(walBytes.includes(Buffer.from(revokeMarker))).toBe(false);
+  }
+});
+
+it("fails closed when the base snapshot or tail is tampered while warm or cold, and purges stale tail on legacy rows", async () => {
+  const f = await fixture();
+  const copyDir = join(f.directory, "copy");
+  const listSnapshots = async () =>
+    (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
+
+  const replica = await f.open();
+  await replica.catchUp(f.remote);
+  f.add("one");
+  await replica.catchUp(f.remote);
+  expect((await replica.read(f.read)).result).toEqual([{ id: 1, value: "one" }]);
+  const [base] = await listSnapshots();
+
+  // Deleting the base snapshot while the worker is warm fails closed on warm read and warm catch-up.
+  const savedBaseBytes = await readFile(join(copyDir, base!));
+  await rm(join(copyDir, base!));
+  await expect(replica.read(f.read)).rejects.toThrow("Collection copy changed");
+  f.add("two");
+  await expect(replica.catchUp(f.remote)).rejects.toThrow("Collection copy changed");
+
+  // Restore base snapshot, catch up, then close and tamper with tail bytes on disk.
+  await writeFile(join(copyDir, base!), savedBaseBytes);
+  await replica.catchUp(f.remote);
+  await replica.close();
+
+  const meta = new DatabaseSync(join(copyDir, "replica.sqlite"));
+  try {
+    const row = meta.prepare("SELECT changeset FROM tail WHERE revision=1").get() as {
+      changeset: Uint8Array;
+    };
+    const corrupted = Uint8Array.from(row.changeset);
+    corrupted[0] ^= 0xff;
+    meta.prepare("UPDATE tail SET changeset=? WHERE revision=1").run(corrupted);
+  } finally {
+    meta.close();
+  }
+  const tampered = await f.open();
+  await expect(tampered.read(f.read)).rejects.toThrow("damaged");
+  await expect(tampered.snapshot()).rejects.toThrow("damaged");
+  await tampered.close();
+
+  // Removing `head` (simulating a legacy v1 row written by an older build) purges stale tail on open.
+  const legacyDb = new DatabaseSync(join(copyDir, "replica.sqlite"));
+  try {
+    const row = legacyDb.prepare("SELECT state FROM copy WHERE id=1").get() as { state: string };
+    const parsed = JSON.parse(row.state);
+    delete parsed.head;
+    legacyDb.prepare("UPDATE copy SET state=? WHERE id=1").run(JSON.stringify(parsed));
+  } finally {
+    legacyDb.close();
+  }
+  const legacyOpen = await f.open();
+  expect(legacyOpen.state()?.cursor.revision).toBe(0);
+  expect((await legacyOpen.read(f.read)).result).toEqual([]);
+  await legacyOpen.close();
+});
+
+it("rejects a final page whose cursor digest disagrees with the captured head before publishing", async () => {
+  const f = await fixture();
+  const replica = await f.open();
+  await replica.catchUp(f.remote);
+  f.add("one");
+  const realHead = f.head();
+  const wrongHead = { ...realHead, digest: "f".repeat(64) };
+  await expect(
+    replica.catchUp({
+      ...f.remote,
+      async capture() {
+        const cap = await f.remote.capture();
+        return { ...cap, head: wrongHead };
+      },
+      async page(input) {
+        const page = await f.remote.page({ ...input, through: realHead });
+        return { ...page, through: wrongHead };
+      },
+    }),
+  ).rejects.toThrow("gap");
+  expect(replica.state()?.cursor.revision).toBe(0);
+});
+
+it("enforces maxCheckpointBytes when a small indexed changeset grows the database past the limit", async () => {
+  const indexedSchema =
+    "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL, secret TEXT NOT NULL); CREATE INDEX items_value ON items(value); CREATE INDEX items_secret ON items(secret); CREATE INDEX items_both ON items(value, secret); CREATE INDEX items_rev ON items(secret, value);";
+  const f = await fixture(indexedSchema);
+  const copyDir = join(f.directory, "copy");
+  const listSnapshots = async () =>
+    (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
+
+  const first = await f.open();
+  await first.catchUp(f.remote);
+  await first.close();
+  const [base] = await listSnapshots();
+  const baseSize = (await stat(join(copyDir, base!))).size;
+  // Allow positive headroom (+4 KiB) above base, then add 32 indexed rows in one page to split B-tree pages past base + 4 KiB.
+  const tightLimit = baseSize + 4096;
+  const replica = await f.open(undefined, tightLimit);
+  for (let i = 0; i < 32; i++) f.add(`idx-${String(i).padStart(2, "0")}-${"y".repeat(115)}`);
+  await expect(replica.catchUp(f.remote)).rejects.toThrow("Invalid Collection copy file");
+  expect(replica.state()?.cursor.revision).toBe(0);
+  expect(await listSnapshots()).toEqual([base]);
+});
+
+it("recovers cleanly by retrying cold when a warm worker exits before catchUp", async () => {
+  const f = await fixture();
+  const children: Array<{ kill(): void }> = [];
+  const { spawn } = await import("node:child_process");
+  const runtime: PersistentRuntimeOptions = {
+    launch(options) {
+      const child = spawn(
+        process.execPath,
+        ["--disable-warning=ExperimentalWarning", options.entryPath],
+        {
+          cwd: options.cwd,
+          env: options.env,
+          stdio: ["ignore", "ignore", "ignore", "ipc"],
+          serialization: "advanced",
+        },
+      );
+      child.on("message", options.onMessage);
+      child.on("error", options.onError);
+      child.on("close", options.onExit);
+      const handle = {
+        postMessage(message: unknown) {
+          child.send(message as object, (error) => {
+            if (error) options.onError(error);
+          });
+        },
+        kill() {
+          child.kill("SIGKILL");
+        },
+      };
+      children.push(handle);
+      return handle;
+    },
+  };
+  const replica = await f.open(runtime);
+  await replica.catchUp(f.remote);
+  f.add("one");
+  await replica.catchUp(f.remote);
+  expect((await replica.read(f.read)).result).toEqual([{ id: 1, value: "one" }]);
+
+  // Kill the warm worker while idle, then catch up another edit: must retry cold and succeed.
+  children.at(-1)!.kill();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  f.add("two");
+  await replica.catchUp(f.remote);
+  expect((await replica.read(f.read)).result).toEqual([
+    { id: 1, value: "one" },
+    { id: 2, value: "two" },
+  ]);
 });

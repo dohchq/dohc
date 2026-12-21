@@ -131,14 +131,33 @@ export function replayThroughShadow(
       `PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor(input.databaseBytes / 4096)}; BEGIN IMMEDIATE;`,
     );
     const tables = steps.datasetCheck(bytes, () => {
-      const staged = input.tables.map((name) => ({
+      // Discover which approved tables the changeset touches using SQLite's own decoder
+      // before staging any rows. On any unexpected table or parse failure, fall back to all tables.
+      const affected = new Set<string>();
+      let fallback = false;
+      try {
+        const scanned = shadow!.applyChangeset(input.changeset, {
+          filter: (name) => {
+            if (input.tables.includes(name)) affected.add(name);
+            else fallback = true;
+            return false;
+          },
+        });
+        if (!scanned) fallback = true;
+      } catch {
+        fallback = true;
+      }
+      const scopedTables = fallback
+        ? input.tables
+        : input.tables.filter((name) => affected.has(name));
+      const staged = scopedTables.map((name) => ({
         name,
         columns: stageTable(database, shadow!, name, () => steps.progress(staging)),
       }));
       let forbidden = false;
       const applied = shadow!.applyChangeset(input.changeset, {
         filter: (name) => {
-          const allowed = input.tables.includes(name);
+          const allowed = scopedTables.includes(name);
           if (!allowed) forbidden = true;
           return allowed;
         },

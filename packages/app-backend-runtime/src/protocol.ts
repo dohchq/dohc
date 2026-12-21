@@ -193,7 +193,7 @@ export type ChildReply =
   | {
       ok: true;
       resultJson: string;
-      database: Uint8Array;
+      database?: Uint8Array;
       changed: boolean;
       changeset: Uint8Array;
       attachedFileIds: string[];

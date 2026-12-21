@@ -246,4 +246,58 @@ describe("app operation runtime", () => {
     await expect(evaluateAppOperation({ ...input, files: [] })).rejects.toThrow();
     await expect(evaluateAppOperation({ ...input, readOnly: true })).rejects.toThrow();
   });
+
+  it("omits unchanged database bytes from read-only child IPC, returns an isolated copy, and rejects malformed replies", async () => {
+    const input = request({ operation: "inspect", readOnly: true });
+    const snapshotBefore = Uint8Array.from(input.database);
+    const read = await evaluateAppOperation(input);
+    expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
+    expect(read.changed).toBe(false);
+    expect(read.database).toEqual(snapshotBefore);
+    // Mutating returned read-only database must not mutate caller's input buffer.
+    read.database[0] ^= 0xff;
+    expect(Uint8Array.from(input.database)).toEqual(snapshotBefore);
+
+    // A forged child reply omitting `database` on a writable operation is rejected.
+    await expect(
+      evaluateAppOperation(request({ readOnly: false }), {
+        launch: (options) => ({
+          postMessage() {
+            options.onMessage({
+              ok: true,
+              resultJson: "null",
+              changeset: new Uint8Array(),
+              attachedFileIds: [],
+              changed: false,
+            });
+            options.onExit(0);
+          },
+          kill() {
+            options.onExit(1);
+          },
+        }),
+      }),
+    ).rejects.toThrow("Invalid app database result.");
+
+    // A forged child reply reporting changed=true or non-empty attachments on a read-only op is rejected.
+    for (const forged of [
+      { changed: true, changeset: new Uint8Array(), attachedFileIds: [] },
+      { changed: false, changeset: new Uint8Array([1]), attachedFileIds: [] },
+      { changed: false, changeset: new Uint8Array(), attachedFileIds: ["file-1"] },
+    ]) {
+      await expect(
+        evaluateAppOperation(input, {
+          launch: (options) => ({
+            postMessage() {
+              options.onMessage({ ok: true, resultJson: "null", ...forged });
+              options.onExit(0);
+            },
+            kill() {
+              options.onExit(1);
+            },
+          }),
+        }),
+      ).rejects.toThrow("Invalid app database result.");
+    }
+  });
 });
