@@ -146,8 +146,12 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     });
     const page = desktop.page;
     await page.getByTestId("first-run-join-synced").click();
-    await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
     await chooseJoinFolder(page);
+    await page.getByRole("button", { name: "Use a workspace code" }).click();
+    const code = page.getByTestId("join-sync-code");
+    await code.fill(`dohc-sync:${workspaceId}:${relay.baseUrl}x`);
+    await code.press("End");
+    await code.press("Backspace");
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await waitForWorkspaceFile(page, workspaceId, schemaPath);
@@ -392,6 +396,7 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     });
     const page = desktop.page;
     await page.getByTestId("first-run-join-synced").click();
+    await page.getByRole("button", { name: "Use a workspace code" }).click();
     await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relay.baseUrl}`);
     await chooseJoinFolder(page);
     await page.getByTestId("join-workspace-start").click();

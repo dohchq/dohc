@@ -66,6 +66,7 @@ async function seedSharedWorkspace(
         serverUrl: relay.baseUrl,
         relayUrl: relay.baseUrl,
         userId: "e2e-user",
+        email: "studio-owner@example.test",
       });
     return relay;
   } catch (error) {
@@ -85,6 +86,7 @@ async function joinWorkspace(
   });
   try {
     await desktop.page.getByTestId("first-run-join-synced").click();
+    await desktop.page.getByRole("button", { name: "Use a workspace code" }).click();
     await desktop.page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
     await chooseJoinFolder(desktop.page);
     await desktop.page.getByTestId("join-workspace-start").click();
@@ -138,6 +140,95 @@ async function typeAtEnd(page: Page, text: string) {
   await page.keyboard.type(text);
   await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "saved");
 }
+
+test("@second-desktop offers Drive and self-host on a clean installation", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Desktop | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const open = page.getByTestId("first-run-join-synced");
+    await open.click();
+    const panel = page.getByTestId("join-synced-workspace");
+    await expect(panel.getByTestId("cloud-server-url")).toBeEditable();
+    await expect(panel.getByTestId("cloud-drive-connect")).toBeEnabled();
+    await expect(panel.getByTestId("join-sync-code")).toHaveCount(0);
+    await test.info().attach("Connect a second desktop", {
+      body: await panel.screenshot(),
+      contentType: "image/png",
+    });
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(open).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@second-desktop finds an owned home after reconnect with the first computer off", async ({
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const workspaceId = "second-desktop";
+  let desktop: Desktop | null = null;
+  let relay: Relay | null = null;
+  try {
+    // The source daemon closes after its push. Only the relay has to be online.
+    relay = await seedSharedWorkspace(workspaceId, first, second);
+    const { dbPath, port, baseUrl } = relay;
+    const named = await request.put(`${baseUrl}/sync/workspaces/${workspaceId}/name`, {
+      headers: { authorization: "Bearer test:e2e-user" },
+      data: { name: "Studio" },
+    });
+    expect(named.ok()).toBe(true);
+    await relay.stop();
+    relay = null;
+    desktop = await launchDesktopApp({ workspace: second });
+    const { page } = desktop;
+    await page.getByTestId("first-run-join-synced").click();
+    const panel = page.getByTestId("join-synced-workspace");
+    await expect(panel.getByRole("alert")).toContainText("could not load");
+    await expect(panel.getByRole("button", { name: "Use a workspace code" })).toBeVisible();
+    relay = await spawnSyncRelay({ dbPath, port });
+    await panel.getByRole("button", { name: "Try again" }).click();
+    await expect(panel.getByTestId("synced-home")).toContainText("Studio");
+    await test.info().attach("Choose a synced home", {
+      body: await panel.screenshot(),
+      contentType: "image/png",
+    });
+    await panel.getByRole("button", { name: "Studio" }).click();
+    await expect(panel.getByTestId("join-sync-code")).toHaveCount(0);
+    await test.info().attach("Select Studio without a code", {
+      body: await panel.screenshot({
+        mask: [panel.getByTestId("cloud-connected-server")],
+        maskColor: "#d1d5db",
+      }),
+      contentType: "image/png",
+    });
+    await chooseJoinFolder(page);
+    await panel.getByTestId("join-workspace-start").click();
+    await waitForWorkspaceReady(page);
+    await waitForWorkspaceFile(page, workspaceId, "shared.md");
+    expect(await readFile(join(second.rootPath, "shared.md"), "utf8")).toContain(
+      "Starting together.",
+    );
+    await desktop.close();
+    desktop = null;
+    desktop = await launchDesktopApp({ workspace: second });
+    await waitForWorkspaceReady(desktop.page);
+    await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
+    expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, second);
+    try {
+      await relay?.stop();
+    } finally {
+      await first.cleanup();
+    }
+  }
+});
 
 test("@two-client two desktops resolve conflicting offline edits and keep the chosen text after restart", async () => {
   test.setTimeout(240_000);

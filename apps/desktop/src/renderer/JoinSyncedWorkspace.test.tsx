@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { deferred } from "../testing/deferred";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
@@ -31,6 +32,9 @@ beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.cloudStatus.mockResolvedValue({
     connected: true,
+    settled: true,
+    sessionKey: "account-a",
+    serverUrl: "https://account.example.test",
     email: "ice@dohc.dev",
   });
   bridgeMock.pickWorkspaceRoot.mockResolvedValue("/home/sam/dohc/notes");
@@ -53,6 +57,7 @@ function expectFieldError(field: HTMLElement, id: string, message: string) {
 }
 
 async function fillJoinForm(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Use a workspace code" }));
   await user.type(
     await screen.findByTestId("join-sync-code"),
     "dohc-sync:ws-joined:http://localhost:1788",
@@ -66,6 +71,99 @@ async function fillJoinForm(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("JoinSyncedWorkspace", () => {
+  it("offers Drive and a server address on a fresh computer", async () => {
+    bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Connect to dohc Drive" })).toBeTruthy();
+    expect(screen.getByLabelText("Server address")).toBeTruthy();
+  });
+
+  it("selects an owned home without exposing its code and keeps manual entry available", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue({
+      homes: [{ workspaceId: "ws-home", name: "Studio", relayUrl: "https://relay.example.test" }],
+    });
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    const home = await screen.findByRole("button", { name: "Studio" });
+    expect(screen.getByText("https://account.example.test")).toBeTruthy();
+    expect(screen.getByTestId("cloud-disconnect")).toBeTruthy();
+    await user.click(home);
+    expect(home.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByTestId("join-sync-code")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Use a workspace code" }));
+    expect((screen.getByTestId("join-sync-code") as HTMLInputElement).value).toBe("");
+    expect(home.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("keeps an explicit folder while entering or correcting a manual code", async () => {
+    const user = userEvent.setup();
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Use a workspace code" }));
+    await user.click(screen.getByTestId("join-choose-folder"));
+    await user.type(
+      screen.getByTestId("join-sync-code"),
+      "dohc-sync:ws-joined:http://localhost:1789{Backspace}8{Enter}",
+    );
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+      rootPath: JOINED.rootPath,
+    });
+  });
+
+  it("ignores the old list arriving after a sign-out elsewhere", async () => {
+    const first = deferred<{ homes: { workspaceId: string; name: string; relayUrl: string }[] }>();
+    bridgeMock.listCloudSyncedHomes.mockReturnValueOnce(first.promise);
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    await waitFor(() => expect(bridgeMock.listCloudSyncedHomes).toHaveBeenCalledOnce());
+    bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
+    const change = bridgeMock.onCloudSessionChanged.mock.calls[0]![0];
+    await act(async () => change({ phase: "ready", sessionKey: null, settled: true }));
+    await act(async () =>
+      first.resolve({
+        homes: [{ workspaceId: "ws-home", name: "Studio", relayUrl: "https://relay.example.test" }],
+      }),
+    );
+    expect(screen.queryByText("Studio")).toBeNull();
+    expect(await screen.findByLabelText("Server address")).toBeTruthy();
+    expect(bridgeMock.listCloudSyncedHomes).toHaveBeenCalledOnce();
+  });
+
+  it("discards the previous account's selection, folder, passphrase and late join result", async () => {
+    const user = userEvent.setup();
+    const ready = vi.fn();
+    const joining = deferred<{ workspace: typeof JOINED }>();
+    bridgeMock.listCloudSyncedHomes.mockResolvedValueOnce({
+      homes: [{ workspaceId: "ws-home", name: "Studio", relayUrl: "https://relay.example.test" }],
+    });
+    bridgeMock.cloudJoinWorkspace
+      .mockRejectedValueOnce(new Error("Passphrase required to unlock synced secrets."))
+      .mockReturnValueOnce(joining.promise);
+    render(<JoinSyncedWorkspace onWorkspaceReady={ready} onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Studio" }));
+    await user.click(screen.getByTestId("join-choose-folder"));
+    await user.click(screen.getByTestId("join-workspace-start"));
+    await user.type(await screen.findByLabelText("Protected-file passphrase"), "example{Enter}");
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledTimes(2);
+    const change = bridgeMock.onCloudSessionChanged.mock.calls[0]![0];
+    act(() => change({ phase: "changing", sessionKey: "other", settled: false }));
+    expect(screen.queryByText("Studio")).toBeNull();
+    expect(screen.queryByLabelText("Protected-file passphrase")).toBeNull();
+    bridgeMock.cloudStatus.mockResolvedValue({
+      connected: true,
+      email: "other@example.test",
+      sessionKey: "other",
+      settled: true,
+    });
+    await act(async () => change({ phase: "ready", sessionKey: "other", settled: false }));
+    expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(1);
+    await act(async () => change({ phase: "ready", sessionKey: "other", settled: true }));
+    await act(async () => joining.resolve({ workspace: JOINED }));
+    expect(ready).not.toHaveBeenCalled();
+    expect(await screen.findByText("other@example.test")).toBeTruthy();
+    expect(screen.queryByTitle(JOINED.rootPath)).toBeNull();
+  });
+
   it("keeps the chosen folder when passphrase is required or wrong before files are written", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();
@@ -112,6 +210,7 @@ describe("JoinSyncedWorkspace", () => {
     await user.type(passphrase, "right passphrase{Enter}");
     await waitFor(() =>
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+        sessionKey: "account-a",
         syncCode: "dohc-sync:ws-joined:http://localhost:1788",
         rootPath: "/home/sam/dohc/notes",
         passphrase: "right passphrase",
@@ -164,6 +263,7 @@ describe("JoinSyncedWorkspace", () => {
     await user.click(screen.getByTestId("join-workspace-start"));
     await waitFor(() =>
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+        sessionKey: "account-a",
         syncCode: "dohc-sync:ws-joined:http://localhost:1788",
         rootPath: "/home/sam/dohc/retry",
         passphrase: "shared protected-files passphrase",
@@ -193,6 +293,7 @@ describe("JoinSyncedWorkspace", () => {
     await user.click(screen.getByTestId("join-workspace-start"));
     await waitFor(() =>
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+        sessionKey: "account-a",
         syncCode: "dohc-sync:ws-other:http://localhost:1788",
         rootPath: "/home/sam/dohc/other",
       }),
@@ -215,12 +316,14 @@ describe("JoinSyncedWorkspace", () => {
     await user.click(await screen.findByRole("button", { name: "Studio" }));
     expect(screen.queryByTestId("join-sync-passphrase")).toBeNull();
     expect(screen.queryByTestId("join-sync-passphrase-error")).toBeNull();
-    const picked = (screen.getByTestId("join-sync-code") as HTMLInputElement).value;
-    expect(picked).toContain("ws-home");
+    expect(screen.queryByTestId("join-sync-code")).toBeNull();
+    expect(screen.queryByTitle(JOINED.rootPath)).toBeNull();
+    await user.click(screen.getByTestId("join-choose-folder"));
     await user.click(screen.getByTestId("join-workspace-start"));
     await waitFor(() =>
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
-        syncCode: picked,
+        sessionKey: "account-a",
+        syncCode: "dohc-sync:ws-home:https://relay.example.test",
         rootPath: "/home/sam/dohc/notes",
       }),
     );
@@ -247,7 +350,7 @@ describe("JoinSyncedWorkspace", () => {
     );
 
     await user.click(within(failed).getByRole("button", { name: "Try again" }));
-    await screen.findByTestId("join-sync-code");
+    await screen.findByRole("button", { name: "Use a workspace code" });
     expect(bridgeMock.cloudStatus).toHaveBeenCalledTimes(2);
   });
 });

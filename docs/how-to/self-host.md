@@ -181,8 +181,9 @@ The server account belongs to your server.
 A dohc Drive account is not required.
 The connection applies to this dohc installation; workspace permissions still determine what it can access.
 
-On another device, connect to the same server and sign in to the same account.
-Copy the workspace code from **Settings → Sync and sharing**, then use it to join the existing workspace in a local folder.
+On another computer, choose **Join a synced workspace** and sign in to the same account on your server.
+Choose the home by name, pick an empty folder and select **Join workspace**.
+If you already have a code from **Settings → Sync and sharing**, choose **Use a workspace code** to enter it instead.
 
 ## Share work
 

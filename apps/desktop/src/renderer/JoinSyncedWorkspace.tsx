@@ -7,17 +7,12 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "./bridge";
 import { CloudLogin } from "./CloudLogin";
+import { CloudAccountRow } from "./settings/CloudAccountRow";
 import { SyncedHomesList } from "./settings/SyncedHomesList";
 import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
 import { FolderChip, Step } from "./ui/Step";
-
-// "Join a synced workspace": the second-machine half of multi-machine sync.
-// Three real gates, shown as three steps so the whole cost is visible up
-// front: sign in, enter the code from the machine that has the workspace,
-// pick an empty folder. Joining needs a server session, so step one embeds
-// the normal connect panel until one exists.
 
 type Gate =
   | { kind: "checking" }
@@ -26,13 +21,13 @@ type Gate =
   | { kind: "check-failed" }
   | { kind: "signed-out" }
   // `account` names the server and user, so a switch shows as one.
-  | { kind: "signed-in"; email: string; account: string };
+  | { kind: "signed-in"; email: string; serverUrl: string; account: string };
 
 // Each field's error as of its last check, when focus left it or the person
 // pressed Join. Editing a field clears its own.
 type FieldErrors = { code?: string; folder?: string; passphrase?: string };
 
-const CODE_ERROR = "Enter a workspace code.";
+const CODE_ERROR = "Choose a home or enter a workspace code.";
 const FOLDER_ERROR = "Choose an empty folder.";
 const PASSPHRASE_ERROR = "Enter the protected-file passphrase.";
 const WRONG_PASSPHRASE_ERROR = "That passphrase did not unlock the protected files.";
@@ -49,10 +44,12 @@ export function JoinSyncedWorkspace(
   props: {
     onWorkspaceReady: (workspace: Workspace) => void;
     onBack: () => void;
+    onJoiningChange?: (joining: boolean) => void;
   } & ConnectionNoticeHost,
 ) {
   const [gate, setGate] = useState<Gate>({ kind: "checking" });
   const [code, setCode] = useState("");
+  const [manual, setManual] = useState(false);
   const [folder, setFolder] = useState<string | null>(null);
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   // The folder a passphrase-less attempt already filled. Its files stay
@@ -74,6 +71,17 @@ export function JoinSyncedWorkspace(
   // away while cloudJoinWorkspace is in flight, the resolved promise must not
   // navigate the app into the joined workspace the user just backed out of.
   const actionRequests = useRequestSequence();
+  const account = useRef<string | null>(null);
+
+  function resetChoice() {
+    actionRequests.next();
+    setJoining(false);
+    setPicking(false);
+    setFolder(null);
+    selectCode("");
+    setCodeTouched(false);
+    setManual(false);
+  }
 
   function checkSession() {
     const session = sessionRef.next();
@@ -82,12 +90,18 @@ export function JoinSyncedWorkspace(
       .cloudStatus({})
       .then((status) => {
         if (!sessionRef.isCurrent(session)) return;
+        if (status.settled === false) return;
+        if (status.connected && !status.sessionKey) throw new Error("Server session unavailable.");
+        const next = status.connected ? (status.sessionKey ?? null) : null;
+        if (account.current !== next) resetChoice();
+        account.current = next;
         setGate(
-          status.connected
+          next
             ? {
                 kind: "signed-in",
                 email: status.email ?? "",
-                account: status.sessionKey ?? status.email ?? "",
+                serverUrl: status.serverUrl ?? "",
+                account: next,
               }
             : { kind: "signed-out" },
         );
@@ -109,12 +123,29 @@ export function JoinSyncedWorkspace(
   }
 
   useEffect(() => {
+    const unsubscribe = bridge().onCloudSessionChanged(({ phase, sessionKey, settled }) => {
+      sessionRef.next();
+      if (account.current !== sessionKey || sessionKey === null) {
+        account.current = null;
+        resetChoice();
+      }
+      setGate({ kind: "checking" });
+      if (phase === "ready" && settled) checkSession();
+    });
     checkSession();
     return () => {
+      unsubscribe();
       sessionRef.next();
     };
-    // Session check runs once on mount; CloudLogin's onConnected re-runs it.
   }, []);
+
+  useEffect(() => {
+    props.onJoiningChange?.(joining);
+  }, [joining, props.onJoiningChange]);
+
+  useEffect(() => {
+    if (manual) codeField.current?.focus();
+  }, [manual]);
 
   // The passphrase field appears after a join that needed it, with its error.
   useEffect(() => {
@@ -139,33 +170,35 @@ export function JoinSyncedWorkspace(
     setFieldErrors((errors) => ({ ...errors, [field]: message }));
   }
 
-  // Typed or picked, another code starts over: a passphrase or folder asked
-  // for the last one doesn't carry to this one.
+  // A code edit invalidates the passphrase but keeps the folder choice.
   function selectCode(nextCode: string) {
     setCode(nextCode);
     setNeedsPassphrase(false);
     setUsedFolder(null);
     setPassphrase("");
     setPassphraseTouched(false);
-    setFieldErrors(({ folder: folderError }) => ({ folder: folderError }));
+    setFieldErrors({});
     setError(null);
   }
 
   async function chooseFolder() {
+    const request = actionRequests.next();
     setPicking(true);
     try {
       const picked = await bridge().pickWorkspaceRoot();
-      if (picked) {
+      if (actionRequests.isCurrent(request) && picked) {
         setFolder(picked);
         setFieldError("folder", undefined);
       }
+    } catch (cause) {
+      if (actionRequests.isCurrent(request)) setError(ipcErrorMessage(cause));
     } finally {
-      setPicking(false);
+      if (actionRequests.isCurrent(request)) setPicking(false);
     }
   }
 
   async function join() {
-    if (joining || picking) return;
+    if (joining || picking || gate.kind !== "signed-in") return;
     setCodeTouched(true);
     if (needsPassphrase) setPassphraseTouched(true);
     const found: FieldErrors = {
@@ -185,6 +218,7 @@ export function JoinSyncedWorkspace(
     setError(null);
     try {
       const result = await bridge().cloudJoinWorkspace({
+        sessionKey: gate.account,
         syncCode: code.trim(),
         rootPath: folder,
         ...(needsPassphrase ? { passphrase } : {}),
@@ -231,7 +265,7 @@ export function JoinSyncedWorkspace(
   return (
     <div
       data-testid="join-synced-workspace"
-      className="dohc-elevated flex w-105 flex-col gap-5 rounded-xl border border-line bg-panel p-5"
+      className="dohc-elevated flex w-[min(460px,calc(100vw-32px))] max-w-full flex-col gap-5 rounded-xl border border-line bg-panel p-5"
     >
       <div className="flex items-center gap-2">
         {/* Gated while a join is in flight: the request cannot be cancelled. */}
@@ -253,61 +287,90 @@ export function JoinSyncedWorkspace(
       <div className="flex flex-col">
         <Step
           number={1}
-          title="Connect your server"
-          state={gate.kind === "signed-in" ? "done" : "current"}
+          title={signedIn ? "Connected account" : "Connect to dohc Drive or your own server"}
+          state={joining && signedIn ? "done" : "current"}
           summary={gate.kind === "signed-in" ? gate.email : undefined}
         >
           {gate.kind === "checking" ? (
             <p className="m-0 text-xs text-subtle">Checking your server connection…</p>
           ) : gate.kind === "check-failed" ? (
             <RetryRow testId="join-check-failed" onRetry={checkSession} />
+          ) : gate.kind === "signed-in" ? (
+            <CloudAccountRow
+              email={gate.email}
+              serverUrl={gate.serverUrl}
+              onSettled={checkSession}
+              onError={(report) => props.onConnectionError?.(report)}
+            />
           ) : (
-            <>
-              <p className="sr-only">
-                Connect your server first, then enter the code from your other computer.
-              </p>
-              <CloudLogin
-                onConnected={checkSession}
-                embedded
-                untitled
-                onConnectionError={props.onConnectionError}
-                initialServerUrl={props.initialServerUrl}
-              />
-            </>
+            <CloudLogin
+              onConnected={checkSession}
+              handOffSession
+              showDrive
+              embedded
+              untitled
+              onConnectionError={props.onConnectionError}
+              initialServerUrl={props.initialServerUrl}
+            />
           )}
         </Step>
 
-        <Step
-          number={2}
-          title="Enter the code from your other computer"
-          state={fieldState}
-          labelFor="join-sync-code"
-        >
+        <Step number={2} title="Choose a synced home" state={fieldState}>
           {gate.kind === "signed-in" ? (
-            <SyncedHomesList account={gate.account} disabled={joining} onPick={selectCode} />
+            <SyncedHomesList
+              account={gate.account}
+              selected={manual ? "" : code}
+              disabled={joining || picking}
+              onPick={(picked) => {
+                if (!manual && picked === code) return;
+                setManual(false);
+                setFolder(null);
+                selectCode(picked);
+              }}
+            />
           ) : null}
-          <input
-            ref={codeField}
-            id="join-sync-code"
-            data-testid="join-sync-code"
-            value={code}
-            onChange={(event) => {
-              setCodeTouched(true);
-              selectCode(event.currentTarget.value);
-            }}
-            onBlur={() => {
-              if (!codeTouched && code.trim() === "") return;
-              setFieldError("code", code.trim() ? undefined : CODE_ERROR);
-            }}
-            aria-invalid={fieldErrors.code ? true : undefined}
-            aria-describedby={fieldErrors.code ? "join-sync-code-error" : undefined}
-            placeholder="dohc-sync:…"
-            spellCheck={false}
-            // In view but fixed while a join runs, so its answer is about what shows.
-            readOnly={joining}
-            onKeyDown={onEnter}
-            className={`h-9 w-full rounded-md border bg-bg px-3 font-mono text-[13px] text-ink placeholder:text-subtle ${fieldErrors.code ? "border-danger focus:border-danger!" : "border-line focus:border-ink"}`}
-          />
+          {manual ? (
+            <>
+              <label className="w-fit text-xs text-muted" htmlFor="join-sync-code">
+                Workspace code
+              </label>
+              <input
+                ref={codeField}
+                id="join-sync-code"
+                data-testid="join-sync-code"
+                value={code}
+                onChange={(event) => {
+                  setCodeTouched(true);
+                  selectCode(event.currentTarget.value);
+                }}
+                onBlur={() => {
+                  if (!codeTouched && code.trim() === "") return;
+                  setFieldError("code", code.trim() ? undefined : CODE_ERROR);
+                }}
+                aria-invalid={fieldErrors.code ? true : undefined}
+                aria-describedby={fieldErrors.code ? "join-sync-code-error" : undefined}
+                placeholder="dohc-sync:…"
+                spellCheck={false}
+                // In view but fixed while a join runs, so its answer is about what shows.
+                readOnly={joining}
+                onKeyDown={onEnter}
+                className={`h-9 w-full rounded-md border bg-bg px-3 font-mono text-[13px] text-ink placeholder:text-subtle ${fieldErrors.code ? "border-danger focus:border-danger!" : "border-line focus:border-ink"}`}
+              />
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={joining || picking}
+              className="w-fit text-xs text-muted underline underline-offset-2 hover:text-ink"
+              onClick={() => {
+                selectCode("");
+                setCodeTouched(false);
+                setManual(true);
+              }}
+            >
+              Use a workspace code
+            </button>
+          )}
           {fieldErrors.code ? (
             <FieldError id="join-sync-code-error">{fieldErrors.code}</FieldError>
           ) : null}
@@ -378,7 +441,7 @@ export function JoinSyncedWorkspace(
             type="button"
             data-testid="join-workspace-start"
             onClick={() => void join()}
-            disabled={joining || picking}
+            disabled={joining || picking || (!manual && !code)}
             className="mt-2"
           >
             {joining ? "Joining…" : "Join workspace"}
