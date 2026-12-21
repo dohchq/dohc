@@ -1440,6 +1440,47 @@ async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
     }
 }
 
+/// A sync conflict a later version moved past no longer stops a put-back:
+/// capture took in the outside edit, so History holds the file's last bytes.
+#[tokio::test]
+async fn agent_write_puts_back_a_file_capture_took_in_after_a_conflicted_sync() {
+    let fixture = Fixture::new().await;
+    fixture.conflicted_sync("plan.md").await;
+    let taken_in = CaptureIngest {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: "plan.md".into(),
+        text: "edited outside".into(),
+        metadata_origin: "capture".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 40,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    let taken_in =
+        fixture
+            .actor
+            .capture_ingest(taken_in, LeaseRegistry::new(), Arc::new(NoFaults), token());
+    taken_in.await.unwrap();
+    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
+
+    let landed = agent_write(
+        &fixture,
+        "plan.md",
+        "object-agent",
+        "agent",
+        Default::default(),
+    );
+    let landed = landed.await;
+    assert!(matches!(landed, Ok(Outcome::Applied)), "{landed:?}");
+    assert_eq!(
+        std::fs::read(fixture.disk("plan.md")).unwrap(),
+        b"agent text"
+    );
+}
+
 /// A file edited outside dohc past the size History takes in.
 #[tokio::test]
 async fn agent_told_to_write_again_over_a_file_too_big_for_history() {

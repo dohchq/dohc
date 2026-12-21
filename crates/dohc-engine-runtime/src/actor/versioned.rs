@@ -917,6 +917,11 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 expected,
             )?;
         }
+        let set_aside = !replayed
+            && conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && replaced_version_set_aside(tx, &input.workspace_id, &input.version_id, &input.path)?;
         let mut result = match (restore_before_moment_id, fingerprint.as_deref()) {
             (Some(source), conditions) => dohc_engine_domain::write_published_history_text_in_tx(
                 tx, input, source, conditions,
@@ -950,7 +955,7 @@ pub(super) fn versioned_text_write_with_publication_on_store(
             if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
                 let job_id = format!("authored-mat_{}", result.moment.moment_id);
                 let named = conditions.expected_sha256.as_deref();
-                refuse_history_behind_disk(tx, root, &job_id, named)?;
+                refuse_history_behind_disk(tx, root, &job_id, named, set_aside)?;
             }
         }
         if !result.deduped
@@ -1097,6 +1102,11 @@ fn versioned_binary_write_conditioned_on_store(
             && ensure_publication_version(tx, &input.workspace_id, &input.version_id).is_ok()
             && dohc_engine_domain::validate_plaintext_storable_path(&input.path)
                 .is_ok_and(|path| projection_target_stamp(root_dir, &path) == StampAbsent);
+        let set_aside = !replayed
+            && conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && replaced_version_set_aside(tx, &input.workspace_id, &input.version_id, &input.path)?;
         let result = dohc_engine_domain::write_published_binary_in_tx(
             tx,
             input,
@@ -1124,7 +1134,7 @@ fn versioned_binary_write_conditioned_on_store(
             {
                 let job_id = binary_write_job_id(&result.moment.moment_id);
                 let named = conditions.expected_sha256.as_deref();
-                refuse_history_behind_disk(tx, root_dir, &job_id, named)?;
+                refuse_history_behind_disk(tx, root_dir, &job_id, named, set_aside)?;
             }
         }
         if !result.deduped {
@@ -1267,6 +1277,7 @@ fn refuse_history_behind_disk(
     root: &std::path::Path,
     job_id: &str,
     named_sha256: Option<&str>,
+    set_aside: bool,
 ) -> Result<(), RuntimeError> {
     use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
     // Without a job the version is not on disk.
@@ -1301,7 +1312,7 @@ fn refuse_history_behind_disk(
     // holds its last version, so nothing on disk can be lost: the write lands
     // as the next version of the same file. Its placement creates the file
     // only where nothing is, so bytes that appear meanwhile stay. A hold or a
-    // sync conflict means History never took in the file's last bytes. A
+    // version a sync set aside means History never took in the last bytes. A
     // missing folder comes back too, but not one a file stands in for.
     if matches!(target, PublicationTarget::Absent)
         && matches!(
@@ -1309,7 +1320,7 @@ fn refuse_history_behind_disk(
             dohc_engine_files::materialize::ProjectionTargetStamp::Absent
         )
         && !path_held(tx, &job)?
-        && !sync_conflict_at(tx, &job)?
+        && !set_aside
     {
         tx.prepare_cached(
             "UPDATE materialization_jobs SET preimage_present=0, preimage_sha256=NULL
@@ -1319,7 +1330,7 @@ fn refuse_history_behind_disk(
         .map_err(StorageError::persist_public)?;
         return Ok(());
     }
-    let reason = disk_not_taken_in(tx, &job, &target, expected.is_some())?;
+    let reason = disk_not_taken_in(tx, &job, &target, expected.is_some(), set_aside)?;
     // A write that already named the file's bytes is never told to name them.
     let reason = match reason {
         DiskNotTakenIn::NameTheHash
@@ -1339,13 +1350,14 @@ fn refuse_history_behind_disk(
 /// Why capture has not taken in the file at a refused job's path, checked in
 /// the order `take_in_named_disk` gives up. A missing file comes first: once
 /// capture records the deletion, a hold no longer stops a write. Capture
-/// cannot record it over a version that went beside the file, which never
-/// reached disk, so writing again there does not help.
+/// cannot record it over a version a sync set aside beside the file, which
+/// never reached disk, so writing again there does not help.
 fn disk_not_taken_in(
     tx: &rusqlite::Transaction<'_>,
     job: &dohc_engine_storage::MaterializationJob,
     target: &dohc_engine_files::materialize::PublicationTarget,
     tracked: bool,
+    set_aside: bool,
 ) -> Result<DiskNotTakenIn, RuntimeError> {
     use dohc_engine_files::materialize::PublicationTarget;
     let too_big = |len: usize| {
@@ -1354,7 +1366,7 @@ fn disk_not_taken_in(
                 .max(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES)
     };
     match target {
-        PublicationTarget::Absent if sync_conflict_at(tx, job)? => {
+        PublicationTarget::Absent if set_aside => {
             return Ok(DiskNotTakenIn::Conflict);
         }
         PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
@@ -1404,6 +1416,31 @@ fn sync_conflict_at(
         |row| row.get(0),
     )
     .map_err(|error| StorageError::corrupt_public(error).into())
+}
+
+/// Whether the version a write at `path` replaces is one a sync set aside
+/// beside the file: a sync's write there ended in conflict, and capture does
+/// not count the head as on disk, so a deletion it sees records nothing. Read
+/// before the write replaces the head.
+fn replaced_version_set_aside(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, RuntimeError> {
+    let Ok(path) = dohc_engine_domain::validate_plaintext_storable_path(path) else {
+        return Ok(false);
+    };
+    let conflicted: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
+               AND target_path=?2 AND status='conflict'
+               AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
+            params![workspace_id, path],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::corrupt_public)?;
+    Ok(conflicted && !dohc_engine_domain::head_on_disk_at(tx, workspace_id, version_id, &path)?)
 }
 
 pub(super) fn ensure_publication_version(
