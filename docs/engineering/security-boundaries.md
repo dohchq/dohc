@@ -699,6 +699,21 @@ one), and a reach change names the roster revision it was chosen from. A phone c
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## A personal agent stays out of a shared Room
+
+A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
+account's personal agent takes no part there. That covers a live grant, link, invite or membership
+on the workspace, on the Room, or on a path at, inside or holding the canvas folder, and a
+workspace invite link that is on. A selector the relay can't read counts as shared. A home with
+members counts too, so a member's personal agent takes no part in the canvas Rooms of a home they
+joined. The relay sends the agent no wake from the Room, its chat read answers not found, a wait
+drops a Room message whose share began while it held, and a new post there, in a new thread or a
+reply, is refused with `personal_agent_room_shared`. A retry of a post that landed before the share
+answers with that post and writes nothing. Once no one else can read the Room, the chat read pages
+only messages by the agent's own account, so neither its pages nor their cursors show what other
+people posted while the Room was shared. See the
+[personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
+
 ## Dataset hosts commit authority
 
 A transactional dataset's checkpoint and committed journal are authoritative.

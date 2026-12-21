@@ -78,6 +78,11 @@ const viewOnly = (agentName: string): Refused => ({
   code: "view_only",
   error: `${agentName} can read this workspace but not post in it. Its owner can change that in Settings › Agents.`,
 });
+const roomShared = (agentName: string): Refused => ({
+  status: 403,
+  code: "room_shared",
+  error: `${agentName} doesn't take part in shared Rooms.`,
+});
 const editNeeded = (agentName: string): Refused => ({
   status: 403,
   code: "edit_needed",
@@ -360,6 +365,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     ...REFUSALS,
     personal_agent_out_of_reach: outOfReach(reach.agent.name),
     personal_agent_view_only: viewOnly(reach.agent.name),
+    personal_agent_room_shared: roomShared(reach.agent.name),
     personal_agent_edit_needed: editNeeded(reach.agent.name),
     personal_agent_not_collection: notCollection(reach.agent.name),
   };
@@ -440,7 +446,8 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     {
       description:
         "List the Groups in a workspace you can reach, each with its channel for dohc_read_channel and, where you have Comment, dohc_post_channel. " +
-        "Direct messages are not listed: dohc_list_workspaces names yours.",
+        "Direct messages are not listed: dohc_list_workspaces names yours. " +
+        "A canvas Room is listed even while it's shared, but you can't read or post in it then.",
       annotations: READS,
       inputSchema: z.object({ workspace: workspaceArg() }),
     },
@@ -578,8 +585,8 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     "dohc_read_channel",
     {
       description:
-        "Read any channel your owner can read, in a workspace you can reach: your direct messages with your owner, a Group's channel, " +
-        "or another channel a message names. " +
+        "Read a channel your owner can read, in a workspace you can reach: your direct messages with your owner, a Group's channel, " +
+        "or another channel a message names. A canvas Room can't be read while it's shared. " +
         "Each message from dohc_wait_for_messages names its channel. Messages come newest first: pass before=olderCursor for earlier ones. " +
         UNVERIFIED_LINK,
       annotations: READS,
@@ -654,7 +661,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     {
       description:
         "Post in a channel of a workspace where you have Comment: name channel to start a thread, or threadId to reply in one. " +
-        "The post shows as from you, your owner's agent.",
+        "The post shows as from you, your owner's agent. You can't post in a canvas Room while it's shared.",
       annotations: POSTS,
       inputSchema: z
         .object({

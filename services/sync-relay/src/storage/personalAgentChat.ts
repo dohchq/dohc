@@ -11,14 +11,20 @@ import {
   PERSONAL_MESSAGE_ID_PREFIX,
   PERSONAL_THREAD_ID_PREFIX,
 } from "../relayLogInputs";
-import { MAIN_VERSION_ID, pathLevel } from "../shareFilter";
+import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { pathCollisionKey } from "../pathCollisionKey";
+import { MAIN_VERSION_ID, parseStoredAnyShareSelectorJson, pathLevel } from "../shareFilter";
 import { workspaceFileReach } from "../workspaceReach";
 import type { AgentAccessCheck } from "./agentConnections";
 import type { StorageContext } from "./context";
 import { validLinkDiscussionIdempotencyKey } from "./discussion";
 import { linkChatBody, linkPostOps, replayedLinkPost } from "./linkChat";
 import { appendLogBatchInTransaction, fetchChatMessage } from "./log";
-import { findChannelCreateKind, findThreadCreateChannelWireId } from "./objectIndex";
+import {
+  findChannelCreateFolderPath,
+  findChannelCreateKind,
+  findThreadCreateChannelWireId,
+} from "./objectIndex";
 import {
   currentPersonalReach,
   membershipName,
@@ -194,6 +200,53 @@ export function personalChannelLevel(
     : "view";
 }
 
+/**
+ * Whether a channel is a canvas's Room, a Group whose folder is a canvas
+ * folder, and whether anyone else can read it now: a live grant or link,
+ * an invite or a membership included, on the workspace, on the Room, or on a
+ * path at, inside or holding the canvas folder, or a workspace invite link
+ * that is on. A selector the relay can't read counts as shared. Null when the
+ * channel is no Room.
+ */
+export function roomSharing(
+  storage: StorageContext,
+  workspaceId: string,
+  channelWireId: string,
+): "private" | "shared" | null {
+  if (!isWorkspaceGroup(channelWireId, findChannelCreateKind(storage, workspaceId, channelWireId)))
+    return null;
+  const folder = CanvasFolder.safeParse(
+    findChannelCreateFolderPath(storage, workspaceId, channelWireId),
+  );
+  if (!folder.success) return null;
+  const canvas = pathCollisionKey(folder.data);
+  // A path holding the canvas folder counts too, as on the desktop.
+  const near = (path: string) => {
+    const key = pathCollisionKey(path);
+    return key === canvas || key.startsWith(`${canvas}/`) || canvas.startsWith(`${key}/`);
+  };
+  const inviteLinkOn = storage.db
+    .prepare(
+      "SELECT 1 FROM sync_relay_workspace_invite_links WHERE workspace_id = ? AND enabled = 1",
+    )
+    .get(workspaceId);
+  if (inviteLinkOn) return "shared";
+  const shared = storage.db
+    .prepare(
+      `SELECT DISTINCT s.selector_json FROM sync_relay_shares s
+         JOIN sync_relay_share_grants g ON g.share_id = s.share_id AND g.status = 'active'
+         WHERE s.workspace_id = ?`,
+    )
+    .all(workspaceId)
+    .some((row) => {
+      const selector = parseStoredAnyShareSelectorJson(String(row.selector_json));
+      if (!selector || ("kind" in selector && selector.kind === "workspace")) return true;
+      if ("channelWireId" in selector && selector.channelWireId === channelWireId) return true;
+      return "paths" in selector && (selector.paths.length === 0 || selector.paths.some(near));
+    });
+  return shared ? "shared" : "private";
+}
+
 /** The agent's level at a Comment's file, or null when its reach hides the file. */
 export function personalFileLevel(reach: PersonalReach, file: CommentFile): ShareAccess | null {
   return reach.selector.reach.objectVisible(file.objectId)
@@ -311,6 +364,7 @@ export type AppendPersonalChatPostResult =
         | "out-of-reach"
         | "not-found"
         | "read-only"
+        | "room-shared"
         | "idempotency-conflict"
         | "workspace-quota";
     };
@@ -377,7 +431,6 @@ export function appendPersonalChatPost(
     if (place.level === "view") return { ok: false, reason: "read-only" };
     const channelWireId = "channelWireId" in place ? place.channelWireId : null;
     const filePath = "channelWireId" in place ? null : place.filePath;
-
     const key = sha256Hex(JSON.stringify([connection.agentId, input.idempotencyKey]));
     const originId = personalAgentOrigin(connection.agentId);
     const messageId = `${PERSONAL_MESSAGE_ID_PREFIX}${key}`;
@@ -393,6 +446,9 @@ export function appendPersonalChatPost(
         ? { ok: false, reason: "idempotency-conflict" }
         : { ok: true, replayed: true, channelWireId, filePath, row: replay };
     }
+    // The agent takes no part in a Room others can read.
+    if (channelWireId !== null && roomSharing(storage, workspaceId, channelWireId) === "shared")
+      return { ok: false, reason: "room-shared" };
     const agent = storage.db
       .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
       .get(connection.agentId);

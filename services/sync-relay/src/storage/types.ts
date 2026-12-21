@@ -1603,6 +1603,7 @@ export interface SyncRelayStorage {
   fetchChatMessages(input: {
     workspaceId: string;
     channelWireId: string;
+    authorUserId?: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
@@ -1753,6 +1754,7 @@ export interface SyncRelayStorage {
   personalAgentPostedIn(
     input: Parameters<typeof import("./personalAgentChat").personalAgentPostedIn>[1],
   ): boolean;
+  roomSharing(workspaceId: string, channelWireId: string): "private" | "shared" | null;
   readPersonalWaitWindow(
     input: Parameters<typeof import("./personalAgentChat").readPersonalWaitWindow>[1],
   ): import("./personalAgentChat").PersonalWaitWindow;

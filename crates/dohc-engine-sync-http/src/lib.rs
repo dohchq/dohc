@@ -1815,6 +1815,7 @@ define_server_error_codes! {
     "personal_agent_edit_needed" => |_| RelayError::Forbidden,
     "personal_agent_not_collection" => |_| RelayError::Forbidden,
     "personal_agent_out_of_reach" => |_| RelayError::Forbidden,
+    "personal_agent_room_shared" => |_| RelayError::Forbidden,
     "personal_agent_unavailable" => |_| RelayError::HttpStatus(503),
     "personal_agent_view_only" => |_| RelayError::Forbidden,
     "presence_capacity" => |_| RelayError::PresenceCapacity,

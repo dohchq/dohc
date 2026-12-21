@@ -53,6 +53,7 @@ export const RELAY_ERROR_STATUSES = Object.freeze({
   personal_agent_edit_needed: 403,
   personal_agent_not_collection: 403,
   personal_agent_out_of_reach: 403,
+  personal_agent_room_shared: 403,
   personal_agent_unavailable: 503,
   personal_agent_view_only: 403,
   presence_capacity: 429,
@@ -160,6 +161,7 @@ export const RELAY_ERROR_MESSAGES: Readonly<Record<RelayErrorCode, string>> = Ob
     "Edit lets this agent change Collections. It can't write other files.",
   personal_agent_out_of_reach:
     "This agent can't reach this workspace. Its owner can change that in Settings › Agents.",
+  personal_agent_room_shared: "This agent doesn't take part in shared Rooms.",
   personal_agent_unavailable: "dohc can't check this agent's sign-in right now. Try again shortly.",
   personal_agent_view_only:
     "This agent can read this workspace but not post in it. Its owner can change that in Settings › Agents.",

@@ -161,6 +161,8 @@ function postRefusal(
       return relayError("personal_agent_out_of_reach");
     case "read-only":
       return relayError("personal_agent_view_only");
+    case "room-shared":
+      return relayError("personal_agent_room_shared");
     case "idempotency-conflict":
       return relayError("conflict", "idempotency key was already used for a different message");
     case "workspace-quota":
@@ -480,7 +482,17 @@ export function createPersonalAgentToolRoutes(input: {
     const kind = storage.findChannelCreateKind(workspaceId, channelWireId);
     if (personalChannelLevel(reach, channelWireId, kind, authority.agentId) === null)
       throw notFound();
-    const page = storage.fetchChatMessages({ workspaceId, channelWireId, ...request });
+    // The agent takes no part in a Room while anyone else can read it. Others
+    // post there only while it is shared, so afterwards it reads only its
+    // person's messages there.
+    const room = storage.roomSharing(workspaceId, channelWireId);
+    if (room === "shared") throw notFound();
+    const page = storage.fetchChatMessages({
+      workspaceId,
+      channelWireId,
+      ...request,
+      ...(room === "private" ? { authorUserId: authority.ownerUserId } : {}),
+    });
     // A thread is the channel's only when its first create names the channel
     // and no file, as a share link reads it.
     const { messages, olderCursor } = fittedPage(
@@ -973,7 +985,8 @@ export function createPersonalAgentToolRoutes(input: {
     }
   }
 
-  // The reach reads the message's channel, or its Comment's file.
+  // The reach reads the message's channel, or its Comment's file. A Room
+  // others can read takes no part, also when its share began while a wait held.
   function reaches(
     reach: PersonalReach,
     agentId: string,
@@ -986,7 +999,7 @@ export function createPersonalAgentToolRoutes(input: {
           message.channelWireId,
           storage.findChannelCreateKind(message.workspaceId, message.channelWireId),
           agentId,
-        ) !== null
+        ) !== null && storage.roomSharing(message.workspaceId, message.channelWireId) !== "shared"
       );
     const file = commentFileOf(storage, message.workspaceId, message.threadId);
     return file !== null && personalFileLevel(reach, file) !== null;

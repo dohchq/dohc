@@ -789,17 +789,25 @@ export interface ChatPageInput {
   limit: number;
 }
 
-/** A page of the messages in a channel's threads: those whose first create names the channel. */
+/**
+ * A page of the messages in a channel's threads: those whose first create
+ * names the channel. With `authorUserId`, only that account's messages, picked
+ * before the limit, so a page cut at the limit ends at that account's own
+ * message.
+ */
 export function fetchChatMessages(
   storage: StorageContext,
   input: ChatPageInput & {
     channelWireId: string;
+    authorUserId?: string;
   },
 ): FetchLogPageResult & { latestCursor: number } {
-  return fetchPlacedMessages(storage, input, {
-    sql: "json_extract(create_json, '$.channelWireId') = ?",
-    params: [input.channelWireId],
-  });
+  return fetchPlacedMessages(
+    storage,
+    input,
+    { sql: "json_extract(create_json, '$.channelWireId') = ?", params: [input.channelWireId] },
+    input.authorUserId,
+  );
 }
 
 /** A page of the messages in every channel's threads. The caller checks which channels the reader reaches. */
@@ -847,6 +855,7 @@ function fetchPlacedMessages(
   storage: StorageContext,
   input: ChatPageInput,
   place: { sql: string; params: string[] },
+  authorUserId?: string,
 ): FetchLogPageResult & { latestCursor: number } {
   const older = input.direction === "older";
   const coordinates = storage.db
@@ -889,6 +898,7 @@ function fetchPlacedMessages(
       WHERE m.workspace_id = ? AND m.relay_seq BETWEEN ? AND ?
         AND m.op_kind IN ('chat.message.append', 'chat.message.tombstone', 'chat.message.delete')
         AND json_valid(m.payload_json)
+        ${authorUserId === undefined ? "" : "AND json_extract(m.payload_json, '$.authorUserId') = ?"}
     ), window_threads AS MATERIALIZED (
       SELECT DISTINCT json_extract(payload_json, '$.threadId') AS thread_id FROM window_messages
     ), thread_creates AS MATERIALIZED (
@@ -907,6 +917,7 @@ function fetchPlacedMessages(
       input.workspaceId,
       Math.min(first, edge),
       Math.max(first, edge),
+      ...(authorUserId === undefined ? [] : [authorUserId]),
       input.workspaceId,
       ...place.params,
       input.limit + 1,

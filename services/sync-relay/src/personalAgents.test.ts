@@ -1197,6 +1197,282 @@ describe("a personal agent's reads", () => {
   });
 });
 
+// A Room is a canvas's conversation: a Group whose folder is the canvas folder.
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+const OTHER_CANVAS = "canvas-66666666-2222-4333-8444-555555555555";
+const ROOM = "wire-room";
+const BEN = "ben";
+
+async function canvasRoom(f: Fixture) {
+  const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
+  fromComputer(f, WS_A, [
+    chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
+    chatThreadCreate("thread-room", ROOM, { lane: "chat" }),
+  ]);
+  const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
+  const roomChat = async () => ids((await ok(await read())) as ChatPage);
+  const send = (as: string, path: string, body: unknown) => f.h(request(as, path, jsonBody(body)));
+  const shareCanvas = async () =>
+    (await ok(
+      await send(OWNER, `/sync/${WS_A}/canvas-shares`, {
+        canvasFolder: CANVAS,
+        channelWireId: ROOM,
+        recipientUserId: BEN,
+        access: "comment",
+      }),
+    )) as { shareId: string; roomShareId: string };
+  return { agent, read, roomChat, send, shareCanvas };
+}
+
+describe("a personal agent in a canvas Room", () => {
+  it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
+    const f = await fixture();
+    const { agent, read, roomChat, send, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper while private")]);
+    let answer = await waitOnce(f, agent);
+    expect(ids(answer)).toEqual(["private"]);
+    expect(await roomChat()).toEqual(["private"]);
+
+    const { shareId, roomShareId } = await shareCanvas();
+    await ok(
+      await send(BEN, `/sync/shares/${roomShareId}/log`, {
+        originId: "ben-computer",
+        ops: sequenced([
+          chatMessageAppend("from-ben", "thread-room", "hello", {
+            authorUserId: BEN,
+            authorDisplayName: "Ben",
+          }),
+        ]),
+      }),
+    );
+    fromComputer(f, WS_A, [ownerSays("shared", "thread-room", "@Helper while shared")]);
+    answer = await waitOnce(f, agent, { cursor: answer.cursor });
+    expect(ids(answer)).toEqual([]);
+    await expectRefused(await read());
+
+    // Once the share ends, the Room shows the agent its person's messages alone, and a new mention wakes it.
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    expect(await roomChat()).toEqual(["shared", "private"]);
+    fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
+    expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
+  });
+
+  it("pages its person's messages alone once the share ends, one to a page, with no cursor at anyone else's", async () => {
+    const f = await fixture();
+    const { agent, send, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("first", "thread-room", "before")]);
+    const { shareId, roomShareId } = await shareCanvas();
+    await ok(
+      await send(BEN, `/sync/shares/${roomShareId}/log`, {
+        originId: "ben-computer",
+        ops: sequenced(
+          ["ben-1", "ben-2", "ben-3"].map((id) =>
+            chatMessageAppend(id, "thread-room", id, {
+              authorUserId: BEN,
+              authorDisplayName: "Ben",
+            }),
+          ),
+        ),
+      }),
+    );
+    fromComputer(f, WS_A, [ownerSays("last", "thread-room", "during")]);
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    const others = new Set(
+      logOf(f, WS_A)
+        .filter((row) => payloadOf(row).authorUserId === BEN)
+        .map((row) => row.relaySeq),
+    );
+    expect(others.size).toBe(3);
+
+    const pages: unknown[][] = [];
+    let before: number | null | undefined;
+    do {
+      const page = (await ok(
+        await tool(f, agent, "chat", {
+          workspaceId: WS_A,
+          channelWireId: ROOM,
+          limit: 1,
+          ...(before === undefined ? {} : { before }),
+        }),
+      )) as ChatPage;
+      pages.push(ids(page));
+      before = page.olderCursor;
+      expect(before !== null && others.has(before)).toBe(false);
+    } while (before !== null && pages.length < 10);
+    expect(pages).toEqual([["last"], ["first"]]);
+  });
+
+  it("counts a share of a file in the canvas and a link left on a share of it, but not another canvas's share", async () => {
+    const f = await fixture();
+    const { agent, read, roomChat, send } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper hello")]);
+    const shareOf = async (paths: string[]) =>
+      (await ok(
+        await send(OWNER, `/sync/${WS_A}/shares`, { recipientUserId: BEN, paths, access: "view" }),
+      )) as { shareId: string; grantId: string };
+
+    await shareOf([OTHER_CANVAS]);
+    expect(await roomChat()).toEqual(["private"]);
+
+    const file = await shareOf([`${CANVAS}/notes.md`]);
+    await expectRefused(await read());
+    expect(ids(await waitOnce(f, agent))).toEqual([]);
+    await ok(await f.h(request(OWNER, `/sync/shares/${file.shareId}/revoke`, { method: "POST" })));
+    expect(await roomChat()).toEqual(["private"]);
+
+    // A workspace invite link that is on counts before anyone joins through it.
+    const inviteLink = (action: string) =>
+      send(OWNER, `/sync/${WS_A}/members/invite-link`, { action, workspaceName: "Home" });
+    await ok(await inviteLink("turn-on"));
+    await expectRefused(await read());
+    await ok(await inviteLink("turn-off"));
+    expect(await roomChat()).toEqual(["private"]);
+
+    const canvas = await shareOf([CANVAS]);
+    await ok(await send(OWNER, `/sync/${WS_A}/shares/${canvas.shareId}/links`, { access: "view" }));
+    await ok(
+      await send(OWNER, `/sync/shares/${canvas.shareId}/grants/${canvas.grantId}/revoke`, {
+        workspaceId: WS_A,
+      }),
+    );
+    await expectRefused(await read());
+  });
+
+  it("counts a share of the Room alone, of the whole version, an invite by email, a path in another case, and a share it can't read", async () => {
+    const f = await fixture();
+    const { read, roomChat, send } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "hello")]);
+    const share = async (body: Record<string, unknown>) =>
+      (await ok(await send(OWNER, `/sync/${WS_A}/shares`, body))) as {
+        shareId: string;
+      };
+    const revoke = async (shareId: string) =>
+      await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+
+    for (const body of [
+      { recipientUserId: BEN, channelWireId: ROOM },
+      { recipientUserId: BEN, paths: [], versionId: "v1", access: "view" },
+      { recipientEmail: "invitee@example.test", paths: [`${CANVAS}/notes.md`], access: "view" },
+      { recipientUserId: BEN, paths: [`${CANVAS.toUpperCase()}/notes.md`], access: "view" },
+    ]) {
+      const { shareId } = await share(body);
+      await expectRefused(await read());
+      await revoke(shareId);
+      expect(await roomChat()).toEqual(["private"]);
+    }
+
+    const { shareId } = await share({
+      recipientUserId: BEN,
+      paths: [OTHER_CANVAS],
+      access: "view",
+    });
+    expect(await roomChat()).toEqual(["private"]);
+    (f.storage as StorageContext).db
+      .prepare("UPDATE sync_relay_shares SET selector_json = '{' WHERE share_id = ?")
+      .run(shareId);
+    await expectRefused(await read());
+  });
+
+  it("takes no part in a canvas Room of a home its person joined", async () => {
+    const f = await fixture();
+    joinCommunity(f, { level: "comment" });
+    fromComputer(f, COMMUNITY, [
+      chatChannelCreate("wire-team", { name: "Team" }),
+      chatThreadCreate("thread-team", "wire-team"),
+      chatMessageAppend("from-other", "thread-team", "hi", {
+        authorUserId: OTHER,
+        authorDisplayName: "Oli",
+      }),
+      chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
+      chatThreadCreate("thread-room", ROOM, { lane: "chat" }),
+    ]);
+    await groupRule(f, "wire-team", "comment");
+    await groupRule(f, ROOM, "comment");
+    const agent = await signIn(f, { reach: [{ workspaceId: COMMUNITY, level: "comment" }] });
+    // An ordinary Group keeps everyone's messages; only a Room is filtered.
+    expect(
+      ids(
+        (await ok(
+          await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: "wire-team" }),
+        )) as ChatPage,
+      ),
+    ).toEqual(["from-other"]);
+    await expectRefused(
+      await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: ROOM }),
+    );
+    await expectCode(
+      await post(f, agent, { workspaceId: COMMUNITY, channelWireId: ROOM }),
+      403,
+      "personal_agent_room_shared",
+    );
+  });
+
+  it("holds a wait past a mention in a shared Room, and answers the next message it hears", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
+    const { cursor } = await waitOnce(f, agent);
+    await shareCanvas();
+    fromComputer(f, WS_A, [ownerSays("in-room", "thread-room", "@Helper look")]);
+    const held = tool(f, agent, "wait", { cursor });
+    await parked(f, 1);
+    fromComputer(f, WS_A, [ownerSays("in-dm", "thread-dm", "hello")]);
+    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
+  });
+
+  it("posts in a private Room, and is refused there, in a new thread or a reply, while it's shared", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    const { message } = (await ok(await post(f, agent, { channelWireId: ROOM }))) as {
+      message: { threadId: string };
+    };
+    const before = logOf(f, WS_A).length;
+
+    const { shareId } = await shareCanvas();
+    // A retry of the post that landed before the share answers with it, and writes nothing.
+    expect(await ok(await post(f, agent, { channelWireId: ROOM }))).toMatchObject({ message });
+    for (const [place, idempotencyKey] of [
+      [{ channelWireId: ROOM }, "post-2"],
+      [{ threadId: message.threadId }, "post-3"],
+      [{ threadId: "thread-room" }, "post-4"],
+    ] as const) {
+      await expectCode(
+        await post(f, agent, { ...place, idempotencyKey }),
+        403,
+        "personal_agent_room_shared",
+      );
+    }
+    expect(logOf(f, WS_A)).toHaveLength(before);
+
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    await ok(await post(f, agent, { threadId: message.threadId, idempotencyKey: "post-5" }));
+  });
+
+  it("answers a held wait without a Room message once a share begins before it answers", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
+    const { cursor } = await waitOnce(f, agent);
+    const held = tool(f, agent, "wait", { cursor });
+    await parked(f, 1);
+
+    // The wait checks its authority once on waking and once more before it
+    // answers. The share lands at that second check, after the scan found the message.
+    const fresh = f.h.linkAuthority.freshPersonal.bind(f.h.linkAuthority);
+    let checks = 0;
+    vi.spyOn(f.h.linkAuthority, "freshPersonal").mockImplementation(async (authority) => {
+      if (++checks === 2) await shareCanvas();
+      return await fresh(authority);
+    });
+    fromComputer(f, WS_A, [
+      ownerSays("in-room", "thread-room", "@Helper look"),
+      ownerSays("in-dm", "thread-dm", "hello"),
+    ]);
+    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
+    expect(checks).toBe(2);
+  });
+});
+
 // The agent's person is a member of OTHER's workspace, which members know as "Community".
 const COMMUNITY = OTHER_WS;
 const MEMBER_ID = "member-ada";
