@@ -98,7 +98,7 @@ let approved = true;
 let launches = 0;
 // Main offers live reload and visitors only to an owner's own app on Main.
 let ownerTools = false;
-const opened = (request: OpenRequest): AppViewResult => ({
+const opened = (request: OpenRequest): Extract<AppViewResult, { kind: "opened" }> => ({
   kind: "opened",
   viewId: request.viewId,
   publicationId,
@@ -455,6 +455,46 @@ describe("an owner app in its Widget", () => {
       await screen.findByText("Access ended. Choose what this app can use to open it again."),
     ).toBeTruthy();
   });
+
+  it("rechecks a passive session offer when storage or approval changes", async () => {
+    appView.mockImplementationOnce(async (request) => ({
+      kind: "temporary",
+      viewId: (request as OpenRequest).viewId,
+      digest: "d".repeat(64),
+    }));
+    const { rerender } = render(<Page />);
+    await screen.findByText("Open for this session");
+    rerender(<Page approvals={1} />);
+    await openedView();
+    expect(appView.mock.calls.at(-1)?.[0]).not.toHaveProperty("sessionDigest");
+  });
+
+  it.each(["failed", "opened"])(
+    "discards a %s temporary launch after leaving the canvas",
+    async (outcome) => {
+      approved = false;
+      const answer = deferred<AppViewResult>();
+      appView
+        .mockImplementationOnce(async (request) => ({
+          kind: "temporary",
+          viewId: (request as OpenRequest).viewId,
+          digest: "d".repeat(64),
+        }))
+        .mockImplementationOnce(() => answer.promise);
+      const { rerender } = render(<Page />);
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Open app" }));
+      const request = appView.mock.calls.at(-1)![0] as OpenRequest;
+      expect(request.sessionDigest).toBe("d".repeat(64));
+      rerender(<Page visible={false} />);
+      await act(async () => {
+        if (outcome === "failed") answer.reject(Error("Old launch failed"));
+        else answer.resolve({ ...opened(request), temporary: true });
+      });
+      expect(notices.report).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("app-view-webview")).toBeNull();
+      expect(opens()).toBe(3);
+    },
+  );
 
   it("uses an inspected page only for the explicit click and forgets it on retirement", async () => {
     const digest = "d".repeat(64);

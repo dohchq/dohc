@@ -191,16 +191,33 @@ it("serves live reload's build on open and on resume, held to the approved publi
   expect(live.ended.reason).toBe("needs-approval");
 });
 
+it("retires a temporary page when its storage recheck stalls past the deadline", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const f = await fixture(true, {}, undefined, true);
+  await f.open();
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  f.backend.checkBrowserPublication.mockClear().mockReturnValueOnce(new Promise<void>(() => {}));
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(f.backend.checkBrowserPublication).toHaveBeenCalledOnce();
+  deadline.abort(new DOMException("Timed out", "TimeoutError"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.managed?.ended.reason).toBe("needs-approval");
+  expect(f.managed?.isAlive()).toBe(false);
+});
+
 it("rechecks temporary storage before handing over the page and before a refresh", async () => {
   const first = await fixture(true, {}, undefined, true);
   first.backend.checkBrowserPublication.mockRejectedValueOnce(new Error("Home changed"));
   expect((await first.post("/session", { handoff: first.handoff })).status).toBe(404);
+  expect(first.managed?.ended.reason).toBe("needs-approval");
   const next = await fixture(true, {}, undefined, true);
   const { proof } = await next.open();
   const headers = { "x-dohc-app-proof": proof };
   expect((await next.post("/resume", {}, headers)).status).toBe(200);
   next.backend.checkBrowserPublication.mockRejectedValueOnce(new Error("Home changed"));
   expect((await next.post("/resume", {}, headers)).status).toBe(404);
+  expect(next.managed?.ended.reason).toBe("needs-approval");
 });
 
 it("requires exact origin, host, handoff, and proof and strips caller authority", async () => {

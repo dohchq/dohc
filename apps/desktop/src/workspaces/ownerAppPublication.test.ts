@@ -136,6 +136,21 @@ describe("local app source revision", () => {
   });
   const app = { workspaceId: "w", appRoot: "app", versionId: "main" };
 
+  it("can decline a manifest app before capturing or parsing even a broken declaration", async () => {
+    const h = harness();
+    h.sources.set("app/app.publish.json", "{");
+    await expect(
+      prepareLocalAppPublication(app, {
+        ...local(h),
+        compile: h.compile,
+        onManifest() {
+          throw new Error("Needs app access");
+        },
+      }),
+    ).rejects.toThrow("Needs app access");
+    expect(h.capturePaths).toEqual([]);
+  });
+
   it("matches the approved revision until a source file changes, and compiles nothing", async () => {
     const h = harness();
     h.setDeclaration({ entryPath: "main.ts", inputs: ["main.ts", "rules.ts"], packageMap: {} });

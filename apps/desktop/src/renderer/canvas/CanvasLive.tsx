@@ -352,21 +352,32 @@ function CanvasApp({
       clear() {},
     },
   });
+  const lastOpen = useRef<OpenAppRequest | undefined>(undefined);
   // Wait for this placement's lookup. A restore or retry carries no Open request.
   useEffect(() => {
-    if (
-      !openingApp ||
-      openingApp.root !== appRoot ||
-      !visible ||
-      review ||
-      view.state.status === "checking"
-    )
+    const fresh = lastOpen.current !== openingApp;
+    lastOpen.current = openingApp;
+    if (!openingApp || openingApp.root !== appRoot || !visible || review) return;
+    if (view.state.status === "checking") return;
+    // Library Open can revisit a failed widget after the person has fixed the page.
+    if (fresh && view.state.status === "failed") {
+      view.relaunch();
       return;
+    }
     if (view.state.status === "temporary") openingApp.consume(view.openSession);
     else if (view.state.status === "unapproved" && !view.state.ended)
       openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
     else openingApp.consume();
-  }, [openingApp, appRoot, visible, review, workspaceId, view.state, view.openSession]);
+  }, [
+    openingApp,
+    appRoot,
+    visible,
+    review,
+    workspaceId,
+    view.state,
+    view.openSession,
+    view.relaunch,
+  ]);
   const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
   const launch = view.state.status === "open" ? view.state.launch : undefined;
@@ -438,7 +449,9 @@ function CanvasApp({
       {temporary && (
         <div className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]">
           <span>This session only</span>
-          <button onClick={view.relaunch}>Close app</button>
+          <button type="button" onClick={view.relaunch}>
+            Close app
+          </button>
         </div>
       )}
       {((reloadWords && !automatic) || visitorLabel) && (

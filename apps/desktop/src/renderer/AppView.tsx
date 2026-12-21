@@ -192,6 +192,13 @@ export function useAppView(options: {
         latest.current.workspaceId === workspaceId &&
         latest.current.appRoot === appRoot &&
         latest.current.versionId === versionId;
+      const cancelled = () => {
+        if (!current()) return true;
+        if (!session || (session.current() && latest.current.visible && !latest.current.holdFocus))
+          return false;
+        void launchRef.current();
+        return true;
+      };
       sessionEnded.current = false;
       setState({ status: "checking" });
       setLoading(false);
@@ -214,14 +221,7 @@ export function useAppView(options: {
             : openAgentId && { agentId: openAgentId }),
           ...(visitorRef.current && { visitor: visitorRef.current }),
         });
-        if (!current()) return;
-        if (
-          session &&
-          (!session.current() || !latest.current.visible || latest.current.holdFocus)
-        ) {
-          void launchRef.current();
-          return;
-        }
+        if (cancelled()) return;
         if (result.kind === "temporary" && result.viewId === viewId) {
           notices?.clear(failureId);
           setState({ status: "temporary", digest: result.digest });
@@ -262,7 +262,7 @@ export function useAppView(options: {
             .catch(() => undefined);
         }
       } catch (error) {
-        if (!current()) return;
+        if (cancelled()) return;
         const refusal = readCollectionsRefusal(error);
         if (refusal) {
           if (!KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind))
@@ -271,11 +271,14 @@ export function useAppView(options: {
           setState({ status: "failed", message: refusal.words, canKeep: true });
           return;
         }
+        const problem = readAppInspectionError(error);
+        if (problem) {
+          // The widget already offers Try again. A second retry in Notices outlives the error.
+          setState({ status: "failed", message: problem });
+          return;
+        }
         const detail = ipcErrorMessage(error, "");
-        fail(
-          readAppInspectionError(error) ?? (detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED),
-          error,
-        );
+        fail(detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED, error);
       }
     },
     [fail, failureId, sessionId, viewId],
@@ -403,8 +406,8 @@ export function useAppView(options: {
         const wasOpen = stateRef.current.status === "open";
         setState({ status: "unapproved", ended: opened.current });
         if (
-          !opened.current ||
-          (wasOpen && latest.current.visible && approvalsSeen.current === latest.current.approvals)
+          latest.current.visible &&
+          (!opened.current || (wasOpen && approvalsSeen.current === latest.current.approvals))
         )
           void launchRef.current();
       } else if (event.kind === "session-ended") {
@@ -552,7 +555,8 @@ export function useAppView(options: {
   }, [options.holdFocus, tryFocus]);
 
   useEffect(() => {
-    if (state.status !== "unapproved" && state.status !== "failed") return;
+    if (state.status !== "unapproved" && state.status !== "failed" && state.status !== "temporary")
+      return;
     if (approvalsSeen.current === options.approvals) return;
     approvalsSeen.current = options.approvals;
     wantsFocus.current = true;
@@ -608,6 +612,20 @@ export function useAppView(options: {
     [fail, tryFocus],
   );
 
+  const relaunch = useCallback(() => void launch(), [launch]);
+  const openSession = useCallback(
+    async (current?: () => boolean) => {
+      const state = stateRef.current;
+      const request = latest.current.openRequest?.current;
+      if (state.status !== "temporary" || (current && !current())) return;
+      await launch({
+        digest: state.digest,
+        current: current ?? (() => request === latest.current.openRequest?.current),
+      });
+    },
+    [launch],
+  );
+
   return {
     viewId,
     state,
@@ -617,15 +635,8 @@ export function useAppView(options: {
     ended,
     attach,
     reload,
-    relaunch: () => void launch(),
-    openSession: async (current?: () => boolean) => {
-      const request = options.openRequest?.current;
-      if (state.status !== "temporary" || (current && !current())) return;
-      await launch({
-        digest: state.digest,
-        current: current ?? (() => request === latest.current.openRequest?.current),
-      });
-    },
+    relaunch,
+    openSession,
     applyUpdate: () => {
       const mine = request.current;
       const { workspaceId, reportError } = latest.current;

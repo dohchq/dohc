@@ -141,6 +141,7 @@ export interface AppPublicationPreparationDependencies {
   /** A received share's Collection id, read from its one descriptor rather than the workspace's. */
   sharedDatasetId?(reference: AppDatasetReference, adapter: SourceAdapter): Promise<string>;
   onCollectionSchema?(text: string): void;
+  onManifest?(): void;
   onSelected?(paths: readonly string[]): void;
 }
 /** A received share holds the app but not the Collection rule files it binds. */
@@ -449,7 +450,13 @@ export async function readLocalAppSource(
 
 type SourceDependencies = Pick<
   AppPublicationPreparationDependencies,
-  "adapter" | "signal" | "assertCurrent" | "deferredWrites" | "onSelected" | "sharedPath"
+  | "adapter"
+  | "signal"
+  | "assertCurrent"
+  | "deferredWrites"
+  | "onManifest"
+  | "onSelected"
+  | "sharedPath"
 >;
 
 async function selectAppSources(
@@ -482,6 +489,7 @@ async function selectAppSources(
   assertCurrent();
   signal.throwIfAborted();
   const hasManifest = folder.includes(manifestPath);
+  if (hasManifest) dependencies.onManifest?.();
   const capture = async (paths: string[], maxInputBytes: number) => {
     assertCurrent();
     signal.throwIfAborted();

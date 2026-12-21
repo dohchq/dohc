@@ -12174,6 +12174,7 @@ function registerIpcHandlers(): AgentDoors {
       operation.assertCurrent();
       if (kept) {
         await appViews?.closeTemporary(workspace.workspaceId);
+        windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
         notifyRenderer({ workspaceId: workspace.workspaceId });
       }
       return { kept };
@@ -12698,7 +12699,7 @@ function registerIpcHandlers(): AgentDoors {
       operation.assertCurrent();
       const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
       operation.assertCurrent();
-      let manifest = false;
+      const manifest = new Error("Check App access.");
       const prepared = await withEngineAdapter(workspace, (adapter) =>
         prepareLocalAppPublication(
           { workspaceId, appRoot, versionId: "main" },
@@ -12708,15 +12709,14 @@ function registerIpcHandlers(): AgentDoors {
             assertCurrent: () => operation.assertCurrent(),
             deferredWrites,
             compile: ownerPublicationDependencies.compile,
-            onSelected(paths) {
-              manifest = paths.includes(appRoot + "/app.publish.json");
-              if (manifest) throw new Error("Check App access.");
+            onManifest() {
+              throw manifest;
             },
           },
         ),
       ).catch((error: unknown) => {
         operation.assertCurrent();
-        if (manifest) return null;
+        if (error === manifest) return null;
         const scrub = createDiagnosticScrubber(rootPath);
         throw new AppInspectionError(
           scrub(readError(error).words ?? "") || "Couldn’t check this app.",

@@ -1220,6 +1220,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (entry.closed) throw Error("This app tab closed. Open the app again.");
         if (sessionDigest || active instanceof CollectionsRefusalError) {
           const expired = new AppInspectionError("The app or home changed. Check it again.");
+          entry.temporary = true;
           const page =
             input.canvasPlacementId &&
             input.versionId === "main" &&
@@ -1233,7 +1234,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           }
           if (page.digest !== sessionDigest || entry.closed || pendingByView.get(key) !== pending)
             throw expired;
-          entry.temporary = true;
           entry.agentId = undefined;
           entry.partition = appViewPartition(input.workspaceId, appRoot, randomUUID());
           await guardPartition(entry.partition);

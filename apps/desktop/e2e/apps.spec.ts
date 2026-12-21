@@ -261,6 +261,46 @@ test("@apps a standalone page in an older home runs only for the session and lea
   }
 });
 
+test("@apps Library Open rechecks a corrected page and choosing list storage ends the session", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const write = (prefix: string) =>
+    writeWorkspaceFiles(temp, [
+      {
+        path: "garden/index.html",
+        contents: prefix + "<title>Garden</title><main>Water the basil</main>",
+      },
+    ]);
+  try {
+    await seedWorkspaceManifest(temp, randomUUID());
+    await write("");
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Open an existing folder", exact: true }).click();
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "garden");
+    await expect(widget.getByText(/doctype html/i)).toBeVisible();
+    await expect(page.getByText(/doctype html/i)).toHaveCount(1);
+    await write("<!doctype html>");
+    await placeCanvasApp(page, "garden");
+    await expect(page.locator('article[data-cv-kind="app"]')).toHaveCount(1);
+    const guest = widget.getByTestId("app-view-webview");
+    await expect(guest).toBeVisible();
+    await expect(widget.getByText("This session only")).toBeVisible();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("button", { name: "Table", exact: true }).click();
+    await picker.getByRole("button", { name: "Use this computer", exact: true }).click();
+    await expect(picker.getByRole("button", { name: "New table", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(widget.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    await expect(widget.getByText("Open for this session")).toHaveCount(0);
+    await expect(guest).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 async function addGardenFromSearch(page: Page) {
   await createCanvas(page);
   await page.locator('button.cv-icon[aria-label="Search"]').click();

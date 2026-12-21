@@ -377,15 +377,37 @@ export async function createLocalAppLaunchHost(options: {
           options.lifetime,
           AbortSignal.timeout(15_000),
         ]);
-        const checked = options.backend
-          .checkBrowserPublication?.(publicationId, authorityRevision, checkSignal)
-          .catch((error: unknown) => {
-            if (checkSignal.aborted || error instanceof LocalAppUnavailableError) throw error;
-            throw new LocalAppNeedsApprovalError(
-              error instanceof Error ? error.message : String(error),
-              { cause: error },
-            );
-          });
+        const check = async (signal: AbortSignal) => {
+          signal.throwIfAborted();
+          if (!options.backend.checkBrowserPublication) {
+            if (options.isolated || options.checkOnHandoff)
+              throw new LocalAppNeedsApprovalError("This app cannot be checked.");
+            return;
+          }
+          const pending = options.backend.checkBrowserPublication(
+            publicationId,
+            authorityRevision,
+            signal,
+          );
+          if (!options.checkOnHandoff) return pending;
+          // A temporary page must retire even if a storage or engine read never settles.
+          const cancelled = Promise.withResolvers<never>();
+          const abort = () => cancelled.reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            signal.throwIfAborted();
+            await Promise.race([pending, cancelled.promise]);
+          } finally {
+            signal.removeEventListener("abort", abort);
+          }
+        };
+        const checked = check(checkSignal).catch((error: unknown) => {
+          if (checkSignal.aborted || error instanceof LocalAppUnavailableError) throw error;
+          throw new LocalAppNeedsApprovalError(
+            error instanceof Error ? error.message : String(error),
+            { cause: error },
+          );
+        });
         // The document builds while the check runs. Nothing opens until the check passes, and its refusal wins.
         let document: ReturnType<typeof createAppDocument>;
         try {
@@ -622,6 +644,18 @@ export async function createLocalAppLaunchHost(options: {
           let timeoutSignal = streamed ? idle.signal : AbortSignal.timeout(15_000);
           timeoutSignal.addEventListener("abort", stalled, { once: true });
           let activeSignal = AbortSignal.any([requestSignal, abort.signal, timeoutSignal]);
+          const checkHandoff = async () => {
+            try {
+              await check(activeSignal);
+            } catch (error) {
+              if (options.checkOnHandoff && !abort.signal.aborted && !requestSignal.aborted) {
+                reply(response, 404);
+                ended.abort("needs-approval");
+                void stop();
+              }
+              throw error;
+            }
+          };
           let admitted = false,
             eventsAdmitted = false;
           try {
@@ -673,11 +707,7 @@ export async function createLocalAppLaunchHost(options: {
               current();
               handoffDigest = null;
               if (options.isolated || options.checkOnHandoff) {
-                await options.backend.checkBrowserPublication!(
-                  publicationId,
-                  authorityRevision,
-                  activeSignal,
-                );
+                await checkHandoff();
                 current();
               }
               hardExpires = launchOptions?.keepAlive ? Infinity : Date.now() + SESSION_MS;
@@ -805,12 +835,7 @@ export async function createLocalAppLaunchHost(options: {
             pending++;
             admitted = true;
             if (url.pathname === "/resume") {
-              if (options.isolated || options.checkOnHandoff)
-                await options.backend.checkBrowserPublication!(
-                  publicationId,
-                  authorityRevision,
-                  activeSignal,
-                );
+              if (options.isolated || options.checkOnHandoff) await checkHandoff();
               const latest = options.backend.browserPublication(publicationId);
               if (latest.authorityRevision !== authorityRevision) return reply(response, 404);
               const resumed = appDocument(files);
@@ -1176,11 +1201,7 @@ export async function createLocalAppLaunchHost(options: {
             ? setInterval(() => {
                 if (checking || !isAlive()) return;
                 checking = true;
-                void options.backend.checkBrowserPublication!(
-                  publicationId,
-                  authorityRevision,
-                  AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]),
-                )
+                void check(AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]))
                   .catch((error) => {
                     if (
                       !requestSignal.aborted &&
