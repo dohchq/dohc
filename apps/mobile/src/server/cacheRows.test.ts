@@ -844,7 +844,11 @@ describe("persistent feed watermark and batched stale writes", () => {
     }));
     await first.files.flush();
 
-    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["b.md", "object-b"]), "0.20.0"));
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/listFiles",
+      ops(listing(["a.md", "object-a"], ["b.md", "object-b"]), "0.20.0"),
+    );
     server.on("GET", feedPath("ws-a", "0.10.0"), held);
     server.on("GET", feedPath("ws-a", "0.20.0"), held);
 
@@ -857,7 +861,10 @@ describe("persistent feed watermark and batched stale writes", () => {
 
     await vi.waitFor(() =>
       expect(data.state(views.files)).toMatchObject({
-        value: [{ path: "b.md", objectId: "object-b", page: true }],
+        value: [
+          { path: "a.md", objectId: "object-a", page: true },
+          { path: "b.md", objectId: "object-b", page: true },
+        ],
         loading: false,
       }),
     );
@@ -926,5 +933,174 @@ describe("persistent feed watermark and batched stale writes", () => {
 
     const restored = await launch(disk).files.readView(scope, "thread:t-file");
     expect(restored?.stale).toBe(true);
+  });
+
+  it("recomputes scope bytes and cleans empty scope + watermark on corrupt single-row delete", async () => {
+    const disk = keptDisk();
+    const { files } = launch(disk);
+    files.write(SCOPE_A, () => ({
+      views: [
+        saved("files", A_FILES, "0.10.0", false),
+        saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0", false),
+      ],
+      watermark: "0.10.0",
+    }));
+    await files.flush();
+
+    // Corrupt page:a.md while keeping files intact -> scopes.bytes updates to remaining row's bytes.
+    disk.cache.sql(
+      "UPDATE view_rows SET value = ? WHERE scope = ? AND view_id = ?",
+      "{bad json",
+      SCOPE_A,
+      "page:a.md",
+    );
+    const reader = launch(disk).files;
+    expect(await reader.readViewChecked!(SCOPE_A, "page:a.md")).toEqual({ status: "corrupt" });
+    const [remaining] = disk.cache.sql("SELECT bytes FROM view_rows WHERE scope = ?", SCOPE_A);
+    const [scopeRow] = disk.cache.sql("SELECT bytes FROM scopes WHERE scope = ?", SCOPE_A);
+    expect(Number(scopeRow?.bytes)).toBe(Number(remaining?.bytes));
+    expect(
+      disk.cache.sql("SELECT scope FROM lists WHERE scope = ?", `watermark:${SCOPE_A}`),
+    ).toHaveLength(1);
+
+    // Corrupt the last remaining row -> scopes row and watermark are both deleted.
+    disk.cache.sql(
+      "UPDATE view_rows SET value = ? WHERE scope = ? AND view_id = ?",
+      "{bad json",
+      SCOPE_A,
+      "files",
+    );
+    expect(await reader.readViewChecked!(SCOPE_A, "files")).toEqual({ status: "corrupt" });
+    expect(disk.cache.sql("SELECT scope FROM scopes WHERE scope = ?", SCOPE_A)).toHaveLength(0);
+    expect(
+      disk.cache.sql("SELECT scope FROM lists WHERE scope = ?", `watermark:${SCOPE_A}`),
+    ).toHaveLength(0);
+  });
+
+  it("conservatively invalidates unloaded pages on journal-only edits when listing ownership is uncertain after restart", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    const first = launch(disk);
+    // Stale files listing still says a.md -> obj-1, while fresh unloaded page:a.md on disk holds obj-2.
+    first.files.write(scope, () => ({
+      views: [
+        saved("files", listing(["a.md", "obj-1"]), "0.10.0", true),
+        saved(
+          "page:a.md",
+          { kind: "page", markdown: "# Cached Obj-2", objectId: "obj-2" },
+          "0.11.0",
+          false,
+        ),
+      ],
+      watermark: "0.11.0",
+    }));
+    await first.files.flush();
+
+    const journalEdit = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.11.0"), () => journalEdit.promise);
+    server.on("GET", feedPath("ws-a", "0.12.1"), held);
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/documentRead",
+      ops({ ok: true, path: "a.md", markdown: "# Fresh Obj-2", objectId: "obj-2" }, "0.12.1"),
+    );
+
+    const second = launch(disk);
+    const data = open(server, second.cache);
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.11.0"))).toBe(1));
+
+    // Journal-only edit to obj-2 arrives while page:a.md is still unloaded on disk.
+    journalEdit.resolve(feed({ cursor: "0.12.1", changed: { pages: ["obj-2"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.12.1"))).toBe(1));
+    await second.files.flush();
+    expect((await launch(disk).files.readView(scope, "page:a.md"))?.stale).toBe(true);
+
+    // Opening page:a.md fetches fresh content instead of serving outdated cached content as fresh.
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md"))).toMatchObject({
+        value: { kind: "page", markdown: "# Fresh Obj-2", objectId: "obj-2" },
+        loading: false,
+      }),
+    );
+    data.stop();
+  });
+
+  it("ignores a pending disk hydration that resolves after a newer network read has started", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    const first = launch(disk);
+    first.files.write(scope, () => ({
+      views: [
+        saved("files", listing(["a.md", "obj-1"]), "0.10.0", false),
+        saved(
+          "page:a.md",
+          { kind: "page", markdown: "# Cached Stale", objectId: "obj-1" },
+          "0.10.0",
+          false,
+        ),
+      ],
+      watermark: "0.10.0",
+    }));
+    await first.files.flush();
+
+    const feedChange = deferred<Answer>();
+    const networkRead = deferred<Answer>();
+    let docCalls = 0;
+    server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
+    server.on("GET", feedPath("ws-a", "0.11.0"), held);
+    server.on("POST", "/sync/ws-a/ops/documentRead", () => {
+      docCalls += 1;
+      return networkRead.promise;
+    });
+
+    const second = launch(disk);
+    const gate = deferred<void>();
+    const originalHydrate = second.cache.hydrate!.bind(second.cache);
+    const wrappedCache: typeof second.cache = {
+      ...second.cache,
+      hydrate: (s, viewId) => {
+        const inner = originalHydrate(s, viewId);
+        if (!inner) return null;
+        return gate.promise.then(() => inner);
+      },
+    };
+
+    const data = open(server, wrappedCache);
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+
+    // Subscribe to page:a.md -> disk hydration starts and pauses on gate.
+    data.subscribe(views.page("a.md"), () => {});
+    expect(data.state(views.page("a.md")).loading).toBe(true);
+
+    // Feed reports a change to obj-1 while hydration is still pending -> starts network read #1.
+    feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
+    await vi.waitFor(() => expect(docCalls).toBe(1));
+
+    // Deferred disk hydration now resolves while network read #1 is still in flight.
+    gate.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Hydration must NOT publish cached content, flip loading to false, or start a 2nd network read.
+    expect(docCalls).toBe(1);
+    expect(data.state(views.page("a.md")).value).toBeNull();
+    expect(data.state(views.page("a.md")).loading).toBe(true);
+
+    // Network read #1 resolves and is published cleanly without being superseded.
+    networkRead.resolve(
+      ops({ ok: true, path: "a.md", markdown: "# Network Fresh", objectId: "obj-1" }, "0.11.0"),
+    );
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md"))).toMatchObject({
+        value: { kind: "page", markdown: "# Network Fresh", objectId: "obj-1" },
+        loading: false,
+      }),
+    );
+    expect(docCalls).toBe(1);
+    data.stop();
   });
 });

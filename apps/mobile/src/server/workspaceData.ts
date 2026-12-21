@@ -531,13 +531,20 @@ export const views = {
         }
         if (changes.pages !== undefined) {
           if (changes.pages.length === 0) return true;
-          const objectId =
-            value?.kind === "page" && value.objectId !== undefined
-              ? value.objectId
-              : file?.objectId;
-          if (!objectId) return true;
+          const loadedObjectId = value?.kind === "page" ? value.objectId : undefined;
           const pagesSet = known.changedPagesSet;
-          if (pagesSet ? pagesSet.has(objectId) : changes.pages.includes(objectId)) return true;
+          const has = (id: string) => (pagesSet ? pagesSet.has(id) : changes.pages!.includes(id));
+          if (loadedObjectId !== undefined) {
+            if (has(loadedObjectId) || (file?.objectId !== undefined && has(file.objectId)))
+              return true;
+          } else {
+            // Unloaded or non-page value: file.objectId is only trustworthy when views.files
+            // is tracked and this file's objectId has not changed since that listing.
+            const changedSince = known.changedFileIdsSinceFiles;
+            if (!changedSince || !file || !file.page || changedSince.has(file.objectId))
+              return true;
+            if (has(file.objectId)) return true;
+          }
         }
         return false;
       },
@@ -1158,7 +1165,8 @@ interface Entry {
   prefetched?: boolean;
   /** True while this view's body rests on disk in cache.db and has not yet been hydrated into memory. */
   onDisk?: boolean;
-  hydrating?: boolean;
+  /** Non-zero generation while a lazy disk hydration read is in flight. */
+  hydrating?: number | false;
   ahead?: { promote(): boolean } | null;
   readonly reads: ReturnType<typeof requestGenerations>;
   /** The latest screen or feed read, still on its way. */
@@ -1409,6 +1417,7 @@ export function createWorkspaceData(options: {
   }
   seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? [], cache.watermark?.(scope) ?? null);
 
+  let nextHydration = 0;
   function hydrateTarget(target: Entry): boolean {
     if (!target.onDisk || target.hydrating || target.inFlight) return Boolean(target.hydrating);
     const pending = cache.hydrate?.(scope, target.view.id);
@@ -1416,14 +1425,16 @@ export function createWorkspaceData(options: {
       target.onDisk = false;
       return false;
     }
-    target.hydrating = true;
+    const hydration = ++nextHydration;
+    target.hydrating = hydration;
     if (target.listeners.size > 0 && target.state.value === null && !target.state.loading)
       set(target, { ...target.state, loading: true });
     void pending.then((hydrated) => {
+      // A newer network read, hydration, replace, or drop already superseded this disk hydration.
+      if (target.hydrating !== hydration) return;
       target.hydrating = false;
       if (stopped) return;
-      // A newer network read, replace, or drop already superseded this disk hydration.
-      if (!target.onDisk || target.state.value !== null) return;
+      if (!target.onDisk || target.inFlight || target.state.value !== null) return;
       if (hydrated) {
         target.onDisk = false;
         target.stale = target.stale || hydrated.stale;
