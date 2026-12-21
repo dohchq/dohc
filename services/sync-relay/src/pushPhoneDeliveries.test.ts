@@ -13,6 +13,7 @@ import {
   finishPushDelivery,
   nextPushDeliveryAt,
   PUSH_SENDER_ATTEMPTS_PER_MINUTE,
+  PUSH_DELIVERY_EXPIRY_MS,
   recordNoticePushDeliveries,
 } from "./storage/pushDeliveries";
 import {
@@ -323,4 +324,29 @@ it("keeps browser alerts as they were: no own-agent reason, no sender cap, no ph
   expect(nextPushDeliveryAt(f.storage, now, Number.MAX_SAFE_INTEGER)).toBe(
     Math.min(...phoneRows.map((row) => Number(row.expires_at_ms))),
   );
+});
+
+it("wakes for pending work or terminal retention, and removes retained deliveries at the boundary", async () => {
+  const f = await fixture();
+  const now = Date.now();
+  expect(nextPushDeliveryAt(f.storage, now)).toBeNull();
+  f.say("alice", "message", "dm-thread", "First");
+  const ready = Number(f.rows()[0]!.available_at_ms);
+  expect(nextPushDeliveryAt(f.storage, now)).toBe(Math.max(now, ready));
+  const delivery = claimPushDelivery(f.storage, Math.max(now, ready))!;
+  finishPushDelivery(f.storage, delivery, "sent", ready);
+  const cleanup = delivery.expiresAtMs + PUSH_DELIVERY_EXPIRY_MS;
+  expect(nextPushDeliveryAt(f.storage, ready)).toBe(cleanup);
+  f.say("alice", "other", "dm-thread", "Second");
+  f.storage.db
+    .prepare(
+      "UPDATE sync_relay_push_deliveries SET expires_at_ms=?,available_at_ms=? WHERE state='pending'",
+    )
+    .run(cleanup + 100, cleanup + 50);
+  expect(nextPushDeliveryAt(f.storage, ready)).toBe(cleanup);
+  expect(claimPushDelivery(f.storage, cleanup - 1)).toBeNull();
+  expect(f.rows()).toHaveLength(2);
+  expect(claimPushDelivery(f.storage, cleanup)).toBeNull();
+  expect(f.rows()).toHaveLength(1);
+  expect(nextPushDeliveryAt(f.storage, cleanup)).toBe(cleanup + 50);
 });

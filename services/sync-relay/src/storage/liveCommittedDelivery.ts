@@ -55,6 +55,7 @@ import {
   LIVE_DELIVERY_OWNERS as OWNERS,
 } from "./liveCommittedDeliverySchema";
 import { LIVE_JOURNAL_TABLE } from "./schema";
+import { liveAuthorCoverageCheckpointDue } from "./liveAuthorWindow";
 import { liveJournalCheckpointDue } from "./liveJournalCheckpoint";
 import {
   journalDocument,
@@ -129,12 +130,55 @@ interface DrainCapture {
     predecessor: LiveUpdateReceipt | null;
     tip: Record<string, unknown> | null;
   };
-  checkpoint?: {
-    receipt: LiveUpdateReceipt;
-    count: number;
-    bytes: number;
-    rowBytes: number;
-    hasCheckpoint: boolean;
+  checkpoint?: CheckpointPosition;
+}
+interface CheckpointPosition {
+  receipt: LiveUpdateReceipt;
+  currentPath: string;
+  restoreFenceGeneration: number;
+  count: number;
+  bytes: number;
+  rowBytes: number;
+  hasCheckpoint: boolean;
+}
+
+// Only pass a prior position for the immediate predecessor in this document's
+// ordered journal. A move needs SQLite's proof of the retired activation.
+function checkpointPosition(
+  db: StorageContext["db"],
+  row: ReturnType<typeof decodeJournalRow>,
+  prior?: CheckpointPosition,
+): CheckpointPosition {
+  const { binding, receipt } = row.admitted.metadata.accepted;
+  const { currentPath, restoreFenceGeneration } = binding;
+  const rowBytes = row.admitted.updateBytes.byteLength;
+  const hasCheckpoint = row.checkpoint !== null;
+  let position;
+  if (
+    prior &&
+    prior.currentPath === currentPath &&
+    prior.restoreFenceGeneration === restoreFenceGeneration
+  ) {
+    const count = (prior.hasCheckpoint ? 0 : prior.count) + 1;
+    const bytes = (prior.hasCheckpoint ? 0 : prior.bytes) + rowBytes;
+    const coverage = row.admitted.metadata.checkpointCoverage;
+    integrity(
+      count <= 4095 &&
+        hasCheckpoint ===
+          (liveJournalCheckpointDue(count, bytes) ||
+            (coverage !== undefined && liveAuthorCoverageCheckpointDue(coverage))),
+    );
+    position = { count, bytes };
+  } else {
+    position = assertJournalCheckpointPosition(db, row);
+  }
+  return {
+    receipt: { ...receipt },
+    currentPath,
+    restoreFenceGeneration,
+    ...position,
+    rowBytes,
+    hasCheckpoint,
   };
 }
 const WHERE_DOCUMENT =
@@ -258,7 +302,12 @@ export class LiveCommittedDeliveryStore {
   >();
   readonly #ownerDeliveries = new WeakMap<
     OwnerDeliveryCapture,
-    { host: LiveHostConnectionCoordinate; document: LiveDocumentKey; highWater: number }
+    {
+      host: LiveHostConnectionCoordinate;
+      document: LiveDocumentKey;
+      highWater: number;
+      checkpoint?: { position: CheckpointPosition; revision: Record<string, unknown> };
+    }
   >();
   constructor(
     storage: StorageContext,
@@ -399,11 +448,14 @@ export class LiveCommittedDeliveryStore {
     );
     return { row, origin, binding, source, originalBinding };
   }
-  openOwnerDelivery(input: {
-    host: LiveHostConnectionCoordinate;
-    document: LiveDocumentKey;
-    actor: import("./types").CurrentLiveBindingRequest["actor"];
-  }): OwnerDeliveryCapture {
+  openOwnerDelivery(
+    input: {
+      host: LiveHostConnectionCoordinate;
+      document: LiveDocumentKey;
+      actor: import("./types").CurrentLiveBindingRequest["actor"];
+    },
+    previous?: OwnerDeliveryCapture,
+  ): OwnerDeliveryCapture {
     const host = snapshotHostCoordinate(input.host),
       document = journalDocument(input.document);
     const read = () => {
@@ -441,7 +493,12 @@ export class LiveCommittedDeliveryStore {
       )
       .get(...documentParams(document))!;
     const capture = { binding: initial.binding, assertCurrent };
+    const prior = previous && this.#ownerDeliveries.get(previous);
     this.#ownerDeliveries.set(capture, {
+      checkpoint:
+        prior && isDeepStrictEqual(prior.document, document) && isDeepStrictEqual(prior.host, host)
+          ? prior.checkpoint
+          : undefined,
       host,
       document,
       highWater: high.cursor === null ? 0 : authorityInteger(high.cursor, 1),
@@ -588,7 +645,18 @@ export class LiveCommittedDeliveryStore {
     return parsed;
   }
   nextOwnerApplication(capture: OwnerDeliveryCapture): AdmittedLiveUpdate | undefined {
-    const { document, highWater } = this.#ownerDelivery(capture),
+    return this.#storage.readShareTx(() => this.#readOwnerApplication(capture)?.admitted);
+  }
+  #journalRevision() {
+    // data_version includes writes from other connections. Read the local
+    // revision in the same snapshot as the row, before committing the ACK.
+    return this.#storage.db
+      .prepare(`SELECT revision, data_version, schema_version
+      FROM temp.owner_journal_revision, pragma_data_version, pragma_schema_version`)
+      .get()!;
+  }
+  #readOwnerApplication(capture: OwnerDeliveryCapture) {
+    const { document, highWater, checkpoint } = this.#ownerDelivery(capture),
       progress = this.ownerDeliveryProgress(capture);
     const raw = this.#storage.db
       .prepare(
@@ -600,9 +668,15 @@ export class LiveCommittedDeliveryStore {
       return undefined;
     }
     const row = decodeJournalRow(this.#storage.db, raw);
-    assertJournalCheckpointPosition(this.#storage.db, row);
+    const prior =
+      checkpoint &&
+      sameReceipt(checkpoint.position.receipt, progress.terminal) &&
+      isDeepStrictEqual(checkpoint.revision, this.#journalRevision())
+        ? checkpoint.position
+        : undefined;
+    const position = checkpointPosition(this.#storage.db, row, prior);
     verifyJournalRow(row);
-    return row.admitted;
+    return { admitted: row.admitted, position };
   }
   /**
    * Whether the journal admitted a seed for the pending service activation
@@ -631,7 +705,7 @@ export class LiveCommittedDeliveryStore {
   ): void {
     const ack = parseLiveUpdateHostApplicationAck(value),
       { host, document } = this.#ownerDelivery(capture);
-    this.#storage.tx(() => {
+    const checkpoint = this.#storage.tx(() => {
       const acknowledged = {
         deliveryId: ack.deliveryId,
         updateDigest: ack.updateDigest,
@@ -658,14 +732,17 @@ export class LiveCommittedDeliveryStore {
         }
         integrity(sameReceipt(progress.terminal, predecessor));
       }
-      const next = this.nextOwnerApplication(capture);
+      const next = this.#readOwnerApplication(capture);
       integrity(next);
-      const receipt = next.metadata.accepted.receipt;
+      const receipt = next.admitted.metadata.accepted.receipt;
       integrity(sameReceipt(receipt, acknowledged));
       const row = this.#ownerRow(host, document);
       integrity(row);
       this.#advanceOwnerTip(host, document, row, receipt, ack);
+      return { position: next.position, revision: this.#journalRevision() };
     }, document);
+    // Only a committed ACK advances the checkpoint.
+    if (checkpoint) this.#ownerDeliveries.get(capture)!.checkpoint = checkpoint;
   }
   // Moves the owner tip to the next accepted receipt, whose ACK the caller matched.
   #advanceOwnerTip(
@@ -809,13 +886,14 @@ export class LiveCommittedDeliveryStore {
           throw new Error(
             `Owner adoption cut exceeds configured bounds: ${count.count} journal events / ${maxEvents} allowed; ${count.bytes} journal bytes / ${maxBytes} allowed.`,
           );
+        let prior: CheckpointPosition | undefined;
         for (const raw of this.#storage.db
           .prepare(
             `SELECT * FROM ${LIVE_JOURNAL_TABLE} WHERE ${WHERE_DOCUMENT} AND journal_cursor<=? ORDER BY journal_cursor`,
           )
           .iterate(...documentParams(document), requestedCursor ?? Number.MAX_SAFE_INTEGER)) {
           const row = decodeJournalRow(this.#storage.db, raw);
-          assertJournalCheckpointPosition(this.#storage.db, row);
+          prior = checkpointPosition(this.#storage.db, row, prior);
           verifyJournalRow(row);
           bytes +=
             row.admitted.updateBytes.byteLength +
@@ -1347,21 +1425,13 @@ export class LiveCommittedDeliveryStore {
       integrity(prior.rowBytes === rowBytes && prior.hasCheckpoint === hasCheckpoint);
       return prior;
     }
-    let position;
-    if (prior && sameReceipt(this.#nextReceipt(capture, prior.receipt.journalCursor), current)) {
-      const count = (prior.hasCheckpoint ? 0 : prior.count) + 1;
-      const bytes = (prior.hasCheckpoint ? 0 : prior.bytes) + rowBytes;
-      integrity(
-        count <= 4095 &&
-          hasCheckpoint ===
-            (row.admitted.metadata.checkpointCoverage !== undefined ||
-              liveJournalCheckpointDue(count, bytes)),
-      );
-      position = { count, bytes };
-    } else {
-      position = assertJournalCheckpointPosition(this.#storage.db, row);
-    }
-    return { receipt: current, ...position, rowBytes, hasCheckpoint };
+    return checkpointPosition(
+      this.#storage.db,
+      row,
+      prior && sameReceipt(this.#nextReceipt(capture, prior.receipt.journalCursor), current)
+        ? prior
+        : undefined,
+    );
   }
   next(drain: CommittedDeliveryDrain): CommittedDeliveryStep {
     const result = this.#storage.readTx(() => {

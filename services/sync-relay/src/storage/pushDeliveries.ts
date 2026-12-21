@@ -144,6 +144,10 @@ export function initializeNativePushDeliveries(db: SqliteDb): void {
     mark(db, NATIVE_MARKER);
   }
   assertSchema(db, nativeSchema);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_push_deliveries_expiry ON ${TABLE}(expires_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_push_terminal_expiry ON ${TABLE}(expires_at_ms) WHERE state <> 'pending';
+  `);
 }
 
 const firstAppendSeq = (
@@ -571,9 +575,10 @@ export function nextPushDeliveryAt(
   const nextMinute = (minute + 1) * 60_000;
   const row = storage.db
     .prepare(
-      `SELECT min(
-      CASE WHEN state <> 'pending' THEN expires_at_ms + ?
-      WHEN relay_seq IS NULL THEN expires_at_ms
+      `SELECT min(wake) AS next_at FROM (
+      SELECT min(expires_at_ms) + ? AS wake FROM ${TABLE} WHERE state <> 'pending'
+      UNION ALL
+      SELECT min(CASE WHEN relay_seq IS NULL THEN expires_at_ms
       ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
         CASE WHEN installation_id IS NULL THEN ? ELSE 0 END,
         coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
@@ -582,8 +587,8 @@ export function nextPushDeliveryAt(
           WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
         CASE WHEN installation_id IS NULL AND coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
           WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
-          THEN ? ELSE 0 END))) END) AS next_at
-      FROM ${TABLE} d`,
+          THEN ? ELSE 0 END))) END)
+      FROM ${TABLE} d WHERE state = 'pending')`,
     )
     .get(
       PUSH_DELIVERY_EXPIRY_MS,

@@ -139,18 +139,17 @@ export function createShareSummaries(
     };
   };
 
-  const grantedShareSummary = async (
+  const grantedShareSummary = (
     row: SyncRelayGrantedShareRow,
+    emails?: ReadonlyMap<string, string>,
     roster?: { granterEmail: string | null },
-  ): Promise<Record<string, unknown>> => {
+  ): Record<string, unknown> => {
     const { share, grant } = row;
     // A pending invite has no recipient user id yet; surface the addressed
     // email the granter typed. A claimed/real share resolves the email from
     // its recipient id for display.
     const recipientEmail = grant.principalUserId
-      ? lookupUserEmail
-        ? await lookupUserEmail(grant.principalUserId)
-        : null
+      ? (emails?.get(grant.principalUserId) ?? null)
       : grant.principalEmail;
     const selector = parseStoredAnyShareSelectorJson(share.selectorJson);
     // The granter reads the label as they wrote it, so a refresh compares like with like.
@@ -287,13 +286,14 @@ export function createShareSummaries(
     parentGrantId: grant.parentGrantId,
   });
 
-  const dependentGrantSummary = async (grant: {
+  type DependentGrant = {
     grantId: string;
     principalUserId: string | null;
     access: string;
     generation: number;
     createdAtMs: number;
-  }): Promise<Record<string, unknown>> => {
+  };
+  const dependentGrantSummary = async (grant: DependentGrant) => {
     let recipientEmail: string | null = null;
     if (lookupUserEmail && grant.principalUserId) {
       try {
@@ -302,25 +302,24 @@ export function createShareSummaries(
         recipientEmail = null;
       }
     }
-    return {
-      grantId: grant.grantId,
-      recipientUserId: grant.principalUserId,
-      recipientEmail,
-      access: grant.access,
-      generation: grant.generation,
-      createdAtMs: grant.createdAtMs,
-    };
+    return dependentSummary(grant, recipientEmail);
   };
+  const dependentSummary = (grant: DependentGrant, recipientEmail: string | null) => ({
+    grantId: grant.grantId,
+    recipientUserId: grant.principalUserId,
+    recipientEmail,
+    access: grant.access,
+    generation: grant.generation,
+    createdAtMs: grant.createdAtMs,
+  });
 
-  const independentGrantSummary = async (grant: SyncRelayShareGrantRow) => {
-    let recipientEmail = grant.principalEmail;
-    if (lookupUserEmail && grant.principalUserId) {
-      try {
-        recipientEmail = await lookupUserEmail(grant.principalUserId);
-      } catch {
-        recipientEmail = null;
-      }
-    }
+  const independentGrantSummary = (
+    grant: SyncRelayShareGrantRow,
+    emails: ReadonlyMap<string, string>,
+  ) => {
+    const recipientEmail = grant.principalUserId
+      ? (emails.get(grant.principalUserId) ?? null)
+      : grant.principalEmail;
     return {
       shareId: grant.shareId,
       grantId: grant.grantId,
@@ -330,7 +329,10 @@ export function createShareSummaries(
     };
   };
 
-  const linkInventorySummary = async (row: SyncRelayLinkInventoryRow) => {
+  const linkInventorySummary = (
+    row: SyncRelayLinkInventoryRow,
+    emails: ReadonlyMap<string, string>,
+  ) => {
     const { share, grant } = row;
     const storedSelector = parseStoredAnyShareSelectorJson(share.selectorJson);
     const selector =
@@ -354,7 +356,12 @@ export function createShareSummaries(
       urlIssuedAtMs: row.urlIssuedAtMs,
       ...(share.creationProvenance ? { creationProvenance: share.creationProvenance } : {}),
       automationsGeneration: row.automationsGeneration,
-      dependents: await Promise.all(row.dependents.map(dependentGrantSummary)),
+      dependents: row.dependents.map((grant) =>
+        dependentSummary(
+          grant,
+          grant.principalUserId ? (emails.get(grant.principalUserId) ?? null) : null,
+        ),
+      ),
     };
   };
 

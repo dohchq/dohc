@@ -3,7 +3,7 @@ import { recoverPublicLinkUrl } from "./linkSecurity";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { RelayShareCopyResult } from "@dohc/workspace-contracts/share-copy";
-import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
+import { normalizeShareLabel, shareSenderLabel } from "@dohc/security-contract/share-labels";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { parseWorkspaceId, readJsonObject } from "./requestInputs";
 import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
@@ -102,7 +102,33 @@ export function createShareInventoryRoutes(
   linkKey?: string | Uint8Array,
   shareWebOrigin?: string,
   lookupUserDisplayName?: LookupUserDisplayName,
+  readNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>,
 ) {
+  async function pageEmails(ids: readonly (string | null)[], bestEffort = false) {
+    const unique = [...new Set(ids.filter((id): id is string => !!id))];
+    const emails = new Map<string, string>();
+    if (!unique.length) return emails;
+    if (lookupUserEmails) {
+      try {
+        return await lookupUserEmails(unique);
+      } catch (error) {
+        if (!bestEffort) throw error;
+      }
+    } else if (lookupUserEmail) {
+      await Promise.all(
+        unique.map(async (id) => {
+          try {
+            const email = await lookupUserEmail(id);
+            if (email !== null) emails.set(id, email);
+          } catch (error) {
+            if (!bestEffort) throw error;
+          }
+        }),
+      );
+    }
+    return emails;
+  }
+
   async function granterEmailFor(share: {
     granterUserId: string;
     selectorJson: string;
@@ -126,48 +152,43 @@ export function createShareInventoryRoutes(
     rows: readonly SyncRelayShareWithGrantRow[],
     actorUserId: string,
   ) {
-    const receivedLookups = await Promise.all(
-      rows.map(async (fallback) => {
-        const granterEmail = await granterEmailFor(fallback.share);
-        const sharerName =
-          (await senderLabel?.(fallback.share.granterUserId, granterEmail)) ?? granterEmail;
-        return { fallback, granterEmail, sharerName };
-      }),
-    );
-    return receivedLookups.flatMap(({ fallback, granterEmail, sharerName }) => {
+    const [emails, names] = await Promise.all([
+      pageEmails(
+        rows.map(({ share }) =>
+          showsGranterEmail(share.selectorJson) ? share.granterUserId : null,
+        ),
+      ),
+      readNames?.(rows.map(({ share }) => share.granterUserId)),
+    ]);
+    return rows.flatMap(({ share }) => {
       const effective = resolveReceivedShareAuthority({
         storage,
         actorUserId,
-        shareId: fallback.share.shareId,
+        shareId: share.shareId,
       });
-      if (effective.ok)
-        return [
-          receivedShareSummary(
-            { share: effective.share, grant: effective.grant },
-            granterEmail,
-            effective.genericChatWritable,
-            sharerName,
-          ),
-        ];
-      const currentFallback = effective.fallback;
-      if (!currentFallback) return [];
-      const selector = parseStoredAnyShareSelectorJson(currentFallback.share.selectorJson);
-      return selector &&
-        selectorTargetsBlockedChannel(
-          storage,
-          currentFallback.share.workspaceId,
-          selector,
-          "received",
+      const current = effective.ok ? effective : effective.fallback;
+      if (!current || current.share.granterUserId !== share.granterUserId) return [];
+      if (!effective.ok) {
+        const selector = parseStoredAnyShareSelectorJson(current.share.selectorJson);
+        if (
+          selector &&
+          selectorTargetsBlockedChannel(storage, current.share.workspaceId, selector, "received")
         )
-        ? []
-        : [
-            receivedShareSummary(
-              currentFallback,
-              granterEmail,
-              effective.genericChatWritable,
-              sharerName,
-            ),
-          ];
+          return [];
+      }
+      // The same person can share both a workspace (name only) and a file.
+      const email =
+        showsGranterEmail(current.share.selectorJson) && showsGranterEmail(share.selectorJson)
+          ? (emails.get(share.granterUserId) ?? null)
+          : null;
+      return [
+        receivedShareSummary(
+          current,
+          email,
+          effective.genericChatWritable,
+          shareSenderLabel(names?.get(share.granterUserId), email),
+        ),
+      ];
     });
   }
   async function respondToShareInventory(
@@ -283,9 +304,13 @@ export function createShareInventoryRoutes(
         if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
         const cursor = grantedInventoryCursor.decode(url.searchParams.get("cursor"));
         const page = storage.listSharesGrantedPage(actor.userId, workspaceId, cursor);
-        const granterEmail = lookupUserEmail ? await lookupUserEmail(actor.userId) : null;
-        const granted = await Promise.all(
-          page.granted.map((row) => grantedShareSummary(row, { granterEmail })),
+        const emails = await pageEmails([
+          actor.userId,
+          ...page.granted.map(({ grant }) => grant.principalUserId),
+        ]);
+        const granterEmail = emails.get(actor.userId) ?? null;
+        const granted = page.granted.map((row) =>
+          grantedShareSummary(row, emails, { granterEmail }),
         );
         if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
         return jsonResponse({
@@ -301,12 +326,11 @@ export function createShareInventoryRoutes(
       if (url.searchParams.has("cursor"))
         throw badRequest("workspaceId is required for granted pages");
       await claimPendingShares(actor.userId);
-      const granted = await Promise.all(
-        storage
-          .listSharesGrantedBy(actor.userId)
-          .filter((row) => row.grant.principalKind !== "link")
-          .map((row) => grantedShareSummary(row)),
-      );
+      const rows = storage
+        .listSharesGrantedBy(actor.userId)
+        .filter((row) => row.grant.principalKind !== "link");
+      const emails = await pageEmails(rows.map(({ grant }) => grant.principalUserId));
+      const granted = rows.map((row) => grantedShareSummary(row, emails));
       const receivedByShare = new Map<string, SyncRelayShareWithGrantRow[]>();
       for (const row of storage
         .listSharesReceivedBy(actor.userId)
@@ -472,22 +496,26 @@ export function createShareInventoryRoutes(
       shareIds: page.links.map((row) => row.share.shareId),
       ...(independentGrantCursor ? { cursor: independentGrantCursor } : {}),
     });
-    const [links, independentGrants] = await Promise.all([
-      independentGrantCursor
-        ? []
-        : Promise.all(
-            page.links.map(async (row) => ({
-              ...(await linkInventorySummary(row)),
-              url: recoverPublicLinkUrl(
-                row.grant,
-                storage.getCurrentLinkCredential(row.grant.grantId),
-                linkKey,
-                shareWebOrigin,
-              ),
-            })),
-          ),
-      Promise.all(independentGrantPage.grants.map(independentGrantSummary)),
-    ]);
+    const linkRows = independentGrantCursor ? [] : page.links;
+    const emails = await pageEmails(
+      [
+        ...linkRows.flatMap((row) => row.dependents.map((grant) => grant.principalUserId)),
+        ...independentGrantPage.grants.map((grant) => grant.principalUserId),
+      ],
+      true,
+    );
+    const links = linkRows.map((row) => ({
+      ...linkInventorySummary(row, emails),
+      url: recoverPublicLinkUrl(
+        row.grant,
+        storage.getCurrentLinkCredential(row.grant.grantId),
+        linkKey,
+        shareWebOrigin,
+      ),
+    }));
+    const independentGrants = independentGrantPage.grants.map((grant) =>
+      independentGrantSummary(grant, emails),
+    );
     if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
     return jsonResponse(
       {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { appendNamedChatMessage } from "./namedRecipientChat";
+import { createShareReadQueries } from "./shareReadQueries";
+import { appendNamedChatMessage, readSharedChannelPage } from "./namedRecipientChat";
 import {
   RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
@@ -427,3 +428,57 @@ it("enforces human-only authorship and redacts out-of-reach file links in append
     0,
   );
 });
+
+it.each([true, false])(
+  "matches whole-page JSON at exact UTF-8 truncation boundaries, following=%s",
+  async (following) => {
+    const { storage, activity } = await fixture();
+    const resolver = createShareReadQueries(storage, 100).chatResolverFor(workspaceId);
+    const read = (maxResponseBytes: number) =>
+      readSharedChannelPage({
+        storage,
+        resolver,
+        workspaceId,
+        shareId,
+        channelWireId,
+        activity,
+        maxResponseBytes,
+        query: new URLSearchParams(following ? "since=0" : ""),
+        waiter: "reader",
+        signal: new AbortController().signal,
+        busyCode: "share_access_rate_limited",
+        authorize: () => ({ kind: "chat", channelWireId, access: "read-only" }),
+        project: ({ relaySeq, body, messageId }) => ({
+          relaySeq: relaySeq + 6,
+          messageId: messageId.startsWith("omitted:") ? messageId : messageId.repeat(8),
+          body: body === null ? null : '📝"\\\n'.repeat(30) + body,
+        }),
+      });
+    const page = await read(10000);
+    expect(page.messages.map((m) => m.relaySeq)).toEqual(following ? [9, 13] : [13, 9]);
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    type Message = (typeof page.messages)[number];
+    const partial = (messages: Message[], cursor = messages.at(-1)!.relaySeq) => ({
+      ...page,
+      messages,
+      ...(following ? { nextCursor: cursor, hasMore: true } : { olderCursor: cursor }),
+    });
+    const [first, second] = page.messages;
+    const omitted = { ...second!, body: null };
+    const compact = { ...first!, body: null, messageId: "omitted:" + (first!.relaySeq - 6) };
+    const minimum = bytes(partial([compact]));
+    expect(await read(minimum - 1)).toEqual(partial([], first!.relaySeq - 6));
+    expect(await read(minimum)).toEqual(partial([compact]));
+    const truncated = partial([first!, omitted]);
+    const completeWithOmission = { ...page, messages: truncated.messages };
+    const boundary = bytes(truncated);
+    expect(await read(boundary - 1)).toEqual(partial([first!]));
+    expect(await read(boundary)).toEqual(
+      bytes(completeWithOmission) <= boundary ? completeWithOmission : truncated,
+    );
+    const full = bytes(partial(page.messages));
+    expect(await read(full - 1)).toEqual(completeWithOmission);
+    expect(await read(full)).toEqual(bytes(page) <= full ? page : partial(page.messages));
+    expect(await read(Math.max(full, bytes(page)))).toEqual(page);
+  },
+);

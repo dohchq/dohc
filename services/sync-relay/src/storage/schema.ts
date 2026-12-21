@@ -1428,6 +1428,12 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
       CREATE INDEX IF NOT EXISTS idx_sync_relay_log_document_page
         ON sync_relay_log(workspace_id, json_extract(payload_json, '$.versionId'),
           json_extract(payload_json, '$.objectId'), relay_seq);
+      CREATE INDEX IF NOT EXISTS idx_capture_correlation
+        ON sync_relay_log(workspace_id, json_extract(payload_json, '$.metadata.correlationId'), relay_seq)
+        WHERE op_kind = 'moment.append' AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.versionId') = 'main'
+          AND json_extract(payload_json, '$.operation') = 'write'
+          AND json_extract(payload_json, '$.metadata.correlationId') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_sync_relay_log_thread_creates
         ON sync_relay_log(workspace_id, relay_seq)
         WHERE op_kind = 'chat.thread.create';
@@ -1614,6 +1620,9 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
         ON sync_relay_current_files(
           workspace_id, version_id, path, state_relay_seq
         );
+      CREATE INDEX IF NOT EXISTS idx_collection_manifests
+        ON sync_relay_current_files(workspace_id, version_id, path, blob_sha256)
+        WHERE content_kind = 'text' AND path GLOB '*/collection.yaml';
       CREATE INDEX IF NOT EXISTS idx_sync_relay_current_files_blob
         ON sync_relay_current_files(
           workspace_id, version_id, blob_sha256, path, state_relay_seq
@@ -1946,6 +1955,20 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
       END;
     `);
   initializeLiveJournalPersonalAuthority(db);
+  // Owner ACKs and unrelated writes must not invalidate an ordered journal
+  // read. Track journal changes on this connection, including cascades.
+  // An explicit INSERT would advance total_changes() and the deployment's
+  // continuity stamp even when opening an unchanged store.
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS owner_journal_revision AS SELECT 0 AS revision");
+  for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS owner_journal_${event} AFTER ${event} ON main.${LIVE_JOURNAL_TABLE}
+      BEGIN UPDATE owner_journal_revision SET revision = revision + 1; END`);
+  }
+  // The personal authority migration rebuilds the cuts table.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_settlement_state ON ${SETTLEMENT_CUTS}(state_sha256, state_byte_length);
+    CREATE INDEX IF NOT EXISTS idx_settlement_markdown ON ${SETTLEMENT_CUTS}(markdown_sha256, markdown_byte_length);
+  `);
 }
 
 export const DEVICE_HOST_CREDENTIAL_TABLE = "sync_relay_device_host_credential";

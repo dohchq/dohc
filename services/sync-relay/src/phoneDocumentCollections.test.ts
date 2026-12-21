@@ -247,7 +247,15 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
         : { kind: "none" },
     );
 
+    const prepared = vi.spyOn(storage.db, "prepare");
     const listResp = await h(postOp("ws", "documentCollections", "ana", {}));
+    const query = prepared.mock.calls.find(([sql]) =>
+      sql.includes("path GLOB '*/collection.yaml'"),
+    )![0];
+    prepared.mockRestore();
+    expect(storage.db.prepare("EXPLAIN QUERY PLAN " + query).all("ws", "", 101)).toContainEqual(
+      expect.objectContaining({ detail: expect.stringContaining("idx_collection_manifests") }),
+    );
     expect(listResp.status).toBe(200);
     const listBody = (await listResp.json()) as {
       ok: true;
@@ -465,12 +473,20 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       }),
     ]);
 
+    const prepared = vi.spyOn(storage.db, "prepare");
     const replayLive = await h(
       postOp("cap", "captureInboxItem", "ana", {
         title: "Flight receipts",
         body: "Check boarding pass",
         requestId: "req-cap-1",
       }),
+    );
+    const query = prepared.mock.calls.find(([sql]) => sql.includes("$.metadata.correlationId"))![0];
+    prepared.mockRestore();
+    expect(
+      storage.db.prepare("EXPLAIN QUERY PLAN " + query).all("cap", "phone-inbox-capture:req-cap-1"),
+    ).toContainEqual(
+      expect.objectContaining({ detail: expect.stringContaining("idx_capture_correlation") }),
     );
     expect(replayLive.status).toBe(200);
     expect((await replayLive.json()).result).toMatchObject({

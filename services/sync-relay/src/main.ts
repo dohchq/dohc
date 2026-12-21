@@ -56,6 +56,7 @@ import { compileDatasetOperations } from "./datasetCompiler";
 import { createVerifiedEmailLookups } from "./verifiedEmailLookups";
 import { fencePendingAccountDeletions } from "./accountDeletionRoute";
 import type { StorageContext } from "./storage/context";
+import { GRANTED_INVENTORY_PAGE_SIZE } from "./storage/limits";
 import { startLiveJournalCheck } from "./storage/liveJournalCheck";
 import { ENGINE_API_MIN_SETTING, RELAY_API_VERSIONS, engineApiMinimum } from "./apiVersion";
 import { pruneAutomationPresses } from "./automationPressRoutes";
@@ -689,11 +690,18 @@ if (testAuthSeam) {
 const lookupUserEmails: AccountLookups["lookupUserEmails"] = async (userIds) => {
   if (userIds.length === 0) return new Map();
   if (testAuthSeam) return new Map(userIds.map((id) => [id, `${id}${TEST_EMAIL_SUFFIX}`]));
-  const result = await pool!.query<{ id: string; email: string }>(
-    'SELECT id, email FROM "user" WHERE id = ANY($1::text[])',
-    [userIds],
-  );
-  return new Map(result.rows.map((row) => [row.id, row.email]));
+  const emails = new Map<string, string>();
+  // The unpaginated inventory can span more than one roster.
+  const batchSize = GRANTED_INVENTORY_PAGE_SIZE + 1;
+  for (let start = 0; start < userIds.length; start += batchSize) {
+    const result = await pool!.query<{ id: string; email: string }>({
+      text: 'SELECT id, email FROM "user" WHERE id = ANY($1::text[])',
+      values: [userIds.slice(start, start + batchSize)],
+      query_timeout: 5_000,
+    } as QueryConfig & { query_timeout: number });
+    for (const row of result.rows) emails.set(row.id, row.email);
+  }
+  return emails;
 };
 
 function loadNamedBrowserSessionLimits(): NamedLiveBrowserHttpLimits | undefined {

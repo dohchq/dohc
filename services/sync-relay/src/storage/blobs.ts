@@ -72,27 +72,40 @@ function isUnsettledSettlementBlob(
   sha256: string,
   byteLength: number,
 ): boolean {
+  const matches = `
+    SELECT journal_cursor FROM ${SETTLEMENT_CUTS} WHERE state_sha256 = ? AND state_byte_length = ?
+    UNION ALL
+    SELECT journal_cursor FROM ${SETTLEMENT_CUTS} WHERE markdown_sha256 = ? AND markdown_byte_length = ?`;
+  const unbound = `NOT EXISTS (
+    SELECT 1 FROM ${SETTLEMENT_BINDINGS} b
+     WHERE b.workspace_id = j.workspace_id
+       AND b.main_version_id = j.main_version_id
+       AND b.object_id = j.object_id
+       AND b.lineage_claim_id = j.lineage_claim_id
+       AND b.terminal_cursor >= j.journal_cursor
+  )`;
+  const digest = [sha256, byteLength, sha256, byteLength] as const;
+  // Common Markdown (e.g. empty notes) can match many other workspaces.
+  // Bound global index work before choosing which side of the join to walk.
+  if (storage.db.prepare(`${matches} LIMIT 1 OFFSET 64`).get(...digest)) {
+    return (
+      storage.db
+        .prepare(`SELECT 1 FROM ${LIVE_JOURNAL_TABLE} j
+      CROSS JOIN ${SETTLEMENT_CUTS} c ON c.journal_cursor = j.journal_cursor
+      WHERE j.workspace_id = ? AND (
+        (c.state_sha256 = ? AND c.state_byte_length = ?) OR
+        (c.markdown_sha256 = ? AND c.markdown_byte_length = ?)
+      ) AND ${unbound} LIMIT 1`)
+        .get(workspaceId, ...digest) !== undefined
+    );
+  }
+  // CROSS JOIN keeps the digest probes first even without SQLite statistics.
   return (
     storage.db
-      .prepare(
-        `SELECT 1 FROM ${SETTLEMENT_CUTS} c
-           JOIN ${LIVE_JOURNAL_TABLE} j ON j.journal_cursor = c.journal_cursor
-          WHERE j.workspace_id = ?
-            AND (
-              (c.state_sha256 = ? AND c.state_byte_length = ?)
-              OR (c.markdown_sha256 = ? AND c.markdown_byte_length = ?)
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM ${SETTLEMENT_BINDINGS} b
-               WHERE b.workspace_id = j.workspace_id
-                 AND b.main_version_id = j.main_version_id
-                 AND b.object_id = j.object_id
-                 AND b.lineage_claim_id = j.lineage_claim_id
-                 AND b.terminal_cursor >= j.journal_cursor
-            )
-          LIMIT 1`,
-      )
-      .get(workspaceId, sha256, byteLength, sha256, byteLength) !== undefined
+      .prepare(`SELECT 1 FROM (${matches}) c
+    CROSS JOIN ${LIVE_JOURNAL_TABLE} j ON j.journal_cursor = c.journal_cursor
+    WHERE j.workspace_id = ? AND ${unbound} LIMIT 1`)
+      .get(...digest, workspaceId) !== undefined
   );
 }
 
