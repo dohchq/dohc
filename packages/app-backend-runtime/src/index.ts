@@ -116,6 +116,15 @@ async function run(
   validateEntryPath(entryPath);
   if (signal?.aborted) throw new Error("App operation was cancelled.");
   if (active >= MAX_ACTIVE) throw new Error("App runtime is busy. Try again.");
+  const readOnlyRequest =
+    request.kind === "validate" || (request.kind === "evaluate" && request.readOnly);
+  // Copy the caller's baseline once before dispatch so concurrent mutation of the
+  // input buffer cannot diverge the evaluated snapshot from the returned one.
+  const ownedReadOnlyDatabase = readOnlyRequest ? new Uint8Array(request.database) : undefined;
+  const dispatchRequest: ParentChildRequest =
+    ownedReadOnlyDatabase !== undefined
+      ? ({ ...request, database: ownedReadOnlyDatabase } as ParentChildRequest)
+      : request;
   active += 1;
   let directory: string | undefined;
   try {
@@ -159,7 +168,7 @@ async function run(
           onExit,
         });
         if (failure) child.kill();
-        else child.postMessage({ ...request, directory });
+        else child.postMessage({ ...dispatchRequest, directory });
       } catch (error) {
         if (child) onError(error instanceof Error ? error : new Error(String(error)));
         else {
@@ -180,19 +189,15 @@ async function run(
     )
       throw new Error("Invalid app changeset result.");
     if (!Array.isArray(reply.attachedFileIds)) throw new Error("Invalid app database result.");
-    const readOnlyRequest =
-      request.kind === "validate" || (request.kind === "evaluate" && request.readOnly);
     let database: Uint8Array;
-    if (readOnlyRequest) {
+    if (ownedReadOnlyDatabase !== undefined) {
       if (
         reply.changed !== false ||
         reply.changeset.byteLength !== 0 ||
         reply.attachedFileIds.length !== 0
       )
         throw new Error("Invalid app database result.");
-      // Preserve baseline buffer isolation without re-reading or serializing unchanged bytes over IPC.
-      // Use Uint8Array.from rather than .slice(), because Node Buffer.prototype.slice() returns an aliasing view.
-      database = Uint8Array.from(request.database);
+      database = ownedReadOnlyDatabase;
     } else {
       if (
         !(reply.database instanceof Uint8Array) ||

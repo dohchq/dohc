@@ -166,6 +166,9 @@ export async function createDatasetReplica(options: {
         changeset_sha256 TEXT NOT NULL,
         changeset BLOB NOT NULL
       ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS copy_delete_tail AFTER DELETE ON copy BEGIN
+        DELETE FROM tail;
+      END;
       BEGIN IMMEDIATE; COMMIT;`,
     );
   } catch (error) {
@@ -324,10 +327,12 @@ export async function createDatasetReplica(options: {
     try {
       current = await statSnapshot(path);
     } catch {
+      authorize(signal);
       throw Error("The Collection copy changed. Download it again.");
     }
     if (expectedStamp && sameStamp(current, expectedStamp)) return current;
     const verified = await digestFileWithStamp(path, signal).catch(() => {
+      authorize(signal);
       throw Error("The Collection copy changed. Download it again.");
     });
     if (verified.sha256 !== state.sha256)
@@ -383,11 +388,13 @@ export async function createDatasetReplica(options: {
   ): Promise<{ active: PersistentAppBackend; stamp: SnapshotStamp }> {
     authorize(signal);
     const verified = await digestFileWithStamp(join(root, state.snapshot), signal).catch(() => {
+      authorize(signal);
       throw Error("The Collection copy changed. Download it again.");
     });
     if (verified.sha256 !== state.sha256)
       throw Error("The Collection copy changed. Download it again.");
     const events = readTailEvents(state);
+    if (events.length && state.tailBytes > maximum) throw Error("Invalid Collection copy file.");
     const active = await worker(
       state.checkpoint,
       state.snapshotCursor,
@@ -400,6 +407,15 @@ export async function createDatasetReplica(options: {
         const applied = await active.applyBatch(events);
         if (applied.revision !== state.cursor.revision || applied.digest !== state.cursor.digest)
           damaged();
+        if (!(await workerDbWithinLimit(directory))) {
+          const checkPath = join(directory, "size-check.sqlite");
+          try {
+            await active.snapshot(checkPath);
+            await statSnapshot(checkPath);
+          } finally {
+            await rm(checkPath, { force: true }).catch(() => {});
+          }
+        }
       }
       authorize(signal);
       return { active, stamp: verified.stamp };
@@ -547,7 +563,11 @@ export async function createDatasetReplica(options: {
       )
         throw Error("Could not finish clearing this Collection copy.");
     } catch (error) {
-      if (db.isTransaction) db.exec("ROLLBACK");
+      try {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      } catch {
+        /* Preserve the first erase error and still remove snapshot files below. */
+      }
       firstError = error;
     }
     try {
@@ -559,12 +579,25 @@ export async function createDatasetReplica(options: {
     if (firstError !== undefined) throw firstError;
   }
   try {
-    // If an older build wrote `copy` without `head`, purge any stale tail rows on open.
+    // Scrub orphaned tail rows left by a downgraded build that deleted `copy` or rewrote `copy` without `head`.
     const initialRow = db.prepare("SELECT binding,state FROM copy WHERE id=1").get();
-    if (initialRow && initialRow.binding === binding) {
+    if (!initialRow) {
+      const orphaned = db.prepare("SELECT 1 FROM tail LIMIT 1").get();
+      const freelist = Number(
+        (db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)
+          ?.freelist_count ?? 0,
+      );
+      if (orphaned || freelist > 0) {
+        if (orphaned) db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
+        db.exec("VACUUM;");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      }
+    } else if (initialRow.binding === binding) {
       const parsed = JSON.parse(String(initialRow.state)) as Partial<StoredReplicaJson>;
-      if (parsed.head === undefined) {
+      if (parsed.head === undefined && db.prepare("SELECT 1 FROM tail LIMIT 1").get()) {
         db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
+        db.exec("VACUUM;");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
       }
     }
     read();
@@ -657,6 +690,8 @@ export async function createDatasetReplica(options: {
           initial.kind !== "checkpoint" ||
           !sameEpoch(initial.cursor, through) ||
           initial.cursor.revision > through.revision ||
+          (initial.cursor.revision === through.revision &&
+            !equalRecoveryCursor(initial.cursor, through)) ||
           initial.byteLength > maximum
         )
           throw Error("The server sent records for another Collection copy. Download it again.");
@@ -871,26 +906,32 @@ export async function createDatasetReplica(options: {
               !revoked &&
               equalRecoveryCursor(cursor, saved.cursor)
             ) {
-              authorize(signal);
               const handoff = active,
                 handoffDirectory = activeDirectory,
                 handoffStamp = activeStamp,
                 handoffSaved = saved;
+              const closeHandoff = async () => {
+                await handoff.close();
+                await rm(handoffDirectory, { recursive: true, force: true });
+              };
               active = undefined;
               activeDirectory = undefined;
-              await readWorkers.put(readWorkerKey, {
-                active: handoff,
-                directory: handoffDirectory,
-                snapshot: handoffSaved.snapshot,
-                sha256: handoffSaved.sha256,
-                snapshotCursor: handoffSaved.snapshotCursor,
-                cursor: handoffSaved.cursor,
-                stamp: handoffStamp,
-                async close() {
-                  await handoff.close();
-                  await rm(handoffDirectory, { recursive: true, force: true });
-                },
-              });
+              // The updated state is already durable; caching the warm worker is best effort.
+              try {
+                authorize(signal);
+                await readWorkers.put(readWorkerKey, {
+                  active: handoff,
+                  directory: handoffDirectory,
+                  snapshot: handoffSaved.snapshot,
+                  sha256: handoffSaved.sha256,
+                  snapshotCursor: handoffSaved.snapshotCursor,
+                  cursor: handoffSaved.cursor,
+                  stamp: handoffStamp,
+                  close: closeHandoff,
+                });
+              } catch {
+                await closeHandoff().catch(() => {});
+              }
             }
             return result;
           } catch (error) {
@@ -903,6 +944,7 @@ export async function createDatasetReplica(options: {
               !signal?.aborted &&
               error instanceof PersistentRuntimeError &&
               WARM_RETRYABLE_CODES.has(error.code);
+            if (!retryCold) throw error;
             await active?.close().catch(() => {});
             active = undefined;
             if (activeDirectory) {
@@ -910,8 +952,7 @@ export async function createDatasetReplica(options: {
               activeDirectory = undefined;
             }
             await rm(scratch, { recursive: true, force: true }).catch(() => {});
-            if (retryCold) return runCatchUp(false);
-            throw error;
+            return runCatchUp(false);
           } finally {
             await active?.close().catch(() => {});
             await rm(scratch, { recursive: true, force: true }).catch(() => {});
@@ -1010,6 +1051,7 @@ export async function createDatasetReplica(options: {
         const state = read();
         if (!state) return null;
         const verified = await digestFileWithStamp(join(root, state.snapshot), signal).catch(() => {
+          authorize(signal);
           throw Error("The Collection copy changed. Download it again.");
         });
         if (verified.sha256 !== state.sha256)

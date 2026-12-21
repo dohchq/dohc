@@ -765,7 +765,7 @@ it("enforces maxCheckpointBytes when a small indexed changeset grows the databas
 
 it("recovers cleanly by retrying cold when a warm worker exits before catchUp", async () => {
   const f = await fixture();
-  const children: Array<{ kill(): void }> = [];
+  const children: Array<{ kill(): void; exited: Promise<void> }> = [];
   const { spawn } = await import("node:child_process");
   const runtime: PersistentRuntimeOptions = {
     launch(options) {
@@ -779,6 +779,7 @@ it("recovers cleanly by retrying cold when a warm worker exits before catchUp", 
           serialization: "advanced",
         },
       );
+      const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
       child.on("message", options.onMessage);
       child.on("error", options.onError);
       child.on("close", options.onExit);
@@ -791,6 +792,7 @@ it("recovers cleanly by retrying cold when a warm worker exits before catchUp", 
         kill() {
           child.kill("SIGKILL");
         },
+        exited,
       };
       children.push(handle);
       return handle;
@@ -802,13 +804,60 @@ it("recovers cleanly by retrying cold when a warm worker exits before catchUp", 
   await replica.catchUp(f.remote);
   expect((await replica.read(f.read)).result).toEqual([{ id: 1, value: "one" }]);
 
-  // Kill the warm worker while idle, then catch up another edit: must retry cold and succeed.
-  children.at(-1)!.kill();
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  // Kill the warm worker while idle and wait for its close event, then catch up: must retry cold and succeed.
+  const latest = children.at(-1)!;
+  latest.kill();
+  await latest.exited;
   f.add("two");
   await replica.catchUp(f.remote);
   expect((await replica.read(f.read)).result).toEqual([
     { id: 1, value: "one" },
     { id: 2, value: "two" },
   ]);
+});
+
+it("clears tail on legacy DELETE FROM copy, enforces reduced maxCheckpointBytes on cold replay, and rejects mismatched initial checkpoint digest", async () => {
+  const f = await fixture();
+  const copyDir = join(f.directory, "copy");
+
+  // 1. Initial checkpoint at head revision with mismatched digest rejects before publishing anything.
+  const fresh = await f.open();
+  const cap = await f.remote.capture();
+  await expect(
+    fresh.catchUp({
+      ...f.remote,
+      async capture() {
+        return { ...cap, head: { ...cap.head, digest: "e".repeat(64) } };
+      },
+    }),
+  ).rejects.toThrow("another Collection copy");
+  expect(fresh.state()).toBeNull();
+
+  // 2. Populate base + tail, then reopen with a reduced maxCheckpointBytes that base satisfies but base+tail exceeds.
+  await fresh.catchUp(f.remote);
+  const marker = "DOWNGRADE_REVOKE_MARKER_555666";
+  for (let i = 0; i < 40; i++) f.add(`${marker}-${i}-${"z".repeat(80)}`);
+  await fresh.catchUp(f.remote);
+  await fresh.close();
+  const [base] = (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
+  const baseSize = (await stat(join(copyDir, base!))).size;
+
+  const tightened = await f.open(undefined, baseSize);
+  await expect(tightened.read(f.read)).rejects.toThrow("Invalid Collection copy file");
+  await tightened.close();
+
+  // 3. Simulate a downgraded build revoking via `DELETE FROM copy` only: trigger immediately clears `tail`,
+  // and reopening scrubs freed pages and WAL bytes.
+  const meta = new DatabaseSync(join(copyDir, "replica.sqlite"));
+  try {
+    meta.exec("DELETE FROM copy");
+    expect(meta.prepare("SELECT count(*) AS n FROM tail").get()).toEqual({ n: 0 });
+  } finally {
+    meta.close();
+  }
+  const reopened = await f.open();
+  expect(reopened.state()).toBeNull();
+  await reopened.close();
+  const scrubbed = await readFile(join(copyDir, "replica.sqlite"));
+  expect(scrubbed.includes(Buffer.from(marker))).toBe(false);
 });

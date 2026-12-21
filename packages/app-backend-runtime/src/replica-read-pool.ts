@@ -23,8 +23,11 @@ export function createReplicaReadPool<T extends ReadResource>(capacity = 4, idle
     if (!entry) return;
     if (entry.busy) throw Error("This Collection copy is still reading.");
     clearTimeout(entry.timer);
-    await entry.value.close();
-    entries.delete(key);
+    try {
+      await entry.value.close();
+    } finally {
+      entries.delete(key);
+    }
   }
   function scheduleIdle(key: symbol, entry: Entry<T>): void {
     clearTimeout(entry.timer);

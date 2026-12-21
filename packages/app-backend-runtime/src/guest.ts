@@ -417,9 +417,12 @@ function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): CompactSna
       runStart = -1;
     }
   }
-  if (runStart >= 0 && endWord - runStart > bestEnd - bestStart) {
-    bestStart = runStart;
-    bestEnd = Math.floor(endWord / COMPACT_BLOCK_WORDS) * COMPACT_BLOCK_WORDS;
+  if (runStart >= 0) {
+    const runEnd = Math.floor(endWord / COMPACT_BLOCK_WORDS) * COMPACT_BLOCK_WORDS;
+    if (runEnd - runStart > bestEnd - bestStart) {
+      bestStart = runStart;
+      bestEnd = runEnd;
+    }
   }
   const gapStart = bestStart << 2,
     gapEnd = bestEnd << 2;
@@ -516,11 +519,16 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
         origResize = glue[resizeName] as (requestedSize: number) => boolean;
       glue[resizeName] = (requestedSize: number) => {
         const target = requestedSize >>> 0;
-        if (target > memoryBytes || !origResize(target) || wasmMemory.buffer.byteLength < target) {
+        if (target > memoryBytes) {
           state.exhausted = true;
           return false;
         }
+        const grown = origResize(target);
         refreshMemoryViews();
+        if (!grown || wasmMemory.buffer.byteLength < target) {
+          state.exhausted = true;
+          return false;
+        }
         return true;
       };
       for (const name of find(/Date\.now\(\)|new Date/, 3, "clock imports")) {

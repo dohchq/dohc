@@ -258,6 +258,34 @@ describe("app operation runtime", () => {
     read.database[0] ^= 0xff;
     expect(Uint8Array.from(input.database)).toEqual(snapshotBefore);
 
+    // Mutating caller's input buffer while a read-only call is in flight cannot alter the evaluated or returned bytes.
+    const mutable = Uint8Array.from(snapshotBefore);
+    let dispatchedByte = -1;
+    const inFlight = await evaluateAppOperation(
+      { ...input, database: mutable },
+      {
+        launch: (options) => ({
+          postMessage(message) {
+            dispatchedByte = (message as { database: Uint8Array }).database[0]!;
+            mutable[0] ^= 0xff;
+            options.onMessage({
+              ok: true,
+              resultJson: "null",
+              changeset: new Uint8Array(),
+              attachedFileIds: [],
+              changed: false,
+            });
+            options.onExit(0);
+          },
+          kill() {
+            options.onExit(1);
+          },
+        }),
+      },
+    );
+    expect(dispatchedByte).toBe(snapshotBefore[0]);
+    expect(inFlight.database[0]).toBe(snapshotBefore[0]);
+
     // A forged child reply omitting `database` on a writable operation is rejected.
     await expect(
       evaluateAppOperation(request({ readOnly: false }), {
