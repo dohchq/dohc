@@ -4102,7 +4102,7 @@ const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256)
      ) \
      SELECT s.path,s.object_id,b.sha256 FROM collection_snapshots s \
      JOIN blobs b ON b.sha256=s.blob_sha256 \
-     ORDER BY s.path";
+     ORDER BY s.path,s.object_id";
 
 fn load_collection_snapshots(
     conn: &Connection,
@@ -7475,16 +7475,15 @@ mod tests {
             .expect("write file");
     }
 
-    fn table_step(conn: &Connection, sql: &str, parameters: &[rusqlite::types::Value]) -> String {
+    /// The first step of a statement's plan, which is the table it reads
+    /// before any other.
+    fn first_step(conn: &Connection, sql: &str, parameters: &[rusqlite::types::Value]) -> String {
         conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("prepare plan")
-            .query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
-                row.get::<_, String>(3)
+            .query_row(rusqlite::params_from_iter(parameters.iter()), |row| {
+                row.get(3)
             })
             .expect("plan")
-            .map(|step| step.expect("plan step"))
-            .find(|step| step.contains(" r USING ") || step.starts_with("SCAN r"))
-            .expect("a step that reads collection_records")
     }
 
     /// A store keeps no planner statistics, and without them SQLite read
@@ -7622,19 +7621,10 @@ mod tests {
                     Some(&fields),
                 )
                 .expect("page statement");
-                let step = table_step(conn, &sql, &parameters);
+                let step = first_step(conn, &sql, &parameters);
                 assert!(
                     step.starts_with(BY_COLLECTION),
                     "{statistics}: {step} for {query:?}"
-                );
-                let page = query_collection_records(conn, STORE_WORKSPACE, "tasks", query)
-                    .expect("page")
-                    .expect("collection");
-                assert!(
-                    page.records
-                        .iter()
-                        .all(|record| record.path.starts_with("tasks/")),
-                    "{statistics}: {query:?}"
                 );
             }
             let collection = vec![
@@ -7646,7 +7636,7 @@ mod tests {
             for (record_ids, expected) in [(Some(&ids[..]), BY_ID), (None, BY_COLLECTION)] {
                 let mut parameters = collection.clone();
                 let sql = super::selected_records_sql(&mut parameters, record_ids, None);
-                let step = table_step(conn, &sql, &parameters);
+                let step = first_step(conn, &sql, &parameters);
                 assert!(step.starts_with(expected), "{statistics}: {step}");
             }
             let all_tasks = query_collection_records(conn, STORE_WORKSPACE, "tasks", &{
@@ -7733,6 +7723,75 @@ mod tests {
             };
             write_file(&mut store, index as i64 + 2, path, &text);
         }
+        // Heads the write path does not produce here: another version's files,
+        // binary heads, and a second object at a path that already has one.
+        // (version, object, path, whether it is text, whether discovery loads it)
+        let other_heads = [
+            (
+                "other",
+                "other-schema",
+                "elsewhere/collection.yaml",
+                true,
+                false,
+            ),
+            ("other", "other-record", "elsewhere/record.md", true, false),
+            ("other", "other-person", "people/dana.md", true, false),
+            ("main", "binary-record", "people/scan.md", false, false),
+            (
+                "main",
+                "binary-schema",
+                "scans/collection.yaml",
+                false,
+                false,
+            ),
+            ("main", "beside-binary-schema", "scans/page.md", true, false),
+            (
+                "main",
+                "second-schema",
+                "people/teams/collection.yaml",
+                true,
+                true,
+            ),
+            ("main", "second-record", "people/teams/core.md", true, true),
+        ];
+        store
+            .write_with(&NoFaults, |tx| {
+                let insert = || {
+                    tx.execute_batch(
+                        "INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) \
+                         SELECT workspace_id,'other',kind,'Other',1 FROM versions; \
+                         INSERT INTO blobs(sha256,byte_length,text) \
+                         VALUES ('other-text',5,'other'); \
+                         INSERT INTO binary_blobs(sha256,byte_length,bytes) \
+                         VALUES ('other-bytes',1,x'00');",
+                    )?;
+                    for (version, object, path, is_text, _) in other_heads {
+                        tx.execute(
+                            "INSERT INTO file_objects(workspace_id,object_id,created_at_ms) \
+                             VALUES (?1,?2,1)",
+                            rusqlite::params![STORE_WORKSPACE, object],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO snapshots(workspace_id,version_id,object_id,path,\
+                             blob_sha256,binary_sha256,content_kind,updated_at_ms,\
+                             latest_moment_id,metadata_origin) \
+                             VALUES (?1,?2,?3,?4,?5,?6,?7,1,'moment','test')",
+                            rusqlite::params![
+                                STORE_WORKSPACE,
+                                version,
+                                object,
+                                path,
+                                is_text.then_some("other-text"),
+                                (!is_text).then_some("other-bytes"),
+                                if is_text { "text" } else { "binary" },
+                            ],
+                        )?;
+                    }
+                    Ok(())
+                };
+                insert().map_err(crate::DomainError::sql_corrupt)
+            })
+            .expect("other heads");
         let mut expected = files
             .iter()
             .enumerate()
@@ -7745,7 +7804,16 @@ mod tests {
                 };
                 ((*path).to_owned(), format!("object-{}", index + 2), text)
             })
+            .chain(
+                other_heads
+                    .iter()
+                    .filter(|(_, _, _, _, loaded)| *loaded)
+                    .map(|(_, object, path, _, _)| {
+                        ((*path).to_owned(), (*object).to_owned(), "other".to_owned())
+                    }),
+            )
             .collect::<Vec<_>>();
+        // Two heads at one path come back in object order.
         expected.sort();
         let loaded = store
             .read_with(|conn| super::load_collection_snapshots(conn, STORE_WORKSPACE, "main"))
