@@ -54,12 +54,15 @@ vi.hoisted(() => {
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
 // The automation each render of the home file modal was asked to show.
 const fileModalFocus = vi.hoisted(() => [] as unknown[]);
+// The file and section each render of the home file modal opened at.
+const fileModalOpened = vi.hoisted(() => [] as { path: string; heading: unknown }[]);
 vi.mock("./CanvasFileModal", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./CanvasFileModal")>();
   return {
     CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
       fileModalRevisions.push(props.revision);
       if (props.automationFocus) fileModalFocus.push(props.automationFocus);
+      fileModalOpened.push({ path: props.path, heading: props.headingTarget });
       return <actual.CanvasFileModal {...props} />;
     },
   };
@@ -1359,6 +1362,47 @@ describe("CanvasRuntimeHost", () => {
     act(() => posted());
     expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
+  it("opens a section a comment links to at that section", async () => {
+    const thread = { id: "thread-s", title: "Steps", createdAtMs: 1, updatedAtMs: 1 };
+    setupBridge({
+      listFileComments: vi.fn(async () => ({
+        fileObjectId: "object-1",
+        canComment: true,
+        comments: [
+          {
+            thread,
+            messages: [
+              {
+                id: "first-s",
+                threadId: thread.id,
+                presentation: { group: "human", hue: null, self: false },
+                authorKind: "human",
+                authorDisplayName: "Sam",
+                body: "Follow @[Notes/steps.md#packing] first.",
+                createdAtMs: 1,
+              },
+            ],
+            resolvedMarks: [],
+            viewerAuthorId: "me",
+          },
+        ],
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+
+    const card = await screen.findByTestId("file-comment");
+    fireEvent.click(within(card).getByLabelText("Open Notes/steps.md at #packing"));
+    await waitFor(() =>
+      expect(fileModalOpened.at(-1)).toEqual({
+        path: "Notes/steps.md",
+        heading: { anchor: "packing", nonce: expect.any(Number) },
+      }),
+    );
   });
 
   it("drops a comment's draft on Escape and keeps the file window open", async () => {
