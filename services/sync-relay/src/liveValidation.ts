@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import type { Socket } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { types as nodeTypes } from "node:util";
 import type { OrderedLiveUpdateCutPolicy } from "@dohc/ydoc-projection/live-journal-validation";
 import type {
   OwnerOutboxAdmission,
@@ -303,9 +304,11 @@ export function createLiveValidationExecutor(
     const auxiliary = work.kind === "activation" || work.kind === "seed";
     const journal = journalOf(work);
     // The edit a journal check is of, read before the check is sent: its caller may change the
-    // bytes while it waits for the answer.
+    // bytes while it waits for the answer. Bytes made in another realm are bytes all the same.
     const edit =
-      work.kind === "journal" && journal !== undefined && work.input.candidate instanceof Uint8Array
+      work.kind === "journal" &&
+      journal !== undefined &&
+      nodeTypes.isUint8Array(work.input.candidate)
         ? checkedInput(work)
         : undefined;
     // An edit not tried again within the retry window is forgotten.

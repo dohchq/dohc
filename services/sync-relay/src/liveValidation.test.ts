@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
@@ -404,6 +405,16 @@ it("marks the edit a check was sent, whatever its caller does to the bytes while
   // The ten was never checked, so its check is an ordinary one. The nine's is fresh.
   expect(await check("beside", 10)).toEqual(answered(false));
   expect(await check("beside", 9)).toEqual(answered(true));
+}, 120_000);
+
+it("marks an edit whose bytes were made in another realm as it marks any other", async () => {
+  const { validate, edit, check } = standIn();
+  expect(await check("beside")).toEqual(answered(false));
+  const foreign = { ...edit("beside"), candidate: runInNewContext("Uint8Array.of(11)") };
+  expect(foreign.candidate instanceof Uint8Array).toBe(false);
+  // Run out beside a replay, it is no verdict, and the same edit again is checked fresh.
+  await expect(validate(foreign)).rejects.toThrow(ranOut);
+  expect(await validate(foreign)).toEqual(answered(true));
 }, 120_000);
 
 it("forgets that an edit ran out once the time to try it again has passed", async () => {

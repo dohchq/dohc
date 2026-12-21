@@ -598,6 +598,11 @@ function journalValidator(
     }
     if (attempt !== undefined && (!resumed || attempt.kind === "accepted")) return attempt;
     keeping!.clear();
+    // The times told are the answering attempt's alone.
+    if (timing) {
+      delete timing.replayMs;
+      delete timing.projectionMs;
+    }
     return attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {});
   }
 
