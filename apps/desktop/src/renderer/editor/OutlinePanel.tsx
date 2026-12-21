@@ -313,32 +313,18 @@ type OutlinePanelProps = {
 export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePanelProps) {
   // The drawn list: it changes only when a heading's text or level does.
   const [headings, setHeadings] = useState<readonly OutlineHeading[]>([]);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const wordCount = useDebouncedWordCount(editor);
 
   // The current headings with their positions, which every edit before a
   // heading moves. The scroll-tracking effect and clicks read them here, so
   // typing redraws nothing.
   const outlineRef = useRef<readonly OutlineHeading[]>(headings);
-  // The active heading is kept by position, so an edit maps it to where its
-  // heading went; the list draws it by index.
-  const activePosRef = useRef<number | null>(null);
-  const activeIndexRef = useRef(-1);
-  const setActivePos = (next: number | null) => {
-    activePosRef.current = next;
-    const current = outlineRef.current;
-    const index = next === null ? -1 : resolveActiveHeadingIndex(current, next);
-    const shown = index >= 0 && current[index]!.pos === next ? index : -1;
-    if (activeIndexRef.current === shown) return;
-    activeIndexRef.current = shown;
-    setActiveIndex(shown);
-  };
+  // Registered by the visible panel so active-position mapping runs strictly
+  // after outlineRef.current is updated in the same transaction callback.
+  const onDocTransactionRef = useRef<((transaction: Transaction) => void) | null>(null);
 
   // Update the heading list synchronously on every doc change, reading again
-  // only the headings an edit touched, and redraw only when it changed. The
-  // word count is handled by useDebouncedWordCount above.
+  // only the headings an edit touched, and redraw only when it changed.
   useEffect(() => {
-    setActivePos(null);
     if (!editor) {
       outlineRef.current = [];
       setHeadings([]);
@@ -359,10 +345,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
         outlineDoc = doc;
       }
       if (!transaction.docChanged) return;
-      const previousActivePos = activePosRef.current;
-      if (previousActivePos !== null) {
-        setActivePos(transaction.mapping.map(previousActivePos));
-      }
+      onDocTransactionRef.current?.(transaction);
     };
 
     showHeadings(extractOutline(outlineDoc));
@@ -407,13 +390,71 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     };
   }, [editor, headingTarget?.anchor, headingTarget?.occurrence, headingTarget?.nonce]);
 
+  if (!editor || headings.length < 2) return null;
+
+  return (
+    <OutlinePanelVisible
+      editor={editor}
+      containerRef={containerRef}
+      headings={headings}
+      outlineRef={outlineRef}
+      onDocTransactionRef={onDocTransactionRef}
+    />
+  );
+}
+
+type OutlinePanelVisibleProps = {
+  editor: Editor;
+  containerRef: RefObject<HTMLDivElement | null>;
+  headings: readonly OutlineHeading[];
+  outlineRef: RefObject<readonly OutlineHeading[]>;
+  onDocTransactionRef: RefObject<((transaction: Transaction) => void) | null>;
+};
+
+function OutlinePanelVisible({
+  editor,
+  containerRef,
+  headings,
+  outlineRef,
+  onDocTransactionRef,
+}: OutlinePanelVisibleProps) {
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const wordCount = useDebouncedWordCount(editor);
+
+  // The active heading is kept by position, so an edit maps it to where its
+  // heading went; the list draws it by index.
+  const activePosRef = useRef<number | null>(null);
+  const activeIndexRef = useRef(-1);
+  const setActivePos = (next: number | null) => {
+    activePosRef.current = next;
+    const current = outlineRef.current;
+    const index = next === null ? -1 : resolveActiveHeadingIndex(current, next);
+    const shown = index >= 0 && current[index]!.pos === next ? index : -1;
+    if (activeIndexRef.current === shown) return;
+    activeIndexRef.current = shown;
+    setActiveIndex(shown);
+  };
+
+  useEffect(() => {
+    setActivePos(null);
+    onDocTransactionRef.current = (transaction: Transaction) => {
+      const previousActivePos = activePosRef.current;
+      if (previousActivePos !== null) {
+        setActivePos(transaction.mapping.map(previousActivePos));
+      }
+    };
+    return () => {
+      onDocTransactionRef.current = null;
+    };
+  }, [editor, onDocTransactionRef]);
+
   // The active heading is the last one at or before the document position
   // under the reading line. One hit test and a read of the headings beside
   // the hit find it each frame, so the cost does not grow with the note's
   // length. Every signal that can move content under that line schedules
   // one frame.
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
+    if (editor.isDestroyed) return;
     const scrollEl = findScrollParent(containerRef.current);
     if (!scrollEl) return;
 
@@ -473,16 +514,24 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
     // Async math/Mermaid rendering and direct table-resize writes do not
     // necessarily dispatch a document update. Observe only DOM changes that
     // can affect layout; ResizeObserver supplies the settled height signal.
+    // Mutations inside editor.view.dom go through scheduleEditUpdate so
+    // ordinary typing/class changes reuse the activeHeadingStillBracketing
+    // fast path instead of forcing posAtCoords on every keystroke.
     const mutationObserver =
       typeof MutationObserver === "undefined"
         ? null
         : new MutationObserver((records) => {
-            if (
-              records.some((record) => record.type === "childList" && record.target === scrollEl)
-            ) {
-              refreshResizeTargets();
+            let scrollContainerMutated = false;
+            let scrollChildrenChanged = false;
+            for (const record of records) {
+              if (record.target === scrollEl) {
+                scrollContainerMutated = true;
+                if (record.type === "childList") scrollChildrenChanged = true;
+              }
             }
-            scheduleUpdate();
+            if (scrollChildrenChanged) refreshResizeTargets();
+            if (scrollContainerMutated) scheduleUpdate();
+            else scheduleEditUpdate();
           });
     mutationObserver?.observe(editor.view.dom, {
       attributes: true,
@@ -544,9 +593,7 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
       resizeObserver?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [editor, containerRef]);
-
-  if (!editor || headings.length < 2) return null;
+  }, [editor, containerRef, outlineRef]);
 
   return (
     <nav

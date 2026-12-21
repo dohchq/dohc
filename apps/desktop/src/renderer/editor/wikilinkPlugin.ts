@@ -34,6 +34,7 @@ type WikilinkRange = {
 };
 
 type WikilinkPreview = WikilinkRange & {
+  id: number;
   display: string;
   resolved: boolean;
   source: boolean;
@@ -43,7 +44,11 @@ type WikilinkState = {
   ranges: WikilinkRange[];
   previews: WikilinkPreview[];
   decorations: DecorationSet;
+  sourceIndices: readonly number[];
+  knownFiles: ReadonlyMap<string, WikilinkFile>;
 };
+
+let nextWikilinkId = 1;
 
 /** State surfaced to React for the autocomplete popover. `active:
  *  false` means no live `[[query` at the cursor. */
@@ -188,82 +193,312 @@ function displayFor(
   return { display: target, resolved: false };
 }
 
+type WikilinkDecoSpec = { wikilinkId?: number };
+
+function decorationsForPreview(r: WikilinkPreview): Decoration[] {
+  // Obsidian-style live preview toggle. When the cursor
+  // is inside the wikilink range, render it as source (the raw
+  // [[path]] text styled lightly) so the user can see and edit
+  // the link in place. When the cursor is outside, render the
+  // pill (preview mode). Without this toggle, the cursor is
+  // invisible whenever it lands inside the hidden-text region.
+  if (r.source) {
+    return [
+      Decoration.inline(
+        r.from,
+        r.to,
+        {
+          class: "dohc-wikilink-source",
+          "data-wikilink-target": r.target,
+        } as Record<string, string>,
+        { wikilinkId: r.id } satisfies WikilinkDecoSpec,
+      ),
+    ];
+  }
+  return [
+    Decoration.widget(
+      r.from,
+      () => makePillElement(r.target, r.display, r.resolved),
+      // side:-1 places the widget before the underlying text so
+      // clicks land on the widget, not on the hidden text behind.
+      {
+        side: -1,
+        ignoreSelection: true,
+        key: JSON.stringify([r.target, r.display, r.resolved]),
+        wikilinkId: r.id,
+      },
+    ),
+    Decoration.inline(
+      r.from,
+      r.to,
+      {
+        class: "dohc-wikilink-hidden",
+        "data-wikilink-source": r.target,
+      } as Record<string, string>,
+      { wikilinkId: r.id } satisfies WikilinkDecoSpec,
+    ),
+  ];
+}
+
 function buildWikilinkDecorations(
   doc: ProseMirrorNode,
   previews: readonly WikilinkPreview[],
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  for (const [index, r] of previews.entries()) {
-    // Obsidian-style live preview toggle. When the cursor
-    // is inside the wikilink range, render it as source (the raw
-    // [[path]] text styled lightly) so the user can see and edit
-    // the link in place. When the cursor is outside, render the
-    // pill (preview mode). Without this toggle, the cursor is
-    // invisible whenever it lands inside the hidden-text region.
-    if (r.source) {
-      decorations.push(
-        Decoration.inline(r.from, r.to, {
-          class: "dohc-wikilink-source",
-          "data-wikilink-target": r.target,
-        } as Record<string, string>),
-      );
-      continue;
-    }
-    decorations.push(
-      Decoration.widget(
-        r.from,
-        () => makePillElement(r.target, r.display, r.resolved),
-        // side:-1 places the widget before the underlying text so
-        // clicks land on the widget, not on the hidden text behind.
-        {
-          side: -1,
-          ignoreSelection: true,
-          key: JSON.stringify([index, r.target, r.display, r.resolved]),
-        },
-      ),
-    );
-    decorations.push(
-      Decoration.inline(r.from, r.to, {
-        class: "dohc-wikilink-hidden",
-        "data-wikilink-source": r.target,
-      } as Record<string, string>),
-    );
+  for (const r of previews) {
+    decorations.push(...decorationsForPreview(r));
   }
   return DecorationSet.create(doc, decorations);
 }
 
-function wikilinkState(
+/** Pure: binary-search sorted non-overlapping ranges for all indices whose
+ *  inclusive span [from, to] contains `cursorPos` (at most 2 for adjacent links). */
+function findSourceIndices(previews: readonly WikilinkPreview[], cursorPos: number): number[] {
+  let lo = 0;
+  let hi = previews.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (previews[mid]!.to < cursorPos) lo = mid + 1;
+    else hi = mid;
+  }
+  const indices: number[] = [];
+  for (let i = lo; i < previews.length; i++) {
+    const r = previews[i]!;
+    if (r.from > cursorPos) break;
+    if (cursorPos >= r.from && cursorPos <= r.to) indices.push(i);
+  }
+  return indices;
+}
+
+function sameIndices(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function findDecorationsById(
+  decorations: DecorationSet,
+  from: number,
+  to: number,
+  id: number,
+): Decoration[] {
+  return decorations.find(from, to, (spec: WikilinkDecoSpec) => spec.wikilinkId === id);
+}
+
+function initWikilinkState(
   doc: ProseMirrorNode,
   ranges: WikilinkRange[],
   knownFiles: ReadonlyMap<string, WikilinkFile>,
   cursorPos: number,
-  previous?: WikilinkState,
 ): WikilinkState {
-  // Callers may mutate a map or its file entries in place. Compare the rendered
-  // values, not map identity, so a transaction can still refresh link titles.
-  const previews = ranges.map((range) => ({
-    ...range,
-    ...displayFor(range.target, knownFiles),
-    source: cursorPos >= range.from && cursorPos <= range.to,
-  }));
-  if (
-    previous &&
-    ranges === previous.ranges &&
-    previews.every((preview, index) => {
-      const old = previous.previews[index];
-      return (
-        old.source === preview.source &&
-        old.display === preview.display &&
-        old.resolved === preview.resolved
-      );
-    })
-  )
-    return previous;
-  return { ranges, previews, decorations: buildWikilinkDecorations(doc, previews) };
+  const sourceIndices: number[] = [];
+  const previews = ranges.map((range, index) => {
+    const source = cursorPos >= range.from && cursorPos <= range.to;
+    if (source) sourceIndices.push(index);
+    return {
+      ...range,
+      id: nextWikilinkId++,
+      ...displayFor(range.target, knownFiles),
+      source,
+    };
+  });
+  return {
+    ranges,
+    previews,
+    decorations: buildWikilinkDecorations(doc, previews),
+    sourceIndices,
+    knownFiles,
+  };
+}
+
+function applySelectionOnly(
+  doc: ProseMirrorNode,
+  old: WikilinkState,
+  cursorPos: number,
+): WikilinkState {
+  const nextSourceIndices = findSourceIndices(old.previews, cursorPos);
+  if (sameIndices(old.sourceIndices, nextSourceIndices)) return old;
+  const toggled = new Set<number>([...old.sourceIndices, ...nextSourceIndices]);
+  const active = new Set<number>(nextSourceIndices);
+  const previews = old.previews.slice();
+  const toRemove: Decoration[] = [];
+  const toAdd: Decoration[] = [];
+  for (const index of toggled) {
+    const prev = previews[index]!;
+    const nextSource = active.has(index);
+    if (prev.source === nextSource) continue;
+    toRemove.push(...findDecorationsById(old.decorations, prev.from, prev.to, prev.id));
+    const updated: WikilinkPreview = { ...prev, source: nextSource };
+    previews[index] = updated;
+    toAdd.push(...decorationsForPreview(updated));
+  }
+  let decorations = old.decorations;
+  if (toRemove.length > 0) decorations = decorations.remove(toRemove);
+  if (toAdd.length > 0) decorations = decorations.add(doc, toAdd);
+  return {
+    ranges: old.ranges,
+    previews,
+    decorations,
+    sourceIndices: nextSourceIndices,
+    knownFiles: old.knownFiles,
+  };
+}
+
+function applyFileRefresh(
+  doc: ProseMirrorNode,
+  old: WikilinkState,
+  knownFiles: ReadonlyMap<string, WikilinkFile>,
+  cursorPos: number,
+): WikilinkState {
+  const previews: WikilinkPreview[] = new Array(old.previews.length);
+  const sourceIndices: number[] = [];
+  const changedIndices: number[] = [];
+  for (let i = 0; i < old.previews.length; i++) {
+    const prev = old.previews[i]!;
+    const { display, resolved } = displayFor(prev.target, knownFiles);
+    const source = cursorPos >= prev.from && cursorPos <= prev.to;
+    if (source) sourceIndices.push(i);
+    if (prev.source === source && prev.display === display && prev.resolved === resolved) {
+      previews[i] = prev;
+    } else {
+      previews[i] = { ...prev, display, resolved, source };
+      changedIndices.push(i);
+    }
+  }
+  if (changedIndices.length === 0) {
+    return knownFiles === old.knownFiles ? old : { ...old, knownFiles };
+  }
+  let decorations: DecorationSet;
+  if (changedIndices.length * 4 < previews.length) {
+    const toRemove: Decoration[] = [];
+    const toAdd: Decoration[] = [];
+    for (const i of changedIndices) {
+      const prev = old.previews[i]!;
+      toRemove.push(...findDecorationsById(old.decorations, prev.from, prev.to, prev.id));
+      toAdd.push(...decorationsForPreview(previews[i]!));
+    }
+    decorations = old.decorations.remove(toRemove).add(doc, toAdd);
+  } else {
+    decorations = buildWikilinkDecorations(doc, previews);
+  }
+  return {
+    ranges: old.ranges,
+    previews,
+    decorations,
+    sourceIndices,
+    knownFiles,
+  };
+}
+
+function applyDocChange(
+  tr: Transaction,
+  doc: ProseMirrorNode,
+  old: WikilinkState,
+  knownFiles: ReadonlyMap<string, WikilinkFile>,
+  cursorPos: number,
+  refreshFiles: boolean,
+): WikilinkState {
+  // Use documentChange's diff-derived mapping (not tr.mapping) so whole-doc
+  // synced replacements and undos keep decorations on unchanged blocks.
+  const { textblocks, mapping } = documentChange(tr.before, doc);
+  const first = textblocks[0]?.pos ?? 0;
+  const last = textblocks.at(-1);
+  const end = last ? last.pos + last.node.nodeSize : 0;
+  const rescanned = (pos: number) => pos > first && pos < end;
+
+  let decorations = old.decorations.map(mapping, doc);
+  const toRemove: Decoration[] = [];
+  const toAdd: Decoration[] = [];
+  const movedPreviews: WikilinkPreview[] = [];
+
+  for (const prev of old.previews) {
+    const from = mapping.map(prev.from, 1);
+    const to = mapping.map(prev.to, -1);
+    const kept = to - from === prev.to - prev.from && !rescanned(from);
+    if (!kept) {
+      const lo = Math.min(mapping.map(prev.from, -1), from);
+      const hi = Math.max(mapping.map(prev.to, 1), to);
+      toRemove.push(...findDecorationsById(decorations, lo, hi, prev.id));
+      continue;
+    }
+    const source = cursorPos >= from && cursorPos <= to;
+    let display = prev.display;
+    let resolved = prev.resolved;
+    let visualChanged = source !== prev.source;
+    if (refreshFiles) {
+      const next = displayFor(prev.target, knownFiles);
+      if (next.display !== display || next.resolved !== resolved) {
+        display = next.display;
+        resolved = next.resolved;
+        visualChanged = true;
+      }
+    }
+    if (visualChanged) {
+      toRemove.push(...findDecorationsById(decorations, from, to, prev.id));
+      const updated: WikilinkPreview = { ...prev, from, to, display, resolved, source };
+      movedPreviews.push(updated);
+      toAdd.push(...decorationsForPreview(updated));
+    } else if (from === prev.from && to === prev.to) {
+      movedPreviews.push(prev);
+    } else {
+      movedPreviews.push({ ...prev, from, to });
+    }
+  }
+
+  const foundPreviews: WikilinkPreview[] = [];
+  for (const { node, pos } of textblocks) {
+    for (const range of textblockWikilinkRanges(node, pos + 1)) {
+      const preview: WikilinkPreview = {
+        ...range,
+        id: nextWikilinkId++,
+        ...displayFor(range.target, knownFiles),
+        source: cursorPos >= range.from && cursorPos <= range.to,
+      };
+      foundPreviews.push(preview);
+      toAdd.push(...decorationsForPreview(preview));
+    }
+  }
+
+  // Merge two sorted arrays in linear O(W) time instead of O(W log W) sorting.
+  const previews: WikilinkPreview[] = new Array(movedPreviews.length + foundPreviews.length);
+  const ranges: WikilinkRange[] = new Array(previews.length);
+  const sourceIndices: number[] = [];
+  let mi = 0;
+  let fi = 0;
+  let out = 0;
+  while (mi < movedPreviews.length && fi < foundPreviews.length) {
+    const next =
+      movedPreviews[mi]!.from <= foundPreviews[fi]!.from
+        ? movedPreviews[mi++]!
+        : foundPreviews[fi++]!;
+    previews[out] = next;
+    ranges[out] = { from: next.from, to: next.to, target: next.target };
+    if (next.source) sourceIndices.push(out);
+    out++;
+  }
+  while (mi < movedPreviews.length) {
+    const next = movedPreviews[mi++]!;
+    previews[out] = next;
+    ranges[out] = { from: next.from, to: next.to, target: next.target };
+    if (next.source) sourceIndices.push(out);
+    out++;
+  }
+  while (fi < foundPreviews.length) {
+    const next = foundPreviews[fi++]!;
+    previews[out] = next;
+    ranges[out] = { from: next.from, to: next.to, target: next.target };
+    if (next.source) sourceIndices.push(out);
+    out++;
+  }
+
+  if (toRemove.length > 0) decorations = decorations.remove(toRemove);
+  if (toAdd.length > 0) decorations = decorations.add(doc, toAdd);
+
+  return { ranges, previews, decorations, sourceIndices, knownFiles };
 }
 
 /** Build the plugin.
- *  - getKnownFiles: callback for the resolver (live).
+ *  - getKnownFiles: callback for the resolver (live). Callers replacing the
+ *    map or dispatching `tr.setMeta(wikilinkPluginKey, true)` trigger a link
+ *    title/resolved refresh.
  *  - onAutocompleteChange: called whenever the autocomplete state
  *    changes (used by the parent React component to render the
  *    popover). */
@@ -276,7 +511,7 @@ export function makeWikilinkPlugin(
       key: wikilinkPluginKey,
       state: {
         init(_, instance) {
-          return wikilinkState(
+          return initWikilinkState(
             instance.doc,
             computeWikilinkRanges(instance.doc),
             getKnownFiles(),
@@ -285,13 +520,23 @@ export function makeWikilinkPlugin(
         },
         apply(tr, old, _oldState, newState) {
           if (!tr.docChanged && !tr.selectionSet && !tr.getMeta(wikilinkPluginKey)) return old;
-          return wikilinkState(
-            newState.doc,
-            tr.docChanged ? mapWikilinkRanges(old.ranges, tr) : old.ranges,
-            getKnownFiles(),
-            newState.selection.from,
-            tr.docChanged ? undefined : old,
-          );
+          const knownFiles = getKnownFiles();
+          const refreshFiles =
+            Boolean(tr.getMeta(wikilinkPluginKey)) || knownFiles !== old.knownFiles;
+          if (tr.docChanged) {
+            return applyDocChange(
+              tr,
+              newState.doc,
+              old,
+              knownFiles,
+              newState.selection.from,
+              refreshFiles,
+            );
+          }
+          if (refreshFiles) {
+            return applyFileRefresh(newState.doc, old, knownFiles, newState.selection.from);
+          }
+          return applySelectionOnly(newState.doc, old, newState.selection.from);
         },
       },
       props: {

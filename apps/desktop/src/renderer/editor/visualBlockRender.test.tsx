@@ -4,6 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
+import { EditorState } from "@tiptap/pm/state";
+import { EditorView } from "@tiptap/pm/view";
+import { getDohcProseMirrorSchema, parseRichdocMarkdown } from "@dohc/ydoc-projection";
+import { createVisualBlockStore, makeVisualBlockPlugin } from "./visualBlockRender";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 const docs: Y.Doc[] = [];
@@ -102,5 +106,64 @@ describe("MarkdownEditor visual blocks", () => {
       kind: "inline",
       html: "<p>Interactive chart</p><script>document.title='ok'</script>",
     });
+  });
+
+  it("skips querySelector on unrelated typing before visual blocks and refreshes store if a host detaches", () => {
+    const schema = getDohcProseMirrorSchema();
+    const doc = schema.nodeFromJSON(
+      parseRichdocMarkdown(
+        [
+          "Lead paragraph for typing",
+          "",
+          "```svg",
+          '<svg viewBox="0 0 80 40"><rect width="80" height="40" fill="#0ea5e9"/></svg>',
+          "```",
+          "",
+          "```svg",
+          '<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15"/></svg>',
+          "```",
+        ].join("\n"),
+      ),
+    );
+    const store = createVisualBlockStore();
+    const hostEl = document.createElement("div");
+    document.body.appendChild(hostEl);
+    const view = new EditorView(hostEl, {
+      state: EditorState.create({
+        schema,
+        doc,
+        plugins: [makeVisualBlockPlugin(store)],
+      }),
+    });
+    expect(store.getSnapshot()).toHaveLength(2);
+
+    let qsCalls = 0;
+    const origQs = view.dom.querySelector.bind(view.dom);
+    vi.spyOn(view.dom, "querySelector").mockImplementation((sel: string) => {
+      if (sel.includes("dohc-visual-block-host")) qsCalls += 1;
+      return origQs(sel);
+    });
+
+    // Typing before the visual blocks shifts their positions without changing visual blocks
+    let pos = 5;
+    for (let i = 0; i < 10; i++) {
+      view.dispatch(view.state.tr.insertText("x", pos));
+      pos += 1;
+    }
+    expect(qsCalls).toBe(0);
+    expect(store.getSnapshot()).toHaveLength(2);
+
+    // Simulate an external DOM redraw detaching a cached host without bumping syncVersion
+    const originalHost = store.getSnapshot()[0]!.host;
+    const replacementHost = document.createElement("div");
+    replacementHost.className = "dohc-visual-block-host";
+    replacementHost.dataset.visualId = store.getSnapshot()[0]!.id;
+    originalHost.replaceWith(replacementHost);
+
+    view.dispatch(view.state.tr.insertText("y", pos));
+    expect(store.getSnapshot()[0]!.host).toBe(replacementHost);
+
+    view.destroy();
+    hostEl.remove();
   });
 });
