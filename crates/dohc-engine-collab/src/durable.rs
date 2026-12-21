@@ -4295,15 +4295,26 @@ mod append_compaction_query_tests {
 
     #[test]
     fn a_format_two_note_with_fields_and_removed_text_reads_back() {
-        let note = crate::ydoc::format_two_note_for_test("# Title\n\nA paragraph.\n\n- one\n- two");
+        let note = crate::ydoc::format_two_note_for_test(
+            "# Title\n\nA paragraph.\n\nTyped, then removed.\n\n- one\n- two",
+        );
         note.frontmatter_set_value(
             "details",
             serde_json::json!({ "b": [1, -2.5, "three"], "a": { "nested": true } }),
         )
         .expect("a field");
-        note.richdoc_append_paragraph("Typed, then removed.");
         note.frontmatter_set("details", "replaced")
             .expect("a field");
+        let before = note.delete_set();
+        note.rewrite_content_to_markdown_for_fold(
+            ContentKind::Richdoc,
+            "# Title\n\nA paragraph.\n\n- one\n- two",
+        )
+        .expect("the body without its second paragraph");
+        assert!(
+            note.delete_set() != before,
+            "removing the paragraph deleted nothing"
+        );
         assert!(snapshot_reads_back(&note, &note.encode_full_state()));
     }
 

@@ -455,7 +455,11 @@ fn an_update_holding_or_naming_a_clock_past_the_ones_yrs_orders_is_refused() {
     let placed = vec![
         1, 1, 3, 0, 0x84, 9, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 1, b'a', 0,
     ];
-    for update in [&held, &deleted, &placed] {
+    // One letter of client 9 at clock 2^32, written wider than yrs reads.
+    let mut wide = vec![1, 1, 9, 0x80, 0x80, 0x80, 0x80, 0x10, 0x04, 1, 9];
+    wide.extend_from_slice(b"plainText");
+    wide.extend_from_slice(&[1, b'a', 0]);
+    for update in [&held, &deleted, &placed, &wide] {
         let refused = append(&mut ts, &key, update);
         assert!(
             matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
