@@ -37,7 +37,8 @@ export function useSharedRoomDraft(viewWorkspaceId: string, room: SharedRoom): T
 /**
  * The Room a received canvas came with, read and posted to under the Room's
  * own chat grant. The view's workspace id only scopes this device's copy and
- * drafts. Only a private question starts this person's agent. Each check of the Room hands it a new `room`.
+ * drafts. Only a private question starts this person's agent.
+ * Each check of the Room hands it a new `room`.
  */
 export function SharedRoomPanel(props: {
   viewWorkspaceId: string;
@@ -135,6 +136,10 @@ export function SharedRoomPanel(props: {
     roomShareId: room.roomShareId,
   });
   const { onAskAgent } = question;
+  const canAskAgent = useCallback(
+    (message: ChatMessageRecord) => message.authorUserId !== room.recipientUserId,
+    [room.recipientUserId],
+  );
   // Ask from a thread returns to the Room, then brings the Room into view.
   const askAgent = useCallback(
     (message: ChatMessageRecord, closeThread: () => void) =>
@@ -167,7 +172,7 @@ export function SharedRoomPanel(props: {
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         onAskAgent={askAgent}
-        canAskAgent={(message) => message.authorUserId !== room.recipientUserId}
+        canAskAgent={canAskAgent}
         asking={!!question.panel}
         room={{
           title: "Room",

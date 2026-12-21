@@ -711,15 +711,18 @@ describe("EngineRelayClient", () => {
     });
     const send = vi.spyOn<EngineDaemonClient, "sendRequest">(daemon, "sendRequest");
     const { client, sessions } = await harness(daemon);
+    const onApplied = vi.fn();
     try {
       await expect(
         client.pullSharedChannel({
           shareId: "room",
           channelWireId: "channel",
           signal: stop.signal,
+          onApplied,
         }),
       ).rejects.toThrow("Stopped");
       expect(pages).toBe(1);
+      expect(onApplied).toHaveBeenCalledOnce();
       expect(
         send.mock.calls.find(([request]) => request.method === "share.channel.pull")?.[3],
       ).toBe(stop.signal);

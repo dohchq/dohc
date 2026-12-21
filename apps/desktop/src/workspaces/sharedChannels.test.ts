@@ -167,6 +167,24 @@ describe("syncJoinedSharedChannels", () => {
 });
 
 describe("relayFetchWithTimeout", () => {
+  it("keeps the share-detail deadline and lets the caller stop first", async () => {
+    const stalled: typeof fetch = (_input, init) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+      });
+    const url = "https://relay.test/sync/shares/canvas";
+    const caller = new AbortController();
+    const request = relayFetchWithTimeout(25, stalled);
+    const stopped = request(url, { signal: caller.signal });
+    caller.abort(Error("Stopped"));
+    await expect(stopped).rejects.toThrow("Stopped");
+    const waiting = new AbortController();
+    await expect(request(url, { signal: waiting.signal })).rejects.toMatchObject({
+      name: "TimeoutError",
+    });
+    expect(waiting.signal.aborted).toBe(false);
+  }, 2000);
+
   it("aborts a hung relay fetch after the timeout instead of blocking the caller forever", async () => {
     const hungFetch: typeof fetch = (_input, init) =>
       new Promise<Response>((_resolve, reject) => {

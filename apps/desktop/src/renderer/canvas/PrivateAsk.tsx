@@ -233,7 +233,8 @@ function Question({ source, close, addToDraft, roomShareId, setup }: Props) {
                 {(destination.error !== null ||
                   (destination.value && !verified && !destination.pending)) && (
                   <p role="alert" className="text-sm text-danger">
-                    Couldn’t confirm you can still post in this Room. Your draft hasn’t changed.
+                    Couldn’t add the answer to this Room. Your draft hasn’t changed. You can still
+                    copy the answer.
                   </p>
                 )}
                 <footer className="mt-4 flex flex-wrap justify-end gap-2">

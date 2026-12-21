@@ -222,6 +222,9 @@ export function useRoomQuestion({
   focusComposer?: () => void;
 }) {
   const scope = JSON.stringify([workspaceId, folder, roomShareId]);
+  // Keep the live draft subscribed when Ask takes the composer's place.
+  // Storage can be full and other views can still append attachments.
+  useLayoutEffect(() => draft?.subscribe(() => {}), [draft]);
   const [ask, setAsk] = useState<{
     messageId: string;
     threadId: string;
@@ -237,7 +240,7 @@ export function useRoomQuestion({
     [draft, scope],
   );
   const close = useCallback(() => setAsk(undefined), []);
-  const panel = ask && (
+  const panel = ask && ask.scope === scope && (
     <PrivateAsk
       source={{
         workspaceId,

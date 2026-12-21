@@ -8226,23 +8226,18 @@ function roomOf(
   workspaceId: string,
   shareView: NonNullable<RegistryEntry["shareView"]>,
   relay: { baseUrl: string; token: string },
+  ask?: { signal?: AbortSignal },
 ): Promise<LinkedRoom | null> {
   return resolveLinkedRoom(
-    { workspaceId, shareView },
+    { workspaceId, shareView, forPrivateAsk: !!ask },
     { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
+    ask?.signal,
   );
 }
 
-async function refreshLinkedRoom(
-  workspaceId: string,
-  client: Parameters<typeof pullLinkedRoom>[0],
-  room: LinkedRoom,
-  signal?: AbortSignal,
-) {
-  if ((await pullLinkedRoom(client, room, signal)).applied > 0) {
-    signalChatWrite(workspaceId);
-    notifyRenderer({ workspaceId, chatChanged: true });
-  }
+function linkedRoomChanged(workspaceId: string) {
+  signalChatWrite(workspaceId);
+  notifyRenderer({ workspaceId, chatChanged: true });
 }
 
 async function withReceivedRelay<Result>(
@@ -8268,31 +8263,25 @@ const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
 // A received canvas's Room pushes only when its person writes there or asks
 // to send again: no Refresh or pull sends it.
 const linkedRoomSync = createLinkedRoomSync({
-  changed: (workspaceId) => {
-    signalChatWrite(workspaceId);
-    notifyRenderer({ workspaceId, chatChanged: true });
-  },
+  changed: linkedRoomChanged,
   reach: (workspaceId, push) =>
     withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
 });
 
-// The write gate's question, asked on each write without holding the workspace.
+// A post checks the live Room. A private question also holds its canvas grant.
 async function linkedRoomFor(
   workspaceId: string,
-  signal?: AbortSignal,
+  ask?: { signal?: AbortSignal },
 ): Promise<LinkedRoom | null> {
   await warmCredentialCache();
   const view = findWorkspace(workspaceId)?.shareView;
   const credentials = cachedCredentials;
   if (!view || !joinedByAccount(view, credentials)) return null;
-  return await resolveLinkedRoom(
-    { workspaceId, shareView: view },
-    {
-      baseUrl: credentials.relayUrl,
-      token: credentials.token,
-      fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
-    },
-    signal,
+  return await roomOf(
+    workspaceId,
+    view,
+    { baseUrl: credentials.relayUrl, token: credentials.token },
+    ask,
   );
 }
 
@@ -8623,7 +8612,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
     assertCurrent: scope.assertCurrent,
     relayJson: relayShareJsonWithCredentials,
   });
-  const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
+  const relay = { baseUrl: credentials.relayUrl, token: credentials.token, fetch: relayShareFetch };
   const result = await readReceivedCanvas(
     {
       rootPath: workspace.rootPath,
@@ -10838,14 +10827,20 @@ const chatScope = createChatScopeCapability({
 });
 
 const readRoomMessage = createLinkedRoomReader({
-  resolve: linkedRoomFor,
+  resolve: (id, signal) => linkedRoomFor(id, { signal }),
   async pull(id, room, signal) {
     const pulled = await withReceivedRelay(id, async (workspace, relay) => {
       signal?.throwIfAborted();
       const view = workspace.shareView;
-      if (view?.shareId !== room.fileShareId || view.recipientUserId !== room.recipientUserId)
+      if (
+        view?.shareId !== room.fileShareId ||
+        view.ended ||
+        view.recipientUserId !== room.recipientUserId
+      )
         return false;
-      await refreshLinkedRoom(id, linkedRoomRelay(workspace, relay).client, room, signal);
+      await pullLinkedRoom(linkedRoomRelay(workspace, relay).client, room, signal, () =>
+        linkedRoomChanged(id),
+      );
       return true;
     });
     if (!pulled) throw Error("Could not verify this Room.");

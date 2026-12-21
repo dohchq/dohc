@@ -52,6 +52,7 @@ function resolve(
   bodies: { canvas?: Body | null; room?: Body | null } = {},
   view: ShareViewIdentity = VIEW,
   signal?: AbortSignal,
+  forPrivateAsk = false,
 ) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
     const body = String(url).endsWith("/canvas-share")
@@ -64,7 +65,7 @@ function resolve(
     return body ? Response.json(body) : new Response(null, { status: 404 });
   });
   const result = resolveLinkedRoom(
-    { workspaceId: "view", shareView: view },
+    { workspaceId: "view", shareView: view, forPrivateAsk },
     { baseUrl: "https://relay.test", token: "t", fetch },
     signal,
   );
@@ -293,7 +294,7 @@ describe("the linked Room reader", () => {
     } = {},
   ) {
     const rooms = [...(patch.rooms ?? [ROOM])];
-    const resolve = vi.fn(async () => (rooms.length > 1 ? rooms.shift()! : rooms[0]!));
+    const resolve = vi.fn(async () => (rooms.length > 1 ? rooms.shift() : rooms[0]) ?? null);
     const pull = vi.fn(patch.pull ?? (async () => undefined));
     const store = {
       listChannels: vi.fn(async () => [
@@ -320,6 +321,32 @@ describe("the linked Room reader", () => {
     authorKind: "human",
     createdAtMs: 7,
   };
+  it.each([
+    { access: "comment", generation: 3 },
+    { generation: 3 },
+    { grantId: "replaced" },
+    { access: "comment" },
+  ])(
+    "rejects a changed canvas during a pull even when the Room stays writable %j",
+    async (change) => {
+      const view = {
+        ...VIEW,
+        receivedIdentity: { receivedSource: SOURCE, grantId: "g1", generation: 2 },
+        grantedSelector: { paths: [CANVAS], versionId: null, access: "edit" as const },
+      };
+      let canvas = canvasBody({ access: "edit" });
+      const test = reader();
+      test.resolve.mockImplementation(() => resolve({ canvas }, view, undefined, true).result);
+      test.pull.mockImplementationOnce(async () => {
+        canvas = { ...canvas, ...change };
+      });
+      await expect(test.read("view", "t1", "m1")).resolves.toBeNull();
+      expect(test.pull).toHaveBeenCalledOnce();
+      expect(test.store.getMessage).not.toHaveBeenCalled();
+      await expect(test.read("view", "t1", "m1")).resolves.toBeNull();
+      expect(test.pull).toHaveBeenCalledOnce();
+    },
+  );
   // The Room as the read confirmed it, so a caller can hold on to that grant.
   const READ = { room: ROOM, message: MESSAGE };
 
@@ -469,11 +496,13 @@ describe("pullLinkedRoom", () => {
       grant: { grantId: "g2", generation: 2 },
     } satisfies LinkedRoom;
     const signal = new AbortController().signal;
-    await expect(pullLinkedRoom(client, room, signal)).resolves.toEqual({ applied: 1 });
+    const onApplied = vi.fn();
+    await pullLinkedRoom(client, room, signal, onApplied);
     expect(client.pullSharedChannel).toHaveBeenCalledWith({
       shareId: "room-share",
       channelWireId: "room-wire",
       signal,
+      onApplied,
     });
     expect(client.pushSharedChannel).not.toHaveBeenCalled();
   });
