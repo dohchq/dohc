@@ -41,8 +41,8 @@ export interface CollectionStoreState {
 export interface CollectionStore {
   getState(): CollectionStoreState;
   subscribe(listener: () => void): () => void;
-  /** Re-runs the current query. Call on invalidation events from the host. */
-  refresh(): Promise<void>;
+  /** Supply paths only when they cover every affected record, including resolved labels. */
+  refresh(paths?: readonly string[]): Promise<void>;
   /** Merges `input` into the query, drops the cursor, and re-runs. */
   setQuery(input: Partial<CollectionQueryInput>): Promise<void>;
   /**
@@ -56,6 +56,8 @@ export interface CollectionStore {
 export interface CollectionStoreOptions {
   collectionPath: string;
   executor: CollectionQueryExecutor;
+  /** Transfer host read receipts only when a winning response reuses a record. */
+  onReuseRecord?: (kept: CollectionRecord, fresh: CollectionRecord) => void;
 }
 
 function groupKey(value: CollectionValue): string {
@@ -83,6 +85,29 @@ function mergeGroups(
   return merged;
 }
 
+// Records are plain transport data, including nested values and bigint. Compare
+// all of it, including validation, resolved labels and delivery status.
+function sameData(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left))
+    return (
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameData(value, right[index]))
+    );
+  if (Array.isArray(right)) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(right, key) &&
+        sameData((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
+    )
+  );
+}
+
 export function createCollectionStore(options: CollectionStoreOptions): CollectionStore {
   const { collectionPath, executor } = options;
   const listeners = new Set<() => void>();
@@ -107,10 +132,35 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
     for (const listener of listeners) listener();
   }
 
+  function reuse(previous: CollectionRecord | undefined, fresh: CollectionRecord) {
+    if (!previous || !sameData(previous, fresh)) return fresh;
+    options.onReuseRecord?.(previous, fresh);
+    return previous;
+  }
+
+  function refresh(paths?: readonly string[]) {
+    const { query, records, status, groups } = state;
+    // Overlapping invalidations must include the earlier edit too. Only a
+    // settled, unfiltered view has a known path/id position for each file.
+    const index =
+      status === "ready" &&
+      !loadingMore &&
+      !groups &&
+      paths?.length === 1 &&
+      !query.filter &&
+      !query.search &&
+      !query.groupBy &&
+      !query.sort?.length
+        ? records.findIndex((record) => record.path === paths[0])
+        : -1;
+    return run(query, null, records.length, index);
+  }
+
   async function run(
     query: CollectionQueryInput,
     cursor: CollectionQueryCursor | null,
     restore = 0,
+    index = -1,
   ): Promise<void> {
     const token = ++requestToken;
     if (!cursor) {
@@ -118,6 +168,35 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
       setState({ status: "loading", query });
     }
     try {
+      if (index >= 0) {
+        const previous = state.records[index - 1];
+        const current = state.records[index]!;
+        const page = await executor({
+          collectionPath,
+          ...query,
+          limit: 1,
+          ...(previous
+            ? { cursor: { sortValues: [], recordPath: previous.path, recordId: previous.id } }
+            : {}),
+        });
+        if (token !== requestToken) return;
+        const fresh = page.records[0];
+        // A deletion, rename or replacement shifts the page. Restore the
+        // full depth below instead of overwriting a neighbour or losing a row.
+        const hasMore = index < state.records.length - 1 || state.nextCursor !== null;
+        if (
+          sameData(page.collection, state.collection) &&
+          (page.nextCursor !== null) === hasMore &&
+          page.records.length === 1 &&
+          fresh?.id === current.id &&
+          fresh.path === current.path
+        ) {
+          const records = state.records.slice();
+          records[index] = reuse(current, fresh);
+          setState({ status: "ready", collection: page.collection, records, error: null });
+          return;
+        }
+      }
       // An invalidation must not briefly replace a long table with page one.
       // Restore its loaded depth before publishing, within the engine's 500-row limit.
       const records = cursor ? state.records.slice() : [];
@@ -136,6 +215,24 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
         groups = mergeGroups(groups, result.groups);
         next = result.nextCursor;
       } while (next && result.records.length > 0 && records.length < restore);
+      // Reconcile after the final token check. A superseded page must never
+      // advance a retained record's write acknowledgements.
+      if (
+        !cursor &&
+        state.records.length &&
+        result.collection.objectId === state.collection?.objectId
+      ) {
+        const previous = new Map(state.records.map((record) => [record.path, record]));
+        for (const [i, record] of records.entries())
+          records[i] = reuse(previous.get(record.path), record);
+        if (groups) {
+          const byPath = new Map(records.map((record) => [record.path, record]));
+          groups = groups.map((group) => ({
+            ...group,
+            records: group.records.map((record) => byPath.get(record.path) ?? record),
+          }));
+        }
+      }
       setState({
         status: "ready",
         collection: result.collection,
@@ -159,7 +256,7 @@ export function createCollectionStore(options: CollectionStoreOptions): Collecti
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    refresh: () => run(state.query, null, state.records.length),
+    refresh,
     setQuery: (input) => run({ ...state.query, ...input }, null),
     loadMore() {
       if (loadingMore || !state.nextCursor || state.status !== "ready") {

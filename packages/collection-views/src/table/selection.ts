@@ -39,11 +39,18 @@ export function useTableSelection(ordered: CollectionRecord[], fields: FieldDefi
     if (fromRow < 0 || fromColumn < 0 || (fromRow === row && fromColumn === column))
       return setSelected(cell);
     setCurrent(cell);
-    setSpan({
+    // A vertical drag only changes the boundary rows.
+    const columns = between(fields, fromColumn, column).map((item) => item.name);
+    setSpan((previous) => ({
       origin,
       rows: new Set(between(ordered, fromRow, row).map((item) => item.id)),
-      columns: new Set(between(fields, fromColumn, column).map((item) => item.name)),
-    });
+      columns:
+        previous &&
+        previous.columns.size === columns.length &&
+        columns.every((name) => previous.columns.has(name))
+          ? previous.columns
+          : new Set(columns),
+    }));
   };
   const range = useMemo<CellRange | null>(() => {
     if (!span || !selected) return null;

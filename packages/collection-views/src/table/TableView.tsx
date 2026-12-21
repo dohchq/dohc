@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -10,8 +11,8 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
-import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import {
@@ -387,14 +388,25 @@ export interface TableViewProps {
   onPasteRows?: (text: string, labels: string[]) => string | void;
 }
 
-const TABLE_FEATURES = tableFeatures({});
 /** The first field names the record, so it gets room to read. */
 const TITLE_COLUMN_WIDTH = 260;
 const ROW_HEIGHT = 36;
 const HEADER_HEIGHT = 36;
 /** How close to the end of the loaded rows `onNearEnd` starts firing. */
 const NEAR_END_ROWS = 20;
-const helper = createColumnHelper<typeof TABLE_FEATURES, CollectionRecord>();
+const indexedValues = new WeakMap<CollectionRecord, Map<string, CollectionIndexedValue>>();
+
+function valueFor(record: CollectionRecord, field: string) {
+  let values = indexedValues.get(record);
+  if (!values) {
+    values = new Map();
+    for (const entry of record.values) {
+      if (!values.has(entry.field)) values.set(entry.field, entry);
+    }
+    indexedValues.set(record, values);
+  }
+  return values.get(field);
+}
 
 function defaultColumnWidth(field: FieldDefinition, index: number): number {
   if (index === 0 && field.type === "text") return TITLE_COLUMN_WIDTH;
@@ -922,6 +934,165 @@ interface EditingCell extends TableCell {
   typed?: string;
 }
 
+const TableRow = memo(function TableRow({
+  row,
+  rowIndex,
+  start,
+  rowOffset,
+  fields,
+  widths,
+  gutter,
+  addFieldWidth,
+  current,
+  selectedColumn,
+  selectedCellId,
+  describedBy,
+  rangeColumns,
+  top,
+  bottom,
+  arriving,
+  onArrived,
+  recordName,
+  onOpenRecord,
+  onRecordMenu,
+  changeMarks,
+  click,
+  renderCell,
+}: Pick<TableViewProps, "recordName" | "onOpenRecord" | "onRecordMenu" | "changeMarks"> & {
+  row: CollectionRecord;
+  rowIndex: number;
+  start: number;
+  rowOffset: number;
+  fields: FieldDefinition[];
+  widths: number[];
+  gutter: number;
+  addFieldWidth: number;
+  current: boolean;
+  selectedColumn?: number;
+  selectedCellId: string;
+  describedBy?: string;
+  rangeColumns?: ReadonlySet<string>;
+  top: boolean;
+  bottom: boolean;
+  arriving: boolean;
+  onArrived: (id: string) => void;
+  click: RefObject<(row: number, column: number, edit: boolean) => void>;
+  renderCell: (record: CollectionRecord, field: FieldDefinition) => ReactNode;
+}) {
+  return (
+    <div
+      role="row"
+      data-index={rowIndex}
+      aria-rowindex={rowIndex + 2}
+      data-highlighted={selectedColumn !== undefined || undefined}
+      data-in-range={rangeColumns ? true : undefined}
+      aria-current={current ? "true" : undefined}
+      className={`group absolute left-0 top-0 flex w-full ${arriving ? "dohc-arrive" : ""}`}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) onArrived(row.id);
+      }}
+      onContextMenu={
+        onRecordMenu &&
+        ((event) => {
+          // Selected text keeps the window's Copy menu, and a dialog or card a
+          // cell opened over the page is not the row.
+          const target = event.target;
+          const selection = window.getSelection();
+          if (
+            !(target instanceof Element) ||
+            !event.currentTarget.contains(target) ||
+            target.closest("[popover]") ||
+            (selection &&
+              !selection.isCollapsed &&
+              event.currentTarget.contains(selection.anchorNode))
+          )
+            return;
+          event.preventDefault();
+          onRecordMenu(row, { x: event.clientX, y: event.clientY }, false);
+        })
+      }
+      style={{
+        height: ROW_HEIGHT,
+        transform: `translateY(${start - HEADER_HEIGHT}px)`,
+      }}
+    >
+      {onOpenRecord ? (
+        <div
+          role="gridcell"
+          className="dohc-grid-gutter sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-r border-line"
+          style={{ width: gutter }}
+        >
+          {changeMarks ? <RowChangeBar marks={changeMarks} recordId={row.id} /> : null}
+          <button
+            type="button"
+            // Ctrl+Enter opens the selected record without a Tab stop per row.
+            tabIndex={-1}
+            aria-label={`Open ${recordName?.(row) ?? recordLabel(row)}`}
+            title="Open record"
+            className="relative grid size-full place-items-center text-[12px] tabular-nums hover:text-hue-teal"
+            onClick={() => onOpenRecord(row)}
+          >
+            <span aria-hidden>{rowOffset + rowIndex + 1}</span>
+            <Maximize2 size={14} strokeWidth={1.9} aria-hidden />
+          </button>
+        </div>
+      ) : null}
+      {fields.map((field, index) => {
+        const isSelected = selectedColumn === index;
+        const inRange = rangeColumns?.has(field.name);
+        const edges =
+          rangeColumns && inRange
+            ? [
+                top ? "t" : "",
+                bottom ? "b" : "",
+                !fields[index - 1] || !rangeColumns.has(fields[index - 1]!.name) ? "l" : "",
+                !fields[index + 1] || !rangeColumns.has(fields[index + 1]!.name) ? "r" : "",
+              ].join("")
+            : undefined;
+        const isPinned = index === 0;
+        return (
+          <div
+            key={field.name}
+            role="gridcell"
+            id={isSelected ? selectedCellId : undefined}
+            data-table-column={index}
+            data-active={isSelected || undefined}
+            aria-selected={isSelected || inRange || undefined}
+            data-edges={edges || undefined}
+            aria-describedby={isSelected ? describedBy : undefined}
+            className={`dohc-grid-cell flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2.5 text-ink ${isPinned ? "sticky z-[5] font-medium" : "relative"}`}
+            style={isPinned ? { width: widths[index], left: gutter } : { width: widths[index] }}
+            onClick={(event) => {
+              // A dialog the host's button opens is the cell's
+              // child in React, not on the page.
+              if (event.currentTarget.contains(event.target as Node))
+                click.current(
+                  rowIndex,
+                  index,
+                  !!(event.target as Element).closest(
+                    event.detail === 0 ? "[data-edit-cell],[data-cell-value]" : "[data-edit-cell]",
+                  ),
+                );
+            }}
+          >
+            {isPinned && !onOpenRecord && changeMarks ? (
+              <RowChangeBar marks={changeMarks} recordId={row.id} />
+            ) : null}
+            {renderCell(row, field)}
+          </div>
+        );
+      })}
+      {addFieldWidth > 0 ? (
+        <div
+          aria-hidden
+          className="shrink-0 grow border-b border-line"
+          style={{ width: addFieldWidth }}
+        />
+      ) : null}
+    </div>
+  );
+});
+
 export function TableView({
   schema,
   records,
@@ -1029,6 +1200,9 @@ export function TableView({
   const pinRun = useRef(0);
   const saves = useRef(0);
   const arriving = useRef(new Set<string>());
+  const onArrived = useCallback((id: string) => {
+    arriving.current.delete(id);
+  }, []);
   const outside = useRef(false);
   const unpin = () => {
     pinRun.current += 1;
@@ -1060,76 +1234,60 @@ export function TableView({
   const { selected, setSelected, range, extend } = useTableSelection(ordered, fields);
   const anchor = range?.origin ?? selected;
 
-  // Selection stays out of the columns: a click or an arrow key must not
-  // rebuild them.
-  const columns = useMemo(
-    () =>
-      helper.columns(
-        fields.map((field) =>
-          helper.accessor((record) => record.values.find((entry) => entry.field === field.name), {
-            id: field.name,
-            cell: (context) => {
-              const record = context.row.original;
-              if (field.type === "button" && renderButton) return renderButton(field, record);
-              const host = hostCells?.get(field.name);
-              const edits =
-                onCellChange !== undefined &&
-                !editingDisabled &&
-                (canEditCell?.(record, field) ?? true);
-              const editable = edits && opensEditor(field, relationExecutor, host);
-              const label = fieldLabel?.(field.name) ?? field.name;
-              // A host with no unconfirmed changes, no change marks, and no cells of its own gets the plain cell, which reads no store.
-              if (!cellStatuses && !host && !changeMarks) {
-                return (
-                  <FieldCell
-                    field={field}
-                    label={label}
-                    indexed={context.getValue()}
-                    personLabel={personLabel}
-                    onChange={
-                      edits
-                        ? (value) =>
-                            onCellChange({
-                              recordId: record.id,
-                              recordPath: record.path,
-                              field: field.name,
-                              value,
-                            })
-                        : undefined
-                    }
-                    editable={editable}
-                    onOpenLink={onOpenLink}
-                    onOpenRelation={
-                      onOpenRelation ? (target) => onOpenRelation(target, record) : undefined
-                    }
-                    wrapRelationChip={wrapRelationChip}
-                  />
-                );
-              }
-              return (
-                <CellContent
-                  field={field}
-                  label={label}
-                  record={record}
-                  indexed={context.getValue()}
-                  statuses={cellStatuses ?? NO_STATUSES}
-                  changeMarks={changeMarks ?? NO_CHANGE_MARKS}
-                  host={host}
-                  editable={editable}
-                  onToggle={edits ? onCellChange : undefined}
-                  personLabel={personLabel}
-                  onOpenLink={onOpenLink}
-                  onOpenRelation={onOpenRelation}
-                  wrapRelationChip={wrapRelationChip}
-                  onInspectChange={inspectChangeCell}
-                />
-              );
-            },
-          }),
-        ),
-      ),
+  const renderCell = useCallback(
+    (record: CollectionRecord, field: FieldDefinition) => {
+      if (field.type === "button" && renderButton) return renderButton(field, record);
+      const host = hostCells?.get(field.name);
+      const edits =
+        onCellChange !== undefined && !editingDisabled && (canEditCell?.(record, field) ?? true);
+      const editable = edits && opensEditor(field, relationExecutor, host);
+      const label = fieldLabel?.(field.name) ?? field.name;
+      // A host with no unconfirmed changes, no change marks, and no cells of its own gets the plain cell, which reads no store.
+      if (!cellStatuses && !host && !changeMarks) {
+        return (
+          <FieldCell
+            field={field}
+            label={label}
+            indexed={valueFor(record, field.name)}
+            personLabel={personLabel}
+            onChange={
+              edits
+                ? (value) =>
+                    onCellChange({
+                      recordId: record.id,
+                      recordPath: record.path,
+                      field: field.name,
+                      value,
+                    })
+                : undefined
+            }
+            editable={editable}
+            onOpenLink={onOpenLink}
+            onOpenRelation={onOpenRelation ? (target) => onOpenRelation(target, record) : undefined}
+            wrapRelationChip={wrapRelationChip}
+          />
+        );
+      }
+      return (
+        <CellContent
+          field={field}
+          label={label}
+          record={record}
+          indexed={valueFor(record, field.name)}
+          statuses={cellStatuses ?? NO_STATUSES}
+          changeMarks={changeMarks ?? NO_CHANGE_MARKS}
+          host={host}
+          editable={editable}
+          onToggle={edits ? onCellChange : undefined}
+          personLabel={personLabel}
+          onOpenLink={onOpenLink}
+          onOpenRelation={onOpenRelation}
+          wrapRelationChip={wrapRelationChip}
+          onInspectChange={inspectChangeCell}
+        />
+      );
+    },
     [
-      fields,
       onCellChange,
       editingDisabled,
       canEditCell,
@@ -1147,23 +1305,17 @@ export function TableView({
     ],
   );
 
-  const table = useTable({
-    features: TABLE_FEATURES,
-    columns,
-    data: ordered,
-    getRowId: (record) => record.id,
-  });
-  const rows = table.getRowModel().rows;
+  // The query and pinned order already supply the final row order. Pass the
+  // original records through so replacing one leaves every other row stable.
+  const rows = ordered;
+  const rowIndexes = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
   // The new row is the last row. It is no record, so the records' rows never hold it.
   const newRowIndex = hasDraft ? rows.length : -1;
   const rowCount = rows.length + (hasDraft ? 1 : 0);
   const rowIndexOf = (recordId: string) =>
-    recordId === NEW_RECORD_ROW ? newRowIndex : rows.findIndex((row) => row.id === recordId);
+    recordId === NEW_RECORD_ROW ? newRowIndex : (rowIndexes.get(recordId) ?? -1);
 
-  const selectedRowIndex = useMemo(
-    () => (selected === null ? -1 : rowIndexOf(selected.recordId)),
-    [rows, selected, newRowIndex],
-  );
+  const selectedRowIndex = selected === null ? -1 : rowIndexOf(selected.recordId);
   const selectedColumnIndex =
     selected === null ? -1 : fields.findIndex((field) => field.name === selected.field);
   // Where the selected cell is, while the table shows its record and field.
@@ -1178,9 +1330,8 @@ export function TableView({
   const editingNew = editing !== null && hasDraft && editingRowIndex === newRowIndex;
   const editingField =
     editing === null ? undefined : fields.find((field) => field.name === editing.field);
-  const editingValue = editingRow?.original.values.find(
-    (entry) => entry.field === editingField?.name,
-  );
+  const editingValue =
+    editingRow && editingField ? valueFor(editingRow, editingField.name) : undefined;
   const editingColumn = editingField ? fields.indexOf(editingField) : -1;
   const editingHost = editingField ? hostCells?.get(editingField.name) : undefined;
   // A picker or a host's editor is a popover on its cell, as wide as it needs. Other editors fill the cell.
@@ -1628,11 +1779,24 @@ export function TableView({
     if (!record || !field) return;
     setSelected({ recordId: record.id, field: field.name });
     const again = !range && at?.row === row && at.column === column;
-    if ((edit || again) && editsAt(record.original, field) && hasEditor(field))
-      startEdit(record.id, column);
+    if ((edit || again) && editsAt(record, field) && hasEditor(field)) startEdit(record.id, column);
     // A host-drawn button keeps the focus its press took.
     else if (field.type !== "button") scrollRef.current?.focus({ preventScroll: true });
   };
+
+  // A click on an unchanged row still needs the current selection and editor.
+  const click = useRef(clickCell);
+  useLayoutEffect(() => {
+    click.current = clickCell;
+  });
+  const openRow = useCallback(
+    (record: CollectionRecord) => {
+      if (pressHeld.current || editorRef.current?.querySelector("[data-unsaved]")) return;
+      scrollRef.current?.focus({ preventScroll: true });
+      onOpenRecord?.(record);
+    },
+    [onOpenRecord],
+  );
 
   const onNewRowKeyDown = (event: KeyboardEvent<HTMLDivElement>, column: number) => {
     const { key } = event;
@@ -1744,7 +1908,7 @@ export function TableView({
     linkIndex: number,
   ) => {
     if (!at || at.row === newRowIndex) return;
-    const record = rows[at.row]?.original;
+    const record = rows[at.row];
     const field = fields[at.column];
     if (!record || !field) return;
     const { key } = event;
@@ -1876,7 +2040,7 @@ export function TableView({
       return;
     }
     if (at.row === newRowIndex) return jump ? undefined : onNewRowKeyDown(event, at.column);
-    const record = rows[at.row]?.original;
+    const record = rows[at.row];
     const field = fields[at.column];
     if (!record || !field) return;
     if (opens) {
@@ -1987,7 +2151,7 @@ export function TableView({
     const value =
       editStart(
         field,
-        record.values.find((entry) => entry.field === field.name),
+        valueFor(record, field.name),
         statuses.get(record.id, field.name),
         carried,
         acknowledged,
@@ -2059,7 +2223,7 @@ export function TableView({
     rangeExtractor,
   });
   const virtualItems = virtualizer.getVirtualItems();
-  shows.current = (recordId) => rows.some((row) => row.id === recordId);
+  shows.current = (recordId) => rowIndexes.has(recordId);
 
   // Paging: nearing the end of the loaded rows asks the host for the next
   // page. Driven by the last rendered index, so it also fires when a short
@@ -2161,11 +2325,7 @@ export function TableView({
   const visibleValue = (record: CollectionRecord, field: FieldDefinition) =>
     hostCells?.has(field.name)
       ? undefined
-      : shownValue(
-          field.name,
-          record.values.find((entry) => entry.field === field.name),
-          statuses.get(record.id, field.name),
-        );
+      : shownValue(field.name, valueFor(record, field.name), statuses.get(record.id, field.name));
   const openColumn = Boolean(onOpenRecord);
   const newRowLead = hasDraft ? (
     <NewRowLead
@@ -2189,7 +2349,7 @@ export function TableView({
         event.clipboardData.setData(
           "text/plain",
           copyCells(
-            range?.records ?? [rows[at.row]!.original],
+            range?.records ?? [rows[at.row]!],
             range?.fields ?? [fields[at.column]!],
             visibleValue,
             hostCells,
@@ -2214,7 +2374,7 @@ export function TableView({
         }
         if (!at || range) return setPasteProblem("Choose one cell to paste into.");
         const field = fields[at.column]!,
-          record = rows[at.row]!.original;
+          record = rows[at.row]!;
         if (!editsAt(record, field) || !TYPED_INTO.has(field.type) || hostCells?.has(field.name))
           return setPasteProblem("Choose a cell that accepts typing.");
         startEdit(record.id, at.column, text);
@@ -2340,143 +2500,44 @@ export function TableView({
                 {virtualItems.map((item) => {
                   const row = rows[item.index];
                   if (!row) return null;
+                  const rowRange = range?.rows.has(row.id) ? range : null;
+                  const selectedColumn = at?.row === item.index ? at.column : undefined;
                   return (
-                    <div
+                    <TableRow
                       key={row.id}
-                      role="row"
-                      data-index={item.index}
-                      aria-rowindex={item.index + 2}
-                      data-highlighted={at?.row === item.index || undefined}
-                      data-in-range={range?.rows.has(row.id) || undefined}
-                      aria-current={row.id === openRecordId ? "true" : undefined}
-                      className={`group absolute left-0 top-0 flex w-full ${arriving.current.has(row.id) ? "dohc-arrive" : ""}`}
-                      onAnimationEnd={(event) => {
-                        if (event.target === event.currentTarget) arriving.current.delete(row.id);
-                      }}
-                      onContextMenu={
-                        onRecordMenu &&
-                        ((event) => {
-                          // Selected text keeps the window's Copy menu, and a dialog or card a
-                          // cell opened over the page is not the row.
-                          const target = event.target;
-                          const selection = window.getSelection();
-                          if (
-                            !(target instanceof Element) ||
-                            !event.currentTarget.contains(target) ||
-                            target.closest("[popover]") ||
-                            (selection &&
-                              !selection.isCollapsed &&
-                              event.currentTarget.contains(selection.anchorNode))
-                          )
-                            return;
-                          event.preventDefault();
-                          onRecordMenu(row.original, { x: event.clientX, y: event.clientY }, false);
-                        })
+                      row={row}
+                      rowIndex={item.index}
+                      start={item.start}
+                      rowOffset={rowOffset}
+                      fields={fields}
+                      widths={widths}
+                      gutter={gutter}
+                      addFieldWidth={addFieldWidth}
+                      current={row.id === openRecordId}
+                      selectedColumn={selectedColumn}
+                      selectedCellId={selectedCellId}
+                      describedBy={
+                        selectedColumn !== undefined && (note || (!invalid && changeOverlay))
+                          ? noteId
+                          : undefined
                       }
-                      style={{
-                        height: ROW_HEIGHT,
-                        transform: `translateY(${item.start - HEADER_HEIGHT}px)`,
-                      }}
-                    >
-                      {onOpenRecord ? (
-                        <div
-                          role="gridcell"
-                          className="dohc-grid-gutter sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-r border-line"
-                          style={{ width: gutter }}
-                        >
-                          {changeMarks ? <RowChangeBar marks={marks} recordId={row.id} /> : null}
-                          <button
-                            type="button"
-                            // Ctrl+Enter opens the selected record without a Tab stop per row.
-                            tabIndex={-1}
-                            aria-label={`Open ${recordName?.(row.original) ?? recordLabel(row.original)}`}
-                            title="Open record"
-                            className="relative grid size-full place-items-center text-[12px] tabular-nums hover:text-hue-teal"
-                            onClick={() => {
-                              if (
-                                pressHeld.current ||
-                                editorRef.current?.querySelector("[data-unsaved]")
-                              )
-                                return;
-                              scrollRef.current?.focus({ preventScroll: true });
-                              onOpenRecord(row.original);
-                            }}
-                          >
-                            <span aria-hidden>{rowOffset + item.index + 1}</span>
-                            <Maximize2 size={14} strokeWidth={1.9} aria-hidden />
-                          </button>
-                        </div>
-                      ) : null}
-                      {row.getAllCells().map((cell, index) => {
-                        const isSelected = at?.row === item.index && at.column === index;
-                        const inRange =
-                          range?.rows.has(row.id) && range.columns.has(cell.column.id);
-                        const edges =
-                          range && inRange
-                            ? [
-                                item.index === 0 || !range.rows.has(rows[item.index - 1]!.id)
-                                  ? "t"
-                                  : "",
-                                !rows[item.index + 1] || !range.rows.has(rows[item.index + 1]!.id)
-                                  ? "b"
-                                  : "",
-                                !fields[index - 1] || !range.columns.has(fields[index - 1]!.name)
-                                  ? "l"
-                                  : "",
-                                !fields[index + 1] || !range.columns.has(fields[index + 1]!.name)
-                                  ? "r"
-                                  : "",
-                              ].join("")
-                            : undefined;
-                        const isPinned = index === 0;
-                        const describedBy =
-                          isSelected && (note || (!invalid && changeOverlay)) ? noteId : undefined;
-                        return (
-                          <div
-                            key={cell.id}
-                            role="gridcell"
-                            id={isSelected ? selectedCellId : undefined}
-                            data-table-column={index}
-                            data-active={isSelected || undefined}
-                            aria-selected={isSelected || inRange || undefined}
-                            data-edges={edges || undefined}
-                            aria-describedby={describedBy}
-                            className={`dohc-grid-cell flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2.5 text-ink ${isPinned ? "sticky z-[5] font-medium" : "relative"}`}
-                            style={
-                              isPinned
-                                ? { width: columnWidth(index), left: gutter }
-                                : { width: columnWidth(index) }
-                            }
-                            onClick={(event) => {
-                              // A dialog the host's button opens is the cell's
-                              // child in React, not on the page.
-                              if (event.currentTarget.contains(event.target as Node))
-                                clickCell(
-                                  item.index,
-                                  index,
-                                  !!(event.target as Element).closest(
-                                    event.detail === 0
-                                      ? "[data-edit-cell],[data-cell-value]"
-                                      : "[data-edit-cell]",
-                                  ),
-                                );
-                            }}
-                          >
-                            {isPinned && !onOpenRecord && changeMarks ? (
-                              <RowChangeBar marks={marks} recordId={row.id} />
-                            ) : null}
-                            <table.FlexRender cell={cell} />
-                          </div>
-                        );
-                      })}
-                      {onAddField ? (
-                        <div
-                          aria-hidden
-                          className="shrink-0 grow border-b border-line"
-                          style={{ width: addFieldWidth }}
-                        />
-                      ) : null}
-                    </div>
+                      rangeColumns={rowRange?.columns}
+                      top={
+                        !!rowRange && (!item.index || !rowRange.rows.has(rows[item.index - 1]!.id))
+                      }
+                      bottom={
+                        !!rowRange &&
+                        (!rows[item.index + 1] || !rowRange.rows.has(rows[item.index + 1]!.id))
+                      }
+                      arriving={arriving.current.has(row.id)}
+                      onArrived={onArrived}
+                      recordName={recordName}
+                      onOpenRecord={onOpenRecord ? openRow : undefined}
+                      onRecordMenu={onRecordMenu}
+                      changeMarks={changeMarks}
+                      click={click}
+                      renderCell={renderCell}
+                    />
                   );
                 })}
               </div>
@@ -2716,14 +2777,14 @@ export function TableView({
                       }
                     >
                       {editingHost ? (
-                        editingHost.editor?.(editingRow.original, () => closeEditor())
+                        editingHost.editor?.(editingRow, () => closeEditor())
                       ) : (
                         <CellEditor
                           field={editingField}
                           label={fieldLabel?.(editingField.name) ?? editingField.name}
                           typed={editing.typed}
                           acknowledgedWriteId={
-                            acknowledgedWriteId?.(editingRow.original, editingField.name) ?? 0
+                            acknowledgedWriteId?.(editingRow, editingField.name) ?? 0
                           }
                           subscribeToDiscardedWrites={subscribeToDiscardedWrites}
                           carried={
@@ -2738,12 +2799,12 @@ export function TableView({
                             editingValue,
                             statuses.get(editing.recordId, editing.field),
                             carriedSelection(editing),
-                            acknowledgedWriteId?.(editingRow.original, editingField.name) ?? 0,
+                            acknowledgedWriteId?.(editingRow, editingField.name) ?? 0,
                           )}
                           emit={(value, previousValues) =>
                             onCellChange({
-                              recordId: editingRow.original.id,
-                              recordPath: editingRow.original.path,
+                              recordId: editingRow.id,
+                              recordPath: editingRow.path,
                               field: editingField.name,
                               value,
                               ...(previousValues === undefined ? {} : { previousValues }),
@@ -2767,8 +2828,8 @@ export function TableView({
                             onCreateOption
                               ? (option, value, previousValues) =>
                                   onCreateOption({
-                                    recordId: editingRow.original.id,
-                                    recordPath: editingRow.original.path,
+                                    recordId: editingRow.id,
+                                    recordPath: editingRow.path,
                                     field: editingField.name,
                                     option,
                                     value,
