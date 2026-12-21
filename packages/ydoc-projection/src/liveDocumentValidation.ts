@@ -1194,9 +1194,11 @@ export type LiveNoteCount = Exclude<keyof NoteHeld, "bodySequence">;
 interface FollowedNote {
   /** What the note held when it last fitted, as no less than it holds now. */
   held?: NoteHeld;
-  /** The changes the note took since it was last asked about. */
+  /**
+   * How many changes Yjs gave bytes for since the note was last asked about, the bytes of the one
+   * if there was one, and how many items the note split in two since then.
+   */
   changes: number;
-  /** The one change's bytes, and how many items the note split in two while taking it. */
   change?: Uint8Array;
   splits: number;
   /** The note stored an item of no length, which no change's bytes show. */
@@ -1212,9 +1214,9 @@ const followedNotes = new WeakMap<Y.Doc, FollowedNote>();
  * and a note whose Markdown must be written, is answered by `liveSaveFit` itself.
  *
  * What the change added is counted as no less than it is. It is read from the bytes Yjs gives for
- * the change, and two things Yjs does that those bytes leave out are counted from the note: each
- * item it split in two, where a split inside a surrogate pair writes each half as three bytes, and
- * an item of no length, which is never counted this way. A body that is one sequence gains at most
+ * the change, and two things Yjs does that no bytes show are counted from every transaction since
+ * the last answer: each item it split in two, where a split inside a surrogate pair writes each
+ * half as three bytes, and an item of no length, after which the note is always read whole. A body that is one sequence gains at most
  * two runs of letters, each with every mark and link attribute, and one paragraph. Nothing a
  * change of letters alone adds is a mark, an element or a deletion. A change that holds half of a
  * surrogate pair, or the mark Yjs writes for one, is not counted this way, since it can join one.
@@ -1231,18 +1233,25 @@ export function liveSaveFitAfterEachChange(
     const state: FollowedNote = { changes: 0, splits: 0, emptyItem: false };
     followed = state;
     followedNotes.set(note, state);
-    note.on("update", (change: Uint8Array, _origin: unknown, _doc: Y.Doc, taken: Y.Transaction) => {
+    // Yjs gives no bytes for a transaction that only split items or stored an empty one, and
+    // runs one after a change to marked text even when it cleans nothing up. So every
+    // transaction's splits and empty items are counted, whether or not bytes follow.
+    note.on("afterTransactionCleanup", (taken: Y.Transaction) => {
+      state.splits += taken._mergeStructs.length;
+      state.emptyItem ||= storedEmptyItem(note, taken);
+    });
+    note.on("update", (change: Uint8Array) => {
       state.changes += 1;
       // Only one change's bytes are ever read, so no others are kept.
       state.change = state.changes === 1 ? change : undefined;
-      state.splits = taken._mergeStructs.length;
-      state.emptyItem = storedEmptyItem(note, taken);
     });
   }
   // The bytes are kept for one change alone, so none are held after none or several.
   const { held, change, splits, emptyItem } = followed;
   followed.changes = 0;
   followed.change = undefined;
+  followed.splits = 0;
+  followed.emptyItem = false;
   if (held && change && !emptyItem) {
     const now = afterLetters(held, note, change, splits, policy);
     if (now && lettersFit(now, note, changes, policy, markdownBytes, work)) {

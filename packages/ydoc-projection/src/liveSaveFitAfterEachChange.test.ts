@@ -315,6 +315,10 @@ for (const format of Object.keys(notes) as (keyof typeof notes)[])
       expect(ask(copy, changes, policy, 80_000 + step, work, `step ${step}`)).toBe("fits");
     }
     expect(work.wholeNoteReads).toBe(1);
+    // Each letter split an item, and each split was counted once: two bytes of room apiece.
+    const room = work.counted!.bytes - wholeRead(copy).decodedPayloadByteVisits;
+    expect(room).toBeGreaterThanOrEqual(0);
+    expect(room).toBeLessThanOrEqual(2 * 2 * 100);
     const text = textsOf(editor.page)[0]!;
     // Past half the Markdown limit only the save's check can tell. Each such answer, and the first
     // one that fits again, reads the whole note.
@@ -354,7 +358,7 @@ for (const format of Object.keys(notes) as (keyof typeof notes)[])
     note.destroy();
   }, 120_000);
 
-it("reads the whole note again after two changes, a change it could not place, or another policy", () => {
+it("reads the whole note again after two changes, a change it could not place, or none", () => {
   const note = largeNote("a one-sequence note", 7);
   const copy = copyOf(note);
   const editor = editorOf(note, 8);
@@ -716,7 +720,7 @@ for (const [name, make] of Object.entries(notes))
 
 for (const [name, make] of Object.entries(notes))
   it(`reads ${name} whole once it stores an item of no length, which no change's bytes show`, () => {
-    for (const how of ["beside", "alone", "before"] as const) {
+    for (const how of ["beside", "alone", "before", "before a quiet", "after"] as const) {
       const alone = how === "alone";
       const note = make(7);
       const copy = copyOf(note);
@@ -743,10 +747,17 @@ for (const [name, make] of Object.entries(notes))
         Y.applyUpdate(copy, sent([empty]));
         expect(seen).toHaveLength(0);
         Y.applyUpdate(copy, sent([letter]));
-      } else if (how === "before")
+      } else if (how === "after") {
+        // After the letter, in a change of its own that Yjs gives no bytes for.
+        Y.applyUpdate(copy, sent([letter]));
+        Y.applyUpdate(copy, sent([empty]));
+      } else if (how === "before" || how === "before a quiet") {
         // Before a letter of its own editor, where the bytes begin at the letter.
         Y.applyUpdate(copy, sent([{ ...empty, items: [...empty.items, ...letter.items] }]));
-      else Y.applyUpdate(copy, bytes);
+        // Yjs runs a transaction of its own after a change to marked text, which changes nothing.
+        // By then the empty item is neither last nor before a new one, and is not forgotten.
+        if (how === "before a quiet") copy.transact(() => {});
+      } else Y.applyUpdate(copy, bytes);
       expect(seen.map((update) => Y.decodeUpdate(update).structs.length)).toEqual([1]);
       // The letter, the empty item, and any item the letter split.
       expect(liveNoteWeight(copy).structs).toBeGreaterThanOrEqual(structs + 2);
@@ -772,12 +783,14 @@ for (const [name, make] of Object.entries(notes))
         text: "zz",
         origin: { client: 8, clock: from + 2 * pair },
       }));
-      const bytes = sent([
-        { client: 99, clock: 0, items: [{ text: "x", origin: { ...lettersOf(copy, 7).id } }] },
-        { client: 8, clock: from, items: again },
-      ]);
+      const letter = {
+        client: 99,
+        clock: 0,
+        items: [{ text: "x", origin: { ...lettersOf(copy, 7).id } }],
+      };
+      const resent = { client: 8, clock: from, items: again };
       for (const doc of [editor.page, note]) doc.destroy();
-      return { copy, bytes };
+      return { copy, bytes: sent([letter, resent]), apart: [sent([letter]), sent([resent])] };
     };
     const dry = build();
     const before = wholeRead(dry.copy).decodedPayloadByteVisits;
@@ -811,6 +824,26 @@ for (const [name, make] of Object.entries(notes))
         expect(work.counted?.bytes).toBeGreaterThanOrEqual(before + 1 + 2 * pairs);
       }
       copy.destroy();
+      // The same items in a change of their own, before the letter and after it: Yjs gives no
+      // bytes for a change that only splits, and its splits are counted all the same.
+      for (const order of [
+        [0, 1],
+        [1, 0],
+      ] as const) {
+        const apart = build();
+        const each: LiveSaveFitWork = { wholeNoteReads: 0 };
+        expect(ask(apart.copy, [], limits, 100, each, "at first")).toBe("fits");
+        const seen: Uint8Array[] = [];
+        apart.copy.on("update", (update: Uint8Array) => seen.push(update));
+        for (const part of order) Y.applyUpdate(apart.copy, apart.apart[part]!);
+        expect(seen).toHaveLength(1);
+        expect(ask(apart.copy, [], limits, 100, each, `items sent apart, ${order}`)).toBe(fit);
+        if (limit === policy.maxDecodedPayloadByteVisits) {
+          expect(each.wholeNoteReads).toBe(1);
+          expect(each.counted?.bytes).toBeGreaterThanOrEqual(before + 1 + 2 * pairs);
+        }
+        apart.copy.destroy();
+      }
     }
   });
 
