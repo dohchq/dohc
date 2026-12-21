@@ -26,6 +26,16 @@ it("answers a write once its file holds the draft, and tells every window", asyn
   expect(await files.list()).toEqual([{ key, raw: draft("kept") }]);
 });
 
+it("only flags the home with a saved or pending draft", async () => {
+  const { files } = await store();
+  expect(await files.hasDrafts("ws")).toBe(false);
+  const pending = files.write(key, draft("kept"), null);
+  expect(await files.hasDrafts("ws")).toBe(true);
+  await pending;
+  expect(await files.hasDrafts("other")).toBe(false);
+  expect(await files.hasDrafts("ws")).toBe(true);
+});
+
 it("writes and removes only while the file holds what the caller last saw", async () => {
   const { changes, files } = await store();
   await files.write(key, draft("first"), null);

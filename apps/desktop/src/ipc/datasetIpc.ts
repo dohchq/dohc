@@ -61,6 +61,7 @@ import {
   hasGeneratedDatasetSources,
 } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
+import { removesOnlyNulls, noSavedFieldUses, type RemovedField } from "../workspaces/unusedField";
 import { generateDatasetRelationChoices } from "../workspaces/datasetRelationChoices";
 import { collectionChangeProposal } from "../workspaces/collectionChange";
 import {
@@ -87,6 +88,7 @@ type SourceAdapter = Pick<
   VersionedLiveAdapter,
   | "captureSourceMetadata"
   | "getActiveVersion"
+  | "listVersions"
   | "hydrateCapturedSources"
   | "listTextFileMetadata"
   | "resolveFiles"
@@ -229,6 +231,8 @@ export function createDatasetHandler<
   automationName?(workspace: W, automationId: string): Promise<string | null>;
   /** Where a Collection is: only on this computer, or on the workspace's server. */
   collectionPlace?(workspace: W, datasetId: string, signal: AbortSignal): Promise<DatasetPlace>;
+  privateHome?(workspace: W): boolean;
+  hasDrafts?(workspaceId: string): Promise<boolean>;
   readShareLinkPublication?(
     workspace: W,
     publicationId: string,
@@ -249,6 +253,7 @@ export function createDatasetHandler<
       scope?: string;
       credentialGeneration?: number;
       review: LocalDatasetMigrationPreparation;
+      unused?: RemovedField & { datasetPath: string; host: LocalDatasetHost };
       restore?: Record<string, string>;
       clear(): void;
     }
@@ -324,6 +329,7 @@ export function createDatasetHandler<
               work({
                 workspace: adapter.workspace,
                 getActiveVersion: adapter.getActiveVersion.bind(adapter),
+                listVersions: (input) => adapter.listVersions(input),
                 listTextFileMetadata: adapter.listTextFileMetadata.bind(adapter),
                 resolveFiles: adapter.resolveFiles.bind(adapter),
                 hydrateCapturedSources: adapter.hydrateCapturedSources.bind(adapter),
@@ -991,6 +997,53 @@ export function createDatasetHandler<
             };
           };
           const credentialGeneration = dependencies.currentCredentialGeneration?.();
+          const privateHome = () =>
+            !shared &&
+            !agent &&
+            !!dependencies.withMainVersionLock &&
+            dependencies.privateHome?.(operation.workspace) === true;
+          const privateHost = async (datasetId: string, signal: AbortSignal) => {
+            if (
+              !privateHome() ||
+              (await dependencies.collectionPlace?.(operation.workspace, datasetId, signal))
+                ?.kind !== "here"
+            )
+              return null;
+            current();
+            const host = await localHost();
+            return privateHome() && host.privateList(datasetId) ? host : null;
+          };
+          const unusedHere = async (
+            field: RemovedField & { datasetPath: string },
+            host: LocalDatasetHost,
+            signal: AbortSignal,
+          ) => {
+            const { workspaceId, rootPath } = operation.workspace;
+            if (!rootPath || !dependencies.hasDrafts) return false;
+            await flushSourceCapture();
+            if (sourceCapture.heldFiles.length || sourceCapture.deferredWrites.length) return false;
+            invalidateDatasetAddresses({ workspaceId });
+            const same = await withSourceAdapter(async (adapter) => {
+              // Only Main's files are on disk. Other versions can still refer to
+              // this list, including archived versions and their preview apps.
+              const versions = await adapter.listVersions({ workspaceId, includeArchived: true });
+              return (
+                versions.length === 1 &&
+                versions[0]?.id === "main" &&
+                (await adapter.getActiveVersion({ workspaceId }))?.id === "main" &&
+                (await resolveDatasetAddress(adapter, workspaceId, field.datasetPath, signal)) ===
+                  field.datasetId
+              );
+            });
+            if (
+              !same ||
+              !(await noSavedFieldUses(rootPath, field, signal)) ||
+              (await dependencies.hasDrafts(workspaceId))
+            )
+              return false;
+            current();
+            return !signal.aborted && privateHome() && host.privateList(field.datasetId);
+          };
           const migrationAuthority = {
             workspaceId: authorityWorkspaceId,
             sourceWorkspaceId: input.workspaceId,
@@ -1078,12 +1131,57 @@ export function createDatasetHandler<
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
+              const reviewRequired = () =>
+                new Error("The list or its uses changed. Review this field removal again.");
+              const field = input.onlyIfUnused ? pending.unused : undefined;
+              if (input.onlyIfUnused && !field) throw reviewRequired();
               // Consume before any authority read or SQL, including an uncertain remote reply.
               pending.clear();
-              return approveLocalDatasetMigration(migrationAuthority, pending.review, {
-                ...input,
-                signal: operation.signal,
-              });
+              const approval = { ...input, signal: operation.signal };
+              if (!field)
+                return approveLocalDatasetMigration(migrationAuthority, pending.review, approval);
+              try {
+                const host = await privateHost(field.datasetId, operation.signal);
+                if (host !== field.host) throw reviewRequired();
+                return await host.withExclusiveDatasets(
+                  [field.datasetId],
+                  operation.signal,
+                  async (exclusive) => {
+                    const beforeCommit = () => {
+                      migrationAuthority.assertCurrent();
+                      if (!privateHome() || !host.privateList(field.datasetId))
+                        throw reviewRequired();
+                    };
+                    const unused = await unusedHere(
+                      field,
+                      host,
+                      AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]),
+                    ).catch(() => {
+                      migrationAuthority.assertCurrent();
+                      return false;
+                    });
+                    if (!unused) throw reviewRequired();
+                    return approveLocalDatasetMigration(
+                      {
+                        ...migrationAuthority,
+                        approvedArtifacts: host.approvedArtifacts,
+                        approveMigrationCandidate: (value) =>
+                          exclusive.approveMigrationCandidate(value, beforeCommit),
+                      },
+                      pending.review,
+                      approval,
+                    );
+                  },
+                );
+              } catch (error) {
+                // This preparation is consumed. Release only its local preview, never retry a commit.
+                try {
+                  await field.host.discardMigrationCandidate(candidate);
+                } catch {
+                  // A retired host or expired preview cannot replace the approval failure.
+                }
+                throw error;
+              }
             });
             migrationAuthority.assertCurrent();
             dependencies.collectionRulesChanged?.(input.workspaceId, candidate.datasetId);
@@ -1665,7 +1763,52 @@ export function createDatasetHandler<
                 "The Collection change differs from this review. Refresh the Collection and prepare it again.",
               );
             }
-            return await preparedWithBoundApps(prepared);
+            const result = await preparedWithBoundApps(prepared);
+            if (
+              input.action === "prepareSchemaChange" &&
+              input.change.kind === "removeField" &&
+              request.action === "prepareSchemaChange" &&
+              request.checkUnused &&
+              privateHome() &&
+              hasGeneratedDatasetSources(
+                approved.revision,
+                approved.schemaSql,
+                approved.operationSource,
+              )
+            ) {
+              const {
+                datasetId,
+                change: { tableId, fieldId },
+              } = input;
+              const field = { datasetId, tableId, fieldId, datasetPath: request.datasetPath };
+              try {
+                const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]);
+                const host = await privateHost(datasetId, signal);
+                if (!host) return result;
+                const next = (after: string) =>
+                  host.migrationPreviewPage({
+                    workspaceId: input.workspaceId,
+                    datasetId,
+                    candidateId: prepared.candidate.candidateId,
+                    after,
+                    signal,
+                  });
+                if (
+                  (await removesOnlyNulls(result, fieldId, next, signal)) &&
+                  (await unusedHere(field, host, signal))
+                ) {
+                  const pending = migrations.get(prepared.preparationId);
+                  if (pending && pending.review.expiresAtMs > Date.now()) {
+                    pending.unused = { ...field, host };
+                    result.unusedField = fieldId;
+                  }
+                }
+              } catch {
+                // Missing evidence keeps the normal review. Never drop a retired workspace error.
+                current();
+              }
+            }
+            return result;
           }
           if (input.action === "prepareMigration") {
             if (request.action !== "prepareMigration")

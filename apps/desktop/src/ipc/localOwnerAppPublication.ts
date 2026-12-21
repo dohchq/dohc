@@ -930,6 +930,9 @@ export function createLocalOwnerAppPublicationHandler<
     }
   };
   return Object.assign(handle, {
+    hasReview(workspaceId: string) {
+      return preparing.size > 0 || [...pending.values()].some((p) => p.workspaceId === workspaceId);
+    },
     isDirect(signal: AbortSignal, publicationId: string, revision: number) {
       return direct.get(signal)?.get(publicationId) === revision;
     },

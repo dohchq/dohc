@@ -11695,6 +11695,27 @@ function registerIpcHandlers(): AgentDoors {
   const mainVersionLocks = new Map<string, WorkspaceEngineCapture>();
   const datasetDependencies = {
     hostForWorkspace: localDatasetHostFor,
+    privateHome(workspace: DesktopRendererWorkspaceOperation["workspace"]): boolean {
+      const entry = findWorkspace(workspace.workspaceId);
+      return (
+        !!entry &&
+        entry.mode === "local-first" &&
+        workspaceRootsMatch(entry.rootPath, workspace.rootPath) &&
+        !entry.joinBootstrapPending &&
+        !entry.joinedCopy &&
+        writableLocalHome(workspace) &&
+        writableLocalHome(entry) &&
+        !localPublication.hasReview(workspace.workspaceId) &&
+        desktopWindows.workspaceWindows
+          .allLive()
+          .filter(
+            (w) =>
+              rendererWorkspaceSessions.current(w.webContents)?.workspaceId ===
+              workspace.workspaceId,
+          ).length <= 1
+      );
+    },
+    hasDrafts: (workspaceId: string) => setAsideDrafts.hasDrafts(workspaceId),
     numberMarks: () => numberMarks(app.getLocale()),
     collectionRulesChanged: notifyCollectionRulesChanged,
     collectionPlace: async (

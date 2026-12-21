@@ -1,17 +1,19 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { type DatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetSchemaChange } from "@dohc/cli/dataset";
+import { DatasetResult, DesktopDatasetResult, type DatasetSchemaChange } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError, generateDatasetSchemaChange } from "./datasetSchemaChanges";
 import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddress";
 import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { createDatasetHandler } from "../ipc/datasetIpc";
+import { noSavedFieldUses, removesOnlyNulls } from "./unusedField";
 import { ipcWireError, readError } from "../ipc/errorWords";
 
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -116,12 +118,21 @@ async function fixture(
   });
   const files = new Map(Object.entries(generateDatasetSources(initial).files));
   const adapter = sourceCaptureAdapter(files);
+  const main = {
+    id: "main",
+    workspaceId: "w",
+    kind: "main",
+    name: "Main",
+    createdAtMs: 1,
+  } as const;
+  adapter.getActiveVersion = async () => main;
+  adapter.listVersions = async () => [main];
   const first = await host.prepare({ descriptorPath: "people/dataset.json", adapter });
   const revision = await host.approve({
     preparationId: first.preparationId,
     revisionSha256: first.revision.revisionSha256,
   });
-  const workspace = { workspaceId: "w" };
+  const workspace = { workspaceId: "w", rootPath: root };
   const signal = new AbortController().signal,
     scope = "window:1";
   let credentialGeneration = 1;
@@ -139,8 +150,14 @@ async function fixture(
         },
       } as unknown as LocalDatasetHost)
     : host;
+  const policy = { local: !remote, drafts: false };
   const handler = createDatasetHandler({
     numberMarks: () => numberMarks,
+    privateHome: () => policy.local,
+    hasDrafts: async () => policy.drafts,
+    collectionPlace: async () =>
+      remote ? { kind: "server", host: "example.com" } : { kind: "here" },
+    withMainVersionLock: async (_workspace, work) => work(),
     flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
     withWorkspaceOperation: async (_caller, _id, work) => {
       let active = true;
@@ -184,9 +201,11 @@ async function fixture(
   async function prepare(
     change: DatasetSchemaChange,
     current = host.approvedArtifacts(id(1)).revision,
+    checkUnused = false,
   ) {
     const result = await handler("owner", {
       action: "prepareSchemaChange",
+      ...(checkUnused ? { checkUnused: true } : {}),
       workspaceId: "w",
       datasetPath: "people/dataset.json",
       revision: current.revision,
@@ -203,6 +222,8 @@ async function fixture(
     revision,
     prepare,
     handler,
+    root,
+    policy,
     tamper(fn: (paths: string[]) => void) {
       alterSources = fn;
     },
@@ -752,6 +773,309 @@ it("names the storage limit and what is in use when storage stops a field change
     /^Collection storage is full: this change needs \d+\.\d MB, and \d+\.\d MB of the 1\.5 MB limit is in use\./,
   );
 });
+
+async function withNotes(remote = false) {
+  const f = await fixture(definition, remote);
+  await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "Camera" } }, "existing"));
+  const added = await approve(
+    f,
+    await f.prepare({
+      kind: "addField",
+      tableId: id(2),
+      field: { name: "Notes", type: "text", required: false, unique: false },
+    }),
+  );
+  const fieldId = added.revision.definition.tables[0]!.fields.at(-1)!.fieldId;
+  const remove = (checkUnused = true) =>
+    f.prepare({ kind: "removeField", tableId: id(2), fieldId }, undefined, checkUnused);
+  const apply = (
+    review: Awaited<ReturnType<typeof remove>>,
+    agent: { depth: number } | null = null,
+  ) =>
+    f.handler(
+      "owner",
+      {
+        action: "approveMigration",
+        workspaceId: "w",
+        preparationId: review.preparationId,
+        revisionSha256: review.revision.revisionSha256,
+        approvalDigest: review.approvalDigest,
+        onlyIfUnused: true,
+      },
+      agent,
+    );
+  return { ...f, remove, apply, fieldId, added };
+}
+
+it("conditionally removes a generated owner-only null column without relaxing access compatibility", async () => {
+  const f = await withNotes();
+  const removal = await f.remove();
+  expect(removal.preservesAccess).toBe(false);
+  expect(removal.unusedField).toEqual(f.fieldId);
+  expect(DesktopDatasetResult.parse(removal)).toEqual(removal);
+  expect(DatasetResult.safeParse(removal).success).toBe(false);
+  expect(await f.apply(removal)).toMatchObject({
+    kind: "migrated",
+    cursor: { revision: removal.expected.revision + 1 },
+  });
+});
+
+it("skips unused field checks unless the window requests them", async () => {
+  const f = await withNotes();
+  const versions = vi.spyOn(f.adapter, "listVersions");
+  const review = await f.remove(false);
+  expect(versions).not.toHaveBeenCalled();
+  expect(review.unusedField).toBeUndefined();
+  expect(DatasetResult.parse(review)).toEqual(review);
+  await expect(f.apply(review)).rejects.toThrow(/review/i);
+  expect(await approve(f, review)).toMatchObject({ kind: "migrated" });
+});
+
+it("checks for other versions again at approval, including archived versions", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  const [main] = await f.adapter.listVersions({ workspaceId: "w" });
+  const draft = {
+    ...main!,
+    id: "draft",
+    kind: "named" as const,
+    name: "Draft",
+    madeFromVersionId: "main",
+  };
+  f.adapter.listVersions = async ({ includeArchived }) =>
+    includeArchived ? [main!, { ...draft, archivedAtMs: 2 }] : [main!];
+  await expect(f.apply(review)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+  expect((await f.remove()).unusedField).toBeUndefined();
+  f.adapter.listVersions = async () => [main!, draft];
+  expect((await f.remove()).unusedField).toBeUndefined();
+});
+
+it("keeps an ordinary review when a saved view becomes unreadable before approval", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  const dir = join(f.root, "collection-views", id(1));
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, id(2) + ".json"), "{");
+  await expect(f.apply(review)).rejects.toThrow(/review this field removal again/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+  expect((await f.remove()).unusedField).toBeUndefined();
+});
+
+it("rechecks saved work before a conditional approval and keeps ordinary review available", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  await mkdir(join(f.root, "elsewhere"));
+  await writeFile(join(f.root, "elsewhere", "automations.yaml"), "version: 1");
+  await expect(f.apply(review)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+  await expect(
+    f.host.migrationPreviewPage({
+      workspaceId: "w",
+      datasetId: id(1),
+      candidateId: review.candidate.candidateId,
+    }),
+  ).rejects.toThrow(/preview/i);
+  const again = await f.remove();
+  expect(again.unusedField).toBeUndefined();
+  await expect(f.apply(again)).rejects.toThrow(/review/i);
+  expect(await approve(f, await f.remove())).toMatchObject({ kind: "migrated" });
+});
+
+it("checks grants inside the journal transition, after the final cursor read", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  const read = f.host.approvedArtifacts;
+  const db = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
+  try {
+    vi.spyOn(f.host, "approvedArtifacts").mockImplementationOnce((datasetId) => {
+      const head = read(datasetId);
+      db.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
+        "w",
+        id(1),
+        "new-reader",
+        JSON.stringify({
+          revision: f.revision.revision,
+          revisionSha256: f.revision.revisionSha256,
+          operationIds: [id(5)],
+          discover: true,
+        }),
+        "reader-token",
+      );
+      return head;
+    });
+    await expect(f.apply(review)).rejects.toThrow(/review/i);
+    expect(f.host.privateList(id(1))).toBe(false);
+    expect(read(id(1)).cursor).toEqual(review.expected);
+    expect((await f.remove()).unusedField).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+it("refuses a changed record and a replay without losing the newer value", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  await f.host.action(
+    call(
+      f.added.revision,
+      id(6),
+      { values: { [id(4)]: "Book", [f.fieldId]: "Keep me" } },
+      "new-record",
+    ),
+  );
+  const after = f.host.approvedArtifacts(id(1)).cursor;
+  await expect(f.apply(review)).rejects.toThrow(/changed/);
+  await expect(f.apply(review)).rejects.toThrow(/expired/);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(after);
+  expect((await f.remove()).unusedField).toBeUndefined();
+});
+
+it("requires a private owner at both ends and keeps review for drafts", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  await expect(f.apply(review, { depth: 0 })).rejects.toThrow(/review/i);
+  f.policy.drafts = true;
+  expect((await f.remove()).unusedField).toBeUndefined();
+  f.policy.drafts = false;
+  const next = await f.remove();
+  f.policy.local = false;
+  await expect(f.apply(next)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+});
+
+it("never forwards a conditional approval to the remote authority", async () => {
+  const f = await withNotes(true);
+  const review = await f.remove();
+  expect(review.unusedField).toBeUndefined();
+  await expect(f.apply(review)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+});
+it("includes deleted canvases, implicit calendar fields, staged work and saved views, while allowing a list icon", async () => {
+  const f = await fixture();
+  const field = { datasetId: id(1), tableId: id(2), fieldId: id(4) };
+  const unused = () => noSavedFieldUses(f.root, field, AbortSignal.timeout(5000));
+  const folder = join(f.root, "collection-views", id(1));
+  await mkdir(folder, { recursive: true });
+  const views = (saved: unknown[]) =>
+    writeFile(
+      join(folder, id(2) + ".json"),
+      JSON.stringify({
+        formatVersion: 1,
+        datasetId: id(1),
+        tableId: id(2),
+        icon: "📦",
+        views: saved,
+      }),
+    );
+  await views([
+    {
+      viewId: id(9),
+      name: "By name",
+      kind: "table",
+      search: "",
+      filters: [],
+      sort: { fieldId: id(4), direction: "asc" },
+    },
+  ]);
+  expect(await unused()).toBe(false);
+  await views([]);
+  expect(await unused()).toBe(true);
+  const canvas = join(f.root, "canvas-" + id(11));
+  await mkdir(canvas);
+  const layout = join(canvas, "canvas.dohc.json");
+  await writeFile(layout, "{");
+  await expect(unused()).rejects.toThrow();
+  const writeCard = (view: unknown) =>
+    writeFile(
+      layout,
+      JSON.stringify({
+        version: 1,
+        id: id(11),
+        title: "Shop",
+        channelName: "Shop",
+        roomId: null,
+        deleted: true,
+        cards: [
+          {
+            id: id(12),
+            reference: "x".repeat(43),
+            z: 0,
+            bounds: { x: 0, y: 0, width: 300, height: 300 },
+            view,
+          },
+        ],
+      }),
+    );
+  await writeCard({ kind: "calendar" });
+  expect(await unused()).toBe(false);
+  await writeCard({ kind: "table", filters: [{ fieldId: id(4), value: null }] });
+  expect(await unused()).toBe(false);
+  await writeCard({ kind: "table" });
+  expect(await unused()).toBe(true);
+  const stage = join(f.root, ".dohc", "local", "staged-apps");
+  await mkdir(stage, { recursive: true, mode: 0o700 });
+  await writeFile(join(stage, "broken"), "");
+  expect(await unused()).toBe(false);
+});
+
+it("rejects a preview changing a surviving value or a non-owner action", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  const check = () =>
+    removesOnlyNulls(
+      review,
+      f.fieldId,
+      async () => {
+        throw Error("Unexpected continuation");
+      },
+      AbortSignal.timeout(5000),
+    );
+  expect(await check()).toBe(true);
+  const row = review.candidate.preview.firstPage.changes[0]!.after!;
+  const value = row.name!;
+  row.name = "Changed";
+  expect(await check()).toBe(false);
+  row.name = value;
+  review.previousRevision.definition.operations
+    .find((op) => op.access === "link")!
+    .fieldIds.push(f.fieldId);
+  expect(await check()).toBe(false);
+});
+
+it.each([true, false])(
+  "checks every page for saved empty strings (saved=%s)",
+  async (saved) => {
+    const f = await withNotes();
+    for (let n = 1; n <= 100; n++)
+      await f.host.action(
+        call(
+          f.added.revision,
+          id(6),
+          {
+            values: { [id(4)]: "Camera " + n, ...(saved && n === 100 ? { [f.fieldId]: "" } : {}) },
+          },
+          "row-" + n,
+        ),
+      );
+    const removal = await f.remove();
+    expect(removal.candidate.preview.firstPage.nextCursor).not.toBeNull();
+    expect(removal.candidate.preview.tables[0]!.beforeRows).toBe(101);
+    if (!saved) {
+      expect(removal.unusedField).toBe(f.fieldId);
+      expect(await f.apply(removal)).toMatchObject({ kind: "migrated" });
+      return;
+    }
+    expect(removal.unusedField).toBeUndefined();
+    await expect(f.apply(removal)).rejects.toThrow(/review/i);
+  },
+  30000,
+);
 
 it("removes a column field and a button natively, while refusing primary key removal", async () => {
   const f = await fixture();

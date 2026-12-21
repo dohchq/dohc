@@ -3,6 +3,7 @@ import { executeCli } from "./index";
 import { parseCliResult } from "./protocol";
 import {
   DatasetRequest,
+  DatasetAdminRequest,
   DatasetResult,
   DesktopDatasetRequest,
   type DesktopDatasetResult,
@@ -124,6 +125,32 @@ const requests: unknown[] = [
   },
 ];
 describe("dataset CLI", () => {
+  it("keeps unused-field checks on the desktop window's existing migration requests", () => {
+    for (const request of [
+      {
+        action: "prepareSchemaChange",
+        workspaceId: "workspace",
+        datasetPath: "equipment/dataset.json",
+        revision: 1,
+        revisionSha256: "a".repeat(64),
+        change: { kind: "removeField", tableId: id(2), fieldId: id(3) },
+        checkUnused: true,
+      },
+      {
+        action: "approveMigration",
+        workspaceId: "workspace",
+        preparationId: id(5),
+        revisionSha256: "a".repeat(64),
+        approvalDigest: "b".repeat(64),
+        onlyIfUnused: true,
+      },
+    ]) {
+      expect(DesktopDatasetRequest.parse(request)).toEqual(request);
+      expect(DatasetRequest.safeParse(request).success).toBe(false);
+      expect(DatasetAdminRequest.safeParse(request).success).toBe(false);
+    }
+  });
+
   it("accepts caller-relative result addresses without accepting request traversal", () => {
     const dataset = {
       datasetId: id(1),

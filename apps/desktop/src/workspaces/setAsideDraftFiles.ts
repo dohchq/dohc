@@ -56,6 +56,28 @@ export function setAsideDraftFiles(
       throw error;
     });
   return {
+    /** Read without cleaning up unfinished drafts. Uncertain or pending work needs review. */
+    async hasDrafts(workspaceId: string): Promise<boolean> {
+      await moving;
+      if (work.size) return true;
+      for (const name of await names()) {
+        if (UNFINISHED_WRITE.test(name)) return true;
+        const key = DRAFT_FILE.exec(name)?.[1];
+        if (!key) continue;
+        const raw = await read(key);
+        if (raw === null) continue;
+        const draft: unknown = JSON.parse(raw);
+        if (
+          !draft ||
+          typeof draft !== "object" ||
+          !("workspaceId" in draft) ||
+          typeof draft.workspaceId !== "string" ||
+          draft.workspaceId === workspaceId
+        )
+          return true;
+      }
+      return work.size > 0;
+    },
     async list(): Promise<SetAsideDraftFile[]> {
       const files: SetAsideDraftFile[] = [];
       for (const name of await names()) {
