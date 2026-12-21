@@ -170,21 +170,21 @@ function fileRevisionKey(index: RevisionIndex, key: string, present: boolean): v
 
 // Each revision map's keys by stem, so a write reads its own element's
 // revisions and not every key in the drawing. Built on the first write to a
-// map, then kept as each transaction reports, and built again for a document
-// that was destroyed, which reports nothing more to the one it had.
+// map, then kept as each transaction reports. A destroyed document reports
+// nothing more, so each write to one reads every key, as every write once did.
 const REVISION_INDEXES = new WeakMap<Y.Map<string>, RevisionIndex>();
 
 function revisionIndex(doc: Y.Doc, revisions: Y.Map<string>): RevisionIndex {
-  const known = REVISION_INDEXES.get(revisions);
+  const known = doc.isDestroyed ? undefined : REVISION_INDEXES.get(revisions);
   if (known) return known;
   const index: RevisionIndex = { byStem: new Map(), open: null, filed: 0, removed: new Map() };
   for (const key of revisions.keys()) fileRevisionKey(index, key, true);
+  if (doc.isDestroyed) return index;
   doc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
     if (!fileChangedKeys(index, revisions, transaction)) return;
     index.open = null;
     index.removed.clear();
   });
-  doc.on("destroy", () => REVISION_INDEXES.delete(revisions));
   REVISION_INDEXES.set(revisions, index);
   return index;
 }

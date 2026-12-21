@@ -208,6 +208,17 @@ describe("element revisions", () => {
     expect([...revisions.keys()]).toEqual([revisionKey("a", 5, 5)]);
   });
 
+  it("removes a dominated revision after a write made as the document was destroyed", () => {
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    insertElementRevision(doc, element("a", 1, 5));
+    doc.on("destroy", () => void insertElementRevision(doc, element("a", 2, 5)));
+    doc.destroy();
+    revisions.set(revisionKey("a", 3, 5), stableJson(element("a", 3, 5)));
+    insertElementRevision(doc, element("a", 4, 5));
+    expect([...revisions.keys()]).toEqual([revisionKey("a", 4, 5)]);
+  });
+
   it("writes what reading every key for each element wrote", () => {
     // The write as it was before it kept its keys by element.
     const scanning = (doc: Y.Doc, input: ReturnType<typeof element>) => {
