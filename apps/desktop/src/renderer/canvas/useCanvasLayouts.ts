@@ -374,10 +374,13 @@ export function useCanvasLayouts(
     const reconcileTimer = setTimeout(() => {
       if (!live.current) return;
       if (typeof window.requestIdleCallback === "function") {
-        idleId = window.requestIdleCallback(() => {
-          idleId = null;
-          if (live.current) refreshLayouts();
-        });
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = null;
+            if (live.current) refreshLayouts();
+          },
+          { timeout: 2000 },
+        );
       } else {
         refreshLayouts();
       }

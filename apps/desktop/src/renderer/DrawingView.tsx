@@ -1,5 +1,6 @@
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -67,17 +68,18 @@ function useHasPeerDrawingPane(buffer: SharedLocalDocument): boolean {
     };
   }, [buffer]);
 
-  return useSyncExternalStore(
-    (listener) => {
+  const subscribe = useCallback(
+    (listener: () => void) => {
       const tracker = trackerForBuffer(buffer);
       tracker.listeners.add(listener);
       return () => {
         tracker.listeners.delete(listener);
       };
     },
-    () => trackerForBuffer(buffer).count > 1,
-    () => false,
+    [buffer],
   );
+  const getSnapshot = useCallback(() => trackerForBuffer(buffer).count > 1, [buffer]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 export function DrawingView({
@@ -191,10 +193,10 @@ export function DrawingView({
   editorRef.current = editor;
   useEffect(() => {
     if (!hasPeerPane || canvasReadOnly || engineMode) return;
-    // Materialize this pane's pending lazy draft or adopt a peer's pending
-    // draft as soon as a second pane opens on the same local file.
-    editorRef.current.materializeDraft();
+    // Adopt any peer's pending lazy draft first so this pane's valueRevision
+    // advances before materializing our own pending draft (if we own it).
     editorRef.current.takeSharedDraft();
+    editorRef.current.materializeDraft();
   }, [hasPeerPane, canvasReadOnly, engineMode]);
   // Two panes of one drawing share a session but must not share a relay
   // presence entry: entries are keyed by client id, so a shared id makes one

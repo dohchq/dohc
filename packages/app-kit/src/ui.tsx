@@ -1050,7 +1050,9 @@ function numberFormatOptionsKey(options?: Intl.NumberFormatOptions): string | nu
   if (!options) return "num:";
   const proto = Object.getPrototypeOf(options);
   if (proto !== Object.prototype && proto !== null) return null;
-  const keys = Object.keys(options).sort();
+  const keys = Object.keys(options);
+  if (Object.getOwnPropertyNames(options).length !== keys.length) return null;
+  keys.sort();
   let key = "num:";
   for (const k of keys) {
     const val = (options as Record<string, unknown>)[k];

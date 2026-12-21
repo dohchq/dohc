@@ -155,7 +155,9 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   // Restore once here so our first serialized snapshot matches the normalized
   // scene Excalidraw mounts. Opening an old but valid file must not rewrite it
   // until the scene actually changes.
-  const eagerBaseline = !props.onLazyChange;
+  // Capture once on mount so toggling onLazyChange (e.g., peer pane open/close)
+  // never re-runs restore() or serializeAsJSON() unnecessarily.
+  const [eagerBaseline] = useState(() => !props.onLazyChange);
   const initial = useMemo(() => {
     if (sceneBinding) {
       const scene = sceneBinding.canvas();
