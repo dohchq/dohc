@@ -77,6 +77,7 @@ export function JoinSyncedWorkspace(
     actionRequests.next();
     setJoining(false);
     setPicking(false);
+    setFolder(null);
     selectCode("");
     setCodeTouched(false);
     setManual(false);
@@ -169,11 +170,9 @@ export function JoinSyncedWorkspace(
     setFieldErrors((errors) => ({ ...errors, [field]: message }));
   }
 
-  // Typed or picked, another code starts over: a passphrase or folder asked
-  // for the last one doesn't carry to this one.
+  // A code edit invalidates the passphrase but keeps the folder choice.
   function selectCode(nextCode: string) {
     setCode(nextCode);
-    setFolder(null);
     setNeedsPassphrase(false);
     setUsedFolder(null);
     setPassphrase("");
@@ -325,6 +324,7 @@ export function JoinSyncedWorkspace(
               onPick={(picked) => {
                 if (!manual && picked === code) return;
                 setManual(false);
+                setFolder(null);
                 selectCode(picked);
               }}
             />

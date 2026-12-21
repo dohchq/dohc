@@ -470,9 +470,11 @@ export function registerCloudIpcHandlers<
     }
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
     function assertJoinSession() {
+      const current = currentCredentials();
       if (
         dependencies.sessionChanging() ||
-        currentCredentials() !== credentials ||
+        current?.token !== credentials.token ||
+        chatShareSessionKey(current) !== input.sessionKey ||
         chatShareSessionKey(credentials) !== input.sessionKey
       ) {
         throw new Error("Your server session changed. Choose the home again.");

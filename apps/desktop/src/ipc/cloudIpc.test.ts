@@ -680,6 +680,29 @@ describe("registered cloud handlers", () => {
     expect(h.mkdir).not.toHaveBeenCalled();
   });
 
+  it("finishes a join when another window reloads unchanged credentials during the pull", async () => {
+    const h = await harness();
+    h.enable.mockImplementationOnce(async () => {
+      await h.cache.adoptCurrent(async () => ({ ...credentials }));
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).resolves.toMatchObject({
+      workspace: { rootPath: h.joinPayload.rootPath },
+    });
+    expect(h.steps).toContain("complete");
+  });
+
+  it("rejects a join if another window replaces the token for the same account", async () => {
+    const h = await harness();
+    h.confirmFolder.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, token: "replacement" });
+      return true;
+    });
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
+      /session changed/,
+    );
+    expect(h.mkdir).not.toHaveBeenCalled();
+  });
+
   it("stops a join when the account changes during folder confirmation", async () => {
     const h = await harness();
     h.confirmFolder.mockImplementationOnce(async () => {

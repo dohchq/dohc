@@ -95,6 +95,22 @@ describe("JoinSyncedWorkspace", () => {
     expect(home.getAttribute("aria-pressed")).toBe("false");
   });
 
+  it("keeps an explicit folder while entering or correcting a manual code", async () => {
+    const user = userEvent.setup();
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Use a workspace code" }));
+    await user.click(screen.getByTestId("join-choose-folder"));
+    await user.type(
+      screen.getByTestId("join-sync-code"),
+      "dohc-sync:ws-joined:http://localhost:1789{Backspace}8{Enter}",
+    );
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+      rootPath: JOINED.rootPath,
+    });
+  });
+
   it("ignores the old list arriving after a sign-out elsewhere", async () => {
     const first = deferred<{ homes: { workspaceId: string; name: string; relayUrl: string }[] }>();
     bridgeMock.listCloudSyncedHomes.mockReturnValueOnce(first.promise);
