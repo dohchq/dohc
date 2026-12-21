@@ -7,10 +7,14 @@ import { bridge } from "./bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
 import { useCanvasShareLists } from "./canvas/CanvasShareLists";
 import { EmailShareForm } from "./EmailShareForm";
-import { invitationCanBeBrowserLink, nextInvitationCopy } from "./invitationCopy";
+import { invitationCanBeBrowserLink, nextInvitationCopy, sharesCanvas } from "./invitationCopy";
 import { notSentWords } from "./notSentWords";
 import { invitedByEmailWords } from "./shareAccess";
-import { INVITATION_SECRET, SHARE_CODE_SECRET } from "./shareCopySecrets";
+import {
+  BROWSER_INVITATION_SECRET,
+  INVITATION_SECRET,
+  SHARE_CODE_SECRET,
+} from "./shareCopySecrets";
 import {
   isShareAccess,
   PersonAccessRow,
@@ -65,7 +69,8 @@ type GrantsOfScope = { scope: string; grantIds: readonly string[] };
 const grantsIn = (held: GrantsOfScope, scope: string) =>
   held.scope === scope ? held.grantIds : [];
 
-type InvitationPart = "invitation" | "code";
+// A canvas's invitation is its share code; "browser" is its browser link, and never falls back to the code.
+type InvitationPart = "invitation" | "code" | "browser";
 
 type InvitationClick = {
   part: InvitationPart;
@@ -75,6 +80,7 @@ type InvitationClick = {
 
 function useInvitation(
   person: Pick<ListedPerson, "shareId" | "grantId">,
+  canvas: boolean,
   onEnded: () => void,
   onCodeOnly: () => void,
 ): (part: InvitationPart) => Promise<string | null> {
@@ -95,11 +101,16 @@ function useInvitation(
           click?.resolve(null);
         } else {
           if (!details.browserInvitationUrl) onCodeOnly();
-          click?.resolve(
-            click.part === "code"
-              ? details.shareCode
-              : (details.browserInvitationUrl ?? details.shareCode),
-          );
+          if (click?.part === "browser" && !details.browserInvitationUrl)
+            click.reject(new Error("This server does not support browser invitations."));
+          else
+            click?.resolve(
+              click.part === "browser"
+                ? details.browserInvitationUrl!
+                : click.part === "code" || canvas
+                  ? details.shareCode
+                  : (details.browserInvitationUrl ?? details.shareCode),
+            );
         }
         return details.status;
       } catch (error) {
@@ -511,19 +522,21 @@ function InvitedPersonRow(props: {
   onRestored: () => void;
 }) {
   const { person, workspaceId, shareRemovals } = props;
-  const invitation = useInvitation(person, props.onEnded, props.onCodeOnly);
+  const canvas = props.target.kind === "paths" && sharesCanvas(props.target.paths);
+  const second: InvitationPart = canvas ? "browser" : "code";
+  const invitation = useInvitation(person, canvas, props.onEnded, props.onCodeOnly);
   const invitationCopy = useCopy({
     getText: () => invitation("invitation"),
     words: { copied: "Invitation copied" },
-    sensitive: INVITATION_SECRET,
+    sensitive: canvas ? SHARE_CODE_SECRET : INVITATION_SECRET,
   });
-  const codeCopy = useCopy({
-    getText: () => invitation("code"),
-    words: { copied: "Share code copied" },
-    sensitive: SHARE_CODE_SECRET,
+  const secondCopy = useCopy({
+    getText: () => invitation(second),
+    words: { copied: canvas ? "Browser link copied" : "Share code copied" },
+    sensitive: canvas ? BROWSER_INVITATION_SECRET : SHARE_CODE_SECRET,
   });
   const [copiedLast, setCopiedLast] = useState<InvitationPart>("invitation");
-  const copied = copiedLast === "code" ? codeCopy : invitationCopy;
+  const copied = copiedLast === "invitation" ? invitationCopy : secondCopy;
   const resend = useInvitationResend(workspaceId, person, "on-row");
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -595,13 +608,13 @@ function InvitedPersonRow(props: {
         ...(props.shareCodeToo
           ? [
               {
-                id: "copy-code",
-                label: "Copy share code",
-                testId: `share-copy-code-${person.grantId}`,
+                id: `copy-${second}`,
+                label: canvas ? "Copy browser link" : "Copy share code",
+                testId: `share-copy-${second}-${person.grantId}`,
                 onSelect: () => {
-                  setCopiedLast("code");
+                  setCopiedLast(second);
                   resend.forget();
-                  void codeCopy.copy();
+                  void secondCopy.copy();
                 },
               },
             ]

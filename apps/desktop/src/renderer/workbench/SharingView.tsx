@@ -33,7 +33,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useAutomationShareCheck } from "../automationShareCheck";
-import { nextInvitationCopy } from "../invitationCopy";
+import { nextInvitationCopy, sharesCanvas } from "../invitationCopy";
 import { ipcErrorMessage } from "../ipcError";
 import { opensForLiveEditing } from "../OpenSharedView";
 import type { RelayShareTarget } from "../RelayShareDialog";
@@ -891,6 +891,8 @@ function PersonRow(props: {
   const browserLink = invitable({ ...grant, access: confirmedLevel(grant, props.change) });
   const invitation = props.invitations && browserLink;
   const invited = grant.via === "named";
+  // A canvas's invitation is its share code; its browser link comes second.
+  const canvas = sharesCanvas(filesOf(grant)?.paths ?? []);
   const [copiedLast, setCopiedLast] = useState<CopiedPart>("invitation");
   const newestCopyOf = (part: CopiedPart, what: CopyWhat) => async () => {
     setCopiedLast(part);
@@ -903,15 +905,16 @@ function PersonRow(props: {
       return null;
     }
   };
+  const browserFirst = invitation && !canvas;
   const invitationCopy = useCopy({
-    getText: newestCopyOf("invitation", invitation ? "invitation" : "code"),
+    getText: newestCopyOf("invitation", browserFirst ? "invitation" : "code"),
     words: { copied: invited ? "Invitation copied" : "Share code copied" },
-    sensitive: invitation ? BROWSER_INVITATION_SECRET : SHARE_CODE_SECRET,
+    sensitive: browserFirst ? BROWSER_INVITATION_SECRET : SHARE_CODE_SECRET,
   });
   const codeCopy = useCopy({
-    getText: newestCopyOf("code", "code"),
-    words: { copied: "Share code copied" },
-    sensitive: SHARE_CODE_SECRET,
+    getText: newestCopyOf("code", canvas ? "invitation" : "code"),
+    words: { copied: canvas ? "Browser link copied" : "Share code copied" },
+    sensitive: canvas ? BROWSER_INVITATION_SECRET : SHARE_CODE_SECRET,
   });
   const copied = copiedLast === "code" ? codeCopy : invitationCopy;
   const resend = useInvitationResend(
@@ -981,7 +984,7 @@ function PersonRow(props: {
       ? [
           {
             id: "copy-code",
-            label: "Copy share code",
+            label: canvas ? "Copy browser link" : "Copy share code",
             testId: `sharing-person-copy-code-${grant.grantId}`,
             onSelect: () => {
               resend.forget();

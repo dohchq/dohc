@@ -211,6 +211,9 @@ it("keeps a quarantined draft until explicit discard, then opens a fresh session
   expect(container.textContent).toContain("Trip");
   expect(container.textContent).toContain("Shared by Ana (ana@example.test)");
   expect(container.textContent).toContain("Edit access");
+  expect(container.textContent).toContain(
+    "This page shows the shared files only. Open the invitation in the dohc app for everything else.",
+  );
   await click("docs/a.md");
   await act(async () => {
     sessions[0]!.state = {

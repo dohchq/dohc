@@ -34,8 +34,12 @@ export const ShareCanvasResult = z
     shareId: Id,
     grantId: Id,
     access: ShareLevel,
+    // The invitation: it opens the canvas in dohc. Optional, so an app from
+    // before it was returned still answers.
+    shareCode: z.string().min(1).max(4096).optional(),
+    // At edit only: a browser page with the canvas's files, without its layout or Room.
     browserInvitationUrl: z.string().url().optional(),
-    // Whether the relay emailed the invitation. The invite link works either way.
+    // Whether the relay emailed the invitation. The share code works either way.
     invitationEmail: z.enum(["sent", "unavailable", "limit", "failed"]).optional(),
     invitationEmailLimit: z
       .object({

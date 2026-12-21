@@ -1,3 +1,4 @@
+import { isCanvasFolder } from "../canvasFolder";
 import type { ShareAccess } from "../ipc/bridgeContract";
 import type { RelayShareTarget } from "./RelayShareDialog";
 
@@ -16,3 +17,10 @@ export function nextInvitationCopy(): () => boolean {
 /** Whether the relay may answer an invitation with a browser link in place of the share code. */
 export const invitationCanBeBrowserLink = (access: ShareAccess | null, target: RelayShareTarget) =>
   access === "edit" && target.kind === "paths";
+
+/**
+ * Whether a share is a canvas. Its invitation is the share code, which opens it
+ * in dohc; its browser link, at Edit, shows its files only.
+ */
+export const sharesCanvas = (paths: readonly string[]) =>
+  paths.length === 1 && isCanvasFolder(paths[0]);

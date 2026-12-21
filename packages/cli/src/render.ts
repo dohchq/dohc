@@ -1258,18 +1258,19 @@ function renderWorkspaceSearch(result: CliResultByVerb["workspaceSearch"]): stri
 }
 
 function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
+  const code = shared.shareCode;
   const link = shared.browserInvitationUrl;
   const limit = shared.invitationEmailLimit;
-  const stillWorks = link ? " The invite link still works." : "";
+  const send = code ? " Send them the share code." : link ? " Send them the browser link." : "";
   const email =
     shared.invitationEmail === "sent"
       ? "Emailed the invitation."
       : shared.invitationEmail === "limit" && limit
-        ? `No email sent: ${limit.sent} of ${limit.limit} invitation emails used in the last ${limit.windowHours} ${limit.windowHours === 1 ? "hour" : "hours"}.${stillWorks}`
+        ? `No email sent: ${limit.sent} of ${limit.limit} invitation emails used in the last ${limit.windowHours} ${limit.windowHours === 1 ? "hour" : "hours"}.${send}`
         : shared.invitationEmail === "failed"
-          ? `dohc could not send the email.${stillWorks}`
+          ? `dohc could not send the email.${send}`
           : shared.invitationEmail
-            ? `No email sent.${link ? " Send them the invite link." : ""}`
+            ? `No email sent.${send}`
             : undefined;
   const hooks = shared.pausedWebhooks?.map((hook) => `"${hook.name}" in ${hook.collectionPath}`);
   const webhooks = hooks?.length
@@ -1281,6 +1282,7 @@ function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
     `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
     ...(email ? [email] : []),
     ...(webhooks ? [webhooks] : []),
-    ...(link ? [`Invite link: ${link}`] : []),
+    ...(code ? [`Share code (opens it in dohc): ${code}`] : []),
+    ...(link ? [`Browser link (files only): ${link}`] : []),
   ].join("\n");
 }

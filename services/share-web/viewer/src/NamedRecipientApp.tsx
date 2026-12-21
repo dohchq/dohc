@@ -229,6 +229,12 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               {files.sharerName ? `Shared by ${files.sharerName}` : "Shared with you"} · Edit access
             </p>
           )}
+          {grantId && (
+            <p>
+              This page shows the shared files only. Open the invitation in the dohc app for
+              everything else.
+            </p>
+          )}
         </div>
         {account && (
           <div className="header-actions">

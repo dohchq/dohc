@@ -65,6 +65,7 @@ export function createCanvasShareActions<W extends Workspace>(
         shareId: shared.shareId,
         grantId: shared.grantId,
         access,
+        shareCode: shared.shareCode,
         ...(shared.browserInvitationUrl
           ? { browserInvitationUrl: shared.browserInvitationUrl }
           : {}),

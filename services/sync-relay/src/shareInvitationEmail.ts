@@ -2,6 +2,8 @@ import type { SendEmail } from "@dohc/workspace-auth/smtp";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import { shareCodeForRelay, shareInvitationMessage } from "./shareInvitationMessage";
 import type { SyncRelayStorage } from "./storage";
+import { canvasShareOf } from "./storage/canvasShares";
+import type { StorageContext } from "./storage/context";
 import {
   admitShareInvitationEmail,
   forgetShareInvitationEmailGrant,
@@ -114,6 +116,8 @@ export function createShareInvitationEmailer(options: {
           access: granted.access,
           browserInvitationUrl: granted.browserInvitationUrl,
           shareCode: shareCodeForRelay(invitation.shareId, options.relayPublicOrigin),
+          canvas:
+            canvasShareOf(options.storage as StorageContext, invitation.shareId)?.part === "canvas",
         });
         assertInTime();
         sending = true;

@@ -94,8 +94,9 @@ const shared = {
   canvas: { folder: "canvas-1", title: "Shop" },
   shareId: "share",
   grantId: "grant",
-  access: "view",
-  browserInvitationUrl: "https://share.test/i/grant",
+  access: "edit",
+  shareCode: "dohc-share:share:https://relay.test",
+  browserInvitationUrl: "https://share.test/s/edit/grant",
 };
 const shareShop = (reply: object, json = false) =>
   executeCli({
@@ -109,13 +110,27 @@ it.each([
   [{ invitationEmail: "sent" }, "Emailed the invitation."],
   [
     { invitationEmail: "limit", invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 } },
-    "No email sent: 20 of 20 invitation emails used in the last 24 hours. The invite link still works.",
+    "No email sent: 20 of 20 invitation emails used in the last 24 hours. Send them the share code.",
   ],
-  [{ invitationEmail: "failed" }, "dohc could not send the email. The invite link still works."],
-  [{ invitationEmail: "unavailable" }, "No email sent. Send them the invite link."],
-])("prints the canvas, the share, the email (%j) and the invite link", async (reply, email) => {
-  expect((await shareShop(reply)).stdout).toBe(
-    `Shared Shop (canvas-1) at view. Share share, grant grant.\n${email}\nInvite link: https://share.test/i/grant\n`,
+  [{ invitationEmail: "failed" }, "dohc could not send the email. Send them the share code."],
+  [{ invitationEmail: "unavailable" }, "No email sent. Send them the share code."],
+])(
+  "prints the canvas, the share, the email (%j), the share code, then the browser link",
+  async (reply, email) => {
+    expect((await shareShop(reply)).stdout).toBe(
+      `Shared Shop (canvas-1) at edit. Share share, grant grant.\n${email}\nShare code (opens it in dohc): dohc-share:share:https://relay.test\nBrowser link (files only): https://share.test/s/edit/grant\n`,
+    );
+  },
+);
+
+it("prints only the share code below edit, where there is no browser link", async () => {
+  const { stdout } = await shareShop({
+    access: "view",
+    browserInvitationUrl: undefined,
+    invitationEmail: "unavailable",
+  });
+  expect(stdout).toBe(
+    "Shared Shop (canvas-1) at view. Share share, grant grant.\nNo email sent. Send them the share code.\nShare code (opens it in dohc): dohc-share:share:https://relay.test\n",
   );
 });
 
