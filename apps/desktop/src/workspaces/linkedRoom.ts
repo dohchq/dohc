@@ -173,7 +173,7 @@ export function createLinkedRoomReader(dependencies: {
       const grant = grantOf(room);
       latestGrant.set(key, grant);
       await dependencies.pull(viewWorkspaceId, room, signal);
-      if (signal?.aborted || latestGrant.get(key) !== grant) return null;
+      if (signal?.aborted) return null;
       // The rows the pull brought in count only if the grant held throughout.
       const after = await dependencies.resolve(viewWorkspaceId, signal);
       if (!after || grantOf(after) !== grant) return null;

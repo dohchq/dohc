@@ -351,6 +351,38 @@ describe("the linked Room reader", () => {
     },
   );
 
+  it.each([
+    ["the Room's level", { access: "read-write" as const }],
+    ["the Room's channel", { channelWireId: "other-wire" }],
+    ["the Room's share", { roomShareId: "room-share-2" }],
+    ["the account the view received it as", { recipientUserId: "cara" }],
+  ])("reads nothing when %s changed while the one read pulled", async (_why, patch) => {
+    const test = reader({ rooms: [ROOM, { ...ROOM, ...patch }] });
+    await expect(test.read("view", "t1", "m1")).resolves.toBeNull();
+    expect(test.store.getMessage).not.toHaveBeenCalled();
+  });
+
+  it("pulls nothing once the caller stops while the Room resolves", async () => {
+    const controller = new AbortController();
+    const test = reader();
+    test.resolve.mockImplementationOnce(async () => {
+      controller.abort();
+      return ROOM;
+    });
+    await expect(test.read("view", "t1", "m1", controller.signal)).resolves.toBeNull();
+    expect(test.pull).not.toHaveBeenCalled();
+  });
+
+  it("answers nothing once the caller stops while the copy is read", async () => {
+    const controller = new AbortController();
+    const test = reader();
+    test.store.getMessage.mockImplementationOnce(async () => {
+      controller.abort();
+      return message();
+    });
+    await expect(test.read("view", "t1", "m1", controller.signal)).resolves.toBeNull();
+  });
+
   it("reads nothing of this person's own at Comment or Edit, since a read sends nothing", async () => {
     const own = message({ authorUserId: "ben" });
     const test = reader({ rooms: [{ ...ROOM, access: "read-write" }], message: own });
