@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { mkdir, readFile, rename } from "node:fs/promises";
@@ -192,6 +192,17 @@ test("@apps undo a doctype repair after restoring another file in History", asyn
   }
 });
 
+async function addGardenFromSearch(page: Page) {
+  await createCanvas(page);
+  await page.locator('button.cv-icon[aria-label="Search"]').click();
+  const find = page.getByRole("dialog", { name: "Search", exact: true });
+  await find.getByRole("textbox", { name: "Search this home" }).fill("garden");
+  await find.getByRole("button", { name: /^Preview .+, app, garden$/ }).click();
+  await find.getByRole("button", { name: "Add to canvas" }).click();
+  await expect(page.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+  await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+}
+
 test("@apps adding from Search and restoring a canvas wait for an explicit Library Open", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -205,14 +216,7 @@ test("@apps adding from Search and restoring a canvas wait for an explicit Libra
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
-    await createCanvas(page);
-    await page.locator('button.cv-icon[aria-label="Search"]').click();
-    const find = page.getByRole("dialog", { name: "Search", exact: true });
-    await find.getByRole("textbox", { name: "Search this home" }).fill("garden");
-    await find.getByRole("button", { name: /^Preview .+, app, garden$/ }).click();
-    await find.getByRole("button", { name: "Add to canvas" }).click();
-    await expect(page.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
-    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+    await addGardenFromSearch(page);
     await desktop.close();
     desktop = await launchDesktopApp({ workspace: temp });
     const reopened = desktop.page;
@@ -220,6 +224,87 @@ test("@apps adding from Search and restoring a canvas wait for an explicit Libra
     const garden = await placeCanvasApp(reopened, "garden");
     await expect(garden.getByTestId("app-view-webview")).toBeVisible();
     await expect(reopened.locator('[data-cv-kind="app"]')).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@apps App access cancels a Library Open waiting for a reference", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeWorkspaceFiles(temp, [
+      {
+        path: "garden/index.html",
+        contents: "<!doctype html><title>Garden</title><main>Lavender</main>",
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page, app } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
+    await addGardenFromSearch(page);
+    for (const via of ["menu", "widget"]) {
+      const gate = await app.evaluateHandle(({ ipcMain }) => {
+        const handlers = (
+          ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> }
+        )._invokeHandlers;
+        const channel = "desktop:make-work-reference";
+        const original = handlers.get(channel)!;
+        const publication = "desktop:publish-owner-app";
+        const publish = handlers.get(publication)!;
+        let release: (() => void) | undefined;
+        let checked = false;
+        handlers.set(channel, async (...args) => {
+          const result = await original(...args);
+          handlers.set(channel, original);
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return result;
+        });
+        return {
+          waiting: () => !!release,
+          resume() {
+            handlers.set(publication, (...args) => {
+              if ((args[1] as { action: string }).action === "checkLocal") checked = true;
+              return publish(...args);
+            });
+            release!();
+          },
+          finish() {
+            handlers.set(publication, publish);
+            return checked;
+          },
+        };
+      });
+      const widget = await placeCanvasApp(page, "garden");
+      await expect.poll(() => gate.evaluate((g) => g.waiting())).toBe(true);
+      if (via === "menu") await widgetMenu(widget, "App access");
+      else await widget.getByTestId("app-view-review").click();
+      const dialog = page.getByTestId("app-publication-dialog");
+      await expect(dialog.getByTestId("app-publication-approve")).toBeVisible();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      const prompt = widget.getByRole("button", { name: "Open app", exact: true });
+      await expect(prompt).toBeVisible();
+      await gate.evaluate((g) => g.resume());
+      // A second round trip lets the renderer handle the first reply and request
+      // checkLocal if it still thinks the earlier Open is current.
+      await page.evaluate(
+        (workspaceId) =>
+          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.makeWorkReference({
+            workspaceId,
+            target: { kind: "app", path: "garden" },
+          }),
+        workspaceId,
+      );
+      expect(await gate.evaluate((g) => g.finish()), via).toBe(false);
+      await gate.dispose();
+      await expect(prompt).toBeVisible();
+      await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+    }
+    await placeCanvasApp(page, "garden");
+    await expect(page.getByTestId("app-view-webview")).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

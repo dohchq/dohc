@@ -31,6 +31,7 @@ type LiveProps = {
   focused: boolean;
   visible: boolean;
   openingApp?: boolean;
+  cancelAppOpen?: () => void;
   onTitle?: (title: string) => void;
 };
 
@@ -290,12 +291,17 @@ function CanvasApp({
   placement,
   appRoot,
   openingApp,
+  cancelAppOpen,
   focused,
   visible,
   onTitle,
 }: LiveProps & { appRoot: string }) {
   const { workspaceId, report } = ctx;
   const [review, setReview] = useState(false);
+  function showReview() {
+    cancelAppOpen?.();
+    setReview(true);
+  }
   const [approvals, changed] = useState(0);
   const site = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
@@ -327,7 +333,7 @@ function CanvasApp({
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
     onOpenCollection: ({ datasetPath: path, datasetId, tableId }) =>
       ctx.open({ kind: "table", path, datasetId, tableId }),
-    onOpenAccess: () => setReview(true),
+    onOpenAccess: showReview,
     onAgentSetup: (agentId) => ctx.openSettings(agentId ? { agentId } : "add"),
     onOpenChat: (channelId) => ctx.openChat?.({ channelId }),
     reportError: report,
@@ -430,7 +436,7 @@ function CanvasApp({
         </div>
       )}
       {view.state.status === "open" && !view.liveReload && source?.status === "changed" && (
-        <button type="button" className="cv-row justify-center" onClick={() => setReview(true)}>
+        <button type="button" className="cv-row justify-center" onClick={showReview}>
           Update app
         </button>
       )}
@@ -449,7 +455,7 @@ function CanvasApp({
           <OpenApp
             ctx={ctx}
             appRoot={appRoot}
-            details={() => setReview(true)}
+            details={showReview}
             opened={() => changed((count) => count + 1)}
           />
         )
@@ -459,7 +465,7 @@ function CanvasApp({
           <KeepTablesHere ctx={ctx} onKept={view.relaunch} />
         </div>
       ) : (
-        <AppViewBody view={view} onReview={() => setReview(true)} />
+        <AppViewBody view={view} onReview={showReview} />
       )}
       {review &&
         createPortal(
@@ -472,7 +478,7 @@ function CanvasApp({
             onCollectionsChange={ctx.refresh}
             visible={visible}
             onClose={() => setReview(false)}
-            onReopen={() => setReview(true)}
+            onReopen={showReview}
           />,
           document.body,
         )}
@@ -489,6 +495,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
     return (
       x.path === y.path &&
       a.openingApp === b.openingApp &&
+      a.cancelAppOpen === b.cancelAppOpen &&
       a.expanded === b.expanded &&
       a.focused === b.focused &&
       a.visible === b.visible &&

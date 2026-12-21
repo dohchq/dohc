@@ -945,9 +945,17 @@ function Desk({
   }
   const [openingApp, setOpeningApp] = useState<{ key: string; root: string }>();
   const openRequest = useRef(0);
-  useLayoutEffect(() => {
+  // App access can take over before the Library has even resolved the widget reference.
+  const cancelAppOpen = useCallback(() => {
     openRequest.current++;
-  }, [id]);
+    setOpeningApp(undefined);
+  }, []);
+  useLayoutEffect(cancelAppOpen, [id, cancelAppOpen]);
+  function showAppAccess(root: string) {
+    cancelAppOpen();
+    close();
+    setAppAccessRoot(root);
+  }
   useLayoutEffect(() => {
     if (!openingApp) return;
     const card = current?.layout.cards.find(
@@ -956,30 +964,23 @@ function Desk({
     const source = card && sourceFor(card);
     if (
       !canAskFor(current) ||
-      appAccessRoot === openingApp.root ||
       source?.kind !== "app" ||
       source.path !== openingApp.root ||
       !running.some((v) => v.key === openingApp.key) ||
       (expanded && expanded !== card?.id)
     ) {
-      openRequest.current++;
-      setOpeningApp(undefined);
+      cancelAppOpen();
     }
   });
-  function openApp(
-    canvas: string,
-    card: string,
-    source: Extract<Source, { kind: "app" }>,
-    direct: boolean,
-  ) {
+  function openApp(canvas: string, card: string, root: string, direct: boolean) {
     if (!limit || selected.current !== canvas) return;
     const key = appKey(canvas, card);
-    startRunning({ key, canvas, title: sourceName(source), kind: "app" });
+    startRunning({ key, canvas, title: basenameOf(root), kind: "app" });
     if (!direct) return;
     const request = ++openRequest.current;
     const active = () => live.current && request === openRequest.current;
-    setOpeningApp({ key, root: source.path });
-    void openStandaloneApp(workspaceId, source.path, active)
+    setOpeningApp({ key, root });
+    void openStandaloneApp(workspaceId, root, active)
       .catch((error) => {
         if (active()) report("Could not open this version. Check App access.", error, null);
       })
@@ -1790,7 +1791,7 @@ function Desk({
         return placed.layout;
       });
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
-        openApp(canvas, appCard, input, canAskFor(record));
+        openApp(canvas, appCard, input.path, canAskFor(record));
       // A web page someone just placed opens right away.
       if (placedAll && limit > 0)
         pages.forEach((page, i) => {
@@ -2313,10 +2314,7 @@ function Desk({
               }}
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
-              onAppAccess={(appRoot) => {
-                close();
-                setAppAccessRoot(appRoot);
-              }}
+              onAppAccess={showAppAccess}
               onPublish={showPublish}
               onShowRecords={(key) => {
                 show("records");
@@ -2412,7 +2410,7 @@ function Desk({
                       {direct && <p>This app can use the internet.</p>}
                       <button
                         className="cv-btn"
-                        onClick={() => openApp(canvas, p.id, source, direct)}
+                        onClick={() => openApp(canvas, p.id, source.path, direct)}
                       >
                         Open
                       </button>
@@ -2509,6 +2507,7 @@ function Desk({
                   <CanvasLive
                     ctx={contextForCard}
                     openingApp={openingApp?.key === key}
+                    cancelAppOpen={cancelAppOpen}
                     placement={p}
                     expanded={expanded === p.id}
                     focused={visible && active === p.id}
@@ -3204,7 +3203,7 @@ function Desk({
               onCollectionsChange={refresh}
               visible
               onClose={() => setAppAccessRoot(null)}
-              onReopen={() => setAppAccessRoot(appAccessRoot)}
+              onReopen={() => showAppAccess(appAccessRoot)}
             />
           )}
           {syncedPublishRoot && (

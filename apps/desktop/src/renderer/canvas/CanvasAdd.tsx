@@ -1238,6 +1238,7 @@ export function CanvasAdd({
                   item.sourceFiles?.includes(source.path + "/index.html") &&
                   !item.sourceFiles.includes(source.path + "/app.publish.json");
                 const action = location || direct ? "Open" : spotlight ? "Preview" : "Add";
+                const appDetail = direct ? "Open · Can use the internet" : "App";
                 return (
                   <div
                     key={
@@ -1309,21 +1310,19 @@ export function CanvasAdd({
                         {excerpt && <span className="cv-find-excerpt">{excerpt}</span>}
                       </span>
                       <small>
-                        {direct
-                          ? "Open · Can use the internet"
-                          : spotlight || choosingFor
-                            ? label
-                            : source.kind === "app"
-                              ? "App"
-                              : source.kind === "table"
-                                ? (source.view?.kind === "calendar"
-                                    ? "Calendar"
-                                    : source.view?.kind === "board"
-                                      ? "Board"
-                                      : "Table") +
-                                  " · " +
-                                  detail
-                                : detail}
+                        {spotlight || choosingFor
+                          ? label
+                          : source.kind === "app"
+                            ? appDetail
+                            : source.kind === "table"
+                              ? (source.view?.kind === "calendar"
+                                  ? "Calendar"
+                                  : source.view?.kind === "board"
+                                    ? "Board"
+                                    : "Table") +
+                                " · " +
+                                detail
+                              : detail}
                       </small>
                     </button>
                     {location && canvasFolder(location.canvas) !== ctx.folder && (
