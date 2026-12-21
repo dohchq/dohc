@@ -1494,6 +1494,16 @@ it("opens a note Search found by its text at the matching line, placed or not", 
     const [, match, landed] = preview.mock.lastCall!;
     act(() => landed!(match!.nonce));
     expect(preview).toHaveBeenLastCalledWith("orders/intro.md", undefined, undefined);
+    // Adding it from the preview still lands the widget on the match.
+    fireEvent.click(screen.getByRole("button", { name: "Add to canvas" }));
+    expect(ctx.open).toHaveBeenLastCalledWith(
+      { kind: "file", path: "orders/intro.md" },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.objectContaining({ path: "orders/intro.md", line: 12 }),
+    );
     shown.unmount();
 
     api.describeWorkReferences.mockResolvedValueOnce({
