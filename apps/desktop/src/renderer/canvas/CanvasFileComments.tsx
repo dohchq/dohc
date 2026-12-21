@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { nextLinkNavigation, type HeadingTarget } from "../MarkdownView";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { relativeTime } from "../relativeTime";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
@@ -173,7 +174,7 @@ export function FileWithComments(props: {
   workspaceId: string;
   path: string;
   report: Report;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, heading?: HeadingTarget) => void;
   children: ReactNode;
 }) {
   const threads = useFileCommentThreads({
@@ -209,7 +210,7 @@ export function FileCommentsBeside(props: {
   threads: FileCommentThreads;
   panel: FileCommentsPanel;
   report: Report;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, heading?: HeadingTarget) => void;
 }) {
   const { panel } = props;
   return (
@@ -237,7 +238,7 @@ export function FileCommentsColumn(props: {
   path: string;
   threads: FileCommentThreads;
   report: Report;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, heading?: HeadingTarget) => void;
   onOpen: () => void;
   onClose: () => void;
 }) {
@@ -491,7 +492,7 @@ function CommentCard(props: {
   onReply: (text: string) => void;
   workspaceId: string;
   report: Report;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, heading?: HeadingTarget) => void;
   onRead: () => void;
   onSelect: () => void;
 }) {
@@ -642,7 +643,12 @@ function CommentCard(props: {
                   body={index === 0 ? words : message.body}
                   candidates={NO_CANDIDATES}
                   {...(message.attachments ? { attachments: message.attachments } : {})}
-                  onOpenPath={props.onOpenPath}
+                  onOpenPath={(target, anchor) =>
+                    props.onOpenPath(
+                      target,
+                      anchor ? { anchor, nonce: nextLinkNavigation() } : undefined,
+                    )
+                  }
                 />
               </div>
             )}
