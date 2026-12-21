@@ -4298,6 +4298,23 @@ mod append_compaction_query_tests {
         let note = crate::ydoc::format_two_note_for_test(
             "# Title\n\nA paragraph.\n\nTyped, then removed.\n\n- one\n- two",
         );
+        let body = |note: &Ydoc| {
+            note.project(ContentKind::Richdoc)
+                .expect("the note projects")
+                .content
+        };
+        assert!(body(&note).contains("Typed, then removed."));
+        note.rewrite_content_to_markdown_for_fold(
+            ContentKind::Richdoc,
+            "# Title\n\nA paragraph.\n\n- one\n- two",
+        )
+        .expect("the body without its second paragraph");
+        let shorter = body(&note);
+        assert!(
+            shorter.contains("A paragraph.") && !shorter.contains("Typed, then removed."),
+            "the body reads {shorter:?}"
+        );
+        // A field with nested values, then the same field replaced.
         note.frontmatter_set_value(
             "details",
             serde_json::json!({ "b": [1, -2.5, "three"], "a": { "nested": true } }),
@@ -4305,16 +4322,6 @@ mod append_compaction_query_tests {
         .expect("a field");
         note.frontmatter_set("details", "replaced")
             .expect("a field");
-        let before = note.delete_set();
-        note.rewrite_content_to_markdown_for_fold(
-            ContentKind::Richdoc,
-            "# Title\n\nA paragraph.\n\n- one\n- two",
-        )
-        .expect("the body without its second paragraph");
-        assert!(
-            note.delete_set() != before,
-            "removing the paragraph deleted nothing"
-        );
         assert!(snapshot_reads_back(&note, &note.encode_full_state()));
     }
 

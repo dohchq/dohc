@@ -2007,8 +2007,9 @@ fn safe_read_id(decoder: &mut DecoderV1<'_>) -> Result<ID, CollabError> {
 
 /// Read a count, clock or length as Yjs reads it. yrs' `read_var::<u32>`
 /// reads on past 32 bits, dropping the bits that do not fit and wrapping the
-/// shift, so a wider number is a smaller one there and itself in Yjs. No
-/// encoder writes one: five bytes hold 32 bits, the fifth the top four.
+/// shift, so a wider number is a smaller one there and itself in Yjs. yrs
+/// holds nothing wider, so none is admitted: five bytes hold 32 bits, the
+/// fifth the top four.
 fn safe_read_u32(decoder: &mut DecoderV1<'_>) -> Result<u32, CollabError> {
     let mut value: u32 = 0;
     let mut shift: u32 = 0;
@@ -2504,8 +2505,8 @@ fn scan_content(
             // Yjs reads this item as `len` strings. yrs reads `len + 1` and
             // writes `len`, so the two take the same bytes for different
             // items, and yrs cannot read back the state it writes for one.
-            // No writer makes the item: Yjs keeps it only to read documents
-            // older than its plain values, and builds one nowhere else.
+            // Yjs builds none of its own. It keeps the item to carry forward
+            // documents older than its plain values, which no dohc note is.
             Err(CollabError::ReplayParityViolation {
                 reason: "the update holds a legacy JSON item, which Yjs and yrs read differently"
                     .to_owned(),
@@ -2774,9 +2775,25 @@ mod tests {
             assert_eq!(read(bytes).ok(), Some(theirs.value() as f64));
         }
         assert!(read(&[0x40]).is_ok_and(|zero| zero == 0.0 && zero.is_sign_negative()));
-        // 2^53, then a ninth byte.
-        assert!(read(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20]).is_err());
-        assert!(read(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01]).is_err());
+        // 2^53, then a ninth byte that adds nothing.
+        let wider = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20];
+        assert!(read(&wider).is_err());
+        assert!(read(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]).is_err());
+
+        // The same two integers as an update's plain value.
+        let plain = |integer: &[u8]| {
+            let mut update = vec![1, 1, 9, 0, 0x08, 1, 9];
+            update.extend_from_slice(b"plainText");
+            update.extend_from_slice(&[1, 125]);
+            update.extend_from_slice(integer);
+            update.push(0);
+            update
+        };
+        scan_v1(&plain(&widest)).expect("the widest integer in an update");
+        assert!(matches!(
+            scan_v1(&plain(&wider)),
+            Err(CollabError::ReplayParityViolation { reason }) if reason.contains("53 bits")
+        ));
     }
 
     #[test]
