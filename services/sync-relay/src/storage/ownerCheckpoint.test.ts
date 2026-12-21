@@ -98,10 +98,8 @@ it.each([
       store.acknowledgeOwnerDeliveryApplication(capture, nextAck(2));
       const ack = nextAck(3);
       const sql = "UPDATE sync_relay_live_update_journal SET " + change;
-      if (connection === "local") {
-        const storage = f.storage as StorageContext;
-        storage.quietTx(() => storage.db.exec(sql));
-      } else f.write((db) => db.exec(sql));
+      if (connection === "local") f.write((db) => db.exec(sql));
+      else f.raw.exec(sql);
       expect(() => store.acknowledgeOwnerDeliveryApplication(capture, ack)).toThrow(/damaged/);
       expect(store.ownerDeliveryProgress(capture).terminal?.deliveryId).toBe("d-0");
     } finally {
