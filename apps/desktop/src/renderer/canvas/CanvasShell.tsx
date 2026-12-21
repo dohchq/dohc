@@ -155,6 +155,7 @@ import {
   newCanvas,
   referenceFor,
   activityMovesSources,
+  listHistoryCards,
   resolveCardsReporting,
   OccupiedFolder,
   Layout,
@@ -872,6 +873,18 @@ function Desk({
     if (expanded && !hasThread(expanded) && !current?.layout.cards.some((c) => c.id === expanded))
       setExpanded(null);
   }, [current, active, expanded, localThreads]);
+  const [histories, setHistories] = useState(
+    () => new Map<string, { name: string; open(): void }>(),
+  );
+  const offerHistory = useCallback((cardId: string, name: string, open: () => void) => {
+    setHistories((current) => new Map(current).set(cardId, { name, open }));
+    return () =>
+      setHistories((current) => {
+        const next = new Map(current);
+        next.delete(cardId);
+        return next;
+      });
+  }, []);
   const [names, setNames] = useState<Record<string, string>>({});
   // A card saves a web address without sign-in details. Its page first opens at the full one, kept only here.
   const launches = useRef(new Map<string, string>());
@@ -1326,6 +1339,10 @@ function Desk({
   function show(next: Sheet) {
     close();
     setSheetOwner(selected.current);
+    if (next === "history") {
+      void refresh();
+      void lookup.retry();
+    }
     setSheet(next);
   }
   function showPublish(path: string) {
@@ -2505,6 +2522,7 @@ function Desk({
             camera={cameraFor(canvas)}
             wheelZoom={prefs.wheelZoom}
             activeId={visible ? active : null}
+            offerHistory={visible && sheet === "history" ? offerHistory : undefined}
             expandedId={visible ? expanded : null}
             drawingHere={visible && drawing === canvas}
             drawHere={drawHere}
@@ -2941,6 +2959,31 @@ function Desk({
                 close();
                 addAnswerToRoom(ctx, answer);
               }}
+              lists={
+                current &&
+                !unreadable &&
+                lookup.value &&
+                !lookup.pending &&
+                !lookup.error &&
+                !existing.pending &&
+                !existing.error
+                  ? listHistoryCards(
+                      current.layout.cards,
+                      lookup.value,
+                      listed.visibility,
+                      filePaths,
+                      deletedFolders,
+                      histories,
+                    ).map((list) => ({
+                      ...list,
+                      open: () => {
+                        close();
+                        setExpanded(list.id);
+                        list.open();
+                      },
+                    }))
+                  : []
+              }
               ctx={{
                 ...ctx,
                 open: (source) => {
@@ -3331,6 +3374,7 @@ type CanvasLayerProps = {
   camera: Camera;
   wheelZoom: boolean | undefined;
   activeId: string | null;
+  offerHistory?: (id: string, name: string, open: () => void) => () => void;
   expandedId: string | null;
   drawingHere: boolean;
   drawHere: boolean;
@@ -3386,6 +3430,7 @@ const CanvasLayer = memo(function CanvasLayer({
   style,
   camera,
   wheelZoom,
+  offerHistory,
   activeId,
   expandedId,
   drawingHere,
@@ -3889,6 +3934,7 @@ const CanvasLayer = memo(function CanvasLayer({
           openRequest={d.openRequest}
           cancelAppOpen={d.cancelAppOpen}
           placement={p}
+          offerHistory={offerHistory}
           expanded={expandedId === p.id}
           focused={visible && activeId === p.id}
           visible={visible && (!expandedId || expandedId === p.id)}
@@ -3909,6 +3955,7 @@ const CanvasLayer = memo(function CanvasLayer({
       filePaths,
       visible,
       pendingPlanMatches,
+      offerHistory,
       expandedId,
       contextForCard,
       focusRoomHere,

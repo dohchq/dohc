@@ -42,6 +42,7 @@ type LiveProps = {
   openRequest?: { current: number };
   cancelAppOpen?: () => void;
   onTitle?: (title: string) => void;
+  offerHistory?: (id: string, name: string, open: () => void) => () => void;
 };
 
 async function inspectApp(workspaceId: string, appRoot: string, current: () => boolean) {
@@ -567,6 +568,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       x.tableId === y.tableId &&
       JSON.stringify(x.view) === JSON.stringify(y.view) &&
       compactFor(a) === compactFor(b) &&
+      a.offerHistory === b.offerHistory &&
       same(["workspaceId", "report", "notice", "refresh", "open", "openSettings", "changeView"])
     );
   return x === y;
@@ -584,11 +586,12 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const placementView = useMemo(
     () => ({
       compact,
+      offerHistory: props.offerHistory,
       value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
       change: (view: CollectionTableView, defer?: DateChoice) =>
         changeView?.(placement.id, savedView(view), defer),
     }),
-    [compact, placement.id, viewKey, changeView],
+    [compact, placement.id, viewKey, changeView, props.offerHistory],
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
   const onFormCreated = useCallback((path: string) => open({ kind: "app", path }), [open]);

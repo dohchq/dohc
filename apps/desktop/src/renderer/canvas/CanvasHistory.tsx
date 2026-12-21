@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Lock,
   RefreshCw,
+  Table2,
   Trash2,
   X,
 } from "lucide-react";
@@ -53,6 +54,7 @@ type Props = {
   close: () => void;
   openHomeHistory?: () => void;
   addToDraft?: (answer: string) => void;
+  lists?: { id: string; name: string; open(): void }[];
 };
 
 export function CanvasHistory(props: Props) {
@@ -62,7 +64,7 @@ export function CanvasHistory(props: Props) {
   );
 }
 
-function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
+function Timeline({ ctx, close, openHomeHistory, addToDraft, lists }: Props) {
   const { workspaceId, folder } = ctx;
   const [selection, select] = useState<string[]>();
   const [help, setHelp] = useState(false);
@@ -195,7 +197,10 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
           <h3>What’s included?</h3>
           <p>
             History shows layout and file changes in this canvas. It excludes edits inside apps and
-            lists, and changes to files stored elsewhere.
+            changes to files stored elsewhere.{" "}
+            {lists?.length
+              ? "Open a list to see changes across all its tables and canvases."
+              : "List changes have their own history."}
           </p>
           <p>
             Files open as they are now. To bring back a widget, use Undo right after removing it or
@@ -204,6 +209,21 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
         </section>
       )}
       <section hidden={help} aria-label="Canvas changes" tabIndex={0} aria-busy={query.pending}>
+        {ready && !query.error && !query.pending && !!lists?.length && (
+          <>
+            <h3>Lists on this canvas</h3>
+            {lists.map((list) => (
+              <button key={list.id} className="cv-change" onClick={list.open}>
+                <Table2 size={18} aria-hidden />
+                <span>
+                  <strong>{list.name}</strong>
+                  <small>All changes to this list</small>
+                </span>
+                <ArrowUpRight size={15} aria-hidden />
+              </button>
+            ))}
+          </>
+        )}
         {changes.map((m, i) => {
           const layout = m.path === folder + "/canvas.dohc.json";
           const deleted = m.operation === "delete";
@@ -287,7 +307,12 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft }: Props) {
                 Load older
               </button>
             ) : (
-              ready && !changes.length && <p role="status">No saved changes yet.</p>
+              ready &&
+              !changes.length && (
+                <p role="status">
+                  {lists?.length ? "No file or layout changes yet." : "No saved changes yet."}
+                </p>
+              )
             )}
           </>
         )}

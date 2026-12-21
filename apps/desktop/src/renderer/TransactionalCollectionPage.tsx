@@ -200,6 +200,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
     compact?: boolean;
     value: CollectionTableView;
     change(view: CollectionTableView, defer?: DateChoice): void;
+    offerHistory?(id: string, name: string, open: () => void): () => void;
   };
   icon?: string;
   onSetIcon?(icon: string | undefined): void;
@@ -2600,6 +2601,31 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     (openKey === null
       ? !!page || visual
       : recordId !== undefined && detailsUnavailable?.id !== openKey);
+
+  // The widget offers its own menu action only while it can show History.
+  // A new record keeps its panel, including while the canvas sheet is open.
+  const historyAction = useRef(props.history?.onOpen);
+  historyAction.current = props.history?.onOpen;
+  const offerHistory = placement?.offerHistory;
+  const historyName =
+    props.owner &&
+    props.history &&
+    table &&
+    read &&
+    !offline &&
+    !failure &&
+    !disabled &&
+    !editor &&
+    (page || visual)
+      ? dataset.name === table.name
+        ? table.name
+        : `${dataset.name} · ${table.name}`
+      : null;
+  const placementId = placement?.value.viewId;
+  useLayoutEffect(() => {
+    if (offerHistory && historyName && placementId)
+      return offerHistory(placementId, historyName, () => historyAction.current?.());
+  }, [offerHistory, historyName, placementId]);
 
   if (!table || !read)
     return (

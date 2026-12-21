@@ -6,6 +6,7 @@ import type { ChatChannelRecord } from "../../ipc/bridgeContract";
 import {
   createCanvas,
   mergeLayout,
+  listHistoryCards,
   OccupiedFolder,
   loadHome,
   openCanvas,
@@ -403,4 +404,56 @@ it("stops starting canvas reads once the home load is aborted", async () => {
   await new Promise((resolve) => setTimeout(resolve));
   expect(reads).toHaveBeenCalledTimes(16);
   reads.mockRestore();
+});
+
+it("offers each current table once and hides stale, protected, deleted, mounted and other canvas lists", () => {
+  const paths = [
+    "Orders",
+    "Orders",
+    "Orders",
+    "Old",
+    "Gone",
+    "shared-with-me/Sales",
+    "Private",
+    ".env",
+    "Removed",
+    "Other",
+  ];
+  const cards = paths.map((_, i) => ({
+    id: String(i),
+    reference: String(i).repeat(43),
+    bounds: { x: 0, y: 0, width: 400, height: 400 },
+    z: i,
+  }));
+  const sources = new Map(
+    cards.map(({ reference }, i) => [
+      reference,
+      {
+        kind: "table" as const,
+        path: paths[i] + "/dataset.json",
+        datasetId: paths[i]!,
+        tableId: i === 2 ? "second" : "first",
+      },
+    ]),
+  );
+  const lookup = { sources, unread: new Set([cards[3]!.reference]) };
+  const files = new Set(
+    [...sources.values()].map((s) => s.path).filter((p) => !p.startsWith("Gone/")),
+  );
+  const offers = new Map(cards.map(({ id }) => [id, { name: "Table " + id, open: vi.fn() }]));
+  const current = cards.slice(0, -1);
+  const deleted = new Set(["Removed"]);
+  const rules = [{ path: "Private/**", visibility: "hidden" as const }];
+  const rows = listHistoryCards(
+    current,
+    lookup,
+    { status: "ready", rules },
+    files,
+    deleted,
+    offers,
+  );
+  expect(rows.map((row) => row.name)).toEqual(["Table 0", "Table 2"]);
+  expect(
+    listHistoryCards(current, lookup, { status: "degraded", rules: [] }, files, deleted, offers),
+  ).toEqual([]);
 });

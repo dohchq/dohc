@@ -59,7 +59,7 @@ const settle = () => act(() => vi.advanceTimersByTimeAsync(2_000));
 
 const folder = "canvas-b537f412-cb5f-483c-a3be-01fc7308c54e";
 const source = folder + "/fair/flyer.pdf";
-function setup() {
+function setup(lists?: { id: string; name: string; open(): void }[]) {
   const open = vi.fn();
   function panel(path: string) {
     const ctx: CanvasContext = {
@@ -84,7 +84,7 @@ function setup() {
     };
     return (
       <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-        <CanvasHistory ctx={ctx} close={vi.fn()} openHomeHistory={vi.fn()} />
+        <CanvasHistory lists={lists} ctx={ctx} close={vi.fn()} openHomeHistory={vi.fn()} />
       </WorkspaceSessionProvider>
     );
   }
@@ -416,4 +416,22 @@ it("keeps a move from outside visible and asks only about the other changes", as
       origin: { kind: "history", momentIds: ["safe"] },
     }),
   );
+});
+
+it("opens an owner's list separately from file changes and retracts it on a policy failure", async () => {
+  listHistory.mockResolvedValueOnce(timelinePage([])).mockResolvedValueOnce({
+    status: "policy-unreadable",
+    unreadable: [".dohc"],
+    policyErrors: ["internal-key"],
+  });
+  const open = vi.fn();
+  const { container } = setup([{ id: "internal-id", name: "Orders · Stock", open }]);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Orders · Stock.*All changes to this list/i }),
+  );
+  expect(open).toHaveBeenCalledOnce();
+  expect(container.innerHTML).not.toContain("internal-id");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh history" }));
+  await screen.findByText(/access rules/);
+  expect(screen.queryByText("Orders · Stock")).toBeNull();
 });
