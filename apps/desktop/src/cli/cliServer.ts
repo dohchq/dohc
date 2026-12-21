@@ -72,6 +72,8 @@ import {
   cliMessageId,
   cliThreadId,
   exactChannel,
+  findThread,
+  findThreadOrMessage,
   FILES_GROUP,
   groupForCli,
   listChannelThreads,
@@ -87,7 +89,6 @@ import {
   resolveChannel,
   resolveMessageInThread,
   resolveThread,
-  resolveThreadOrMessage,
   showChat,
   threadCounts,
   type ChatsHost,
@@ -1206,8 +1207,7 @@ async function readReplyThread(
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "thread-not-found") throw error;
   }
-  const threadId = resolveThread(input, await loadThreads(chats, await loadChannels(chats))).thread
-    .id;
+  const threadId = (await findThread(chats, await loadChannels(chats), input)).thread.id;
   const messages = await context.store.listMessages({ workspaceId: context.workspaceId, threadId });
   return { threadId, messages };
 }
@@ -1520,6 +1520,21 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",
+    // The workspace's own store hides no thread from its lists. Its list
+    // gives a file's thread as the file's own list does, titled by its comment
+    // and not the passage it quotes, so a read by id gives it that way too.
+    exact: {
+      getMessage: (input) => context.store.getMessage(input),
+      getThread: async (input) => {
+        const found = await context.store.getThread(input);
+        const objectId = found.thread.linkedFile?.objectId;
+        if (objectId === undefined) return found;
+        const listed = (
+          await context.store.listThreadsForFile({ workspaceId: input.workspaceId, objectId })
+        ).find((thread) => thread.id === found.thread.id);
+        return listed ? { ...found, thread: listed } : found;
+      },
+    },
   };
 }
 
@@ -1536,8 +1551,13 @@ export const CHAT_READ_SYNC_BUDGET_MS = 10_000;
 // slow relay behind a stream of reads would otherwise start one detached pass
 // per read — main.ts's own serializer only stops them running concurrently,
 // not from queueing up unboundedly. One in-flight pass per (options,
-// workspace) is tracked here so a read that finds one already running joins
-// its race instead of starting another.
+// workspace, target) is tracked here so a read that finds one already running
+// for what it reads joins its race instead of starting another. A read of
+// another target starts its own: a target's pass covers that target's channel
+// and returns, so joining it would serve this read before its own channel synced.
+// The sync itself keeps one pass running and one waiting for each channel
+// (desktopSharedChannelSync.ts), so reads of many threads in a stalled channel
+// wait on those two and queue no passes of their own.
 const chatReadSyncInFlight = new WeakMap<CliServerOptions, Map<string, Promise<void>>>();
 
 function chatReadSyncInFlightFor(options: CliServerOptions): Map<string, Promise<void>> {
@@ -1554,22 +1574,18 @@ async function notifyRead(
   target?: { channelId: string } | { threadId: string },
 ): Promise<void> {
   const inFlight = chatReadSyncInFlightFor(options);
-  let pending = inFlight.get(context.workspaceId);
+  const key = `${context.workspaceId}\0${JSON.stringify(target ?? null)}`;
+  let pending = inFlight.get(key);
   if (!pending) {
-    // `target` names the pass this call starts. A read that instead joins an
-    // already-running pass gets whatever priority that pass already
-    // committed to — the same tradeoff a rotation-only pass always had.
     pending = Promise.resolve()
       .then(() => options.onRead?.(context, target))
       .catch((error) => {
         options.onError?.(error);
       })
       .finally(() => {
-        if (inFlight.get(context.workspaceId) === pending) {
-          inFlight.delete(context.workspaceId);
-        }
+        if (inFlight.get(key) === pending) inFlight.delete(key);
       });
-    inFlight.set(context.workspaceId, pending);
+    inFlight.set(key, pending);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<void>((resolveBudget) => {
@@ -2312,19 +2328,11 @@ async function makeLink(
       return made("chat", { kind: "chat", channelId: channel.engine.id });
     }
     case "thread": {
-      const thread = resolveThread(
-        target.thread,
-        await loadThreads(chats, await loadChannels(chats)),
-      );
+      const thread = await findThread(chats, await loadChannels(chats), target.thread);
       return made("thread", { kind: "thread", threadId: thread.thread.id });
     }
     case "message": {
-      const threads = await loadThreads(chats, await loadChannels(chats));
-      const found = resolveThreadOrMessage(
-        target.message,
-        threads,
-        await loadMessagesByThread(chats, threads),
-      );
+      const found = await findThreadOrMessage(chats, await loadChannels(chats), target.message);
       if (!found.rootMessage) throw new CliCommandError(`no such message: ${target.message}`);
       return made("message", { kind: "message", messageId: found.rootMessage.id });
     }
@@ -4637,9 +4645,7 @@ async function dispatchWorkspace(
     }
 
     case "react": {
-      const threads = await loadThreads(chats, channels);
-      const messagesByThread = await loadMessagesByThread(chats, threads);
-      const target = resolveThreadOrMessage(request.args.message, threads, messagesByThread);
+      const target = await findThreadOrMessage(chats, channels, request.args.message);
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
@@ -4666,9 +4672,7 @@ async function dispatchWorkspace(
       // workspace that never synced, or another share view, has none.
       if ((context.readOnly && !context.joined) || !context.members)
         throw new CliCommandError("Delete messages in a workspace that syncs, or one you joined.");
-      const threads = await loadThreads(chats, channels);
-      const messagesByThread = await loadMessagesByThread(chats, threads);
-      const target = resolveThreadOrMessage(request.args.message, threads, messagesByThread);
+      const target = await findThreadOrMessage(chats, channels, request.args.message);
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
@@ -5003,7 +5007,7 @@ async function watchMessages(
       channelId = group.engine.id;
     }
     if (request.args.thread !== undefined)
-      threadId = resolveThread(request.args.thread, await loadThreads(chats, channels)).thread.id;
+      threadId = (await findThread(chats, channels, request.args.thread)).thread.id;
   }
   const empty = { messages: [], cursor: request.args.cursor ?? encode([]) };
   const seenIds = new Set(seen.map(([, messageId]) => messageId));

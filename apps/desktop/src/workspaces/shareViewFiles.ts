@@ -248,7 +248,14 @@ export interface ShareViewFiles {
   lookup(target: ShareViewFilesTarget, paths: readonly string[]): Promise<WorkspacePathListing>;
   list(
     target: ShareViewFilesTarget,
-    options?: { includeContentIdentity?: boolean; under?: string; projectedOnly?: boolean },
+    options?: {
+      includeContentIdentity?: boolean;
+      under?: string;
+      projectedOnly?: boolean;
+      // False for a caller that wants paths alone: no file is read for its
+      // icon, and no entry carries one. The same files are listed either way.
+      includeIcons?: boolean;
+    },
   ): Promise<WorkspacePathListing>;
   projectionStatus(target: ShareViewFilesTarget): Promise<ShareViewProjectionStatus>;
   reconcile(
@@ -1441,8 +1448,9 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
               !debt?.collisionPaths.has(path) &&
               !debt?.pendingPaths.has(path),
           );
+          const includeIcons = options?.includeIcons !== false;
           const iconSources = visible.filter((entry) => {
-            if (entry.contentKind !== "text") return false;
+            if (!includeIcons || entry.contentKind !== "text") return false;
             const maxBytes = listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES);
             return maxBytes !== null && (entry.byteLength ?? Number.POSITIVE_INFINITY) <= maxBytes;
           });
@@ -1490,7 +1498,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             if (options?.includeContentIdentity === true) {
               file.contentIdentity = [entry.objectId, entry.sha256, entry.latestMomentId].join(":");
             }
-            if (listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES) !== null) {
+            if (includeIcons && listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES) !== null) {
               const cached = iconCache.get(`${target.storeWorkspaceId}\0${entry.path}`);
               const stamp = entry.sha256 ?? entry.latestMomentId;
               if (cached?.stamp === stamp && cached.icon) {

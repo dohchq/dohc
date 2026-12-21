@@ -5157,6 +5157,56 @@ describe("CLI socket server", () => {
   // timeout. An unbounded await of a hanging sync pass would exceed that and
   // kill the read entirely — worse than the stale read a bound leaves behind.
 
+  it("shows a file's thread read by its id as the file's own list titles it", async () => {
+    const chats = context.store;
+    const thread = await chats.createThread({
+      workspaceId: WORKSPACE_ID,
+      linkedFile: { objectId: "object_commented", pathHint: "notes/commented.md" },
+    });
+    await chats.sendMessage({
+      authorActorKey: null,
+      workspaceId: WORKSPACE_ID,
+      threadId: thread.id,
+      author: { kind: "human", displayName: "Sam" },
+      body: "> leave at 5\n\nToo early?",
+    });
+    // The engine titles a file's untitled thread by its comment in the file's list, and by the quoted passage elsewhere.
+    const listed = vi.fn(async (input: Parameters<LinkedChatStore["listThreadsForFile"]>[0]) =>
+      (await chats.listThreadsForFile(input)).map((each) => ({ ...each, title: "Too early?" })),
+    );
+    context = { ...context, store: { ...chats, listThreadsForFile: listed } };
+
+    const shown = await invoke("show", {
+      cwd: workspaceRoot,
+      actor: "human",
+      target: thread.id,
+      peek: true,
+    });
+    expect(shown.thread.title).toBe("Too early?");
+    const read = await invoke("chat", { cwd: workspaceRoot, actor: "human", threadId: thread.id });
+    expect(read).toMatchObject({ ok: true, thread: { id: thread.id, title: "Too early?" } });
+    expect(listed).toHaveBeenCalledTimes(2);
+    expect(listed).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE_ID,
+      objectId: "object_commented",
+    });
+  });
+
+  it("joins the sync a read of the same target started, and starts its own for another target", async () => {
+    const pass = deferred();
+    onReadEffect = () => pass.promise;
+    const read = (threadId: string) =>
+      invoke("chat", { cwd: workspaceRoot, actor: "human", threadId });
+    const reads = [read("thread-a"), read("thread-a"), read("thread-b")];
+    // A target's pass covers that target's channel alone, so thread-b must not be served on thread-a's.
+    await vi.waitFor(() =>
+      expect(readTargets).toEqual([{ threadId: "thread-a" }, { threadId: "thread-b" }]),
+    );
+    pass.resolve();
+    await Promise.all(reads);
+    expect(calls.reads).toBe(2);
+  });
+
   it("persists pending provenance across shutdown without reporting it settled", async () => {
     await seedDispatchThread("thread-restart_recovery");
     await dispatchStore.recordTrigger({

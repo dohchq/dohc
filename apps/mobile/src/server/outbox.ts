@@ -622,12 +622,17 @@ export function createOutbox(options: {
         if (key === null) groups.push([record.sequence]);
         else newest.set(key, record.sequence);
       }
-      for (const [key, last] of newest)
-        groups.push(
-          saved
-            .filter((record) => record.sequence <= last && reactionKey(record) === key)
-            .map((record) => record.sequence),
-        );
+      if (newest.size === 0) continue;
+      // One more pass over the saved records, whatever the number of reactions shown.
+      const going = new Map<string, number[]>();
+      for (const key of newest.keys()) going.set(key, []);
+      for (const record of saved) {
+        const key = reactionKey(record);
+        if (key === null) continue;
+        const last = newest.get(key);
+        if (last !== undefined && record.sequence <= last) going.get(key)!.push(record.sequence);
+      }
+      groups.push(...going.values());
     }
     if (groups.length > 0) retire(groups);
   }

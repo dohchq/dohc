@@ -497,6 +497,56 @@ describe("ShareViewFiles", () => {
     expect((await files.list(view)).files).toHaveLength(1);
   });
 
+  it("lists the same paths without reading a file when no icons are asked for", async () => {
+    const rootPath = await workspaceRoot();
+    const store = readStore({
+      text: "unused",
+      paths: [
+        { path: "canvas/a.md", text: "---\nicon: 📄\n---\nA\n" },
+        { path: "canvas/b.md", text: "---\nicon: 🧭\n---\nB\n" },
+        { path: "canvas/collided.md", text: "---\nicon: 🧨\n---\nC\n" },
+        { path: ".env", text: "SECRET=not-shared\n" },
+      ],
+    });
+    const records = join(rootPath, ".dohc", "local", "share-refresh");
+    await mkdir(records, { mode: 0o700 });
+    await writeFile(
+      join(records, "share-collision-record.json"),
+      JSON.stringify({ shareId: "share-a", paths: ["canvas/collided.md"] }),
+      { mode: 0o600 },
+    );
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => target(rootPath),
+      openStore: () => store,
+    });
+    const view = { kind: "standalone", workspaceId: "workspace-a" } as const;
+
+    const paths = await files.list(view, { projectedOnly: true, includeIcons: false });
+    expect(paths).toEqual({
+      files: [
+        { path: "canvas/a.md", kind: "file" },
+        { path: "canvas/b.md", kind: "file" },
+      ],
+      folders: ["canvas"],
+    });
+    expect(store.readTextFile).not.toHaveBeenCalled();
+
+    // The same listing with its icons reads each page it lists, once.
+    const withIcons = await files.list(view, { projectedOnly: true });
+    expect(withIcons).toEqual({
+      files: [
+        { path: "canvas/a.md", kind: "file", icon: "📄" },
+        { path: "canvas/b.md", kind: "file", icon: "🧭" },
+      ],
+      folders: ["canvas"],
+    });
+    expect(store.readTextFile).toHaveBeenCalledTimes(2);
+    // Icons a listing already read stay out of one that asks for none.
+    expect(await files.list(view, { projectedOnly: true, includeIcons: false })).toEqual(paths);
+    expect(store.readTextFile).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a dynamically chosen import path outside the pinned grant", async () => {
     const rootPath = await workspaceRoot();
     const source = join(rootPath, "outside.txt");

@@ -21,7 +21,7 @@ type Decision = Awaited<ReturnType<ChatReadStore["listThreadDecisions"]>>[number
 type ProjectionInput = Parameters<ChatReadStore["getThreadProjection"]>[0];
 type StreamInput = Parameters<ChatReadStore["listGroupStream"]>[0];
 type StreamPosition = ChatStreamItem["position"];
-type StoreMethod = keyof ChatReadStore | "getMessage";
+type StoreMethod = keyof ChatReadStore | "getMessage" | "getThread";
 
 export const WORKSPACE_ID = "workspace-1";
 
@@ -199,6 +199,17 @@ export class MemoryChatStore implements ChatReadStore, ChatWriteReadStore {
     return [...messages];
   }
 
+  async getThread(input: { workspaceId: string; threadId: string }) {
+    this.enter("getThread", input.workspaceId);
+    const thread = this.threads.find((candidate) => candidate.id === input.threadId);
+    if (!thread) throw new Error("thread-not-found");
+    return {
+      thread,
+      channel: this.channels.find((channel) => channel.id === thread.channelId) ?? null,
+      messageCount: this.messages.get(thread.id)?.length ?? 0,
+    };
+  }
+
   async getMessage(input: { workspaceId: string; messageId: string }): Promise<ChatMessage> {
     this.enter("getMessage", input.workspaceId);
     const message = [...this.messages.values()]
@@ -311,6 +322,8 @@ export function memoryHost(
     files?: Record<string, string>;
     dispatch?: DispatchFacts;
     errorDetail?: ErrorDetail;
+    // Reads one thread or message by its id, as a host that hides none does.
+    exact?: boolean;
   } = {},
 ): ChatsHost & { provisions: ProvisionedChannel[] } {
   const files = options.files ?? {};
@@ -321,6 +334,7 @@ export function memoryHost(
     provisions,
     writable: options.writable ?? true,
     errorDetail: options.errorDetail ?? "full",
+    ...(options.exact ? { exact: store } : {}),
     fileObjectId: async (path) => files[path] ?? null,
     filePath: async (objectId) =>
       Object.entries(files).find(([, id]) => id === objectId)?.[0] ?? null,
