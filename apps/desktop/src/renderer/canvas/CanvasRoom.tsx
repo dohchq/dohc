@@ -608,7 +608,9 @@ const Room = memo(function Room({
           }
           workspaceId={workspaceId}
           channel={channel}
-          revision={ctx.revision}
+          // The lane hears the workspace's activity itself. The desk's revision
+          // counts the same activity, and passing it read each message twice.
+          revision={0}
           draft={{ text, poll, onPollChange }}
           agents={agents}
           selectedAgent={selected}

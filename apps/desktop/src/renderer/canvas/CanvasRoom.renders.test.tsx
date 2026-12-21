@@ -8,11 +8,11 @@ import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRoom } from "./CanvasRoom";
 
-const lane = vi.hoisted(() => ({ renders: 0, revision: -1 }));
+const lane = vi.hoisted(() => ({ renders: 0, title: "" }));
 vi.mock("../workbench/ChatLane", () => ({
-  ChatLane: (props: { revision: number; room: { emptyAction: React.ReactNode } }) => {
+  ChatLane: (props: { room: { title: string; emptyAction: React.ReactNode } }) => {
     lane.renders += 1;
-    lane.revision = props.revision;
+    lane.title = props.room.title;
     return <div>{props.room.emptyAction}</div>;
   },
 }));
@@ -20,7 +20,6 @@ vi.mock("../workbench/ChatLane", () => ({
 // What the desk keeps the same from one of its renders to the next.
 const kept = {
   workspaceId: "home",
-  title: "Shop",
   canvasTitles: new Map<string, string>(),
   folder: "Shop",
   channel: channel({ id: "Shop", type: "chat" }),
@@ -34,9 +33,12 @@ const kept = {
   refresh: vi.fn(),
 };
 // The desk builds a new context and new handlers on each render.
-const room = (revision: number, onNewList: () => void) => (
+const room = (title: string, onNewList: () => void) => (
   <WorkspaceSessionProvider workspaceId="home">
-    <CanvasRoom ctx={{ ...kept, revision } as unknown as CanvasContext} onNewList={onNewList} />
+    <CanvasRoom
+      ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext}
+      onNewList={onNewList}
+    />
   </WorkspaceSessionProvider>
 );
 
@@ -49,15 +51,15 @@ beforeEach(() => {
 it("renders only when the desk's context changed, and calls the desk's latest handler", () => {
   const first = vi.fn();
   const latest = vi.fn();
-  const view = render(room(0, first));
+  const view = render(room("Shop", first));
   const renders = lane.renders;
-  view.rerender(room(0, latest));
+  view.rerender(room("Shop", latest));
   expect(lane.renders).toBe(renders);
   fireEvent.click(screen.getByRole("button", { name: "New list" }));
   expect(first).not.toHaveBeenCalled();
   expect(latest).toHaveBeenCalledOnce();
-  // Chat activity reaches the Room as a new revision.
-  view.rerender(room(1, latest));
+  // A renamed canvas is a change the Room shows.
+  view.rerender(room("Shop floor", latest));
   expect(lane.renders).toBeGreaterThan(renders);
-  expect(lane.revision).toBe(1);
+  expect(lane.title).toBe("Shop floor");
 });

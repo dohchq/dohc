@@ -432,21 +432,21 @@ it("reads an arriving message once, though the Room and the desk both hear of it
   chat.post("Shop-thread", "message-1", "Opening");
   const view = render(room("Shop"));
   await screen.findByText("Opening");
-  const probes = () => chat.calls("chatDispatchStateForThread").length;
+  const asks = () => chat.calls("listChannelThreads").length;
   // Wait out the read that follows the Room marking the conversation read.
   await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(1));
   await act(async () => {});
-  const before = { probes: probes(), reads: chat.calls("listChatMessages").length };
+  const before = { asks: asks(), reads: chat.calls("listChatMessages").length };
   chat.post("Shop-thread", "message-2", "Arrived");
   act(() => {
     chat.emit({ workspaceId: "home", chatChanged: true, paths: [] });
-    // The desk hears the same activity and passes the Room a new revision.
+    // The desk hears the same activity and renders the Room with a new revision.
     view.rerender(room("Shop", nova, undefined, false, vi.fn(), 1));
   });
   await screen.findByText("Arrived");
-  // The second ask reads after the first, and finds nothing new to read.
-  await waitFor(() => expect(probes()).toBe(before.probes + 2));
+  await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(2));
   await act(async () => {});
+  expect(asks()).toBe(before.asks + 1);
   expect(chat.calls("listChatMessages")).toHaveLength(before.reads + 1);
 });
 

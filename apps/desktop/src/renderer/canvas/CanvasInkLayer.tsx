@@ -504,7 +504,8 @@ export function CanvasInk(props: Props) {
   function cancel() {
     gesture.current = null;
     drawStroke(null);
-    setPreview([]);
+    // A Pen stroke leaves no preview, so lifting the pointer renders nothing for it.
+    setPreview((points) => (points.length ? [] : points));
   }
   async function ask() {
     if (!props.canAsk || !sending.length || label || busy || !session) return;

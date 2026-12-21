@@ -522,32 +522,12 @@ export function useChatThreadView(input: {
     };
   }, [query.retry]);
 
-  // A read asked for while one runs waits for it, then reads once more. The
-  // running read keeps what it has read, where starting over on each change
-  // read the conversation twice for one message and never landed a read
-  // slower than the changes. A forced read, or one thread's, starts at once.
-  const running = useRef<{
-    retry: () => Promise<void>;
-    done: Promise<void>;
-    again: boolean;
-  } | null>(null);
   const read = useCallback(
-    (force: boolean, thread?: string): Promise<void> => {
+    (force: boolean, thread?: string) => {
       if (!open) return Promise.resolve();
-      const current = running.current;
-      if (!force && thread === undefined && current?.retry === query.retry) {
-        current.again = true;
-        return current.done;
-      }
       if (force) wanted.current.force = true;
       wanted.current.thread = thread;
-      const started = { retry: query.retry, done: Promise.resolve(), again: false };
-      running.current = started;
-      started.done = query.retry().then(() => {
-        if (running.current === started) running.current = null;
-        if (started.again) return read(false);
-      });
-      return started.done;
+      return query.retry();
     },
     [open, query.retry],
   );

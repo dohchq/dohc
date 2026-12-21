@@ -116,6 +116,57 @@ describe("element revisions", () => {
     );
   });
 
+  it("removes a dominated revision another writer set again in the open transaction", () => {
+    // The same revision written on two devices before they synced.
+    const remote = new Y.Doc();
+    remote.clientID = 2;
+    insertElementRevision(remote, element("a", 1, 5));
+    for (const again of ["set", "update"] as const) {
+      const doc = new Y.Doc();
+      doc.clientID = 1;
+      const revisions = declareSceneRoots(doc).revisions;
+      insertElementRevision(doc, element("a", 1, 5));
+      doc.transact(() => {
+        insertElementRevision(doc, element("a", 2, 5));
+        expect(revisions.has(revisionKey("a", 1, 5))).toBe(false);
+        if (again === "set") revisions.set(revisionKey("a", 1, 5), stableJson(element("a", 1, 5)));
+        else Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
+        expect(revisions.has(revisionKey("a", 1, 5))).toBe(true);
+        insertElementRevision(doc, element("a", 3, 5));
+      });
+      expect([...revisions.keys()]).toEqual([revisionKey("a", 3, 5)]);
+    }
+    // Removed and set again around another element's write.
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    insertElementRevision(doc, element("a", 1, 5));
+    doc.transact(() => {
+      revisions.delete(revisionKey("a", 1, 5));
+      insertElementRevision(doc, element("b", 1, 1));
+      revisions.set(revisionKey("a", 1, 5), stableJson(element("a", 1, 5)));
+      insertElementRevision(doc, element("a", 2, 5));
+    });
+    expect([...revisions.keys()].sort()).toEqual(
+      [revisionKey("a", 2, 5), revisionKey("b", 1, 1)].sort(),
+    );
+  });
+
+  it("removes a dominated revision for a write made as a remote one lands", () => {
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    // Watching since before the first write, and answering each remote
+    // revision of the element with a newer one.
+    revisions.observe((event) => {
+      if (event.transaction.local) return;
+      insertElementRevision(doc, element("a", 3, 1));
+    });
+    insertElementRevision(doc, element("a", 1, 9));
+    const remote = new Y.Doc();
+    insertElementRevision(remote, element("a", 2, 9));
+    merge(doc, remote);
+    expect([...revisions.keys()]).toEqual([revisionKey("a", 3, 1)]);
+  });
+
   it("writes what reading every key for each element wrote", () => {
     // The write as it was before it kept its keys by element.
     const scanning = (doc: Y.Doc, input: ReturnType<typeof element>) => {
@@ -143,9 +194,13 @@ describe("element revisions", () => {
     // A fixed sequence, so a failure reads the same on every run.
     let seed = 20261221;
     const random = (below: number) => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed % below;
+      seed = (seed + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) % below;
     };
+    const kinds = [0, 0, 0, 0];
+    let longest = 0;
     const ids = ["a", 'a"', "ab", 'a",1', "a,1,2", "[", "é"];
     const docs = [0, 1].map(() => {
       const [local, remote] = [new Y.Doc(), new Y.Doc()];
@@ -161,7 +216,10 @@ describe("element revisions", () => {
     for (let step = 0; step < 400; step += 1) {
       const make = () => element(ids[random(ids.length)]!, random(6), random(4), { x: 1 });
       const batch = Array.from({ length: 1 + random(4) }, make);
+      const between = [make(), make()];
       const kind = random(10);
+      kinds[kind < 5 ? 0 : kind < 7 ? 1 : kind < 9 ? 2 : 3]! += 1;
+      longest = Math.max(longest, batch.length);
       if (kind < 5) each(({ local }, write) => batch.forEach((input) => write(local, input)));
       else if (kind < 7)
         each(({ local }, write) =>
@@ -175,12 +233,19 @@ describe("element revisions", () => {
       else
         each(({ local }, write) =>
           local.transact(() => {
+            // Another writer's revision and a malformed key, then one of this
+            // element's revisions removed and set again between the writes.
             const raw = batch[0]!;
             const key = revisionKey(raw.id, raw.version, raw.versionNonce);
             const revisions = declareSceneRoots(local).revisions;
             if (!revisions.has(key)) revisions.set(key, stableJson(raw));
             revisions.set(`[${JSON.stringify(raw.id)},${step},1,2]`, "malformed");
+            write(local, between[0]!);
+            revisions.delete(key);
+            write(local, between[1]!);
+            revisions.set(key, stableJson(raw));
             batch.slice(1).forEach((input) => write(local, input));
+            write(local, { ...raw, version: raw.version + 1 });
           }),
         );
       expect([...declareSceneRoots(indexed.local).revisions.keys()]).toEqual([
@@ -188,6 +253,9 @@ describe("element revisions", () => {
       ]);
     }
     expect(Y.encodeStateAsUpdate(indexed.local)).toEqual(Y.encodeStateAsUpdate(scanned.local));
+    // Every kind of step ran, with more than one element in a write.
+    expect(Math.min(...kinds)).toBeGreaterThan(20);
+    expect(longest).toBe(4);
   });
 
   it("uses unambiguous tuple keys and rejects nonce collisions", () => {

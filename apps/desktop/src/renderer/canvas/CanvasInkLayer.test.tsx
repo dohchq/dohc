@@ -302,6 +302,17 @@ it("draws a Pen stroke on its own path and renders nothing until the pointer lif
     expect(stroke().hasAttribute("d")).toBe(false);
     fireEvent.pointerUp(surface, { pointerId: 2, clientX: 200, clientY: 900 });
     expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
+
+    // So does a gesture the system takes away, and nothing renders for it.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 100, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 140, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 180, clientY: 900 });
+    commits = 0;
+    fireEvent.pointerCancel(surface, { pointerId: 3 });
+    fireEvent.lostPointerCapture(surface, { pointerId: 3 });
+    expect(stroke().hasAttribute("d")).toBe(false);
+    expect(commits).toBe(0);
+    expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
   } finally {
     delete proto.getScreenCTM;
     element.setPointerCapture = capture;

@@ -115,19 +115,19 @@ export function insertElementRevision(doc: Y.Doc, input: unknown): boolean {
   // Every key that parses to this element ID is canonical, so it is filed
   // under the canonical JSON of the ID. Other keys cannot be superseded by
   // this write, so they skip the JSON parse.
-  const index = revisionIndex(revisions);
+  const index = revisionIndex(doc, revisions);
   const stem = revisionKeyStem(key);
   doc.transact((transaction) => {
-    followOpenTransaction(index, revisions, transaction);
+    followOpenTransaction(index, revisions, transaction, stem);
     const observed = [...(index.byStem.get(stem) ?? [])];
     revisions.set(key, encoded);
-    fileRevisionKey(index.byStem, key, true);
+    fileRevisionKey(index, key, true);
     for (const observedKey of observed) {
       try {
         const [id, version, nonce] = parseRevisionKey(observedKey);
         if (id === element.id && revisionDominates(element, version, nonce)) {
           revisions.delete(observedKey);
-          fileRevisionKey(index.byStem, observedKey, false);
+          fileRevisionKey(index, observedKey, false);
         }
       } catch {
         // A malformed remote key cannot block a valid local revision.
@@ -148,56 +148,71 @@ function revisionKeyStem(key: string): string {
   return versionAt < 0 ? key : key.slice(0, versionAt + 1);
 }
 
-function fileRevisionKey(byStem: Map<string, Set<string>>, key: string, present: boolean): void {
-  const stem = revisionKeyStem(key);
-  if (present) mapSet(byStem, stem).add(key);
-  else {
-    const filed = byStem.get(stem);
-    if (filed?.delete(key) && filed.size === 0) byStem.delete(stem);
-  }
-}
-
 interface RevisionIndex {
   byStem: Map<string, Set<string>>;
-  // The transaction last written in, and how many of its changed keys are filed.
+  // The transaction last written in, how many of its changed keys are filed,
+  // and the keys it removed, which another writer in it can set again
+  // without the count of changed keys growing.
   open: Y.Transaction | null;
   filed: number;
+  removed: Map<string, Set<string>>;
+}
+
+function fileRevisionKey(index: RevisionIndex, key: string, present: boolean): void {
+  const stem = revisionKeyStem(key);
+  if (present) mapSet(index.byStem, stem).add(key);
+  else {
+    const filed = index.byStem.get(stem);
+    if (filed?.delete(key) && filed.size === 0) index.byStem.delete(stem);
+    mapSet(index.removed, stem).add(key);
+  }
 }
 
 // Each revision map's keys by stem, so a write reads its own element's
 // revisions and not every key in the drawing. Built on the first write to a
-// map, then kept by the map's own changes, local or remote.
+// map, then kept as each transaction ends, before any observer of the map
+// can write to it.
 const REVISION_INDEXES = new WeakMap<Y.Map<string>, RevisionIndex>();
 
-function revisionIndex(revisions: Y.Map<string>): RevisionIndex {
+function revisionIndex(doc: Y.Doc, revisions: Y.Map<string>): RevisionIndex {
   const known = REVISION_INDEXES.get(revisions);
   if (known) return known;
-  const index: RevisionIndex = { byStem: new Map(), open: null, filed: 0 };
-  for (const key of revisions.keys()) fileRevisionKey(index.byStem, key, true);
-  revisions.observe((event) => {
-    for (const key of event.keysChanged) fileRevisionKey(index.byStem, key, revisions.has(key));
-    if (index.open === event.transaction) index.open = null;
+  const index: RevisionIndex = { byStem: new Map(), open: null, filed: 0, removed: new Map() };
+  for (const key of revisions.keys()) fileRevisionKey(index, key, true);
+  doc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
+    const changed = transactionChangedKeys(transaction, revisions);
+    if (!changed) return;
+    for (const key of changed) {
+      if (key !== null) fileRevisionKey(index, key, revisions.has(key));
+    }
+    index.open = null;
+    index.removed.clear();
   });
   REVISION_INDEXES.set(revisions, index);
   return index;
 }
 
-// The map's observer runs when a transaction ends. Keys another writer
-// changed earlier in the transaction still open are filed here, before this
-// write reads them.
+// Files what other writers changed earlier in the transaction still open,
+// which the index otherwise learns of only when the transaction ends.
 function followOpenTransaction(
   index: RevisionIndex,
   revisions: Y.Map<string>,
   transaction: Y.Transaction,
+  stem: string,
 ): void {
   if (index.open !== transaction) {
     index.open = transaction;
     index.filed = 0;
+    index.removed.clear();
   }
   const changed = transactionChangedKeys(transaction, revisions);
-  if ((changed?.size ?? 0) === index.filed) return;
-  for (const key of changed ?? []) {
-    if (key !== null) fileRevisionKey(index.byStem, key, revisions.has(key));
+  if ((changed?.size ?? 0) !== index.filed) {
+    for (const key of changed ?? []) {
+      if (key !== null) fileRevisionKey(index, key, revisions.has(key));
+    }
+  }
+  for (const key of index.removed.get(stem) ?? []) {
+    if (revisions.has(key)) fileRevisionKey(index, key, true);
   }
 }
 
