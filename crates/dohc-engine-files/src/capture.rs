@@ -396,6 +396,20 @@ pub fn apply_reconcile_plan_cancellable(
             })
             .map_or(ops.len(), |offset| from + offset)
     };
+    // The next move's ingest at or after `from`. A plan with moves has
+    // retires, so it is never reordered, and the boundary only moves forward.
+    let next_move = |ops: &[CaptureOp], from: usize| {
+        if plan.moves.is_empty() {
+            return ops.len();
+        }
+        ops[from..]
+            .iter()
+            .position(
+                |op| matches!(op, CaptureOp::Ingest { path, .. } if plan.moves.contains_key(path)),
+            )
+            .map_or(ops.len(), |offset| from + offset)
+    };
+    let mut move_boundary = next_move(&ops, 0);
     let mut waiting = ops.len();
     let mut waits_known = true;
     let mut cursor = 0;
@@ -448,24 +462,21 @@ pub fn apply_reconcile_plan_cancellable(
         }
         let marker_write = crate::is_access_marker(ops[cursor].path())
             && matches!(&ops[cursor], CaptureOp::Ingest { .. });
-        // A batch stops before a move.
-        let batch_end = ops[cursor..waiting]
-            .iter()
-            .position(
-                |op| matches!(op, CaptureOp::Ingest { path, .. } if plan.moves.contains_key(path)),
-            )
-            .map_or(waiting, |offset| cursor + offset);
-        if !alone
+        let batchable = !alone
             && !marker_write
-            && batch_end > cursor
             && matches!(
                 ops[cursor],
                 CaptureOp::Ingest {
                     reason: IngestReason::Added,
                     ..
                 }
-            )
-        {
+            );
+        // A batch stops before a move.
+        if batchable && move_boundary < cursor {
+            move_boundary = next_move(&ops, cursor);
+        }
+        let batch_end = waiting.min(move_boundary);
+        if batchable && batch_end > cursor {
             match sink.ingest_batch(&ops[cursor..batch_end]) {
                 Some(BatchIngestResult::Committed(outcomes)) => {
                     let count = outcomes.len();
