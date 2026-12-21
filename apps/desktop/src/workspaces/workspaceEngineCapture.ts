@@ -179,6 +179,7 @@ import {
 import {
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
+  overHistoryLimitWords,
 } from "./workspaceEngineCaptureLimits";
 export {
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
@@ -1297,13 +1298,73 @@ export class AuthoredTextChangedError extends Error {
   }
 }
 
+// Why History has not taken in the file on disk. After "name-the-hash", a write
+// that names the hash of a file History already tracks at that path takes that
+// version in first. "missing", "untracked" and "refused" can clear once capture
+// sees a change it has not been told about yet, so the writer tries once more.
+export type HistoryBehindDiskReason =
+  | "name-the-hash"
+  | "held"
+  | "conflict"
+  | "missing"
+  | "too-big"
+  | "untracked"
+  | "refused";
+
+const HISTORY_BEHIND_DISK = "history-behind-disk";
+
+function historyBehindDiskReason(code: string): HistoryBehindDiskReason | undefined {
+  if (code === HISTORY_BEHIND_DISK) return "name-the-hash";
+  const reason = code.startsWith(`${HISTORY_BEHIND_DISK}-`)
+    ? code.slice(HISTORY_BEHIND_DISK.length + 1)
+    : undefined;
+  switch (reason) {
+    case "held":
+    case "conflict":
+    case "missing":
+    case "too-big":
+    case "untracked":
+    case "refused":
+      return reason;
+    default:
+      return undefined;
+  }
+}
+
+const ELSEWHERE = "Writing again will not help. To keep the change, write it under another path.";
+const ONCE_MORE = "If you are told this again, write it under another path to keep the change.";
+
+function historyBehindDiskWords(path: string, reason: HistoryBehindDiskReason, size?: number) {
+  switch (reason) {
+    case "name-the-hash":
+      return `${path} changed outside dohc and History has not taken in that version yet, so nothing was written. Read the file, then write again with its current hash as expectedSha256.`;
+    case "held":
+      return `dohc cannot read the Markdown in ${path} as it is on disk, so History has not taken in that version and nothing was written. Writing again will not help until the person changes the file as the "Outside edit not recorded" notice for it describes, so History can take it in. Then write again.`;
+    case "conflict":
+      return `dohc could not put a newer version of ${path} on disk because the file had changed outside dohc, so it kept the file and set that version aside. History has not taken in the file as it is on disk, so nothing was written. ${ELSEWHERE}`;
+    case "missing":
+      return `${path} is not on disk, but History still has a version of it, so nothing was written. Wait a moment, then write again. ${ONCE_MORE}`;
+    case "too-big":
+      return size === undefined
+        ? `${path} on disk is not a file History can take in, so nothing was written. ${ELSEWHERE}`
+        : `${path} is ${overHistoryLimitWords(size)}, so nothing was written. ${ELSEWHERE}`;
+    case "untracked":
+      return `History has no version of the file at ${path}, so dohc did not write over it and nothing was written. Wait a moment, read the file, then write again with its current hash as expectedSha256. ${ONCE_MORE}`;
+    case "refused":
+      return `History could not take in ${path} as it is on disk, so nothing was written. Wait a moment, then write again with the same expectedSha256. ${ONCE_MORE}`;
+  }
+}
+
 // The file holds a version History has not taken in, so the engine wrote
-// nothing to the file or History. A write that names the hash of a file History
-// already tracks at that path takes that version in first.
+// nothing to the file or History. The message says whether writing again helps.
 export class HistoryBehindDiskError extends AuthoredTextChangedError {
-  constructor(path: string) {
+  constructor(
+    path: string,
+    readonly reason: HistoryBehindDiskReason = "name-the-hash",
+    size?: number,
+  ) {
     super(path);
-    this.message = `${path} changed outside dohc and History has not taken in that version yet, so nothing was written. Read the file, then write again with its current hash as expectedSha256.`;
+    this.message = historyBehindDiskWords(path, reason, size);
     this.name = "HistoryBehindDiskError";
   }
 }
@@ -7029,8 +7090,19 @@ export function createWorkspaceEngineCapture(
           ) {
             throw new AuthoredTextChangedError(path);
           }
-          if (error instanceof VersionedTextStoreError && error.code === "history-behind-disk") {
-            const behind = new HistoryBehindDiskError(path);
+          const reason =
+            error instanceof VersionedTextStoreError
+              ? historyBehindDiskReason(error.code)
+              : undefined;
+          if (reason !== undefined) {
+            const size =
+              reason === "too-big"
+                ? await lstat(resolvedAbsolute).then(
+                    (info) => (info.isFile() ? info.size : undefined),
+                    () => undefined,
+                  )
+                : undefined;
+            const behind = new HistoryBehindDiskError(path, reason, size);
             throw writeOptions.typedNotReady ? new CaptureNotReadyError(behind) : behind;
           }
           if (

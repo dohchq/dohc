@@ -99,7 +99,10 @@ pub enum DomainError {
     /// The file holds bytes History has not taken in, and nothing dohc queued
     /// explains them. A write would only leave a conflict copy beside it.
     #[error("history has not taken in the file as it is on disk")]
-    HistoryBehindDisk { current_sha256: Option<String> },
+    HistoryBehindDisk {
+        current_sha256: Option<String>,
+        reason: DiskNotTakenIn,
+    },
 
     #[error("checked delete moment has replication dependents")]
     CheckedDeleteReplicationDependents,
@@ -236,6 +239,41 @@ pub enum DomainError {
     },
 }
 
+/// Why History has not taken in the file on disk, so the writer learns whether
+/// writing again can help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskNotTakenIn {
+    /// A write that names the file's current hash takes that version in first.
+    NameTheHash,
+    /// Capture holds the path because it cannot read the file.
+    Held,
+    /// A version dohc could not put at the path went beside the file instead.
+    Conflict,
+    /// History has a version at the path, and no file is there.
+    Missing,
+    /// The file is over the size History takes in, or is not a file.
+    TooBig,
+    /// History has no version at the path.
+    Untracked,
+    /// The write named the file's current hash, and History still could not
+    /// take that version in.
+    Refused,
+}
+
+impl DiskNotTakenIn {
+    pub fn code(self) -> &'static str {
+        match self {
+            DiskNotTakenIn::NameTheHash => "history-behind-disk",
+            DiskNotTakenIn::Held => "history-behind-disk-held",
+            DiskNotTakenIn::Conflict => "history-behind-disk-conflict",
+            DiskNotTakenIn::Missing => "history-behind-disk-missing",
+            DiskNotTakenIn::TooBig => "history-behind-disk-too-big",
+            DiskNotTakenIn::Untracked => "history-behind-disk-untracked",
+            DiskNotTakenIn::Refused => "history-behind-disk-refused",
+        }
+    }
+}
+
 impl DomainError {
     /// The stable kebab-case machine code.
     pub fn code(&self) -> &'static str {
@@ -256,7 +294,7 @@ impl DomainError {
             DomainError::TextHeadNotBinary => "text-head-not-binary",
             DomainError::CaptureNotOwned => "capture-not-owned",
             DomainError::WritePreconditionFailed { .. } => "write-precondition-failed",
-            DomainError::HistoryBehindDisk { .. } => "history-behind-disk",
+            DomainError::HistoryBehindDisk { reason, .. } => reason.code(),
             DomainError::CheckedDeleteReplicationDependents => {
                 "checked-delete-replication-dependents"
             }

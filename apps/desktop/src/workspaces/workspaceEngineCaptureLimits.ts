@@ -31,6 +31,17 @@ function sizeOver(bytes: number, limit: number): string {
 
 const limitWords = `${MAX_CANVAS_FILE_BYTES / BYTES_PER_MB} MB`;
 
+// The largest file History takes in, text or not.
+const MAX_HISTORY_FILE_BYTES = Math.max(
+  MAX_ENGINE_CAPTURE_TEXT_BYTES,
+  MAX_ENGINE_CAPTURE_BINARY_BYTES,
+);
+
+/** A file's size beside the largest file History takes in. */
+export function overHistoryLimitWords(bytes: number): string {
+  return `${sizeOver(bytes, MAX_HISTORY_FILE_BYTES)}, over the ${MAX_HISTORY_FILE_BYTES / BYTES_PER_MB} MB History can take in`;
+}
+
 export function canvasFileTooLargeWords(name: string, bytes: number): string {
   return `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`;
 }

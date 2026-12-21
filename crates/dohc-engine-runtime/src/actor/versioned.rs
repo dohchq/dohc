@@ -14,10 +14,10 @@ use crate::search::{delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry, WriterDocCache};
 use dohc_engine_domain::{
     BinaryHead, BinaryWriteResult, CompareTextFileVersions, DeleteResult, DeleteTextFile,
-    DomainError, InbandBinary, InbandText, ListedTextConflict, MergeTextFileFromVersion,
-    MergeTextFileResult, RenameResult, RenameTextFile, ResolveTextConflict,
-    ResolveTextConflictResult, RollbackTextFileMutation, TextConflict, TextSnapshot,
-    VersionedTextComparison, VersionedTextStore, WriteBinary, WriteResult, WriteText,
+    DiskNotTakenIn, DomainError, InbandBinary, InbandText, ListedTextConflict,
+    MergeTextFileFromVersion, MergeTextFileResult, RenameResult, RenameTextFile,
+    ResolveTextConflict, ResolveTextConflictResult, RollbackTextFileMutation, TextConflict,
+    TextSnapshot, VersionedTextComparison, VersionedTextStore, WriteBinary, WriteResult, WriteText,
     binary_delete_job_id, binary_rename_delete_job_id, binary_rename_write_job_id,
     binary_rollback_job_identity, binary_write_job_id, enqueue_binary_delete,
     enqueue_binary_rename, insert_text_conflict_if_absent, rollback_compensating_moment_id,
@@ -949,7 +949,8 @@ pub(super) fn versioned_text_write_with_publication_on_store(
             dohc_engine_domain::enqueue_write(tx, &result, preimage, "authored")?;
             if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
                 let job_id = format!("authored-mat_{}", result.moment.moment_id);
-                refuse_history_behind_disk(tx, root, &job_id)?;
+                let named = conditions.expected_sha256.as_deref();
+                refuse_history_behind_disk(tx, root, &job_id, named)?;
             }
         }
         if !result.deduped
@@ -1110,7 +1111,8 @@ fn versioned_binary_write_conditioned_on_store(
                 && input.metadata_origin != "restore"
             {
                 let job_id = binary_write_job_id(&result.moment.moment_id);
-                refuse_history_behind_disk(tx, root_dir, &job_id)?;
+                let named = conditions.expected_sha256.as_deref();
+                refuse_history_behind_disk(tx, root_dir, &job_id, named)?;
             }
         }
         if !result.deduped {
@@ -1245,17 +1247,23 @@ fn take_in_named_disk(
 /// A publication goes on disk only over the bytes its job expects there. When
 /// the file holds other bytes and no job at the path is queued ahead, the job
 /// would only leave a conflict copy beside the file, so refuse the write
-/// before anything commits.
+/// before anything commits, saying why History has not taken the file in.
 fn refuse_history_behind_disk(
     tx: &rusqlite::Transaction<'_>,
     root: &std::path::Path,
     job_id: &str,
+    named_sha256: Option<&str>,
 ) -> Result<(), RuntimeError> {
+    use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
     // Without a job the version is not on disk.
     let Some(job) = dohc_engine_storage::materialize::load_job(tx, job_id)? else {
         return Ok(());
     };
-    let disk = dohc_engine_files::materialize::write_precondition_sha256(root, &job.target_path)?;
+    let target = read_publication_target(root, &job.target_path)?;
+    let disk = match &target {
+        PublicationTarget::Bytes(bytes) => Some(hex_sha256(bytes)),
+        PublicationTarget::Absent | PublicationTarget::Untracked => None,
+    };
     let expected = match &job.preimage {
         Preimage::Present(sha) => Some(sha.as_str()),
         Preimage::Absent => None,
@@ -1275,10 +1283,73 @@ fn refuse_history_behind_disk(
     if queued {
         return Ok(());
     }
+    let reason = disk_not_taken_in(tx, &job, &target, expected.is_some())?;
+    // A write that already named the file's bytes is never told to name them.
+    let reason = match reason {
+        DiskNotTakenIn::NameTheHash
+            if named_sha256.is_some() && named_sha256 == disk.as_deref() =>
+        {
+            DiskNotTakenIn::Refused
+        }
+        reason => reason,
+    };
     Err(DomainError::HistoryBehindDisk {
         current_sha256: disk,
+        reason,
     }
     .into())
+}
+
+/// Why capture has not taken in the file at a refused job's path, checked in
+/// the order `take_in_named_disk` gives up.
+fn disk_not_taken_in(
+    tx: &rusqlite::Transaction<'_>,
+    job: &dohc_engine_storage::MaterializationJob,
+    target: &dohc_engine_files::materialize::PublicationTarget,
+    tracked: bool,
+) -> Result<DiskNotTakenIn, RuntimeError> {
+    use dohc_engine_files::materialize::{PublicationTarget, path_is_held};
+    let held_paths: Vec<String> = tx
+        .prepare_cached("SELECT path FROM capture_file_holds WHERE workspace_id=?1")
+        .and_then(|mut statement| {
+            statement
+                .query_map([&job.workspace_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(StorageError::corrupt_public)?;
+    if held_paths
+        .iter()
+        .any(|held| path_is_held(held, &job.target_path))
+    {
+        return Ok(DiskNotTakenIn::Held);
+    }
+    let too_big = |len: usize| {
+        len as u64
+            > dohc_engine_files::MAX_CAPTURE_TEXT_BYTES
+                .max(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES)
+    };
+    match target {
+        PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
+        PublicationTarget::Untracked => return Ok(DiskNotTakenIn::TooBig),
+        PublicationTarget::Bytes(bytes) if too_big(bytes.len()) => {
+            return Ok(DiskNotTakenIn::TooBig);
+        }
+        PublicationTarget::Bytes(_) => {}
+    }
+    let conflict: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
+               AND target_path=?2 AND status='conflict'
+               AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
+            params![job.workspace_id, job.target_path],
+            |row| row.get(0),
+        )
+        .map_err(StorageError::corrupt_public)?;
+    Ok(match (conflict, tracked) {
+        (true, _) => DiskNotTakenIn::Conflict,
+        (false, false) => DiskNotTakenIn::Untracked,
+        (false, true) => DiskNotTakenIn::NameTheHash,
+    })
 }
 
 pub(super) fn ensure_publication_version(
