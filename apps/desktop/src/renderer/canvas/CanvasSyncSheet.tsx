@@ -3,16 +3,13 @@ import type { RelayShareReceivedRow, ShareProposalRow } from "../../ipc/bridgeCo
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import { dialogPanel, Overlay } from "../Overlay";
 import type { RelayShareTarget } from "../RelayShareDialog";
+import { PreloadableFallback } from "../preloadableLazy";
 import { CloudSyncSettings, type CloudSettings } from "../settings/CloudSyncSettings";
 import type { ShareRemovalNotices } from "../shell/useShareRemovalNotices";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
-import {
-  SharingView,
-  type OpenedShare,
-  type ShareMount,
-  type SharingFocus,
-} from "../workbench/SharingView";
+import type { OpenedShare, ShareMount, SharingFocus } from "../workbench/SharingView";
+import { LazySharingView } from "./lazyModals";
 
 export type CanvasSyncTab = "sync" | "sharing";
 
@@ -77,29 +74,37 @@ export function CanvasSyncSheet(props: {
           agents={props.agents}
         />
       ) : (
-        <SharingView
-          workspaceId={props.workspaceId}
-          shareView={false}
-          context={props.accessContext}
-          notices={props.aboutNotices}
-          conflictCount={props.conflictCount}
-          onReviewConflicts={props.onReviewConflicts}
-          proposals={props.proposals}
-          onReviewChanges={props.onReviewChanges}
-          mounts={props.mounts}
-          onMountsChanged={props.onMountsChanged}
-          onUnmount={props.onUnmount}
-          shareRemovals={props.shareRemovals}
-          sharesRevision={props.sharesRevision}
-          reportError={props.reportError}
-          focus={props.sharingFocus ?? null}
-          onFocused={props.onSharingFocused ?? (() => undefined)}
-          onOpenMembership={props.onOpenMembership}
-          onShowSharing={props.onShowSharing ?? (() => undefined)}
-          onOpenTaken={props.onSharingOpenTaken ?? (() => undefined)}
-          onShare={props.onShare}
-          onOpenShare={props.onOpenShare}
-        />
+        <PreloadableFallback
+          fallback={
+            <p role="status" className="text-xs text-muted">
+              Opening sharing…
+            </p>
+          }
+        >
+          <LazySharingView
+            workspaceId={props.workspaceId}
+            shareView={false}
+            context={props.accessContext}
+            notices={props.aboutNotices}
+            conflictCount={props.conflictCount}
+            onReviewConflicts={props.onReviewConflicts}
+            proposals={props.proposals}
+            onReviewChanges={props.onReviewChanges}
+            mounts={props.mounts}
+            onMountsChanged={props.onMountsChanged}
+            onUnmount={props.onUnmount}
+            shareRemovals={props.shareRemovals}
+            sharesRevision={props.sharesRevision}
+            reportError={props.reportError}
+            focus={props.sharingFocus ?? null}
+            onFocused={props.onSharingFocused ?? (() => undefined)}
+            onOpenMembership={props.onOpenMembership}
+            onShowSharing={props.onShowSharing ?? (() => undefined)}
+            onOpenTaken={props.onSharingOpenTaken ?? (() => undefined)}
+            onShare={props.onShare}
+            onOpenShare={props.onOpenShare}
+          />
+        </PreloadableFallback>
       )}
     </div>
   );

@@ -66,6 +66,45 @@ import {
   type ValidAutomationSummary,
 } from "./automationSentence";
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  let definedA = 0;
+  for (const key of keysA) {
+    if (recA[key] === undefined) continue;
+    definedA += 1;
+    if (!sameJsonValue(recA[key], recB[key])) return false;
+  }
+  let definedB = 0;
+  for (const key of keysB) {
+    if (recB[key] !== undefined) definedB += 1;
+  }
+  return definedA === definedB;
+}
+
+function sameEditableValues(
+  rows: ReadonlyArray<{ value: unknown }>,
+  values: readonly unknown[],
+): boolean {
+  if (rows.length !== values.length) return false;
+  for (let i = 0; i < rows.length; i += 1) {
+    if (!sameJsonValue(rows[i]!.value, values[i])) return false;
+  }
+  return true;
+}
+
 type ErrorReport = (fallback: string, error: unknown, retry?: (() => void) | null) => void;
 type Target = Extract<ListAutomationTargetsResult, { collections: unknown }>["collections"][number];
 type DatasetTarget = Extract<Target, { kind: "dataset" }>;
@@ -1772,11 +1811,7 @@ export function AutomationBuilder(props: {
         ? { ...editable, operation: null }
         : editable;
     // A step nobody edited stays as the file holds it, such as a number field's "001".
-    if (
-      kept === editable &&
-      JSON.stringify(rows.map(({ value }) => value)) === JSON.stringify(editable.values)
-    )
-      return step;
+    if (kept === editable && sameEditableValues(rows, editable.values)) return step;
     return { ...kept, values: numbered(fieldsOf(entry), rows) };
   };
   const automation: Automation = {
@@ -1788,8 +1823,13 @@ export function AutomationBuilder(props: {
   };
   const full = ordered.length >= MAX_STEPS;
   const httpStepCount = ordered.filter(({ entry }) => entry.step.kind === "http").length;
+  const hasHttpSteps = httpStepCount > 0;
+  const secretsQueryKey = useMemo(
+    () => JSON.stringify(["workspace-secrets", workspaceId, hasHttpSteps]),
+    [workspaceId, hasHttpSteps],
+  );
   const secretsQuery = useWorkspaceQuery(workspaceSession, {
-    key: JSON.stringify(["workspace-secrets", workspaceId, httpStepCount > 0]),
+    key: secretsQueryKey,
     manual: httpStepCount === 0,
     load: () => bridge().listWorkspaceSecrets({ workspaceId }),
   });
@@ -1819,19 +1859,26 @@ export function AutomationBuilder(props: {
     actionOf(entry.step) !== null ||
     editableOf(entry) !== null ||
     editableFindOf(entry) !== null;
-  const dirty = JSON.stringify(automation) !== JSON.stringify(props.baseline);
+  const baselineKey = useMemo(() => JSON.stringify(props.baseline), [props.baseline]);
+  const draftKey = JSON.stringify(automation);
+  const dirty = draftKey !== baselineKey;
   // What Save writes: a draft without a name takes its sentence, and a new
   // one an id from its name. Main checks exactly this.
   const finalName =
     automation.name.trim() ||
     sentenceText(automationSentence(automation)).slice(0, MAX_NAME_LENGTH);
+  const finalId = isNew ? idFor(finalName, props.takenIds) : automation.id;
   const candidate: Automation = {
     ...automation,
     name: finalName,
-    id: isNew ? idFor(finalName, props.takenIds) : automation.id,
+    id: finalId,
   };
-  const automationKey = JSON.stringify(candidate);
-  const draftKey = JSON.stringify(automation);
+  // Candidate differs from automation only by finalName and finalId, so derive
+  // its key from draftKey without re-stringifying the entire step tree.
+  const automationKey =
+    finalName === automation.name && finalId === automation.id
+      ? draftKey
+      : `${draftKey}\0${finalName}\0${finalId}`;
   // The draft main checks last: an answer for an older one, arriving late, never replaces it.
   const latestKey = useRef(automationKey);
   latestKey.current = automationKey;

@@ -365,9 +365,32 @@ export function useCanvasLayouts(
 
   useEffect(() => {
     live.current = true;
-    refreshLayouts();
+    // Healthy initial canvases were just loaded by loadHome; recheck initially
+    // unavailable canvases immediately so their notices surface, and defer full
+    // reconciliation past startup so the loadHome->subscription gap still heals
+    // without triggering a duplicate startup IPC waterfall.
+    if (initialUnavailable.length) refreshLayouts(initialUnavailable.map(marker));
+    let idleId: number | null = null;
+    const reconcileTimer = setTimeout(() => {
+      if (!live.current) return;
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(
+          () => {
+            idleId = null;
+            if (live.current) refreshLayouts();
+          },
+          { timeout: 2000 },
+        );
+      } else {
+        refreshLayouts();
+      }
+    }, 1000);
     return () => {
       live.current = false;
+      clearTimeout(reconcileTimer);
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
       reads.cancel();
     };
   }, [refreshLayouts, reads]);

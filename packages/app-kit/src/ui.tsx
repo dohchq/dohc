@@ -1011,27 +1011,85 @@ export function DataTable<T>({
   );
 }
 
+const INTL_CACHE_LIMIT = 64;
+const numberFormatCache = new Map<string, Intl.NumberFormat>();
+const dateFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedNumberFormat(
+  key: string,
+  locale: string | undefined,
+  options?: Intl.NumberFormatOptions,
+): Intl.NumberFormat {
+  let formatter = numberFormatCache.get(key);
+  if (formatter) return formatter;
+  formatter = new Intl.NumberFormat(locale, options);
+  if (numberFormatCache.size >= INTL_CACHE_LIMIT) {
+    const oldest = numberFormatCache.keys().next().value;
+    if (oldest !== undefined) numberFormatCache.delete(oldest);
+  }
+  numberFormatCache.set(key, formatter);
+  return formatter;
+}
+
+function getCachedDateFormat(
+  key: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let formatter = dateFormatCache.get(key);
+  if (formatter) return formatter;
+  formatter = new Intl.DateTimeFormat(undefined, options);
+  if (dateFormatCache.size >= INTL_CACHE_LIMIT) {
+    const oldest = dateFormatCache.keys().next().value;
+    if (oldest !== undefined) dateFormatCache.delete(oldest);
+  }
+  dateFormatCache.set(key, formatter);
+  return formatter;
+}
+
+function numberFormatOptionsKey(options?: Intl.NumberFormatOptions): string | null {
+  if (!options) return "num:";
+  const proto = Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const keys = Object.keys(options);
+  if (Object.getOwnPropertyNames(options).length !== keys.length) return null;
+  keys.sort();
+  let key = "num:";
+  for (const k of keys) {
+    const val = (options as Record<string, unknown>)[k];
+    if (val === undefined) continue;
+    const kind = typeof val;
+    if (kind !== "string" && kind !== "number" && kind !== "boolean") return null;
+    key += `${k}:${kind}=${String(val)};`;
+  }
+  return key;
+}
+
 export function formatCurrency(amount: number, currency = "USD", locale?: string): string {
-  return new Intl.NumberFormat(locale, {
+  const maxDigits = Math.abs(amount) >= 1000 ? 0 : 2;
+  const localeKey = locale === undefined ? "U" : `L:${locale}`;
+  const key = `cur:${localeKey}\0${currency}\0${maxDigits}`;
+  return getCachedNumberFormat(key, locale, {
     style: "currency",
     currency,
-    maximumFractionDigits: Math.abs(amount) >= 1000 ? 0 : 2,
+    maximumFractionDigits: maxDigits,
   }).format(amount);
 }
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  return new Intl.NumberFormat(undefined, options).format(value);
+  const key = numberFormatOptionsKey(options);
+  if (key === null) return new Intl.NumberFormat(undefined, options).format(value);
+  return getCachedNumberFormat(key, undefined, options).format(value);
 }
 
 export function formatPercent(ratio: number, digits = 0): string {
-  return new Intl.NumberFormat(undefined, {
+  return getCachedNumberFormat(`pct:${digits}`, undefined, {
     style: "percent",
     maximumFractionDigits: digits,
   }).format(ratio);
 }
 
 export function formatCompact(value: number): string {
-  return new Intl.NumberFormat(undefined, {
+  return getCachedNumberFormat("cmp:1", undefined, {
     notation: "compact",
     maximumFractionDigits: 1,
   }).format(value);
@@ -1064,10 +1122,10 @@ export function formatDate(
   if (typeof value === "string" && DATE_ONLY_PATTERN.test(value)) {
     const day = parseIsoDate(value);
     return day
-      ? new Intl.DateTimeFormat(undefined, { dateStyle: style, timeZone: "UTC" }).format(day)
+      ? getCachedDateFormat(`utc:${style}`, { dateStyle: style, timeZone: "UTC" }).format(day)
       : value;
   }
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(undefined, { dateStyle: style }).format(date);
+  return getCachedDateFormat(`loc:${style}`, { dateStyle: style }).format(date);
 }

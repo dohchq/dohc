@@ -25,6 +25,7 @@ vi.mock("./ExcalidrawCanvas", () => {
         <div
           data-testid="mock-excalidraw-canvas"
           data-read-only={String(props.readOnly)}
+          data-lazy={String(props.onLazyChange !== undefined)}
           data-source={props.document.source ?? ""}
           data-files={Object.keys(props.document.files).join(",")}
           data-scene-doc={String(props.sceneDoc !== undefined)}
@@ -50,6 +51,24 @@ vi.mock("./ExcalidrawCanvas", () => {
             }
           >
             Change drawing
+          </button>
+          <button
+            type="button"
+            data-testid="mock-drawing-lazy-change"
+            onClick={() =>
+              props.onLazyChange?.(() =>
+                JSON.stringify({
+                  type: "excalidraw",
+                  version: 2,
+                  source: "lazy-pane-a",
+                  elements: [{ id: "lazy-a", type: "rectangle" }],
+                  appState: {},
+                  files: {},
+                }),
+              )
+            }
+          >
+            Lazy change drawing
           </button>
         </div>
       );
@@ -267,4 +286,48 @@ describe("FileInspector Excalidraw view", () => {
     view.unmount();
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
+
+  it.each(["before", "after"] as const)(
+    "adopts a pending lazy draft in a second drawing pane mounted %s the editing pane",
+    async (position) => {
+      const bridge = bridgeFor();
+      vi.stubGlobal("dohcDesktop", bridge);
+      const path = `plans/two-pane-${position}.excalidraw`;
+      const paneA = <FileInspector key="a" workspaceId="ws-1" path={path} />;
+      const paneB = <FileInspector key="b" workspaceId="ws-1" path={path} />;
+      const view = render(<>{paneA}</>);
+
+      const firstCanvas = await screen.findByTestId("mock-excalidraw-canvas");
+      await waitFor(() => expect(firstCanvas.dataset.readOnly).toBe("false"));
+      expect(firstCanvas.dataset.lazy).toBe("true");
+
+      // Queue an unmaterialized lazy draft on pane A (within the 800ms autosave debounce).
+      fireEvent.click(screen.getByTestId("mock-drawing-lazy-change"));
+
+      // Mount pane B either before or after pane A in React tree order.
+      view.rerender(
+        position === "before" ? (
+          <>
+            {paneB}
+            {paneA}
+          </>
+        ) : (
+          <>
+            {paneA}
+            {paneB}
+          </>
+        ),
+      );
+
+      await waitFor(() => {
+        const canvases = screen.getAllByTestId("mock-excalidraw-canvas");
+        expect(canvases).toHaveLength(2);
+        expect(canvases.every((node) => node.dataset.lazy === "false")).toBe(true);
+        const peer = position === "before" ? canvases[0]! : canvases[1]!;
+        expect(peer.dataset.source).toBe("lazy-pane-a");
+      });
+
+      view.unmount();
+    },
+  );
 });

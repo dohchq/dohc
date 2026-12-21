@@ -670,33 +670,54 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const canQueueOffline =
     offline && allowOfflineQueue && !props.copy?.signedOut && !props.copy?.updateFailed;
   const readOnlyOffline = offline && !canQueueOffline;
-  const table = dataset.tables.find((table) => table.tableId === tableId);
-  const operations = dataset.operations.filter(
-    (operation) =>
-      operation.tableId === tableId &&
-      (!offline ||
-        operation.readOnly ||
-        (canQueueOffline &&
-          (operation.kind === "create" ||
-            operation.kind === "edit" ||
-            operation.kind === "delete"))),
+  const table = useMemo(
+    () => dataset.tables.find((entry) => entry.tableId === tableId),
+    [dataset.tables, tableId],
   );
-  const read = tableRead(operations, tableId);
-  const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
-  const remove = operations.find((operation) => operation.kind === "delete" && !operation.readOnly);
-  const fields =
-    table?.fields.filter(
-      (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
-    ) ?? [];
+  const operations = useMemo(
+    () =>
+      dataset.operations.filter(
+        (operation) =>
+          operation.tableId === tableId &&
+          (!offline ||
+            operation.readOnly ||
+            (canQueueOffline &&
+              (operation.kind === "create" ||
+                operation.kind === "edit" ||
+                operation.kind === "delete"))),
+      ),
+    [dataset.operations, tableId, offline, canQueueOffline],
+  );
+  const read = useMemo(() => tableRead(operations, tableId), [operations, tableId]);
+  const create = useMemo(
+    () => operations.find((operation) => operation.kind === "create" && !operation.readOnly),
+    [operations],
+  );
+  const remove = useMemo(
+    () => operations.find((operation) => operation.kind === "delete" && !operation.readOnly),
+    [operations],
+  );
+  const fields = useMemo(
+    () =>
+      table?.fields.filter(
+        (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
+      ) ?? [],
+    [table, read],
+  );
   // A vector is written by an app or agent, never typed, and is never required.
-  const createFields =
-    table?.fields.filter(
-      (field) => create?.fieldIds.includes(field.fieldId) && field.type !== "vector",
-    ) ?? [];
+  const createFields = useMemo(
+    () =>
+      table?.fields.filter(
+        (field) => create?.fieldIds.includes(field.fieldId) && field.type !== "vector",
+      ) ?? [],
+    [table, create],
+  );
+  const hasUploadFile = Boolean(props.uploadFile);
+  const hasResolveRelation = Boolean(props.resolveRelation);
   const canInput = (field: TransactionalField) =>
     supportsInput(field) ||
-    (!offline && field.type === "attachment" && !!props.uploadFile) ||
-    (field.type === "relation" && !!field.relation && !!props.resolveRelation);
+    (!offline && field.type === "attachment" && hasUploadFile) ||
+    (field.type === "relation" && !!field.relation && hasResolveRelation);
   const canCreate = create && createFields.every(canInput);
   const scope: CollectionResourceScope = {
     workspaceId,
@@ -1008,23 +1029,37 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       hostEpochMismatch: props.offlineWrites.hostEpochMismatch,
     });
   }, [queue, props.offlineWrites]);
-  const contractKey = JSON.stringify([
-    dataset.revision,
-    dataset.revisionSha256,
-    dataset.operations,
-    props.copy?.offline ?? false,
-  ]);
+  const contractKey = useMemo(
+    () =>
+      JSON.stringify([
+        dataset.revision,
+        dataset.revisionSha256,
+        dataset.operations,
+        props.copy?.offline ?? false,
+      ]),
+    [dataset.revision, dataset.revisionSha256, dataset.operations, props.copy?.offline],
+  );
   const priorContract = useRef(contractKey);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
   // Changing the grouping or date field leaves the current quick filters in place.
-  const activeViewKey = JSON.stringify([
-    selectedView?.viewId,
-    selectedView?.kind,
-    selectedView?.search,
-    selectedView?.filters,
-    selectedView?.sort,
-  ]);
+  const activeViewKey = useMemo(
+    () =>
+      JSON.stringify([
+        selectedView?.viewId,
+        selectedView?.kind,
+        selectedView?.search,
+        selectedView?.filters,
+        selectedView?.sort,
+      ]),
+    [
+      selectedView?.viewId,
+      selectedView?.kind,
+      selectedView?.search,
+      selectedView?.filters,
+      selectedView?.sort,
+    ],
+  );
   const [queryView, setQueryView] = useState<string | null>(null);
   // A change to the fields or rules keeps the page as it is: its records, search, page, open record, new record
   // and Undo. What the change leaves stale goes, and the same records are read again in place.
@@ -1836,15 +1871,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }, [invalid]);
 
   const buttonNames = props.buttons?.fields ?? NO_BUTTONS;
-  const fieldKey = JSON.stringify(fields),
-    buttonKey = JSON.stringify(buttonNames);
+  const fieldKey = useMemo(() => JSON.stringify(fields), [fields]);
+  const buttonKey = useMemo(() => JSON.stringify(buttonNames), [buttonNames]);
   const schema = useMemo(() => tableSchema(fields, buttonNames), [fieldKey, buttonKey]);
   const searchable = useMemo(() => filterFields(fields), [fieldKey]);
-  const tools = useColumnTools(
-    JSON.stringify([activeViewKey, contractKey]),
-    searchable,
-    disabled || editor !== null,
+  const columnToolsKey = useMemo(
+    () => JSON.stringify([activeViewKey, contractKey]),
+    [activeViewKey, contractKey],
   );
+  const tools = useColumnTools(columnToolsKey, searchable, disabled || editor !== null);
   const { records, rows } = useMemo(() => tableRecords(page?.rows ?? [], fields), [page, fieldKey]);
   const currentValuesByRecord = useMemo(() => {
     const map = new Map<string, Readonly<Record<string, AppBackendJson>>>();
@@ -1893,10 +1928,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           : `Created ${unseen} records. They are not shown in this view.`,
       );
   }, [records]);
-  const editableIds = fields
-    .filter((field) => editOperation(field.fieldId) !== undefined && canInput(field))
-    .map((field) => field.fieldId);
-  const editableKey = JSON.stringify(editableIds);
+  const { editableIds, editableKey } = useMemo(() => {
+    const ids = fields
+      .filter((field) => editOperation(field.fieldId) !== undefined && canInput(field))
+      .map((field) => field.fieldId);
+    return { editableIds: ids, editableKey: JSON.stringify(ids) };
+  }, [fields, operations, offline, hasUploadFile, hasResolveRelation]);
   const live = useRef<Live | null>(null);
   const names = useMemo(() => {
     const labels = new Map<string, string>([
@@ -2050,20 +2087,25 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   // The table's new row, where every field the create operation needs can be typed in a cell: a required field
   // the table does not show, or one with no cell editor, takes the new record to the panel instead.
-  const shownIds = new Set(fields.map((field) => field.fieldId));
+  const shownIds = useMemo(() => new Set(fields.map((field) => field.fieldId)), [fields]);
   const rowTakes = (field: TransactionalField) =>
     shownIds.has(field.fieldId) && supportsInput(field);
   const needsPanel = createFields.some(
     (field) => field.required && isEmptyValue(initialValue(field)) && !rowTakes(field),
   );
-  const creatableIds = createFields.filter(rowTakes).map((field) => field.fieldId);
-  // What a new record starts with in the fields the row shows, which the row's cells show too.
-  const rowDefaults = Object.fromEntries(
-    createFields
-      .filter((field) => rowTakes(field) && field.default !== undefined && field.default !== null)
-      .map((field) => [field.fieldId, field.default as CollectionValue]),
-  );
-  const creatableKey = JSON.stringify([creatableIds, rowDefaults]);
+  const { creatableIds, rowDefaults, creatableKey } = useMemo(() => {
+    const ids = createFields.filter(rowTakes).map((field) => field.fieldId);
+    const defaults = Object.fromEntries(
+      createFields
+        .filter((field) => rowTakes(field) && field.default !== undefined && field.default !== null)
+        .map((field) => [field.fieldId, field.default as CollectionValue]),
+    );
+    return {
+      creatableIds: ids,
+      rowDefaults: defaults,
+      creatableKey: JSON.stringify([ids, defaults]),
+    };
+  }, [createFields, shownIds]);
   // Built again only when the fields a new record takes change, so a queued change builds nothing in the table.
   const tableNewRecord = useMemo((): TableNewRecord => {
     const takes = new Set(creatableIds);
@@ -2119,12 +2161,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   // A file or a relation is not a kind of value the table knows, so the page draws its cell and its editor.
   // Neither ever opens the table's text editor.
-  const relationScope = JSON.stringify([
-    workspaceId,
-    dataset.datasetId,
-    dataset.revision,
-    dataset.revisionSha256,
-  ]);
+  const relationScope = useMemo(
+    () =>
+      JSON.stringify([workspaceId, dataset.datasetId, dataset.revision, dataset.revisionSha256]),
+    [workspaceId, dataset.datasetId, dataset.revision, dataset.revisionSha256],
+  );
   const relationLabelsIdentity = `collection-relation-labels:${dataset.datasetId}:${tableId}`;
   const [relationLabelsState, setRelationLabelsState] = useState<{
     scope: string;
@@ -2175,8 +2216,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     return [...groups.values()];
   }, [relationFields, page, details, draft]);
-  const relationTargetsKey = JSON.stringify(populatedRelationTargets);
-  const hasResolveRelation = props.resolveRelation !== undefined;
+  const relationTargetsKey = useMemo(
+    () => JSON.stringify(populatedRelationTargets),
+    [populatedRelationTargets],
+  );
   useEffect(() => {
     if (offline || !hasResolveRelation || populatedRelationTargets.length === 0) return;
     const resolve = resolveRelationRef.current;
@@ -2258,19 +2301,39 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     pageReadVersion,
     relationRetry,
   ]);
-  const resourceKey = JSON.stringify([
-    editableKey,
-    offline,
-    props.uploadFile !== undefined,
-    props.readFile !== undefined,
-    props.resolveRelation !== undefined,
-    props.datasetPath ?? "",
-    props.onOpenRelatedTable !== undefined,
-    read?.operationId,
-    dataset.revision,
-    dataset.revisionSha256,
-    relationLabelsState.scope === relationScope ? relationLabelsState.version : 0,
-  ]);
+  const hasReadFile = props.readFile !== undefined;
+  const hasOpenRelatedTable = props.onOpenRelatedTable !== undefined;
+  const relationLabelsVersion =
+    relationLabelsState.scope === relationScope ? relationLabelsState.version : 0;
+  const resourceKey = useMemo(
+    () =>
+      JSON.stringify([
+        editableKey,
+        offline,
+        hasUploadFile,
+        hasReadFile,
+        hasResolveRelation,
+        props.datasetPath ?? "",
+        hasOpenRelatedTable,
+        read?.operationId,
+        dataset.revision,
+        dataset.revisionSha256,
+        relationLabelsVersion,
+      ]),
+    [
+      editableKey,
+      offline,
+      hasUploadFile,
+      hasReadFile,
+      hasResolveRelation,
+      props.datasetPath,
+      hasOpenRelatedTable,
+      read?.operationId,
+      dataset.revision,
+      dataset.revisionSha256,
+      relationLabelsVersion,
+    ],
+  );
   const admittedRelations = useMemo(() => {
     const map = new Map<
       string,
@@ -2399,8 +2462,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ]),
     );
   const hostCells = useMemo(() => resourceCells(fields), [fieldKey, resourceKey]);
-  const createKey = JSON.stringify(createFields);
+  const createKey = useMemo(() => JSON.stringify(createFields), [createFields]);
   const draftHostCells = useMemo(() => resourceCells(createFields), [createKey, resourceKey]);
+  const layoutViewId = props.placementView?.value.viewId ?? props.activeView?.viewId;
+  const tableLayoutKey = useMemo(
+    () => JSON.stringify([workspaceId, "data", dataset.datasetId, tableId, layoutViewId]),
+    [workspaceId, dataset.datasetId, tableId, layoutViewId],
+  );
   // The panel shows the open record's fields as the table shows them, by the same schema, without the Button columns:
   // the record's buttons stand in one row above its fields. The record's name is the panel's heading, not a row.
   const panelSchema = useMemo(() => visualSchema(fields), [fieldKey]);
@@ -3257,7 +3325,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         {page.rows.map((row) => {
           const name = recordName(row, fields);
           return (
-            <article key={JSON.stringify(row.id)}>
+            <article key={typeof row.id === "string" ? `s:${row.id}` : `n:${row.id}`}>
               <div className="flex items-center gap-2">
                 <span aria-hidden>{Array.from(name)[0]}</span>
                 <strong className="min-w-0 flex-1 truncate">{name}</strong>
@@ -3553,12 +3621,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
             <PreloadableFallback fallback={<PendingState label="Opening view…" />}>
               <LazyTransactionalCollectionViews
-                key={JSON.stringify([
-                  activeViewKey,
-                  shownView.groupBy,
-                  shownView.dateField,
-                  visualEpoch,
-                ])}
+                key={`${activeViewKey}\0${shownView.groupBy ?? ""}\0${shownView.dateField ?? ""}\0${visualEpoch}`}
                 view={{ ...shownView, ...criteria }}
                 calendarDay={placement ? calendarDay : undefined}
                 fields={fields}
@@ -3643,13 +3706,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               schema={schema}
               records={records}
               sort={sort}
-              layoutKey={JSON.stringify([
-                workspaceId,
-                "data",
-                dataset.datasetId,
-                tableId,
-                props.placementView?.value.viewId ?? props.activeView?.viewId,
-              ])}
+              layoutKey={tableLayoutKey}
               renderColumnMenu={tools.menu}
               onSortChange={sortTable}
               onAddField={props.onReviewSchema}

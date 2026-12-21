@@ -94,6 +94,11 @@ const localizer = dateFnsLocalizer({
 const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
+const CALENDAR_VIEWS: CalendarViewMode[] = ["month", "week"];
+const OPEN_EVENT_PROPS = { className: "ring-2 ring-accent ring-offset-1 ring-offset-bg" };
+const EMPTY_EVENT_PROPS = {};
+const ALWAYS_TRUE = () => true;
+const ALWAYS_FALSE = () => false;
 // The library drills into a Day view this calendar does not offer, so +N more did nothing.
 // In month view, open that day's week instead.
 const drillToWeek = (_date: Date, currentView: string) =>
@@ -223,17 +228,38 @@ export function CalendarView({
   const { events, undated } = useMemo(() => {
     const dated: CalendarRecordEvent[] = [];
     const missing: Array<{ record: CollectionRecord; title: string }> = [];
+    const titleFieldName = titleField?.name;
+    const selectFieldName = selectField?.name;
     for (const record of records) {
-      const shownAt = (field: string) =>
-        shownValue(
-          field,
-          record.values.find((entry) => entry.field === field),
-          statuses.get(record.id, field),
-        );
+      let titleEntry: CollectionRecord["values"][number] | undefined;
+      let dateEntry: CollectionRecord["values"][number] | undefined;
+      let selectEntry: CollectionRecord["values"][number] | undefined;
+      for (const entry of record.values) {
+        if (dateEntry === undefined && entry.field === dateField) dateEntry = entry;
+        if (
+          titleEntry === undefined &&
+          titleFieldName !== undefined &&
+          entry.field === titleFieldName
+        ) {
+          titleEntry = entry;
+        }
+        if (
+          selectEntry === undefined &&
+          selectFieldName !== undefined &&
+          entry.field === selectFieldName
+        ) {
+          selectEntry = entry;
+        }
+      }
       const title = titleField
-        ? fieldDisplayText(titleField, shownAt(titleField.name), personLabel)
+        ? fieldDisplayText(
+            titleField,
+            shownValue(titleField.name, titleEntry, statuses.get(record.id, titleField.name)),
+            personLabel,
+          )
         : record.id;
-      const indexed = shownAt(dateField);
+      const dateStatus = statuses.get(record.id, dateField);
+      const indexed = shownValue(dateField, dateEntry, dateStatus);
       const start =
         indexed && indexed.validation.status === "valid" && typeof indexed.value === "string"
           ? day(indexed.value)
@@ -244,7 +270,11 @@ export function CalendarView({
       }
       let dotClass: string | undefined;
       if (selectField) {
-        const selectIndexed = shownAt(selectField.name);
+        const selectIndexed = shownValue(
+          selectField.name,
+          selectEntry,
+          statuses.get(record.id, selectField.name),
+        );
         if (
           selectIndexed &&
           selectIndexed.validation.status !== "flagged" &&
@@ -254,11 +284,30 @@ export function CalendarView({
           dotClass = optionTone(optionColor(selectField, selectIndexed.value)).dot;
         }
       }
-      const status = statuses.get(record.id, dateField);
-      dated.push({ record, title, start, end: start, dotClass, status });
+      dated.push({ record, title, start, end: start, dotClass, status: dateStatus });
     }
     return { events: dated, undated: missing };
   }, [records, dateField, titleField, selectField, personLabel, statuses, changes]);
+
+  const handleViewChange = useCallback(
+    (next: string) => {
+      if (next === "month" || next === "week") setView(next);
+    },
+    [setView],
+  );
+
+  const handleSelectEvent = useMemo(
+    () => (onOpenRecord ? (event: CalendarRecordEvent) => onOpenRecord(event.record) : undefined),
+    [onOpenRecord],
+  );
+
+  const eventPropGetter = useCallback(
+    (event: CalendarRecordEvent) =>
+      event.record.id === openRecordId ? OPEN_EVENT_PROPS : EMPTY_EVENT_PROPS,
+    [openRecordId],
+  );
+
+  const draggableAccessor = onCellChange ? ALWAYS_TRUE : ALWAYS_FALSE;
 
   const handleEventDrop = useCallback(
     (args: EventInteractionArgs<CalendarRecordEvent>) => {
@@ -392,25 +441,19 @@ export function CalendarView({
           events={events}
           date={shown}
           view={view}
-          onView={(next) => {
-            if (next === "month" || next === "week") setView(next);
-          }}
+          onView={handleViewChange}
           onNavigate={navigate}
           toolbar={false}
           formats={DAY_FORMATS}
           defaultView="month"
-          views={["month", "week"]}
+          views={CALENDAR_VIEWS}
           getDrilldownView={drillToWeek}
           resizable={false}
           components={components}
-          draggableAccessor={() => !!onCellChange}
+          draggableAccessor={draggableAccessor}
           onEventDrop={handleEventDrop}
-          onSelectEvent={onOpenRecord ? (event) => onOpenRecord(event.record) : undefined}
-          eventPropGetter={(event) =>
-            event.record.id === openRecordId
-              ? { className: "ring-2 ring-accent ring-offset-1 ring-offset-bg" }
-              : {}
-          }
+          onSelectEvent={handleSelectEvent}
+          eventPropGetter={eventPropGetter}
         />
       </div>
     </div>

@@ -619,3 +619,17 @@ it("brings a widget into view only when part of it is out of view, framing what 
   );
   expect(ref.current!.center()).toEqual({ x: 1400, y: 200 });
 });
+
+it("reuses cached stage dimensions across wheel events and refreshes after window resize", () => {
+  const { stage } = setup();
+  const rectSpy = vi.fn(() => new DOMRect(40, 20, 900, 700));
+  stage.getBoundingClientRect = rectSpy;
+  for (let i = 0; i < 20; i += 1) {
+    fireEvent.wheel(stage, { ctrlKey: true, deltaY: -10, clientX: 200 + i, clientY: 200 });
+  }
+  expect(rectSpy).toHaveBeenCalledTimes(1);
+
+  window.dispatchEvent(new Event("resize"));
+  fireEvent.wheel(stage, { ctrlKey: true, deltaY: -10, clientX: 220, clientY: 200 });
+  expect(rectSpy).toHaveBeenCalledTimes(2);
+});

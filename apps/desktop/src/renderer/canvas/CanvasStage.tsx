@@ -160,11 +160,14 @@ const InkOverlay = memo(function InkOverlay(props: {
   );
 });
 
-export function CanvasStage(props: Props) {
+function CanvasStageInner(props: Props) {
   const { placements, activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
   const stage = useRef<HTMLDivElement>(null);
   const plane = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
+  const movingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const movingDesk = useRef<Element | null>(null);
+  const cachedRect = useRef<DOMRect | null>(null);
   const gesture = useRef<Gesture | null>(null);
   // Whether the wheel gesture under way zooms, and when its last event came.
   const wheelGesture = useRef<{ at: number; zoom: boolean } | null>(null);
@@ -222,6 +225,29 @@ export function CanvasStage(props: Props) {
     },
     [expandedId, zoomLabel],
   );
+  const clearMoving = useCallback(() => {
+    if (movingTimer.current !== null) {
+      clearTimeout(movingTimer.current);
+      movingTimer.current = null;
+    }
+    movingDesk.current?.removeAttribute("data-cv-moving");
+    movingDesk.current = null;
+  }, []);
+  const markMoving = useCallback(() => {
+    const desk = stage.current?.closest(".cv-desk");
+    if (!desk) return;
+    if (movingDesk.current && movingDesk.current !== desk) {
+      movingDesk.current.removeAttribute("data-cv-moving");
+    }
+    movingDesk.current = desk;
+    if (!desk.hasAttribute("data-cv-moving")) desk.setAttribute("data-cv-moving", "");
+    if (movingTimer.current !== null) clearTimeout(movingTimer.current);
+    movingTimer.current = setTimeout(() => {
+      movingTimer.current = null;
+      movingDesk.current?.removeAttribute("data-cv-moving");
+      movingDesk.current = null;
+    }, 120);
+  }, []);
   useLayoutEffect(() => {
     paint(draftCamera.current ?? live.current);
     return () => {
@@ -229,6 +255,10 @@ export function CanvasStage(props: Props) {
       frame.current = null;
     };
   }, [camera, paint]);
+  useEffect(() => {
+    if (props.visible === false) clearMoving();
+  }, [props.visible, clearMoving]);
+  useEffect(() => clearMoving, [clearMoving]);
 
   // Moving a webview node within the same parent still tears down its Electron guest.
   const [order, setOrder] = useState(() => new Map(placements.map((p, i) => [p.id, i])));
@@ -243,11 +273,20 @@ export function CanvasStage(props: Props) {
         })),
     [placements, order, renderBody, renderTitle],
   );
+  const inkPlacements = useMemo(() => placements.filter((p) => !p.privateThread), [placements]);
   useLayoutEffect(() => {
     if (order.size !== contents.length || contents.some(({ p }) => !order.has(p.id)))
       setOrder(new Map(contents.map(({ p }, i) => [p.id, i])));
   }, [contents, order]);
-  const rect = () => stage.current!.getBoundingClientRect();
+  useLayoutEffect(() => {
+    cachedRect.current = null;
+  }, [props.visible]);
+  const rect = () => {
+    if (cachedRect.current) return cachedRect.current;
+    const measured = stage.current!.getBoundingClientRect();
+    if (measured.width > 0 && measured.height > 0) cachedRect.current = measured;
+    return measured;
+  };
   const center = () => viewport(rect()).center;
   const local = ({ x, y }: Point) => {
     const r = rect();
@@ -261,6 +300,7 @@ export function CanvasStage(props: Props) {
     // Save every input for hit testing and navigation. Only the last one needs a paint.
     live.current = next;
     props.onCamera(next, fitAll ? null : { center: world(next, center()), zoom: next.zoom });
+    markMoving();
     if (frame.current !== null) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = null;
@@ -350,6 +390,7 @@ export function CanvasStage(props: Props) {
     const next = preview(g, tab ? g.start : point);
     if (next.camera) {
       draftCamera.current = next.camera;
+      markMoving();
       paint(next.camera);
     } else if (next.id && next.bounds) {
       draftCard.current = { id: next.id, bounds: next.bounds };
@@ -607,6 +648,13 @@ export function CanvasStage(props: Props) {
 
   useEffect(() => {
     const root = stage.current!;
+    const invalidateRect = () => {
+      cachedRect.current = null;
+    };
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidateRect) : null;
+    observer?.observe(root);
+    window.addEventListener("resize", invalidateRect);
     window.addEventListener("keydown", shortcut);
     window.addEventListener("keyup", shortcut);
     window.addEventListener("paste", paste);
@@ -615,6 +663,8 @@ export function CanvasStage(props: Props) {
     const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
     const unsubscribePages = window.dohcDesktop?.onBrowserViewEvent?.(guest);
     return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", invalidateRect);
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
       window.removeEventListener("paste", paste);
@@ -732,6 +782,8 @@ export function CanvasStage(props: Props) {
       data-cv-hand={hand ? "" : undefined}
       data-cv-panning={gestureKind?.kind === "pan" ? "" : undefined}
       data-cv-dragging={gestureKind ? "" : undefined}
+      data-cv-has-expanded={expandedId ? "" : undefined}
+      data-cv-ink-active={props.ink?.active ? "" : undefined}
       onPointerDownCapture={press}
       onPointerMoveCapture={track}
       onPointerUpCapture={track}
@@ -899,7 +951,7 @@ export function CanvasStage(props: Props) {
         <InkOverlay
           ink={props.ink}
           boundsRef={drawingBounds}
-          placements={placements.filter((p) => !p.privateThread)}
+          placements={inkPlacements}
           subscribeDraft={subscribeCardDraft}
           getDraft={getCardDraft}
         />
@@ -926,3 +978,10 @@ export function CanvasStage(props: Props) {
     </PortalOverlays.Provider>
   );
 }
+
+// Wrap as a memoized shell around the FunctionComponent inner body:
+// React 19's SimpleMemoComponent fiber does not refresh useEffectEvent
+// payloads on update, whereas a FunctionComponent child does.
+export const CanvasStage = memo(function CanvasStage(props: Props) {
+  return <CanvasStageInner {...props} />;
+});

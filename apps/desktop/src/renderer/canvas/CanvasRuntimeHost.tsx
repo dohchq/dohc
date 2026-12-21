@@ -33,7 +33,6 @@ import {
 } from "../../notices/noticeTarget";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
-import { CloudLogin } from "../CloudLogin";
 import { closeHiddenEngineDocs } from "../collab/engineDocLease";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
 import * as records from "../collections/recordFieldWrites";
@@ -50,14 +49,14 @@ import {
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import type { HeadingTarget } from "../MarkdownView";
+import { hasBlockingModal } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
-import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
-import { closeTopOverlay } from "../overlayStack";
+import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
-import { RelayShareDialog, type RelayShareTarget } from "../RelayShareDialog";
+import type { RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import { useCloudPresence } from "../shell/useCloudPresence";
@@ -77,29 +76,49 @@ import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
-import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { TitlebarUpdateButton, type DesktopUpdate } from "../UpdateButton";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
-import { ConflictReviewDialog } from "../workbench/ConflictReviewDialog";
-import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { RowOpen } from "../workbench/NoticeCenter";
-import { ProposalReviewDialog } from "../workbench/ProposalReviewDialog";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
-import { CanvasFileModal, type CanvasAutomationFocus } from "./CanvasFileModal";
-import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
-import { CanvasHomeHistoryModal, type SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
+import type { CanvasAutomationFocus } from "./CanvasFileModal";
+import type { SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
 import type { AgentRunUndoKind } from "@dohc/workspace-contracts/agent-run-undo";
-import { AgentRunUndoDialog } from "../workbench/AgentRunUndoDialog";
 import { EngineStoreRefusedCover, WorkspaceFolderMissingCover } from "./CanvasStoppedCover";
-import { CanvasSyncSheet, type CanvasSyncTab } from "./CanvasSyncSheet";
+import type { CanvasSyncTab } from "./CanvasSyncSheet";
+import {
+  LazyAgentRunUndoDialog,
+  LazyCanvasFileModal,
+  LazyCanvasHomeFilesModal,
+  LazyCanvasHomeHistoryModal,
+  LazyCanvasSyncSheet,
+  LazyCloudLogin,
+  LazyConflictReviewDialog,
+  LazyOpenSharedView,
+  LazyProposalReviewDialog,
+  LazyRelayShareDialog,
+  LazyStopAndRestoreDialog,
+} from "./lazyModals";
+import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
+
+function isHistoryPaused(syncStatus: SyncStatusResult | null | undefined): boolean {
+  return syncStatus?.historyCaptureFailed === true && !syncStatus.engineStoreRefused;
+}
+
+function shareLevel(share: RelayShareReceivedRow | null): "view" | "comment" | "edit" | null {
+  if (share === null || share.damaged) return null;
+  if (share.access === "view" || share.access === "comment" || share.access === "edit") {
+    return share.access;
+  }
+  return null;
+}
 
 const SHARE_RELAY_POLL_MS = 60_000;
 const SYNC_ACTIVE_POLL_MS = 3_000;
@@ -1402,7 +1421,7 @@ export function CanvasRuntimeHost(props: {
   }
   const syncSheet =
     dialog.settings?.section === "cloud" ? (
-      <CanvasSyncSheet
+      <LazyCanvasSyncSheet
         workspaceId={workspaceId}
         tab={syncSheetTab}
         onTabChange={setSyncSheetTab}
@@ -1447,6 +1466,56 @@ export function CanvasRuntimeHost(props: {
         onClose={embedded ? undefined : closeSync}
       />
     ) : null;
+
+  useEffect(() => {
+    let bareModalObserver: MutationObserver | null = null;
+    const disconnectBareObserver = () => {
+      bareModalObserver?.disconnect();
+      bareModalObserver = null;
+    };
+    const syncModalAttr = () => {
+      const open = hasBlockingModal();
+      document.documentElement.toggleAttribute("data-modal-open", open);
+      if (!open) disconnectBareObserver();
+    };
+    const watchBareModals = () => {
+      syncModalAttr();
+      const bare = document.querySelector<HTMLElement>(
+        '[aria-modal="true"]:not([data-dohc-modal="true"] *)',
+      );
+      if (!bare) {
+        disconnectBareObserver();
+        return;
+      }
+      if (!bareModalObserver) {
+        // Observe document.body only while a bare non-Overlay modal is mounted
+        // so removing an ancestor (e.g. closing a card with IconPicker open)
+        // still clears data-modal-open immediately.
+        bareModalObserver = new MutationObserver(() => {
+          const remaining = document.querySelector<HTMLElement>(
+            '[aria-modal="true"]:not([data-dohc-modal="true"] *)',
+          );
+          if (!remaining) {
+            disconnectBareObserver();
+            syncModalAttr();
+          }
+        });
+        bareModalObserver.observe(document.body, {
+          childList: true,
+          subtree: true,
+        });
+      }
+    };
+    watchBareModals();
+    const stopOpen = onOverlayOpen(watchBareModals);
+    const stopClose = onOverlayClose(watchBareModals);
+    return () => {
+      stopOpen();
+      stopClose();
+      disconnectBareObserver();
+      document.documentElement.toggleAttribute("data-modal-open", hasBlockingModal());
+    };
+  }, [workspaceStopped]);
 
   const allFiles = deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = deskFolders ?? props.initialFolders ?? NO_FOLDERS;
@@ -1542,7 +1611,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {!workspaceStopped && homeFilesModal ? (
-        <CanvasHomeFilesModal
+        <LazyCanvasHomeFilesModal
           key={`${workspaceId}:${homeFilesModal.query}`}
           workspaceId={workspaceId}
           files={allFiles}
@@ -1555,7 +1624,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {!workspaceStopped && homeFileModal ? (
-        <CanvasFileModal
+        <LazyCanvasFileModal
           key={`${workspaceId}:${homeFileModal}`}
           workspaceId={workspaceId}
           path={homeFileModal}
@@ -1593,7 +1662,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {!workspaceStopped && historyModal ? (
-        <CanvasHomeHistoryModal
+        <LazyCanvasHomeHistoryModal
           workspaceId={workspaceId}
           onShowCanvas={
             hasActiveCanvas
@@ -1624,7 +1693,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {!workspaceStopped && agentRunUndo ? (
-        <AgentRunUndoDialog
+        <LazyAgentRunUndoDialog
           key={`${agentRunUndo.kind ?? "agent-run"}:${agentRunUndo.agentRunId}`}
           workspaceId={workspaceId}
           agentRunId={agentRunUndo.agentRunId}
@@ -1656,7 +1725,7 @@ export function CanvasRuntimeHost(props: {
           }}
           panelProps={dialogPanel("Sync and sharing")}
         >
-          <CloudLogin
+          <LazyCloudLogin
             initialServerUrl={dialog.cloud.serverUrl}
             renew={dialog.cloud.renew}
             onClose={() => {
@@ -1675,7 +1744,7 @@ export function CanvasRuntimeHost(props: {
 
       {dialog.share ? (
         <Overlay onClose={() => closeDialog("share")} panelProps={dialogPanel("Share")}>
-          <RelayShareDialog
+          <LazyRelayShareDialog
             workspaceId={workspaceId}
             target={dialog.share}
             onClose={() => closeDialog("share")}
@@ -1690,7 +1759,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {dialog.conflictReview ? (
-        <ConflictReviewDialog
+        <LazyConflictReviewDialog
           workspaceId={workspaceId}
           onError={(message, cause) => notices.reportError(message, cause)}
           beginLineageOperation={beginLineageOperation}
@@ -1700,7 +1769,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {dialog.proposalReview ? (
-        <ProposalReviewDialog
+        <LazyProposalReviewDialog
           workspaceId={workspaceId}
           proposalId={dialog.proposalReview}
           onSettled={() => {
@@ -1714,7 +1783,7 @@ export function CanvasRuntimeHost(props: {
       {dialog.openShare ? (
         <Overlay onClose={() => closeDialog("openShare")} panelProps={dialogPanel("Open a share")}>
           <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-            <OpenSharedView
+            <LazyOpenSharedView
               resolvedShare={
                 dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
               }
@@ -1759,7 +1828,7 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {stopAndRestore.session ? (
-        <StopAndRestoreDialog
+        <LazyStopAndRestoreDialog
           key={stopAndRestore.session.key}
           workspaceId={workspaceId}
           target={stopAndRestore.session.target}

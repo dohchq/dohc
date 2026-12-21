@@ -8,6 +8,7 @@ import type {
   UndoStopAndRestoreResult,
 } from "../ipc/bridgeContract";
 import { StopAndRestoreDialog, useStopAndRestore } from "./StopAndRestoreDialog";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
 
@@ -145,7 +146,11 @@ function fixture(
       />
     ) : null;
   }
-  render(<Shell />);
+  render(
+    <WorkspaceSessionProvider workspaceId={WORKSPACE}>
+      <Shell />
+    </WorkspaceSessionProvider>,
+  );
   if (recovered === undefined) act(() => shell.open(first));
   return { props, release, stopAndRestore, undoStopAndRestore, shell: () => shell };
 }

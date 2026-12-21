@@ -40,6 +40,9 @@ vi.mock("../AppView", () => ({
 
 vi.mock("../OwnerAppPublication", () => ({
   OwnerAppReviewDialog: () => null,
+}));
+
+vi.mock("./useReviewStatus", () => ({
   useReviewStatus: () => reviewStatus,
 }));
 

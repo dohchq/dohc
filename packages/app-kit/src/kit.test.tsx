@@ -2,7 +2,18 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { Button, DateField, Field, Input, Modal } from "./ui";
+import {
+  Button,
+  DateField,
+  Field,
+  Input,
+  Modal,
+  formatCompact,
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  formatPercent,
+} from "./ui";
 
 afterEach(cleanup);
 
@@ -115,5 +126,57 @@ describe("DateField", () => {
     expect(stored()).toBe("none");
     expect(field().validationMessage).toBe("Enter a date from 2026-01-10 to 2026-12-31");
     expect((screen.getByTestId("form") as HTMLFormElement).checkValidity()).toBe(false);
+  });
+});
+
+describe("cached Intl formatters", () => {
+  it("formats currency, numbers, percentages, compact numbers, and ISO dates consistently", () => {
+    expect(formatCurrency(12.5, "USD", "en-US")).toBe("$12.50");
+    expect(formatCurrency(1500, "USD", "en-US")).toBe("$1,500");
+    expect(formatNumber(1234.567, { maximumFractionDigits: 1 })).toBe(
+      new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(1234.567),
+    );
+    expect(formatPercent(0.256, 1)).toBe(
+      new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(
+        0.256,
+      ),
+    );
+    expect(formatCompact(1500)).toBe(
+      new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(
+        1500,
+      ),
+    );
+    expect(formatDate("2026-02-31")).toBe("2026-02-31");
+    expect(formatDate("2026-12-22", "medium")).toBe(
+      new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(
+        new Date(Date.UTC(2026, 11, 22)),
+      ),
+    );
+  });
+
+  it("preserves option types, inherited options, and invalid locale validation", () => {
+    // Cache default locale first, then ensure empty locale still throws RangeError.
+    formatCurrency(10, "USD");
+    expect(() => formatCurrency(10, "USD", "")).toThrow(RangeError);
+
+    // Distinct option value types must not collide in the cache key.
+    expect(formatNumber(1234, { useGrouping: false })).toBe(
+      new Intl.NumberFormat(undefined, { useGrouping: false }).format(1234),
+    );
+    expect(
+      formatNumber(1234, {
+        useGrouping: "false" as unknown as Intl.NumberFormatOptions["useGrouping"],
+      }),
+    ).toBe(
+      new Intl.NumberFormat(undefined, {
+        useGrouping: "false" as unknown as Intl.NumberFormatOptions["useGrouping"],
+      }).format(1234),
+    );
+
+    // Inherited options bypass the plain-object cache and preserve native Intl behavior.
+    const inherited = Object.create({ style: "percent" }) as Intl.NumberFormatOptions;
+    expect(formatNumber(0.5, inherited)).toBe(
+      new Intl.NumberFormat(undefined, inherited).format(0.5),
+    );
   });
 });

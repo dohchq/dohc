@@ -13,6 +13,7 @@ import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
+import { EXCALIDRAW_EXPORTABLE_APP_STATE } from "@dohc/excalidraw-scene";
 import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
 import { openLinkExternally } from "./linkActivation";
@@ -32,11 +33,118 @@ export type ExcalidrawCanvasProps = {
   receivedShare?: boolean;
   autoFocus?: boolean;
   onChange?: (serialized: string) => void;
+  onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
   hydrateAssets?: () => Promise<readonly BinaryFileData[]>;
   onAssetRefusedChange?: (refused: boolean) => void;
   presence?: ExcalidrawPresenceCollaboration & { topic: string };
 };
+
+type LocalElementRevision = {
+  id: unknown;
+  version: number;
+  versionNonce: number;
+  updated: unknown;
+  isDeleted: unknown;
+};
+
+type LocalFileRevision = {
+  id: unknown;
+  dataURL: unknown;
+  mimeType: unknown;
+};
+
+type LocalSceneRevision = {
+  elements: readonly LocalElementRevision[];
+  appState: readonly unknown[];
+  files: ReadonlyMap<string, LocalFileRevision>;
+};
+
+type LocalSceneRaw = {
+  elements: readonly unknown[];
+  appState: Record<string, unknown>;
+  files: Record<string, unknown>;
+};
+
+// Snapshot scalar revision fields instead of retaining element object references:
+// Excalidraw 0.18 mutates element coordinates, version, and versionNonce in place.
+function captureLocalSceneRevision(
+  elements: readonly unknown[],
+  appState: Record<string, unknown>,
+  files: Record<string, unknown>,
+): LocalSceneRevision | null {
+  const elementRevisions: LocalElementRevision[] = new Array(elements.length);
+  for (let i = 0; i < elements.length; i += 1) {
+    const el = elements[i] as Record<string, unknown> | undefined;
+    if (!el || typeof el.version !== "number" || typeof el.versionNonce !== "number") {
+      return null;
+    }
+    elementRevisions[i] = {
+      id: el.id,
+      version: el.version,
+      versionNonce: el.versionNonce,
+      updated: el.updated,
+      isDeleted: el.isDeleted,
+    };
+  }
+  const appStateValues = EXCALIDRAW_EXPORTABLE_APP_STATE.map((key) => appState[key]);
+  const fileRevisions = new Map<string, LocalFileRevision>();
+  for (const key of Object.keys(files)) {
+    const file = files[key] as Record<string, unknown> | undefined;
+    fileRevisions.set(key, {
+      id: file?.id,
+      dataURL: file?.dataURL,
+      mimeType: file?.mimeType,
+    });
+  }
+  return { elements: elementRevisions, appState: appStateValues, files: fileRevisions };
+}
+
+function sameLocalSceneRevision(
+  prev: LocalSceneRevision | null,
+  elements: readonly unknown[],
+  appState: Record<string, unknown>,
+  files: Record<string, unknown>,
+): boolean {
+  if (!prev) return false;
+  if (prev.elements.length !== elements.length) return false;
+  for (let i = 0; i < elements.length; i += 1) {
+    const a = prev.elements[i]!;
+    const b = elements[i] as Record<string, unknown> | undefined;
+    if (
+      !b ||
+      typeof b.version !== "number" ||
+      typeof b.versionNonce !== "number" ||
+      a.id !== b.id ||
+      a.version !== b.version ||
+      a.versionNonce !== b.versionNonce ||
+      a.updated !== b.updated ||
+      a.isDeleted !== b.isDeleted
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < EXCALIDRAW_EXPORTABLE_APP_STATE.length; i += 1) {
+    if (!Object.is(prev.appState[i], appState[EXCALIDRAW_EXPORTABLE_APP_STATE[i]!])) {
+      return false;
+    }
+  }
+  const nextKeys = Object.keys(files);
+  if (prev.files.size !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    const prevFile = prev.files.get(key);
+    if (!prevFile) return false;
+    const nextFile = files[key] as Record<string, unknown> | undefined;
+    if (
+      !Object.is(prevFile.id, nextFile?.id) ||
+      !Object.is(prevFile.dataURL, nextFile?.dataURL) ||
+      !Object.is(prevFile.mimeType, nextFile?.mimeType)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const theme = useColorScheme();
@@ -47,6 +155,9 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   // Restore once here so our first serialized snapshot matches the normalized
   // scene Excalidraw mounts. Opening an old but valid file must not rewrite it
   // until the scene actually changes.
+  // Capture once on mount so toggling onLazyChange (e.g., peer pane open/close)
+  // never re-runs restore() or serializeAsJSON() unnecessarily.
+  const [eagerBaseline] = useState(() => !props.onLazyChange);
   const initial = useMemo(() => {
     if (sceneBinding) {
       const scene = sceneBinding.canvas();
@@ -57,21 +168,49 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           files: {},
           scrollToContent: scene.elements.length > 0,
         } as unknown as ExcalidrawInitialDataState,
-        serialized: "",
+        raw: null as LocalSceneRaw | null,
+        revision: null as LocalSceneRevision | null,
+        serialized: "" as string | null,
       };
     }
     const restored = restore(props.document as ExcalidrawInitialDataState, null, null, {
       repairBindings: true,
     });
+    const appState = restored.appState as unknown as Record<string, unknown>;
+    const files = restored.files as unknown as Record<string, unknown>;
     return {
       scene: {
         ...restored,
         scrollToContent: true,
       },
-      serialized: serializeAsJSON(restored.elements, restored.appState, restored.files, "local"),
+      raw: {
+        elements: restored.elements,
+        appState,
+        files,
+      } as LocalSceneRaw | null,
+      revision: captureLocalSceneRevision(restored.elements, appState, files),
+      // In eager onChange mode, serialize once before Excalidraw can mutate
+      // restored.elements in place; in lazy mode, revision snapshots detect edits.
+      serialized: eagerBaseline
+        ? serializeAsJSON(restored.elements, restored.appState, restored.files, "local")
+        : null,
     };
-  }, [props.document, sceneBinding]);
-  const lastSerialized = useRef(initial.serialized);
+  }, [props.document, sceneBinding, eagerBaseline]);
+  const lastSerialized = useRef<string | null>(initial.serialized);
+  const lastLocalRevision = useRef<LocalSceneRevision | null>(initial.revision);
+  const latestLocalScene = useRef<LocalSceneRaw | null>(initial.raw);
+  const serializeLatestLocalScene = useCallback(() => {
+    const latest = latestLocalScene.current;
+    if (!latest) return lastSerialized.current ?? "";
+    const serialized = serializeAsJSON(
+      latest.elements as Parameters<typeof serializeAsJSON>[0],
+      latest.appState as Parameters<typeof serializeAsJSON>[1],
+      latest.files as Parameters<typeof serializeAsJSON>[2],
+      "local",
+    );
+    lastSerialized.current = serialized;
+    return serialized;
+  }, []);
   const readOnlyRef = useRef(props.readOnly);
   readOnlyRef.current = props.readOnly;
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -338,6 +477,32 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
                       }
                     });
                   }
+                  return;
+                }
+                const appStateRecord = appState as unknown as Record<string, unknown>;
+                const filesRecord = files as unknown as Record<string, unknown>;
+                if (
+                  sameLocalSceneRevision(
+                    lastLocalRevision.current,
+                    elements,
+                    appStateRecord,
+                    filesRecord,
+                  )
+                ) {
+                  return;
+                }
+                lastLocalRevision.current = captureLocalSceneRevision(
+                  elements,
+                  appStateRecord,
+                  filesRecord,
+                );
+                latestLocalScene.current = {
+                  elements,
+                  appState: appStateRecord,
+                  files: filesRecord,
+                };
+                if (props.onLazyChange) {
+                  props.onLazyChange(serializeLatestLocalScene);
                   return;
                 }
                 const serialized = serializeAsJSON(elements, appState, files, "local");

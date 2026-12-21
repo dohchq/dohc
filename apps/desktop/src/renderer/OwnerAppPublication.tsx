@@ -1,4 +1,4 @@
-import { activityAffectsFiles, ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
+import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
@@ -50,8 +50,7 @@ import { PendingState } from "./ui/PendingState";
 import { formatDayClock } from "./time";
 import { syncNamesServer } from "./workbench/WorkspaceSyncStatus";
 import { accessReasonForLane, serverName, type AccessContext } from "./workbench/accessReason";
-import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
-import { useWorkspaceSession } from "./workspace/workspaceSession";
+export { useReviewStatus } from "./canvas/useReviewStatus";
 
 type Prepared = Extract<OwnerAppPublicationResult, { kind: "prepared" }>;
 type OwnPublication = Extract<Publication, { manifestUnavailable: false }>;
@@ -206,66 +205,6 @@ function LikelySecretsWarning(props: { secrets: Prepared["likelySecrets"] }) {
       </div>
     </div>
   );
-}
-
-type ReviewStatus = { status: "approved" | "changed"; approval: LocalPublication | null } | null;
-
-// checkLocal captures waiting edits before it reads an approved app's source, so a burst of saves in the app's folder,
-// as an agent's edit makes, runs one check once the folder settles.
-const REVIEW_STATUS_SETTLE_MS = 1000;
-export function useReviewStatus(
-  workspaceId: string,
-  appRoot: string,
-  enabled: boolean,
-): ReviewStatus {
-  const { value, retry } = useWorkspaceQuery<ReviewStatus>(useWorkspaceSession(), {
-    key: `app-review-status:${workspaceId}:main:${appRoot}`,
-    manual: true,
-    // A failed check shows no status until a later check answers.
-    load: async () => {
-      try {
-        const checked = await bridge().publishOwnerApp({
-          action: "checkLocal",
-          workspaceId,
-          appRoot,
-          versionId: "main",
-          sourceIfApproved: true,
-        });
-        if (checked.kind !== "localChecked") return null;
-        if (checked.staged || checked.review === "changed")
-          return { status: "changed", approval: checked.approval };
-        return checked.review === "approved"
-          ? { status: "approved", approval: checked.approval }
-          : null;
-      } catch {
-        return null;
-      }
-    },
-  });
-  useEffect(() => {
-    if (!enabled) return;
-    void retry();
-    const onFocus = () => void retry();
-    window.addEventListener("focus", onFocus);
-    const stop = bridge().onLocalAppsChanged((event) => {
-      if (event.workspaceId === workspaceId) void retry();
-    });
-    let settling: ReturnType<typeof setTimeout> | undefined;
-    const stopActivity = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (!activityAffectsFiles(event)) return;
-      if (event.paths && !event.paths.some((path) => path.startsWith(`${appRoot}/`))) return;
-      clearTimeout(settling);
-      settling = setTimeout(() => void retry(), REVIEW_STATUS_SETTLE_MS);
-    });
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      stop();
-      stopActivity();
-      clearTimeout(settling);
-    };
-  }, [enabled, retry, workspaceId, appRoot]);
-  return value ?? null;
 }
 
 export function OwnerAppReviewDialog(

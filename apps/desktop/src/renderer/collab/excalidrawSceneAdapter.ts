@@ -3,7 +3,6 @@ import {
   createIncrementalSceneFold,
   insertElementRevision,
   revisionDominates,
-  revisionKey,
   setAppStateProperty,
   stableJson,
   type ElementSnapshot,
@@ -16,9 +15,15 @@ import * as Y from "yjs";
 
 const LOCAL_EXCALIDRAW_ORIGIN: unique symbol = Symbol("dohc.localExcalidrawChange");
 
+type ElementEcho = {
+  version: number;
+  versionNonce: number;
+};
+
 type SceneRemoteEchoes = {
-  // Revision tuples of the elements the last remote render handed the canvas.
-  elements: Set<string>;
+  // Revision tuples of the elements the last remote render handed the canvas,
+  // keyed by element id so hot-path diffs avoid allocating revisionKey strings.
+  elements: Map<string, ElementEcho>;
   // Durable app-state values remote renders handed the canvas, per key.
   // Unlike elements these carry no revision identity, so a delayed
   // callback's stale value can only be recognized by remembering the values
@@ -51,7 +56,7 @@ export class ExcalidrawSceneBinding {
     { source: ElementSnapshot; canvas: ElementSnapshot }
   >();
   private readonly remoteEchoes: SceneRemoteEchoes = {
-    elements: new Set(),
+    elements: new Map(),
     appState: new Map(),
   };
 
@@ -86,6 +91,92 @@ export class ExcalidrawSceneBinding {
     const current = this.fold.current();
     let changed = false;
     let assetsRefused = false;
+    let elementsToInsert: ElementSnapshot[] | null = null;
+    let appStateToSet: Array<[string, JsonValue]> | null = null;
+
+    for (const raw of input.elements) {
+      if (raw === null || Array.isArray(raw) || typeof raw !== "object") {
+        throw new Error("The drawing element is not valid JSON.");
+      }
+      const record = raw as Readonly<Record<string, unknown>>;
+      const id = record.id as string;
+      const version = record.version as number;
+      const versionNonce = record.versionNonce as number;
+      if (hasUnsupportedFileBytes(record, input.files, current.assets, input.hydratedFileIds)) {
+        assetsRefused = true;
+        continue;
+      }
+      const echo = this.remoteEchoes.elements.get(id);
+      if (echo && echo.version === version && echo.versionNonce === versionNonce) {
+        this.remoteEchoes.elements.delete(id);
+        continue;
+      }
+      const winner = this.fold.element(id);
+      if (winner && winner.version === version && winner.versionNonce === versionNonce) {
+        continue;
+      }
+      if (winner && revisionDominates(winner, version, versionNonce)) {
+        // A delayed Excalidraw callback can replay a render whose echo
+        // identity a newer remote render already replaced. The fold would
+        // discard this revision; writing it would journal and transmit a
+        // record every reader drops.
+        continue;
+      }
+      const element = jsonObject(raw) as ElementSnapshot;
+      if (
+        element.type === "text" &&
+        element.isDeleted !== true &&
+        (typeof element.text !== "string" || element.text.length === 0)
+      ) {
+        // Excalidraw streams a text element while it is being typed. Both
+        // folds drop live text without content, so the revision is only
+        // written once it carries text.
+        continue;
+      }
+      (elementsToInsert ??= []).push(element);
+    }
+
+    for (const key of EXCALIDRAW_EXPORTABLE_APP_STATE) {
+      const value = input.appState[key];
+      if (value === undefined) continue;
+      const currentValue = current.appState[key];
+      const rememberedRemote = this.remoteEchoes.appState.get(key);
+      const hasRememberedRemote = (rememberedRemote?.size ?? 0) > 0;
+      if (
+        !hasRememberedRemote &&
+        currentValue !== undefined &&
+        (value === null || typeof value !== "object") &&
+        Object.is(value, currentValue)
+      ) {
+        continue;
+      }
+      const jsonValue = jsonValueOf(value);
+      const encoded = stableJson(jsonValue);
+      const isRememberedRemote = rememberedRemote?.has(encoded) ?? false;
+      if (currentValue !== undefined && stableJson(currentValue) === encoded) {
+        // The callback confirms the value the fold already holds. If that
+        // value came from a remote render, this IS its echo — consume it
+        // now so a later intentional local reversion to the same value
+        // cannot be mistaken for a replay.
+        if (isRememberedRemote) rememberedRemote?.delete(encoded);
+        continue;
+      }
+      // A delayed callback can replay a superseded remote render's app
+      // state (elements are guarded by revision dominance; app state has
+      // no revision identity). A remembered remote value that no longer
+      // matches the fold is such a replay — consume it instead of writing
+      // an old gridSize or background over the newer value.
+      if (isRememberedRemote) {
+        rememberedRemote?.delete(encoded);
+        continue;
+      }
+      (appStateToSet ??= []).push([key, jsonValue]);
+    }
+
+    if (!elementsToInsert && !appStateToSet) {
+      return { changed: false, assetsRefused };
+    }
+
     const origin = input.origin ?? LOCAL_EXCALIDRAW_ORIGIN;
     let appliedTransaction: Y.Transaction | undefined;
     const captureTransaction = (transaction: Y.Transaction) => {
@@ -94,78 +185,16 @@ export class ExcalidrawSceneBinding {
     this.doc.on("afterTransaction", captureTransaction);
     try {
       this.doc.transact(() => {
-        for (const raw of input.elements) {
-          const identity = elementIdentity(raw);
-          if (
-            hasUnsupportedFileBytes(
-              identity.raw,
-              input.files,
-              current.assets,
-              input.hydratedFileIds,
-            )
-          ) {
-            assetsRefused = true;
-            continue;
+        if (elementsToInsert) {
+          for (const element of elementsToInsert) {
+            if (insertElementRevision(this.doc, element)) changed = true;
           }
-          if (this.remoteEchoes.elements.has(identity.key)) {
-            this.remoteEchoes.elements.delete(identity.key);
-            continue;
-          }
-          const winner = this.fold.element(identity.id);
-          if (
-            winner &&
-            revisionKey(winner.id, winner.version, winner.versionNonce) === identity.key
-          ) {
-            continue;
-          }
-          if (winner && revisionDominates(winner, identity.version, identity.versionNonce)) {
-            // A delayed Excalidraw callback can replay a render whose echo
-            // identity a newer remote render already replaced. The fold would
-            // discard this revision; writing it would journal and transmit a
-            // record every reader drops.
-            continue;
-          }
-          const element = jsonObject(raw) as ElementSnapshot;
-          if (
-            element.type === "text" &&
-            element.isDeleted !== true &&
-            (typeof element.text !== "string" || element.text.length === 0)
-          ) {
-            // Excalidraw streams a text element while it is being typed. Both
-            // folds drop live text without content, so the revision is only
-            // written once it carries text.
-            continue;
-          }
-          if (insertElementRevision(this.doc, element)) changed = true;
         }
-
-        for (const key of EXCALIDRAW_EXPORTABLE_APP_STATE) {
-          const value = input.appState[key];
-          if (value === undefined) continue;
-          const jsonValue = jsonValueOf(value);
-          const encoded = stableJson(jsonValue);
-          const rememberedRemote = this.remoteEchoes.appState.get(key);
-          const isRememberedRemote = rememberedRemote?.has(encoded) ?? false;
-          const currentValue = current.appState[key];
-          if (currentValue !== undefined && stableJson(currentValue) === encoded) {
-            // The callback confirms the value the fold already holds. If that
-            // value came from a remote render, this IS its echo — consume it
-            // now so a later intentional local reversion to the same value
-            // cannot be mistaken for a replay.
-            if (isRememberedRemote) rememberedRemote?.delete(encoded);
-            continue;
+        if (appStateToSet) {
+          for (const [key, jsonValue] of appStateToSet) {
+            setAppStateProperty(this.doc, key, jsonValue);
+            changed = true;
           }
-          // A delayed callback can replay a superseded remote render's app
-          // state (elements are guarded by revision dominance; app state has
-          // no revision identity). A remembered remote value that no longer
-          // matches the fold is such a replay — consume it instead of writing
-          // an old gridSize or background over the newer value.
-          if (isRememberedRemote) {
-            rememberedRemote?.delete(encoded);
-            continue;
-          }
-          setAppStateProperty(this.doc, key, jsonValue);
-          changed = true;
         }
       }, origin);
     } finally {
@@ -204,7 +233,10 @@ function rememberRemoteScene(
 ): void {
   echoes.elements.clear();
   for (const element of scene.elements) {
-    echoes.elements.add(revisionKey(element.id, element.version, element.versionNonce));
+    echoes.elements.set(element.id, {
+      version: element.version,
+      versionNonce: element.versionNonce,
+    });
   }
   for (const key of EXCALIDRAW_EXPORTABLE_APP_STATE) {
     const value = scene.appState[key];
@@ -216,29 +248,6 @@ function rememberRemoteScene(
     }
     values.add(stableJson(jsonValueOf(value)));
   }
-}
-
-function elementIdentity(value: unknown): {
-  raw: Readonly<Record<string, unknown>>;
-  id: string;
-  version: number;
-  versionNonce: number;
-  key: string;
-} {
-  if (value === null || Array.isArray(value) || typeof value !== "object") {
-    throw new Error("The drawing element is not valid JSON.");
-  }
-  const raw = value as Record<string, unknown>;
-  const id = raw.id as string;
-  const version = raw.version as number;
-  const versionNonce = raw.versionNonce as number;
-  return {
-    raw,
-    id,
-    version,
-    versionNonce,
-    key: revisionKey(id, version, versionNonce),
-  };
 }
 
 function hasUnsupportedFileBytes(

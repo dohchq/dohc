@@ -40,7 +40,6 @@
     "apps/desktop/src/renderer/ShareHandoffSurface.tsx | getRelayReceivedShare",
     "apps/desktop/src/renderer/StopAndRestoreDialog.tsx | listRelayShareLinks",
     "apps/desktop/src/renderer/StopAndRestoreDialog.tsx | listRelayShares",
-    "apps/desktop/src/renderer/StopAndRestoreDialog.tsx | pendingStopAndRestores",
     "apps/desktop/src/renderer/automationShareCheck.tsx | automationShareImpact",
     "apps/desktop/src/renderer/collections/AutomationBuilder.tsx | checkCollectionAutomation",
     "apps/desktop/src/renderer/collections/AutomationBuilder.tsx | dataset:describe",

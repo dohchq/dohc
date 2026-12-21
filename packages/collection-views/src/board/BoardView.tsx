@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import { DragDropProvider, DragOverlay, useDraggable, useDroppable } from "@dnd-kit/react";
@@ -119,12 +119,24 @@ function boardColumns(
 }
 
 function withMoves(columns: BoardColumnModel[], groupBy: string, statuses: TableCellStatuses) {
+  if (statuses === NO_STATUSES) return columns;
+  let hasAnyStatus = false;
+  outer: for (const column of columns) {
+    for (const record of column.records) {
+      if (statuses.get(record.id, groupBy) !== undefined) {
+        hasAnyStatus = true;
+        break outer;
+      }
+    }
+  }
+  if (!hasAnyStatus) return columns;
   const at = new Map(columns.map((column, index) => [valueKey(column.value), index]));
   const placed = columns.flatMap((column, from) =>
     column.records.map((record) => {
       const status = statuses.get(record.id, groupBy);
+      if (!status) return { record, from, to: from };
       const stored = record.values.find((entry) => entry.field === groupBy);
-      const to = status && at.get(valueKey(shownValue(groupBy, stored, status)?.value ?? null));
+      const to = at.get(valueKey(shownValue(groupBy, stored, status)?.value ?? null));
       return { record, from, to: to ?? from };
     }),
   );
@@ -253,6 +265,8 @@ interface BoardCardProps {
   fields: FieldDefinition[];
   groupBy: string;
   statuses: TableCellStatuses;
+  /** Bumped on every cell-status store notification so memoized cards repaint. */
+  statusVersion: number;
   onOpen?: (record: CollectionRecord) => void;
   onCellChange?: (change: CollectionCellChange) => void;
   personLabel?: PersonLabel;
@@ -263,8 +277,17 @@ interface BoardCardProps {
   open: boolean;
 }
 
+function indexValues(values: readonly CollectionIndexedValue[]) {
+  const byField = new Map<string, CollectionIndexedValue>();
+  for (const entry of values) {
+    if (!byField.has(entry.field)) byField.set(entry.field, entry);
+  }
+  return byField;
+}
+
 function BoardCardBody({
   record,
+  valuesByField: providedValuesByField,
   fields,
   groupBy,
   statuses,
@@ -274,13 +297,16 @@ function BoardCardBody({
   fieldLabel,
   recordName,
   interactive,
-}: Omit<BoardCardProps, "canDrag" | "open"> & { interactive: boolean }) {
+}: Omit<BoardCardProps, "canDrag" | "open" | "statusVersion"> & {
+  interactive: boolean;
+  valuesByField?: ReadonlyMap<string, CollectionIndexedValue>;
+}) {
+  const valuesByField = useMemo(
+    () => providedValuesByField ?? indexValues(record.values),
+    [providedValuesByField, record.values],
+  );
   const shownAt = (field: string) =>
-    shownValue(
-      field,
-      record.values.find((entry) => entry.field === field),
-      statuses.get(record.id, field),
-    );
+    shownValue(field, valuesByField.get(field), statuses.get(record.id, field));
   const marks = [groupBy, ...fields.map((field) => field.name)].flatMap(
     (field) => statuses.get(record.id, field) ?? [],
   );
@@ -377,7 +403,7 @@ function BoardCardBody({
   );
 }
 
-function BoardCard({
+const BoardCard = memo(function BoardCard({
   record,
   fields,
   groupBy,
@@ -398,13 +424,10 @@ function BoardCard({
   // click.
   const dragged = useRef(false);
   if (isDragging) dragged.current = true;
+  const valuesByField = useMemo(() => indexValues(record.values), [record.values]);
   const [titleField] = fields;
   const title = titleField
-    ? fieldDisplayText(
-        titleField,
-        record.values.find((entry) => entry.field === titleField.name),
-        personLabel,
-      )
+    ? fieldDisplayText(titleField, valuesByField.get(titleField.name), personLabel)
     : "";
   const label = recordName?.(record) ?? recordLabel(record);
   const name = title || label;
@@ -436,6 +459,7 @@ function BoardCard({
     >
       <BoardCardBody
         record={record}
+        valuesByField={valuesByField}
         fields={fields}
         groupBy={groupBy}
         statuses={statuses}
@@ -448,7 +472,7 @@ function BoardCard({
       />
     </div>
   );
-}
+});
 
 /** The column header's menu: the option's color. Closes on a choice, Escape, or a click elsewhere. */
 function ColumnMenu({
@@ -532,6 +556,7 @@ interface BoardColumnProps {
   fields: FieldDefinition[];
   groupBy: string;
   statuses: TableCellStatuses;
+  statusVersion: number;
   /** The record being dragged, so its source column keeps it mounted. */
   draggingId: string | null;
   onOpen?: (record: CollectionRecord) => void;
@@ -559,6 +584,7 @@ function BoardColumn({
   fields,
   groupBy,
   statuses,
+  statusVersion,
   draggingId,
   onOpen,
   onCellChange,
@@ -660,6 +686,7 @@ function BoardColumn({
                   fields={fields}
                   groupBy={groupBy}
                   statuses={statuses}
+                  statusVersion={statusVersion}
                   onOpen={onOpen}
                   onCellChange={onCellChange}
                   personLabel={personLabel}
@@ -779,6 +806,7 @@ export function BoardView({
               fields={fields}
               groupBy={groupBy}
               statuses={statuses}
+              statusVersion={changes}
               draggingId={draggingId}
               onOpen={onOpenRecord}
               onCellChange={onCellChange}
