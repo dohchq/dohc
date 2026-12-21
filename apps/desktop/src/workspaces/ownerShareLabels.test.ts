@@ -93,6 +93,15 @@ it("names a canvas and its Room by the canvas's title", async () => {
   expect(
     (await ownerShareLabels({ ...base, selector: { channelWireId: "other" } })).subjectName,
   ).toBe("Print fair 57c81b99-8a8");
+  // A canvas that is gone keeps its folder's name.
+  expect(
+    (
+      await ownerShareLabels({
+        ...base,
+        selector: { paths: ["canvas-0b7e1e0c-5f0c-4b8e-9d3e-2a1f0c9b8a7d"] },
+      })
+    ).subjectName,
+  ).toBe("canvas-0b7e1e0c-5f0c-4b8e-9d3e-2a1f0c9b8a7d");
 });
 
 it("says the shares changed only when it renamed one", async () => {
