@@ -995,6 +995,7 @@ import {
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
 import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
+import { withoutSharedRoomRequests } from "./workspaces/sharedRoomRequests";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -2012,8 +2013,13 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     },
     t3Code: t3Code(),
     chats: {
+      // A Room that others may read forwards nothing to an agent you run.
       listAgentRequestsPage: (input) =>
-        chats(input.workspaceId, (store) => store.listAgentRequestsPage(input)),
+        chats(input.workspaceId, (store) =>
+          withoutSharedRoomRequests(store, input.workspaceId, () =>
+            roomHome(input.workspaceId),
+          ).listAgentRequestsPage(input),
+        ),
       markThreadReadByAgent: (input) =>
         chats(input.workspaceId, (store) => store.markThreadReadByAgent(input)),
       getThread: (input) => chats(input.workspaceId, (store) => store.getThread(input)),
@@ -4199,6 +4205,7 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
+  roomHome: (workspaceId: string) => roomHome(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
     const own = ownRoomMessage(roomHome(workspaceId));

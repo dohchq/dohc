@@ -77,6 +77,10 @@ import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispat
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { createLiveAgentDispatchStore } from "../agents/liveAgentDispatchStore";
 import { createChatWrites } from "../workspaces/chatWrites";
+import { createShareRosters } from "../automations/shareRoster";
+import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
+import { createForwarding, forwardIdOf } from "../agentThreads/forwarding";
+import { withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
 import { deferred } from "../testing/deferred";
 import { createUsageStore } from "../usage/usageStore";
 import { DESKTOP_USAGE_COVERAGE } from "../usage/cliUsage";
@@ -1073,6 +1077,208 @@ describe("CLI socket server", () => {
       const ask1 = await ask("@agent tidy up");
       expect(await watched()).toEqual([cliMessageId(ask1.id)]);
       expect(await inboxed()).toEqual([cliMessageId(ask1.id)]);
+    });
+  });
+
+  describe("an agent you run, in a canvas's Room", () => {
+    const folder = "canvas-1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8";
+    const terminal = () => ({ cwd: workspaceRoot, actor: "agent" as const, agentId: "terminal" });
+    const share = (more: Record<string, unknown> = {}) => ({
+      granterUserId: "verified-user-id",
+      granterEmail: null,
+      subjectName: null,
+      sharerName: null,
+      shareId: "share-room",
+      grantId: "grant-room",
+      generation: 1,
+      status: "active",
+      recipientUserId: "friend",
+      recipientEmail: null,
+      selector: { paths: [folder], versionId: null },
+      access: "read-write",
+      fileScope: "served",
+      ...more,
+    });
+
+    // The home's own roster, as main checks a Room with it. With a listing,
+    // the relay answers it once; without one, the home isn't listed yet.
+    async function homeListing(listing: Record<string, unknown> | null) {
+      const rosters = createShareRosters({
+        findWorkspace: () =>
+          ({
+            workspaceId: WORKSPACE_ID,
+            rootPath: workspaceRoot,
+            kind: "personal",
+            mode: "local-first",
+            ...chatRow,
+          }) as RegistryEntry,
+        saveRoster: (_id, saved, pulledAfter, listedAtMs) => {
+          chatRow.shareRoster = {
+            ...saved,
+            version: 1,
+            listedAtMs,
+            ...(pulledAfter ? { pulledAfter: true } : {}),
+          };
+        },
+        markRosterPulled: () => {},
+        listRoster: async () =>
+          ({
+            kind: "answered",
+            listing: { grants: [], links: [], formerGrants: [], endedGrants: [], ...listing },
+          }) as RosterAnswer,
+        localUserId: async () => null,
+        localPersonId: async () => null,
+        syncHistory: async () => "never-synced",
+        logError: () => {},
+      });
+      serverOptions.roomHome = (workspaceId) =>
+        workspaceId === WORKSPACE_ID
+          ? { ...chatRow, roster: rosters.observation(workspaceId) }
+          : null;
+      if (listing) await rosters.forRoom(WORKSPACE_ID);
+    }
+
+    // The owner types the agent's handle in the canvas's Room, and in General.
+    async function ownerAsks(body = "@terminal restock the mugs") {
+      const workspaceId = WORKSPACE_ID;
+      const channels = await context.store.listChannels({ workspaceId });
+      const channel =
+        channels.find((found) => found.name === "Fair") ??
+        (await context.store.createChannel({
+          workspaceId,
+          kind: "channel",
+          type: "chat",
+          name: "Fair",
+          folderPath: folder,
+        }));
+      const { thread, message } = await context.store.startChannelThread({
+        workspaceId,
+        channelId: channel.id,
+        lane: "chat",
+        body,
+        needsDecision: false,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "verified-user-id",
+      });
+      const general = await context.store.ensureGeneralChannel({ workspaceId });
+      const elsewhere = await context.store.startChannelThread({
+        workspaceId,
+        channelId: general.id,
+        lane: "chat",
+        body: `${body} in General`,
+        needsDecision: false,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "verified-user-id",
+      });
+      return { thread, message, general: elsewhere.message };
+    }
+
+    const watched = async () =>
+      (await invoke("watch", { ...terminal(), timeoutMs: 0 })).messages.map((row) => row.messageId);
+    const mentioned = async () =>
+      (await invoke("inbox", terminal())).mentions.map((row) => row.messageId);
+    const unreadIn = async (threadId: string) =>
+      (await invoke("threads", { ...terminal(), group: "Fair" })).threads.find(
+        (row) => row.id === cliThreadId(threadId),
+      )?.unread;
+
+    it("doesn't hand it its own person's mention in a shared Room, but still reads it by id", async () => {
+      await homeListing({ grants: [share()] });
+      const { thread, message, general } = await ownerAsks();
+      expect(await watched()).toEqual([cliMessageId(general.id)]);
+      expect(await mentioned()).toEqual([cliMessageId(general.id)]);
+      expect(await unreadIn(thread.id)).toBe(false);
+      const shown = await invoke("show", { ...terminal(), target: thread.id, peek: true });
+      expect(JSON.stringify(shown)).toContain("restock the mugs");
+      expect(cliMessageId(message.id)).not.toBe(cliMessageId(general.id));
+    });
+
+    it("counts a Room whose sharing dohc can't check yet as shared", async () => {
+      await homeListing(null);
+      const { general } = await ownerAsks();
+      expect(await watched()).toEqual([cliMessageId(general.id)]);
+      expect(await mentioned()).toEqual([cliMessageId(general.id)]);
+    });
+
+    it("hands it a mention in a private Room of a synced home", async () => {
+      await homeListing({});
+      const { thread, message, general } = await ownerAsks();
+      const both = [cliMessageId(message.id), cliMessageId(general.id)].sort();
+      expect((await watched()).sort()).toEqual(both);
+      expect((await mentioned()).sort()).toEqual(both);
+      expect(await unreadIn(thread.id)).toBe(true);
+    });
+
+    it("leaves what was asked while the canvas was shared for its person to ask again", async () => {
+      const before = await ownerAsks("@terminal count the stock");
+      await homeListing({
+        endedGrants: [share({ status: "revoked", revokedAtMs: before.message.createdAtMs + 1 })],
+      });
+      const after = await ownerAsks();
+      const expected = [
+        cliMessageId(before.general.id),
+        cliMessageId(after.message.id),
+        cliMessageId(after.general.id),
+      ].sort();
+      expect((await watched()).sort()).toEqual(expected);
+      expect((await mentioned()).sort()).toEqual(expected);
+    });
+
+    it("forwards nothing from a shared Room to its thread, nor lists its mentions there", async () => {
+      await homeListing({ grants: [share()] });
+      const { thread, general } = await ownerAsks();
+      // More than a page of requests in the shared Room before the next one elsewhere.
+      for (let index = 0; index < 60; index++)
+        await context.store.sendMessage({
+          workspaceId: WORKSPACE_ID,
+          threadId: thread.id,
+          body: `@terminal and ${index}`,
+          authorActorKey: null,
+          author: { kind: "human", displayName: "Sam" },
+          authorUserId: "verified-user-id",
+        });
+      const later = await ownerAsks();
+      const chats = withoutSharedRoomRequests(
+        context.store,
+        WORKSPACE_ID,
+        () => serverOptions.roomHome?.(WORKSPACE_ID) ?? null,
+      );
+      const sent: string[] = [];
+      const forwarding = createForwarding({
+        cli: { program: "dohc", notes: [] },
+        workspace: async () => ({
+          name: "Home",
+          agents: [
+            {
+              id: "terminal",
+              threadId: "t3-thread",
+              whileBusy: "line",
+              note: null,
+              reader: {
+                kind: "connected",
+                agentId: "terminal",
+                handle: "terminal",
+                ...workspaceRequesters(chatRow),
+              },
+            },
+          ],
+        }),
+        chats,
+        tool: { forward: async (input) => void sent.push(input.forwardId) },
+        onProblem: () => {},
+      });
+      await forwarding.wake(WORKSPACE_ID);
+      forwarding.stop();
+      expect(sent).toEqual(
+        [general, later.general].map(({ id }) =>
+          forwardIdOf(WORKSPACE_ID, "terminal", id, "t3-thread"),
+        ),
+      );
+      expect(
+        (await chats.listMentionsForHandle(WORKSPACE_ID, "terminal")).map((row) => row.messageId),
+      ).toEqual([general.id, later.general.id]);
     });
   });
 

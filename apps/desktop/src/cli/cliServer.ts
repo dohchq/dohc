@@ -61,6 +61,7 @@ import {
 } from "./canvas";
 import { shareCanvas } from "./shareCanvas";
 import type { RoomRunReads } from "../workspaces/roomReads";
+import type { RoomWorkspace } from "../workspaces/room";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -901,6 +902,9 @@ export interface CliServerOptions {
   // The run holding the workspace's run slot, or null. A request's writer
   // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
+  // A home as its Rooms are checked, for what asks an agent you run. Without
+  // it, every Room reads as shared.
+  roomHome?(workspaceId: string): RoomWorkspace | null;
   // Which messages a Room's run may read in its Room. Without it, none.
   ownRoomMessage?(
     workspaceId: string,

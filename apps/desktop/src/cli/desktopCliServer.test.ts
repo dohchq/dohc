@@ -393,6 +393,7 @@ function fixture(
       queueCloudSync: vi.fn(),
       agentRunSlot: vi.fn((): AgentRunSlot => null),
       ownRoomMessage: vi.fn(() => () => false),
+      roomHome: vi.fn(() => null),
       agentRunWorkspace: vi.fn(() => undefined),
       agentRunBySecret: vi.fn((): AgentRunSlot => null),
       getStatus: vi.fn(() => ({
@@ -522,6 +523,15 @@ it("gives the CLI the rule for which Room messages a Room's run may read", async
   expect(keep?.({ author, authorUserId: "owner" })).toBe(true);
   expect(keep?.({ author, authorUserId: "ana" })).toBe(false);
   expect(f.dependencies.activity.ownRoomMessage).toHaveBeenCalledWith("workspace");
+});
+
+it("gives the CLI each home's Rooms as main checks them", async () => {
+  const f = fixture();
+  const home = { roster: null };
+  f.dependencies.activity.roomHome = vi.fn(() => home);
+  await f.create().startDesktopCliServer();
+  expect(f.options().roomHome?.("workspace")).toBe(home);
+  expect(f.dependencies.activity.roomHome).toHaveBeenCalledWith("workspace");
 });
 
 describe("desktop CLI workspace context", () => {

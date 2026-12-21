@@ -40,6 +40,7 @@ import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity"
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import { roomRunReads } from "../workspaces/roomReads";
+import { withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
 import type {
   CliRegistryWorkspace,
   CliRunCaller,
@@ -804,9 +805,18 @@ async function openForCaller(
     roomRunReads(opened.store, workspace.workspaceId, (message) =>
       (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
     );
+  const readStore = roomReads ? roomReads.store : opened.store;
   const context = {
     ...opened,
-    ...(roomReads && { store: roomReads.store, roomReads }),
+    ...(roomReads && { store: readStore, roomReads }),
+    // A Room that others may read asks an agent you run nothing.
+    ...(connected && {
+      store: withoutSharedRoomRequests(
+        readStore,
+        workspace.workspaceId,
+        () => options.roomHome?.(workspace.workspaceId) ?? null,
+      ),
+    }),
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,
