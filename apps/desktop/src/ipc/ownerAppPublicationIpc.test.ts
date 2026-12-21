@@ -230,6 +230,25 @@ function harness() {
 
 const canvas = { reference: "A".repeat(43), generation: 7, expectedCurrentPublicationId: null };
 
+it("reviews a canvas app that reads a list kept outside its source folder", async () => {
+  const h = withDataset(harness(), true);
+  h.source.set(
+    "app/app.publish.json",
+    Buffer.from(
+      JSON.stringify({
+        entryPath: "index.js",
+        inputs: ["index.js"],
+        packageMap: {},
+        dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds: [id(6)] },
+      }),
+    ),
+  );
+  await expect(h.invoke({ ...prepareInput, canvas })).resolves.toMatchObject({
+    kind: "canvasPrepared",
+  });
+  expect(h.upload).not.toHaveBeenCalled();
+});
+
 it("refuses files outside the app folder before preparing a canvas review", async () => {
   const h = harness();
   h.source.set(

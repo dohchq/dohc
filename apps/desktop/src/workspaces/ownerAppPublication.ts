@@ -142,7 +142,7 @@ export interface AppPublicationPreparationDependencies {
   sharedDatasetId?(reference: AppDatasetReference, adapter: SourceAdapter): Promise<string>;
   onCollectionSchema?(text: string): void;
   onManifest?(): void;
-  onSelected?(paths: readonly string[]): void;
+  onSelected?(paths: readonly string[], kind: "source" | "descriptor"): void;
 }
 /** A received share holds the app but not the Collection rule files it binds. */
 export class CollectionRulesNotSharedError extends Error {}
@@ -613,7 +613,7 @@ async function selectAppSources(
       ...(schemaPath && !shared ? [schemaPath] : []),
     ]),
   ];
-  dependencies.onSelected?.(paths);
+  dependencies.onSelected?.(paths, "source");
   const outsidePaths = paths.filter((path) => !allowed(path));
   if (outsidePaths.length > 0) {
     const maxListed = 5;
@@ -752,7 +752,7 @@ async function prepareAppSources(
     if (!dependencies.resolveDatasetRevision && !dependencies.resolveDatasetCapability)
       throw new Error("This app's Collection is unavailable. Open the Collection and try again.");
     const descriptors = datasetBindings.map((entry) => entry.reference.datasetPath);
-    dependencies.onSelected?.(descriptors);
+    dependencies.onSelected?.(descriptors, "descriptor");
     assertSourcePathsNotDeferred(dependencies.deferredWrites, descriptors);
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {

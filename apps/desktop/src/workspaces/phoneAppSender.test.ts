@@ -159,7 +159,10 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     return { ...sent, active: true, ownerState };
   });
   readSource.mockImplementation(async (source, options) => {
-    options.onSelected?.(state.sourcePaths[source.appRoot] ?? [`${source.appRoot}/index.html`]);
+    options.onSelected?.(
+      state.sourcePaths[source.appRoot] ?? [`${source.appRoot}/index.html`],
+      "source",
+    );
     if (state.readFails[source.appRoot]) throw new Error(state.readFails[source.appRoot]);
     return { sourceRevision: state.revisions[source.appRoot]!, sourcePaths: [] };
   });
