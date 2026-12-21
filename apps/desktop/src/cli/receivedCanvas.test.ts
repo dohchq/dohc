@@ -1,0 +1,94 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { readReceivedCanvas } from "./receivedCanvas";
+
+it.each(["view", "comment", "edit"] as const)(
+  "rechecks the received canvas grant at %s",
+  async (access) => {
+    const rootPath = await mkdtemp(join(tmpdir(), "dohc-received-"));
+    try {
+      const id = randomUUID();
+      const folder = "canvas-" + id;
+      const pin = {
+        receivedSource: "share-source:v1:" + "b".repeat(64),
+        grantId: "grant",
+        generation: 2,
+      };
+      const selector = { paths: [folder], versionId: null, access };
+      const info = {
+        shareId: "share",
+        receivedIdentity: pin,
+        selector,
+        createdAtMs: 1,
+        granterUserId: "owner",
+        granterEmail: null,
+        genericChatWritable: false,
+      };
+      const page = folder + "/Plan.md";
+      const paths = [page, "Private.md", folder + "/Missing.md", folder + "/.env"];
+      const references = paths.map((_path, i) => String.fromCharCode(65 + i).repeat(43));
+      const bounds = { x: 0, y: 0, width: 540, height: 560 };
+      const cards = ["room", ...references].map((reference, z) => ({
+        id: randomUUID(),
+        reference,
+        bounds,
+        z,
+      }));
+      await mkdir(join(rootPath, folder));
+      await writeFile(
+        join(rootPath, folder, "canvas.dohc.json"),
+        JSON.stringify({
+          id,
+          title: "Market",
+          channelName: "Market",
+          version: 1,
+          roomId: "private",
+          cards,
+        }),
+      );
+      for (const path of [page, "Private.md", folder + "/.env"])
+        await writeFile(join(rootPath, path), "text");
+      const session = {
+        shareId: info.shareId,
+        rootPath,
+        scope: { workspace: {}, pin, selector, assertCurrent: vi.fn() },
+        fetchInfo: vi.fn(async () => info),
+        describe: async (refs: string[]) => ({
+          links: refs.map((reference) => {
+            const path = paths[references.indexOf(reference)]!;
+            return {
+              reference,
+              kind: "file" as const,
+              label: path,
+              open: { to: "file" as const, path },
+            };
+          }),
+        }),
+        describeList: vi.fn(),
+      };
+      const result = await readReceivedCanvas(session, [...references, "X".repeat(43)]);
+      expect(result.grant).toEqual({ grantId: pin.grantId, generation: pin.generation, access });
+      expect(result.canvas.references).toEqual([references[0]]);
+      expect(result.links.map((link) => link.open)).toEqual([
+        { to: "file", path: page },
+        null,
+        null,
+        null,
+        null,
+      ]);
+      session.fetchInfo
+        .mockResolvedValueOnce(info)
+        .mockResolvedValueOnce({ ...info, receivedIdentity: { ...pin, generation: 3 } });
+      await expect(readReceivedCanvas(session)).rejects.toThrow(/check your access/);
+      session.scope.assertCurrent.mockImplementation(() => {
+        throw new Error("Signed out");
+      });
+      await expect(readReceivedCanvas(session)).rejects.toThrow(/Signed out/);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  },
+);

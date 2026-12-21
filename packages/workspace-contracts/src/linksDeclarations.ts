@@ -123,7 +123,7 @@ export const LINKS_DECLARATIONS = {
   },
   describeWorkReferences: {
     access: "read",
-    admission: { receivedShare: "owner", readOnlyWorkspace: "handler-decides" },
+    admission: { receivedShare: "standalone", readOnlyWorkspace: "handler-decides" },
     capabilityId: "work.reference.describe",
     input: LinksWorkInput,
     result: LinksWorkResult,
@@ -134,18 +134,17 @@ export const LINKS_DECLARATIONS = {
     cli: {
       verb: "linksWork",
       command: ["links", "work"],
-      summary: "Find the current app, Data Collection or record named in a chat link.",
+      summary: "Resolve work links in a home or received canvas.",
       operands: "<reference>...",
       unavailable,
       example: ["A".repeat(43)],
     },
     mcp: {
       tool: "dohc_links_work",
-      levels: ["owner"],
-      notShared: "Work links are resolved in the owning workspace.",
+      levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
       description:
-        "Find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
+        "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
     },
   },
 } as const satisfies OperationFamily;

@@ -1,6 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { AppWindow, Globe, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
-import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
 import {
   Suspense,
   useCallback,
@@ -16,9 +15,9 @@ import {
   isBrowserCard,
   isKnownCard,
   isWorkCard,
-  widgetSource,
+  sharedSource,
   workReferences,
-  type CanvasView,
+  type SharedList,
 } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
@@ -65,14 +64,6 @@ const LATER: Record<"room" | "app" | "browser", string> = {
   app: "Apps don't run in shared canvases yet.",
   browser: "Web pages don't open in shared canvases.",
 };
-// A list the owner granted this person. Its dataset.json isn't in the share,
-// so it opens by its id, and only a reference the relay lets this person
-// read reaches here.
-type SharedList = { kind: "list"; datasetId: string; tableId: string; view?: CanvasView };
-const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | undefined =>
-  open?.to === "data" && open.datasetPath === undefined && open.recordId === undefined
-    ? { kind: "list", datasetId: open.datasetId, tableId: open.tableId }
-    : widgetSource(open);
 
 // A received canvas as its owner arranged it. It reads the layout and looks up
 // the widgets' sources in the share's copy, and changes neither.

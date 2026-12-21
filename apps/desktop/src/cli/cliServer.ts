@@ -695,6 +695,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
+  receivedCanvas?(): Promise<CliResultByVerb["canvasRead"]>;
   canvasLink?(
     reference: string,
   ): Promise<import("@dohc/workspace-contracts/links").WorkReferenceView | undefined>;

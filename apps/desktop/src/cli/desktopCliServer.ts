@@ -198,6 +198,9 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
 interface DesktopCliServerDependencies<State> {
   // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
   canvasBuildCheck?: CanvasBuildCheck;
+  receivedCanvas?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+  ): Promise<CliResultByVerb["canvasRead"]>;
   // Canvas web pages a Room's agent may use (cli/browser.ts).
   browser?(): CliBrowser | undefined;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
@@ -881,6 +884,9 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
+      ...(shareView && dependencies.receivedCanvas
+        ? { receivedCanvas: () => withAttachment(dependencies.receivedCanvas!) }
+        : {}),
       canvasLink: (reference) =>
         withAttachment(async (operation) => {
           assertOriginalWorkspace(operation.workspace);

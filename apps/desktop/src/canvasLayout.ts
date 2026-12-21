@@ -36,6 +36,12 @@ export const browserCardSource = ({ browser }: BrowserCard): Source => ({
   profile: browser.profile ?? "default",
 });
 
+export type SharedList = { kind: "list"; datasetId: string; tableId: string; view?: CanvasView };
+export const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | undefined =>
+  open?.to === "data" && open.datasetPath === undefined && open.recordId === undefined
+    ? { kind: "list", datasetId: open.datasetId, tableId: open.tableId }
+    : widgetSource(open);
+
 export type Point = { x: number; y: number };
 export type Bounds = Point & { width: number; height: number };
 

@@ -5471,10 +5471,13 @@
   },
   {
     "levels": [
-      "owner"
+      "owner",
+      "view",
+      "comment",
+      "edit"
     ],
     "name": "dohc_links_work",
-    "description": "Find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
+    "description": "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -5585,10 +5588,13 @@
   },
   {
     "levels": [
-      "owner"
+      "owner",
+      "view",
+      "comment",
+      "edit"
     ],
     "name": "dohc_list_canvases",
-    "description": "List non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.",
+    "description": "List the canvas shared with you or non-deleted canvases in this home with their folder, title, widget count, and optional drawing path. Pass a folder as `canvas` to dohc_read_canvas or dohc_place_widget when a home has more than one canvas.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -8110,10 +8116,13 @@
   },
   {
     "levels": [
-      "owner"
+      "owner",
+      "view",
+      "comment",
+      "edit"
     ],
     "name": "dohc_read_canvas",
-    "description": "Inspect a canvas in this home. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
+    "description": "Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
     "inputSchema": {
       "type": "object",
       "properties": {

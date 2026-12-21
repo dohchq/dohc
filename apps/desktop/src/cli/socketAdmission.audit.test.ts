@@ -189,6 +189,7 @@ const OPTIONAL_CONTEXT = new Set([
   "admin",
   "makeWorkReference",
   "canvasLink",
+  "receivedCanvas",
   "heldChange",
   "createGroup",
   "collections",

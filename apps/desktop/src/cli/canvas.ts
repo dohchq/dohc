@@ -333,10 +333,24 @@ async function withOwnedCanvasLayout<T>(
   );
 }
 
+async function receivedCanvas(context: CliWorkspaceContext, requested?: string) {
+  if (context.joined || !context.receivedCanvas) throw new CliCommandError(ownerRequired);
+  const canvas = await context.receivedCanvas();
+  if (requested && requested !== canvas.folder)
+    throw new CliCommandError("Choose the shared canvas from canvas list.");
+  return canvas;
+}
+
 export async function listCanvases(
   context: CliWorkspaceContext,
   options: CliServerOptions,
 ): Promise<CliResultByVerb["canvasList"]> {
+  if (context.readOnly) {
+    const { title, folder, widgets, drawing } = await receivedCanvas(context);
+    return {
+      canvases: [{ folder, title, widgetCount: widgets.length, ...(drawing ? { drawing } : {}) }],
+    };
+  }
   const access = assertCanvasAccess(context, options);
   if (access.mode === "room") {
     return withRoomLayout(context, options, async (layout, folder, check) => {
@@ -397,6 +411,7 @@ export async function roomCanvas(
 ): Promise<CanvasResult> {
   const { workspaceId } = context;
   const reference = target?.reference;
+  if (context.readOnly && reference === undefined) return receivedCanvas(context, target?.canvas);
   return withOwnedCanvasLayout<CanvasResult>(
     context,
     options,

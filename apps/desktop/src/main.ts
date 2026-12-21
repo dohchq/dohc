@@ -26,6 +26,7 @@ import {
   createOperationHistory,
   undoWorkspaceHistoryOperation,
 } from "./workspaces/workspaceHistoryOperations";
+import { readReceivedCanvas } from "./cli/receivedCanvas";
 import { createReceivedFileReferenceScopes } from "./workspaces/workspaceFileReferenceScopes";
 import { mountRootFor } from "./workspaces/shareMounts";
 import {
@@ -4414,24 +4415,21 @@ async function workspaceDrawing(
       ),
   );
 }
-const resolveEngineFiles = createEngineFileResolver(
-  withEngineAdapter,
-  createReceivedFileReferenceScopes<EngineWorkspace>({
-    findWorkspace,
-    currentAttachment: (workspaceId) =>
-      workspaceAuthorities.currentBinding(workspaceId).attachmentId,
-    isCurrentAttachment: (workspaceId, attachment) =>
-      workspaceAuthorities.isCurrentAttachment(workspaceId, attachment),
-    warmCredentials: warmCredentialCache,
-    credentials: () => cachedCredentials,
-    credentialGeneration: () => credentialCacheGeneration,
-    mountWorkspace: (workspace, mount) =>
-      receivedShareEngine.workspaceFor({
-        engineWorkspaceId: mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId),
-        rootPath: mountRootFor(workspace.rootPath, mount.label),
-      }),
-  }),
-);
+const receivedScopes = createReceivedFileReferenceScopes<EngineWorkspace>({
+  findWorkspace,
+  currentAttachment: (workspaceId) => workspaceAuthorities.currentBinding(workspaceId).attachmentId,
+  isCurrentAttachment: (workspaceId, attachment) =>
+    workspaceAuthorities.isCurrentAttachment(workspaceId, attachment),
+  warmCredentials: warmCredentialCache,
+  credentials: () => cachedCredentials,
+  credentialGeneration: () => credentialCacheGeneration,
+  mountWorkspace: (workspace, mount) =>
+    receivedShareEngine.workspaceFor({
+      engineWorkspaceId: mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId),
+      rootPath: mountRootFor(workspace.rootPath, mount.label),
+    }),
+});
+const resolveEngineFiles = createEngineFileResolver(withEngineAdapter, receivedScopes);
 
 // The human author every renderer-sent chat message is attributed to. Main
 // derives it — the renderer never supplies identity. At alpha the desktop's
@@ -8397,6 +8395,45 @@ const describeWorkReferences = createDescribeWorkReferencesHandler<
   DesktopWorkspaceOperation["workspace"],
   DesktopWorkspaceOperation
 >({ withEngineAdapter });
+async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requested?: string[]) {
+  const { workspace, signal } = operation;
+  const scope = (await receivedScopes(workspace)).find((entry) => !entry.pathPrefix);
+  operation.assertCurrent();
+  const credentials = requireCredentials(cachedCredentials);
+  if (
+    !scope ||
+    !workspace.shareView ||
+    !credentials.relayUrl ||
+    !standaloneShareCollectionSource(workspace, receivedShareEngine)
+  )
+    throw new Error("Open the shared canvas with the account that received it.");
+  const data = createNamedDatasetData({
+    workspaceId: workspace.workspaceId,
+    shareView: workspace.shareView,
+    credentials,
+    credentialGeneration: credentialCacheGeneration,
+    signal,
+    currentCredentialGeneration: () => credentialCacheGeneration,
+    assertCurrent: scope.assertCurrent,
+    relayJson: relayShareJsonWithCredentials,
+  });
+  const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
+  return readReceivedCanvas(
+    {
+      rootPath: workspace.rootPath,
+      scope,
+      shareId: workspace.shareView.shareId,
+      fetchInfo: (shareId) => fetchShareViewInfo({ relay, shareId, signal }),
+      describe: (references) =>
+        describeWorkReferences(
+          { workspaceId: workspace.workspaceId, references },
+          { operation, shareView: true },
+        ),
+      describeList: (id) => data.describe(id),
+    },
+    requested,
+  );
+}
 const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents> = {
   chatLinks: (operation, input) => workspaceChatLinks(operation.workspace.workspaceId, input),
   chatFileMentions: (operation, input) =>
@@ -8404,7 +8441,7 @@ const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents
   linksWork: async (operation, input, { door }) => {
     const agent = door === "agent";
     if (agent && shareViewIsPresent(operation.workspace.shareView))
-      throw new Error("Only the owning workspace can look up these links.");
+      return { links: (await receivedCanvasForAgent(operation, input.references)).links };
     return describeWorkReferences(
       { workspaceId: operation.workspace.workspaceId, ...input },
       { operation, agent, shareView: shareViewIsPresent(operation.workspace.shareView) },
@@ -8451,6 +8488,7 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
 const cliOptions = (doors: AgentDoors): CliOptions => ({
+  receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
   canvasBuildCheck,
   accountReadOwner: async (workspace, store, threadId) => {
     await warmCredentialCache();
