@@ -1088,9 +1088,14 @@ type JournalSuffixRow = LiveUpdateJournalCut["suffix"][number];
  * provenance row or a byte differs from what this was decoded from.
  */
 interface KeptSuffixRow {
-  /** Every column the row was read with but its update's bytes, and its provenance rows. */
+  /** Every column the row was read with but its update's bytes. */
   readonly columns: Readonly<Record<string, unknown>>;
-  readonly provenance: readonly Readonly<Record<string, unknown>>[];
+  /**
+   * Each of its provenance rows' editor, start and end, in order. A provenance row's other
+   * columns are the note's, which decoding the row checked, and the row's number, which the
+   * provenance rows are read by.
+   */
+  readonly ranges: Float64Array;
   /** The row the journal keeps to itself. Its metadata is frozen through. */
   readonly row: JournalSuffixRow;
   /** About how many bytes all of this holds. */
@@ -1115,6 +1120,31 @@ function freezeJournalData<T>(value: T): T {
   return Object.freeze(value);
 }
 
+const ASCII = /^[\x00-\x7f]*$/;
+/**
+ * About the bytes a value read from SQLite or decoded from it takes: an object and each thing it
+ * holds, a string by its letters, two bytes each unless all are ASCII, and a number too large to
+ * be held in place. A value two rows share is counted for each.
+ */
+function heldBytes(value: unknown): number {
+  if (typeof value === "string") return 24 + (ASCII.test(value) ? 1 : 2) * value.length;
+  if (typeof value === "number")
+    return Number.isInteger(value) && Math.abs(value) < 0x4000_0000 ? 0 : 16;
+  if (value === null || typeof value !== "object") return 0;
+  const array = Array.isArray(value);
+  let bytes = array ? 64 : 32;
+  for (const held of Object.values(value)) bytes += (array ? 12 : 8) + heldBytes(held);
+  return bytes;
+}
+/** What a kept row takes besides what it was read and decoded as: its objects and byte arrays. */
+const KEPT_ROW_BYTES = 640;
+/**
+ * A kept row is counted for half as much again as these add up to. Measured with rows that each
+ * hold their own 25 KB of paths, in ASCII and in wider letters, and with 51,000 provenance ranges
+ * on one row, what was held came to between 0.96 and 1.03 of the sum.
+ */
+const KEPT_ROW_MARGIN = 1.5;
+
 /**
  * Whether a row read from SQLite holds, in every column an earlier read of it held, the same
  * value. Two blobs are never the same value here, so a row that holds one is decoded each time.
@@ -1127,14 +1157,27 @@ function sameColumns(
   return true;
 }
 
-/** About how many bytes a row's columns take as kept: two for each letter, and eight otherwise. */
-function columnBytes(columns: Readonly<Record<string, unknown>>): number {
-  let bytes = 0;
-  for (const column in columns) {
-    const value = columns[column];
-    bytes += 16 + (typeof value === "string" ? 2 * value.length : 8);
+/** Whether a row's provenance rows, as read now, are the ones it was decoded from. */
+function sameProvenance(
+  read: readonly Readonly<Record<string, unknown>>[],
+  { ranges, row }: KeptSuffixRow,
+): boolean {
+  if (3 * read.length !== ranges.length) return false;
+  const { binding } = row.metadata.accepted;
+  for (let at = 0; at < read.length; at++) {
+    const range = read[at]!;
+    if (
+      range.workspace_id !== binding.workspaceId ||
+      range.main_version_id !== binding.mainVersionId ||
+      range.object_id !== binding.objectId ||
+      range.lineage_claim_id !== binding.lineageClaimId ||
+      !Object.is(range.client_id, ranges[3 * at]) ||
+      !Object.is(range.start_clock, ranges[3 * at + 1]) ||
+      !Object.is(range.end_clock, ranges[3 * at + 2])
+    )
+      return false;
   }
-  return bytes;
+  return true;
 }
 
 const suffixKey = (document: LiveDocumentKey) => JSON.stringify(documentParams(document));
@@ -2411,8 +2454,7 @@ function readJournalCut(
     if (
       held &&
       sameColumns(raw, held.columns) &&
-      held.provenance.length === rowProvenance.length &&
-      held.provenance.every((range, at) => sameColumns(rowProvenance[at]!, range)) &&
+      sameProvenance(rowProvenance, held) &&
       nodeTypes.isUint8Array(raw.update_bytes) &&
       Buffer.compare(raw.update_bytes, held.row.bytes) === 0
     ) {
@@ -2456,16 +2498,26 @@ function readJournalCut(
     if (kept) {
       frozenJournalMetadata.add(freezeJournalData(decoded.metadata));
       const { update_bytes: _bytes, ...columns } = raw;
+      // Decoding took each of these for a whole number.
+      const ranges = new Float64Array(3 * rowProvenance.length);
+      for (const [at, range] of rowProvenance.entries())
+        ranges.set(
+          [range.client_id as number, range.start_clock as number, range.end_clock as number],
+          3 * at,
+        );
       kept.rows.push({
         columns,
-        provenance: rowProvenance,
+        ranges,
         row: decoded,
-        // The row's bytes, its columns and provenance as read, and about as much again decoded.
-        bytes:
-          decoded.bytes.byteLength +
-          2 *
-            (columnBytes(columns) +
-              rowProvenance.reduce((sum, range) => sum + columnBytes(range), 0)),
+        // Its bytes, its columns as read, what they decoded to, and three numbers a range.
+        bytes: Math.ceil(
+          KEPT_ROW_MARGIN *
+            (KEPT_ROW_BYTES +
+              decoded.bytes.byteLength +
+              heldBytes(columns) +
+              heldBytes(decoded.metadata) +
+              ranges.byteLength),
+        ),
       });
     }
     return decoded;
