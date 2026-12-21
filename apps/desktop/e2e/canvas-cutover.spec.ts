@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -217,7 +217,13 @@ type Bridge = Pick<
   | "workspaceMembers"
 >;
 
-test("@canvas-cutover @canvas-relink a widget whose file was renamed outside dohc points at the file chosen again", async () => {
+// A rename can preserve the file's identity. Copying and deleting leaves a new file to choose.
+async function replaceWithCopy(root: string, from: string, to: string) {
+  await copyFile(join(root, from), join(root, to));
+  await rm(join(root, from));
+}
+
+test("@canvas-cutover @canvas-relink a widget whose file was replaced outside dohc points at the file chosen again", async () => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -270,23 +276,18 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
     const flyer = await placed("Flyer.pdf", "Flyer");
     await expect(flyer).toContainText("1 / 1");
 
-    await rename(
-      join(workspace.rootPath, "Price list.txt"),
-      join(workspace.rootPath, "Prices.txt"),
-    );
+    await replaceWithCopy(workspace.rootPath, "Price list.txt", "Prices.txt");
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
     await expect(widget).toContainText("If you moved or renamed it, choose it again");
-    // A second rename while the canvas still looks for the first file's new
-    // name. This gap made the PDF show a read error before turning Unavailable.
-    await page.waitForTimeout(1800);
-    await rename(join(workspace.rootPath, "Flyer.pdf"), join(workspace.rootPath, "Poster.pdf"));
+    // A second missing file must also go straight to Unavailable.
+    await replaceWithCopy(workspace.rootPath, "Flyer.pdf", "Poster.pdf");
     await expect(flyer).toHaveAttribute("data-cv-kind", "unavailable");
     // A file deleted while other widgets are Unavailable goes the same way.
     await rm(join(workspace.rootPath, "Notes.txt"));
     await expect(notes).toHaveAttribute("data-cv-kind", "unavailable");
     expect(await sawReadError()).toBeUndefined();
-    // New widgets stack with their titles showing; the title brings this one to the front.
-    await widget.locator(".cv-grip").click();
+    // Placing the flyer can pan the earlier widgets out of view.
+    await button("Fit to canvas").click();
     await widget.getByRole("button", { name: "Choose again", exact: true }).click();
     await placeFromFiles("Prices.txt");
 
@@ -305,7 +306,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed outside doh
   }
 });
 
-test("@canvas-cutover @canvas-relink a widget whose file was renamed among many other changes goes straight to Unavailable", async () => {
+test("@canvas-cutover @canvas-relink a widget whose file was replaced among many other changes goes straight to Unavailable", async () => {
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -347,7 +348,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was renamed among many 
     // More changes than one activity batch names, as when an agent or a sync writes many files:
     // the batch reaches the canvas without paths.
     await Promise.all([
-      rename(join(workspace.rootPath, "Price list.txt"), join(workspace.rootPath, "Prices.txt")),
+      replaceWithCopy(workspace.rootPath, "Price list.txt", "Prices.txt"),
       writeFile(join(workspace.rootPath, "Notes.txt"), "Bring scissors\n"),
       ...Array.from({ length: 600 }, (_, i) =>
         writeFile(join(workspace.rootPath, "Batch", `Item ${i}.txt`), `${i}\n`),
