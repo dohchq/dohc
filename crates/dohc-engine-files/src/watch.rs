@@ -1217,7 +1217,7 @@ mod callback_tests {
             (self.send)(Ok(event.clone()));
             let burst = match self.messages.try_recv() {
                 Ok(ThreadMessage::Event(burst)) => burst,
-                other => panic!("event was dropped: {event:?}, got {other:?}"),
+                _ => panic!("event was dropped: {event:?}"),
             };
             self.expect_quiet();
             burst
