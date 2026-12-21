@@ -1097,7 +1097,7 @@ mod scoped {
         if seconds < 0 {
             return 0;
         }
-        let nanos = i64::from(stat.st_mtime_nsec).max(0);
+        let nanos = i64::try_from(stat.st_mtime_nsec).unwrap_or(0).max(0);
         let ms = i128::from(seconds)
             .saturating_mul(1000)
             .saturating_add(i128::from(nanos / 1_000_000));
