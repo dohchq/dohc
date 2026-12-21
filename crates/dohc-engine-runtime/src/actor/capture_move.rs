@@ -9,7 +9,7 @@ use crate::search::{delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_domain::{
     CaptureMove, CaptureMoveOutcome, CaptureMoveRefusal, capture_move_admit_in_tx,
-    capture_moves_unrecorded_in, derive_capture_object_id, rename_text_in_tx,
+    derive_capture_object_id, rename_text_in_tx,
 };
 use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
 use dohc_engine_sync::SyncError;
@@ -21,24 +21,6 @@ use std::sync::Arc;
 const NOT_PAIRED: &str = "capture-move-not-paired";
 
 impl ActorHandle {
-    /// Which of `moves`, each an old and a new path, History could still
-    /// record as a rename. See [`capture_moves_unrecorded_in`].
-    pub async fn capture_moves_unrecorded(
-        &self,
-        workspace_id: String,
-        version_id: String,
-        moves: Vec<(String, String)>,
-    ) -> Result<Vec<bool>, RuntimeError> {
-        self.run(move |store, _| {
-            store
-                .read_with(|conn| {
-                    capture_moves_unrecorded_in(conn, &workspace_id, &version_id, &moves)
-                })
-                .map_err(RuntimeError::from)
-        })
-        .await
-    }
-
     /// Record capture's move of `input.from_path` to `input.to_path` as a
     /// rename of the same file, in one transaction with the rename's live
     /// document, search and sync records. A move writes nothing to disk: the

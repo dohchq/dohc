@@ -3626,7 +3626,7 @@ async fn apply_bound_run_with_handle(
     let now_ms = wall_now_ms();
     let RootBoundRun { captured_root, run } = run;
     status.offer_collection_reconcile_after_release(leases, workspace_id);
-    let (mut plan, collection_reconcile_requested) = match run {
+    let (plan, collection_reconcile_requested) = match run {
         ReconcileRun::Completed(plan) => {
             let requested = status.take_collection_reconcile_request()
                 || collection_reconcile_required(root, &plan);
@@ -3761,25 +3761,6 @@ async fn apply_bound_run_with_handle(
             return ApplyOutcome::FAILED;
         }
     };
-    // A move made in dohc has already renamed the file in History, so it is
-    // two separate paths to capture, and needs no second look.
-    if !plan.moves.is_empty() {
-        let moves: Vec<(String, String)> = plan
-            .moves
-            .iter()
-            .map(|(to, from)| (from.clone(), to.clone()))
-            .collect();
-        if let Ok(unrecorded) = actor
-            .capture_moves_unrecorded(workspace_id.to_owned(), version_id.clone(), moves.clone())
-            .await
-        {
-            for ((_, to), unrecorded) in moves.iter().zip(unrecorded) {
-                if !unrecorded {
-                    plan.moves.remove(to);
-                }
-            }
-        }
-    }
     // The tick holds the apply gate through this wait, so dohc's own file
     // writes, a version switch and a capture hold wait with it. A cancel
     // ends it, and the apply then leaves every path for the next pass.
