@@ -8212,12 +8212,12 @@ const chatWrites = createChatWrites({
     const { settings } = await readCachedUserSettingsFile(stateDir());
     return listAgents(settings).find(({ id }) => id === agentId)?.name ?? "Agent";
   },
-  agentIdsToWake: async (body, dmAgentId, answeredAgentId) =>
+  agentIdsToWake: async (body, dmAgentId, answeredAgentIds) =>
     agentIdsToWake(
       (await readCachedUserSettingsFile(stateDir())).settings,
       body,
       dmAgentId,
-      answeredAgentId,
+      ...answeredAgentIds,
     ),
   localInstallationId,
   projectChatBookmarks: (workspaceId) => void projectPendingChatBookmarks(workspaceId),

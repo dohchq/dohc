@@ -247,7 +247,7 @@ export function createChatWrites(dependencies: {
   agentIdsToWake(
     body: string,
     dmAgentId: string | null,
-    answeredAgentId: string | null,
+    answeredAgentIds: readonly string[],
   ): Promise<string[]>;
   // The stable per-install id a signed-out reaction is authored under.
   localInstallationId(): string;
@@ -599,8 +599,7 @@ export function createChatWrites(dependencies: {
 
   // The agent a reply answers: the author of the message it replies under,
   // or the agent that started the post or file chat it is in. A Group's
-  // running conversation has no starter, so there only a reply under an
-  // agent's message answers one. An agent id is a settings id, so only a
+  // running conversation has no starter. An agent id is a settings id, so only a
   // message this device wrote, which alone keeps its actor key, names one of
   // this person's agents; another person's agent may share the id.
   async function answeredAgentIdOf(
@@ -697,8 +696,8 @@ export function createChatWrites(dependencies: {
     ) {
       throw new AutomationChatSessionWait();
     }
-    const presetChoices = (await input.checkTargets?.()) ?? [];
-    const userText = bodyWithoutPresetChoices(body, presetChoices);
+    const targets = await input.checkTargets?.();
+    const userText = bodyWithoutPresetChoices(body, targets?.presetChoices ?? []);
     await checkFileLinks(place, admission, [
       userText,
       ...(input.options ?? []),
@@ -707,25 +706,47 @@ export function createChatWrites(dependencies: {
     ]);
     const actor = await actorFor(input.writer);
     const dmAgentId = input.writer.via === "renderer" ? await dmAgentIdOf(place, admission) : null;
+    const answered = new Set<string>();
+    let room: Room | null = null;
+    if (input.writer.via === "renderer" && "threadId" in target) {
+      const parentAgent = await answeredAgentIdOf(place, target.threadId, input.parentMessageId);
+      if (parentAgent) answered.add(parentAgent);
+      // Room poll answers sit beside their questions, so there is no parent
+      // to identify the asking agent. As for replies, trust only local authors.
+      if (targets?.openPollIds.length) {
+        room = await roomAt(place, admission, target, input);
+        if (room) {
+          for (const messageId of targets.openPollIds) {
+            const question = await place.store
+              .getMessage({
+                workspaceId: place.workspaceId,
+                messageId,
+              })
+              .catch(() => null);
+            if (
+              question?.threadId === target.threadId &&
+              question.author.kind === "agent" &&
+              question.authorActorKey !== undefined &&
+              question.authorAgentId &&
+              question.deletedAtMs === undefined
+            )
+              answered.add(question.authorAgentId);
+          }
+        }
+      }
+    }
     const wakeAgentIds =
       input.writer.via === "renderer"
-        ? await agentIdsToWake(
-            userText,
-            dmAgentId,
-            "threadId" in target
-              ? await answeredAgentIdOf(place, target.threadId, input.parentMessageId)
-              : null,
-          )
+        ? await agentIdsToWake(userText, dmAgentId, [...answered])
         : input.writer.via === "app"
           ? [input.writer.agentId]
           : [];
     const attachments = await input.resolveAttachments();
     const writer = input.writer;
     let picked = dmAgentId;
-    const room =
-      wakeAgentIds.length > 0 || (writer.via === "renderer" && writer.targetAgentId)
-        ? await roomAt(place, admission, target, input)
-        : null;
+    if (wakeAgentIds.length > 0 || (writer.via === "renderer" && writer.targetAgentId))
+      room ??= await roomAt(place, admission, target, input);
+    else room = null;
     const unchecked = room !== null && !(await roomChecked(place.workspaceId, input.signal));
     // In a Room that anyone else may read, or whose sharing couldn't be
     // checked, a post wakes no agent.
