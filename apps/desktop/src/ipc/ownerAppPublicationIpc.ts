@@ -1707,7 +1707,9 @@ export function createOwnerAppPublicationHandler<
               adapter,
               signal: operation.signal,
               assertCurrent: assertPreparing,
-              onSelected(paths) {
+              onSelected(paths, kind) {
+                // A linked list's descriptor is watched for changes but isn't bundled with the app.
+                if (kind === "descriptor") return;
                 if (input.canvas && paths.some((path) => !path.startsWith(input.appRoot + "/")))
                   throw new Error(
                     `Keep every file of ${input.appRoot} inside its folder to share it.`,
