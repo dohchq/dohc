@@ -59,6 +59,8 @@ pub enum SkipReason {
     /// A cloud provider such as iCloud Drive evicted the content of a file
     /// the prior manifest tracks. Reading it would download it again.
     Evicted,
+    /// Capture already acknowledged this path and it still exceeds both ownership caps.
+    Unowned,
 }
 
 /// A file that was seen but not tracked.
@@ -204,6 +206,16 @@ impl Scanner {
         prior: &ScanManifest,
         token: &CancellationToken,
     ) -> Result<ScanOutcome, FilesError> {
+        self.scan_for_capture(root, prior, &Default::default(), token)
+    }
+
+    pub(crate) fn scan_for_capture(
+        &self,
+        root: &Path,
+        prior: &ScanManifest,
+        oversized: &std::collections::BTreeSet<String>,
+        token: &CancellationToken,
+    ) -> Result<ScanOutcome, FilesError> {
         let root = canonical_dir(root)?;
         let candidates = match self.enumerate(&root, token)? {
             EnumOutcome::Cancelled => return Ok(ScanOutcome::Cancelled),
@@ -215,6 +227,26 @@ impl Scanner {
                 // Deterministic order: sort by path before hashing so result
                 // indices are stable regardless of readdir order.
                 files.sort_by(|a, b| a.rel.cmp(&b.rel));
+                let mut skipped = skipped;
+                // This is a disposition, never a substitute hash. Keep the
+                // path present for untracked retire candidates (e.g. Y.Docs).
+                if !oversized.is_empty() {
+                    files.retain(|file| {
+                        if crate::bounds::exceeds_capture_caps(file.size)
+                            && !file.evicted
+                            && oversized.contains(&file.rel)
+                            && prior.get(&file.rel).is_none()
+                        {
+                            skipped.push(SkippedPath {
+                                path: file.rel.clone(),
+                                size: file.size,
+                                reason: SkipReason::Unowned,
+                            });
+                            return false;
+                        }
+                        true
+                    });
+                }
                 let mut policy = None;
                 let (evicted, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| {
                     file.evicted
@@ -224,7 +256,6 @@ impl Scanner {
                             policy_narrows(policy, &file.rel)
                         })
                 });
-                let mut skipped = skipped;
                 skipped.extend(evicted.into_iter().map(|file| SkippedPath {
                     path: file.rel,
                     size: file.size,

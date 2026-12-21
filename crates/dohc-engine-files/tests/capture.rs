@@ -115,6 +115,123 @@ fn completed(run: ReconcileRun) -> dohc_engine_files::ReconcilePlan {
 }
 
 #[test]
+fn oversized_files_settle_once_and_shrinking_rearms_capture() {
+    use dohc_engine_files::{MAX_CAPTURE_BINARY_BYTES, ScanIoFaultInjector, ScanIoOperation};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct HashCount(AtomicUsize);
+    impl ScanIoFaultInjector for HashCount {
+        fn error(&self, _: &str, op: ScanIoOperation) -> Option<std::io::Error> {
+            if op == ScanIoOperation::Hash {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            None
+        }
+    }
+    let ws = Scratch::new();
+    let path = "movie.mp4";
+    let file = std::fs::File::create(ws.path().join(path)).unwrap();
+    let counts = Arc::new(HashCount::default());
+    let scanner = Scanner::new_with_io_faults(ScanBounds::default(), counts.clone()).unwrap();
+    let mut controller = ReconcileController::new();
+    let mut sink = IdempotentSink::default();
+    let token = CancellationToken::new();
+    let scan = |controller: &mut ReconcileController| {
+        controller.mark_dirty();
+        completed(controller.reconcile(&scanner, ws.path(), &token).unwrap())
+    };
+    controller.offer_retire_candidates([path.to_owned()]);
+    for _ in 0..2 {
+        file.set_len(12).unwrap();
+        let plan = scan(&mut controller);
+        sink.not_owned.clear();
+        let result = apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+        assert_eq!(result.applied_paths, [path]);
+        file.set_len(scanner.bounds().max_file_bytes + 1).unwrap();
+        let plan = scan(&mut controller);
+        assert_eq!(plan.retained_unread, [path]);
+        assert!(plan.ops.is_empty());
+        apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+        assert!(controller.tracks_path(path));
+
+        file.set_len(MAX_CAPTURE_BINARY_BYTES + 1).unwrap();
+        sink.fail.insert(path.to_owned());
+        let plan = scan(&mut controller);
+        let failed = apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+        assert_eq!(failed.failed_applies, [path]);
+        sink.fail.clear();
+        sink.not_owned.insert(path.to_owned());
+        let plan = scan(&mut controller);
+        let result = apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+        assert_eq!(result.not_owned_paths, [path]);
+        assert!(!controller.tracks_path(path));
+        let hashes = counts.0.load(Ordering::Relaxed);
+        assert!(hashes > 0);
+        let plan = scan(&mut controller);
+        assert!(plan.ops.is_empty() && plan.retained_unread.is_empty());
+        assert_eq!(counts.0.load(Ordering::Relaxed), hashes);
+        apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+    }
+    drop(file);
+    std::fs::remove_file(ws.path().join(path)).unwrap();
+    assert_eq!(
+        scan(&mut controller).ops,
+        [CaptureOp::Retire {
+            path: path.to_owned()
+        }]
+    );
+}
+
+#[test]
+fn a_late_retire_rechecks_only_its_oversized_alias_until_it_settles() {
+    let ws = Scratch::new();
+    let scanner = Scanner::new(ScanBounds::default()).unwrap();
+    let mut controller = ReconcileController::new();
+    let mut sink = IdempotentSink::default();
+    for path in ["Notes.md", "video.mp4"] {
+        std::fs::File::create(ws.path().join(path))
+            .unwrap()
+            .set_len(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1)
+            .unwrap();
+        sink.not_owned.insert(path.into());
+    }
+    let scan = |controller: &mut ReconcileController, sink: &mut IdempotentSink| {
+        let plan = completed(
+            controller
+                .reconcile(&scanner, ws.path(), &CancellationToken::new())
+                .unwrap(),
+        );
+        apply_then_ack(controller, &plan, sink, &NoFaults).unwrap()
+    };
+    sink.fail.insert("unrelated.md".into());
+    ws.write("unrelated.md", b"retry");
+    assert_eq!(
+        scan(&mut controller, &mut sink).not_owned_paths,
+        ["Notes.md", "video.mp4"]
+    );
+    assert!(scan(&mut controller, &mut sink).not_owned_paths.is_empty());
+
+    // Release can first offer the old spelling after capture saw the new one.
+    controller.offer_retire_candidates(["notes.md".to_owned()]);
+    sink.fail.insert("notes.md".into());
+    for _ in 0..2 {
+        let result = scan(&mut controller, &mut sink);
+        assert!(result.failed_applies.iter().any(|path| path == "notes.md"));
+        assert_eq!(result.not_owned_paths, ["Notes.md"]);
+    }
+    sink.fail.clear();
+    assert_eq!(
+        scan(&mut controller, &mut sink).not_owned_paths,
+        ["Notes.md"]
+    );
+    assert!(scan(&mut controller, &mut sink).not_owned_paths.is_empty());
+}
+
+#[test]
 fn capture_ignores_reserved_case_variants() {
     for name in [
         ".DOHC",
@@ -147,6 +264,45 @@ fn capture_ignores_reserved_case_variants() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn changed_and_retired_paths_leave_the_following_batch_intact() {
+    let ws = Scratch::new();
+    for path in ["a.md", "b.md"] {
+        ws.write(path, b"old");
+    }
+    let scanner = Scanner::new(ScanBounds::default()).unwrap();
+    let mut controller = ReconcileController::new();
+    let token = CancellationToken::new();
+    let initial = completed(controller.reconcile(&scanner, ws.path(), &token).unwrap());
+    apply_then_ack(
+        &mut controller,
+        &initial,
+        &mut IdempotentSink::default(),
+        &NoFaults,
+    )
+    .unwrap();
+    ws.write("a.md", b"changed");
+    std::fs::remove_file(ws.path().join("b.md")).unwrap();
+    for path in ["c.md", "d.md"] {
+        ws.write(path, b"new");
+    }
+    let plan = completed(controller.reconcile(&scanner, ws.path(), &token).unwrap());
+    let mut sink = ReportingBatchSink {
+        reported: Some(BatchIngestResult::Committed(vec![
+            Ok(
+                IngestOutcome::NotOwned
+            );
+            2
+        ])),
+        ordinary_calls: Vec::new(),
+    };
+    let receipt = apply_then_ack(&mut controller, &plan, &mut sink, &NoFaults).unwrap();
+    assert_eq!(sink.ordinary_calls, ["a.md", "b.md"]);
+    assert_eq!(receipt.applied_paths, ["a.md", "b.md"]);
+    assert_eq!(receipt.not_owned_paths, ["c.md", "d.md"]);
+    assert!(receipt.failed_applies.is_empty());
 }
 
 #[test]
