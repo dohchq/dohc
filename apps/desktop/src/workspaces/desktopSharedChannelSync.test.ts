@@ -257,13 +257,56 @@ describe("desktop shared-channel pass composition", () => {
       expect(h.project).toHaveBeenCalledOnce();
     });
 
-    it("starts no rotation for the only row, or after a pass that stopped before its rows", async () => {
+    it("counts the target's own failed row in what the rotation reports it left behind", async () => {
+      const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 2 }, (_, index) =>
+        joined(`share-${index}`),
+      );
+      const h = harness(live);
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      h.pull.mockRejectedValueOnce(new Error("ECONNRESET"));
+      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
+        live.length,
+      );
+      await settled(h);
+      // Sixteen rotation rows synced. The target's row and one the rotation never reached did not.
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(
+          `covered ${SHARED_CHANNEL_SYNC_PASS_ROWS} of ${live.length} joined channels this pass`,
+        ),
+      );
+      info.mockRestore();
+
+      // The only row reports for itself: no rotation follows it.
+      const alone = harness([joined("one")]);
+      const aloneInfo = vi.spyOn(console, "info").mockImplementation(() => {});
+      alone.pull.mockRejectedValueOnce(new Error("ECONNRESET"));
+      await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
+        1,
+      );
+      expect(alone.state.operationLanes.size).toBe(0);
+      expect(aloneInfo).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("covered 0 of 1 joined channels this pass"),
+      );
+      aloneInfo.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it("starts no rotation for the only row, when signed out, or after a pass that stopped before its rows", async () => {
       const alone = harness([joined("one")]);
       await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
         0,
       );
       expect(alone.state.operationLanes.size).toBe(0);
       expect(alone.warm).toHaveBeenCalledOnce();
+
+      const signedOut = harness([joined("one"), joined("two")]);
+      signedOut.signOut();
+      await expect(
+        signedOut.sync.syncSharedChannelsForChatTarget("workspace", target),
+      ).resolves.toBe(2);
+      expect(signedOut.state.operationLanes.size).toBe(0);
+      expect(signedOut.warm).toHaveBeenCalledOnce();
 
       const h = harness([joined("one"), joined("two")]);
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});

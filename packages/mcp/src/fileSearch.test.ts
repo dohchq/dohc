@@ -106,8 +106,20 @@ describe("dohc_search_files", () => {
     ["a regex that matches nothing", { query: "x*", regex: true }],
   ])("stops at maxResults on one long line for %s", async (_name, query) => {
     await writeFile(join(ctx.root, "line.txt"), "ab".repeat(200_000));
+    // Each further match on the line is one more scan for the query.
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    const exec = vi.spyOn(RegExp.prototype, "exec");
 
     const result = await found({ ...query, mode: "content", maxResults: 3 });
+    const scans =
+      indexOf.mock.calls.filter(([needle]) => needle === query.query.toLowerCase()).length +
+      exec.mock.contexts.filter((regex) => regex instanceof RegExp && regex.source === query.query)
+        .length;
+    indexOf.mockRestore();
+    exec.mockRestore();
+    // The line holds 200,000 matches. A search that found them all would scan as many times.
+    expect(scans).toBeGreaterThan(0);
+    expect(scans).toBeLessThan(10);
 
     expect(result.limitHit).toBe(true);
     expect(result.matches.map((match) => match.type === "content" && match.column)).toEqual(

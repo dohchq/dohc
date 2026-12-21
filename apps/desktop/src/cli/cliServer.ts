@@ -1538,8 +1538,10 @@ export const CHAT_READ_SYNC_BUDGET_MS = 10_000;
 // slow relay behind a stream of reads would otherwise start one detached pass
 // per read — main.ts's own serializer only stops them running concurrently,
 // not from queueing up unboundedly. One in-flight pass per (options,
-// workspace) is tracked here so a read that finds one already running joins
-// its race instead of starting another.
+// workspace, target) is tracked here so a read that finds one already running
+// for what it reads joins its race instead of starting another. A read of
+// another target starts its own: a target's pass covers that target's channel
+// and returns, so joining it would serve this read before its own channel synced.
 const chatReadSyncInFlight = new WeakMap<CliServerOptions, Map<string, Promise<void>>>();
 
 function chatReadSyncInFlightFor(options: CliServerOptions): Map<string, Promise<void>> {
@@ -1556,22 +1558,18 @@ async function notifyRead(
   target?: { channelId: string } | { threadId: string },
 ): Promise<void> {
   const inFlight = chatReadSyncInFlightFor(options);
-  let pending = inFlight.get(context.workspaceId);
+  const key = `${context.workspaceId}\0${JSON.stringify(target ?? null)}`;
+  let pending = inFlight.get(key);
   if (!pending) {
-    // `target` names the pass this call starts. A read that instead joins an
-    // already-running pass gets whatever priority that pass already
-    // committed to — the same tradeoff a rotation-only pass always had.
     pending = Promise.resolve()
       .then(() => options.onRead?.(context, target))
       .catch((error) => {
         options.onError?.(error);
       })
       .finally(() => {
-        if (inFlight.get(context.workspaceId) === pending) {
-          inFlight.delete(context.workspaceId);
-        }
+        if (inFlight.get(key) === pending) inFlight.delete(key);
       });
-    inFlight.set(context.workspaceId, pending);
+    inFlight.set(key, pending);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<void>((resolveBudget) => {

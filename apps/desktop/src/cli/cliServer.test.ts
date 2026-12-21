@@ -5157,6 +5157,21 @@ describe("CLI socket server", () => {
   // timeout. An unbounded await of a hanging sync pass would exceed that and
   // kill the read entirely — worse than the stale read a bound leaves behind.
 
+  it("joins the sync a read of the same target started, and starts its own for another target", async () => {
+    const pass = deferred();
+    onReadEffect = () => pass.promise;
+    const read = (threadId: string) =>
+      invoke("chat", { cwd: workspaceRoot, actor: "human", threadId });
+    const reads = [read("thread-a"), read("thread-a"), read("thread-b")];
+    // A target's pass covers that target's channel alone, so thread-b must not be served on thread-a's.
+    await vi.waitFor(() =>
+      expect(readTargets).toEqual([{ threadId: "thread-a" }, { threadId: "thread-b" }]),
+    );
+    pass.resolve();
+    await Promise.all(reads);
+    expect(calls.reads).toBe(2);
+  });
+
   it("persists pending provenance across shutdown without reporting it settled", async () => {
     await seedDispatchThread("thread-restart_recovery");
     await dispatchStore.recordTrigger({

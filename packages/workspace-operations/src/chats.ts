@@ -324,10 +324,25 @@ function exactIds(input: string, handlePrefix: string, enginePrefix: string): st
   return [...new Set([input, engineIdForHandle(input, handlePrefix, enginePrefix)])];
 }
 
+// What a read by id found, or undefined when the store says there is no such
+// thread or message. Any other failure is thrown: it says nothing about the id.
+async function orMissing<T>(read: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message === "thread-not-found" || error.message === "message-not-found")
+    )
+      return undefined;
+    throw error;
+  }
+}
+
 // The one thread or message `input` names whole, read by itself. Undefined
 // when the host has no such reads, when no id matches or several do, or when
 // a read fails: the lists then answer as they always have, with a prefix's
-// matches or the refusal.
+// matches, the refusal or the failure.
 async function exactTarget(
   host: ChatsHost,
   channels: readonly ChannelEntry[],
@@ -337,30 +352,31 @@ async function exactTarget(
   const { exact, workspaceId } = host;
   if (!exact) return undefined;
   const thread = async (threadId: string): Promise<LoadedThread | undefined> => {
-    try {
-      const found = (await exact.getThread({ workspaceId, threadId })).thread;
-      const channel = channels.find(({ engine }) => engine.id === found.channelId);
-      // No summary: the thread's own messages and decisions count it.
-      return { thread: found, group: channel?.cli ?? FILES_GROUP };
-    } catch {
-      return undefined;
-    }
+    const found = await orMissing(() => exact.getThread({ workspaceId, threadId }));
+    if (!found) return undefined;
+    const channel = channels.find(({ engine }) => engine.id === found.thread.channelId);
+    // No summary: the thread's own messages and decisions count it.
+    return { thread: found.thread, group: channel?.cli ?? FILES_GROUP };
   };
-  const [threads, messages] = await Promise.all([
-    Promise.all(exactIds(input, "th_", "thread-").map(thread)),
-    Promise.all(
-      (kinds === "thread" ? [] : exactIds(input, "msg_", "message-")).map((messageId) =>
-        exact.getMessage({ workspaceId, messageId }).catch(() => undefined),
+  try {
+    const [threads, messages] = await Promise.all([
+      Promise.all(exactIds(input, "th_", "thread-").map(thread)),
+      Promise.all(
+        (kinds === "thread" ? [] : exactIds(input, "msg_", "message-")).map((messageId) =>
+          orMissing(() => exact.getMessage({ workspaceId, messageId })),
+        ),
       ),
-    ),
-  ]);
-  const foundThreads = threads.filter((found) => found !== undefined);
-  const foundMessages = messages.filter((found) => found !== undefined);
-  if (foundThreads.length + foundMessages.length !== 1) return undefined;
-  if (foundThreads[0]) return { thread: foundThreads[0] };
-  const rootMessage = foundMessages[0]!;
-  const owner = await thread(rootMessage.threadId);
-  return owner && { thread: owner, rootMessage };
+    ]);
+    const foundThreads = threads.filter((found) => found !== undefined);
+    const foundMessages = messages.filter((found) => found !== undefined);
+    if (foundThreads.length + foundMessages.length !== 1) return undefined;
+    if (foundThreads[0]) return { thread: foundThreads[0] };
+    const rootMessage = foundMessages[0]!;
+    const owner = await thread(rootMessage.threadId);
+    return owner && { thread: owner, rootMessage };
+  } catch {
+    return undefined;
+  }
 }
 
 // The thread `input` names, by id or a prefix of one. An id reads that thread
@@ -465,12 +481,14 @@ function branchFromMessage(
   return messages.filter(isDescendant);
 }
 
-// Counts for the whole thread. A channel's summary already has them; a file's
-// thread counts the messages it was given.
+// Counts for the whole thread. A channel's summary already has them; a thread
+// without one counts the messages it was given and its decisions, read here
+// unless the caller already has them.
 export async function threadCounts(
   host: ChatsHost,
   loaded: LoadedThread,
   messages: readonly ChatMessage[],
+  known?: Awaited<ReturnType<ChatReadStore["listThreadDecisions"]>>,
 ): Promise<{ commentCount: number; openDecisionCount: number }> {
   if (loaded.summary) {
     return {
@@ -478,7 +496,8 @@ export async function threadCounts(
       openDecisionCount: loaded.summary.openDecisionCount,
     };
   }
-  const decisions = await host.store.listThreadDecisions(host.workspaceId, loaded.thread.id);
+  const decisions =
+    known ?? (await host.store.listThreadDecisions(host.workspaceId, loaded.thread.id));
   return {
     commentCount: Math.max(0, messages.length - 1),
     openDecisionCount: decisions.filter((decision) => decision.state === "open").length,
@@ -495,7 +514,7 @@ export async function buildThreadContent(
 ): Promise<Omit<CliShowThreadResult, "dispatch">> {
   const decisions = await host.store.listThreadDecisions(host.workspaceId, loaded.thread.id);
   const decisionByMessage = new Map(decisions.map((decision) => [decision.messageId, decision]));
-  const counts = await threadCounts(host, loaded, allMessages);
+  const counts = await threadCounts(host, loaded, allMessages, decisions);
   const selected = rootMessage ? branchFromMessage(allMessages, rootMessage) : [...allMessages];
   const messages = selected.map((message) =>
     cliShowMessage(message, decisionByMessage.get(message.id)),

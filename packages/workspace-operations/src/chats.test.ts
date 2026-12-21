@@ -283,9 +283,20 @@ describe("show", () => {
     );
     // A thread and a message under one id: neither wins.
     store.addMessage({ id: "thread-plan", threadId: "thread-plan" });
-    await expect(showChat(host, { target: "thread-plan", peek: true })).rejects.toThrow(
-      "dohc: ambiguous thread or message prefix 'thread-plan': th_plan, thread-plan",
-    );
+    const shared = "dohc: ambiguous thread or message prefix 'thread-plan': th_plan, thread-plan";
+    await expect(showChat(host, { target: "thread-plan", peek: true })).rejects.toThrow(shared);
+    // Nor does the one whose read by id happened to answer when the other's failed.
+    store.failing.set("getThread", new Error("timed out"));
+    await expect(showChat(host, { target: "thread-plan", peek: true })).rejects.toThrow(shared);
+  });
+
+  it("reads a thread's decisions once to show it", async () => {
+    const store = branchStore();
+    await showChat(memoryHost(store, { writable: false, exact: true }), {
+      target: "th_plan",
+      peek: true,
+    });
+    expect(store.log.filter((call) => call === "listThreadDecisions")).toHaveLength(1);
   });
 
   it("shows the group an id names before any thread, and reads no thread by id", async () => {

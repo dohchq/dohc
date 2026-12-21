@@ -49,8 +49,24 @@ function idlePass(unrefreshed: number): SharedChannelPassOutcome {
 // channel ahead of it. A chat target's pass is split in two so its caller
 // waits for its own channel only: `only` covers that channel and leaves the
 // rotation where it was, and `rotationWithout` then covers the rotation's
-// rows, less the channel `only` just covered.
-type PassRows = { priorityChannelWireId?: string } | { only: string } | { rotationWithout: string };
+// rows, less the channel `only` just covered. `targetFailedRows` is that
+// channel's row when it failed, for the rotation to count as not covered.
+type PassRows =
+  | { priorityChannelWireId?: string }
+  | { only: string }
+  | { rotationWithout: string; targetFailedRows: number };
+
+// A pass's outcome with what its rows reported: the live rows it did not
+// reach, and the ones it reached and could not sync.
+interface PassResult {
+  outcome: SharedChannelPassOutcome;
+  uncovered: number;
+  failedRows: number;
+}
+
+function idleResult(unrefreshed: number): PassResult {
+  return { outcome: idlePass(unrefreshed), uncovered: 0, failedRows: 0 };
+}
 
 export function createDesktopSharedChannelSync<
   State extends SharedChannelSyncState,
@@ -108,10 +124,7 @@ export function createDesktopSharedChannelSync<
     console.info(message),
   );
 
-  function runWorkspacePass(
-    workspaceId: string,
-    rows: PassRows,
-  ): Promise<SharedChannelPassOutcome> {
+  function runWorkspacePass(workspaceId: string, rows: PassRows): Promise<PassResult> {
     return workspaceAuthorities.withAuthority(workspaceId, (lease) =>
       runInWorkspaceAuthorityLane(lease, "shared-channels", () =>
         runSharedChannelSyncPass(lease, rows),
@@ -123,7 +136,7 @@ export function createDesktopSharedChannelSync<
     workspaceId: string,
     priorityChannelWireId?: string,
   ): Promise<SharedChannelPassOutcome> {
-    return runWorkspacePass(workspaceId, { priorityChannelWireId });
+    return runWorkspacePass(workspaceId, { priorityChannelWireId }).then((pass) => pass.outcome);
   }
 
   // The rotation each workspace still owes a chat target's pass. One at a
@@ -134,10 +147,17 @@ export function createDesktopSharedChannelSync<
   // Covers the rotation's rows after a chat target's own channel, without
   // its caller waiting. It holds the workspace's authority like any pass, so
   // closing the workspace stops it at its next row and waits for it.
-  function continueRotationAfterTarget(workspaceId: string, coveredChannelWireId: string): void {
+  function continueRotationAfterTarget(
+    workspaceId: string,
+    coveredChannelWireId: string,
+    targetFailedRows: number,
+  ): void {
     if (rotationsAfterTarget.has(workspaceId)) return;
     const rotation = (async () => {
-      await runWorkspacePass(workspaceId, { rotationWithout: coveredChannelWireId });
+      await runWorkspacePass(workspaceId, {
+        rotationWithout: coveredChannelWireId,
+        targetFailedRows,
+      });
     })()
       .catch(logUnlessClosedCopy("[desktop] shared channel sync:"))
       .finally(() => {
@@ -149,17 +169,17 @@ export function createDesktopSharedChannelSync<
 
   // A chat target's channel alone, then the rotation behind the caller's
   // back. A target named while a rotation waits or runs starts none, and
-  // neither does a pass that stopped before its rows or left none unrefreshed.
+  // neither does a pass that stopped before its rows or had no other row.
   async function syncTargetChannelFirst(
     workspaceId: string,
     channelWireId: string,
-    run: (rows: PassRows) => Promise<SharedChannelPassOutcome>,
+    run: (rows: PassRows) => Promise<PassResult>,
   ): Promise<SharedChannelPassOutcome> {
     const rotationOwed = !rotationsAfterTarget.has(workspaceId);
-    const outcome = await run({ only: channelWireId });
-    if (rotationOwed && !outcome.failed && outcome.unrefreshed > 0)
-      continueRotationAfterTarget(workspaceId, channelWireId);
-    return outcome;
+    const pass = await run({ only: channelWireId });
+    if (rotationOwed && !pass.outcome.failed && pass.uncovered > 0)
+      continueRotationAfterTarget(workspaceId, channelWireId, pass.failedRows);
+    return pass.outcome;
   }
 
   // Resolves to the live rows this pass did not reach, so an awaited caller can
@@ -175,13 +195,10 @@ export function createDesktopSharedChannelSync<
     operation: RendererOperation,
     priorityChannelWireId?: string,
   ): Promise<SharedChannelPassOutcome> {
-    return runRendererPass(operation, { priorityChannelWireId });
+    return runRendererPass(operation, { priorityChannelWireId }).then((pass) => pass.outcome);
   }
 
-  function runRendererPass(
-    operation: RendererOperation,
-    rows: PassRows,
-  ): Promise<SharedChannelPassOutcome> {
+  function runRendererPass(operation: RendererOperation, rows: PassRows): Promise<PassResult> {
     return runInWorkspaceAuthorityLane(operation, "shared-channels", () =>
       runSharedChannelSyncPass(operation, rows),
     );
@@ -275,10 +292,11 @@ export function createDesktopSharedChannelSync<
 
   async function runSharedChannelSyncPass(
     authority: AuthorityLease | Operation,
-    rows: PassRows = {},
-  ): Promise<SharedChannelPassOutcome> {
+    rows: PassRows,
+  ): Promise<PassResult> {
     const only = "only" in rows ? rows.only : undefined;
     const rotationWithout = "rotationWithout" in rows ? rows.rotationWithout : undefined;
+    const targetFailedRows = "rotationWithout" in rows ? rows.targetFailedRows : 0;
     const priorityChannelWireId =
       only ?? ("priorityChannelWireId" in rows ? rows.priorityChannelWireId : undefined);
     const binding = "binding" in authority ? authority.binding : null;
@@ -332,7 +350,7 @@ export function createDesktopSharedChannelSync<
       const channels = registryOrder.filter((channel) => !channel.ended);
       if (!entry || channels.length === 0) {
         reportSharedChannelPassCoveredEverything(workspaceId);
-        return idlePass(0);
+        return idleResult(0);
       }
       liveRows = channels.length;
       await warmCredentialCache();
@@ -341,7 +359,7 @@ export function createDesktopSharedChannelSync<
       const syncCredentials = currentCredentials();
       // Signed out, or signed in to a server this workspace does not sync with:
       // the rows are joined and none of them got refreshed.
-      if (!syncCredentials?.relayUrl) return idlePass(liveRows);
+      if (!syncCredentials?.relayUrl) return idleResult(liveRows);
       const relayUrl = syncCredentials.relayUrl;
       // A joined channel syncs only for the relay account that joined it.
       const matching = channels.filter((channel) =>
@@ -351,7 +369,7 @@ export function createDesktopSharedChannelSync<
       // — nothing was left behind by a bound, and nothing can be.
       if (matching.length === 0) {
         reportSharedChannelPassCoveredEverything(workspaceId);
-        return idlePass(0);
+        return idleResult(0);
       }
       liveRows = matching.length;
       // The rotation's work set. The registry keeps the skipped channel's
@@ -360,11 +378,8 @@ export function createDesktopSharedChannelSync<
         rotationWithout === undefined
           ? matching
           : matching.filter((channel) => channel.channelWireId !== rotationWithout);
-      // The channel a target's pass covered was this pass's only row.
-      if (rotationRows.length === 0) {
-        reportSharedChannelPassCoveredEverything(workspaceId);
-        return idlePass(0);
-      }
+      // The rows a target's pass left for this one have since gone.
+      if (rotationRows.length === 0) return idleResult(0);
       liveRows = rotationRows.length;
       const relay = {
         baseUrl: normalizeServerUrl(relayUrl),
@@ -423,13 +438,13 @@ export function createDesktopSharedChannelSync<
       // plus the ones it reached and could not sync.
       const unrefreshed = result.uncovered + result.failedRows;
       // A target's own channel is the start of a pass. The rotation that
-      // follows it reports what the two left behind, and none follows a
-      // channel that left nothing.
-      if (only === undefined || unrefreshed === 0)
+      // follows it reports what the two left behind, the channel's own row
+      // with them. With no other row there is no rotation, and it reports here.
+      if (only === undefined || result.uncovered === 0)
         reportSharedChannelPassCoverage({
           workspaceId,
           live: matching.length,
-          uncovered: unrefreshed,
+          uncovered: unrefreshed + targetFailedRows,
           passRows: SHARED_CHANNEL_SYNC_PASS_ROWS,
         });
       if (result.endedShareIds.length > 0 || result.readOnlyShareIds.length > 0) {
@@ -458,14 +473,23 @@ export function createDesktopSharedChannelSync<
         await projectPendingChatBookmarksAfterPull(workspaceId);
         assertRequestCurrent();
       }
-      return { unrefreshed, changed: result.changed, failed: false };
+      return {
+        outcome: { unrefreshed, changed: result.changed, failed: false },
+        uncovered: result.uncovered,
+        failedRows: result.failedRows,
+      };
     } catch (error) {
       if (operation) assertRequestCurrent();
       console.error(`[desktop] shared channel sync failed for ${workspaceId}:`, error);
       return {
-        unrefreshed: liveRows,
-        changed: progress?.changed ?? false,
-        failed: progress === null,
+        outcome: {
+          unrefreshed: liveRows,
+          changed: progress?.changed ?? false,
+          failed: progress === null,
+        },
+        // The rows finished if the work after them is what failed.
+        uncovered: progress?.uncovered ?? 0,
+        failedRows: progress?.failedRows ?? 0,
       };
     }
   }
