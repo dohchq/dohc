@@ -125,9 +125,12 @@ function someChange(editor: ReturnType<typeof editorOf>, pick: (below: number) =
   });
 }
 
-/** Changes no validator takes, each for another reason. */
-function refusedChange(editor: ReturnType<typeof editorOf>, pick: (below: number) => number) {
-  const which = pick(4);
+/** Changes no validator takes, each for another reason: `which` is one of four. */
+function refusedChange(
+  editor: ReturnType<typeof editorOf>,
+  pick: (below: number) => number,
+  which = pick(4),
+) {
   // Bytes that are no update at all.
   if (which === 0) return Uint8Array.from({ length: 12 }, () => pick(256));
   // A root a note can't have.
@@ -247,12 +250,16 @@ it("reads a cut from nothing unless it is the kept cut and one row more, byte fo
   expect(take({ ...again, suffix: again.suffix })).toEqual({ resumed: false, kind: "accepted" });
   expect(take(journal.input(type()))).toEqual({ resumed: true, kind: "accepted" });
   // A caller that changes its own bytes afterwards changes nothing that was kept.
-  const mine = journal.input(type());
+  const typed = journal.input(type());
+  const mine = {
+    ...typed,
+    checkpoint: Uint8Array.from(typed.checkpoint),
+    suffix: typed.suffix.map((row) => Uint8Array.from(row)),
+    candidate: Uint8Array.from(typed.candidate),
+  };
   expect(take(mine)).toEqual({ resumed: true, kind: "accepted" });
-  const candidate = Uint8Array.from(mine.candidate);
-  mine.candidate.fill(0);
-  mine.checkpoint.fill(0, 0, 0);
-  journal.suffix[journal.suffix.length - 1] = candidate;
+  journal.suffix[journal.suffix.length - 1] = typed.candidate;
+  for (const bytes of [mine.checkpoint, ...mine.suffix, mine.candidate]) bytes.fill(0);
   expect(take(journal.input(type()))).toEqual({ resumed: true, kind: "accepted" });
   // A cut that is not the kept cut and one row more is read from nothing: one byte of a kept
   // row another value, a row left out, a row twice, and another checkpoint of the same length.
@@ -328,9 +335,7 @@ it("answers a refusal from a cut read from nothing, and keeps nothing of a refus
       journal.suffix.push(typed.candidate);
     }
     // A refused candidate after two cuts that kept a replay: each kind of refusal in turn.
-    let bad = refusedChange(editor, pick);
-    for (let tries = 0; tries < 200 && pick(4) !== which; tries++)
-      bad = refusedChange(editor, pick);
+    const bad = refusedChange(editor, pick, which);
     const [cuts, resumed] = [replays.cuts, replays.resumedCuts];
     const expected = fresh(journal.input(bad));
     expect(expected.kind).toBe("refused");
@@ -341,6 +346,9 @@ it("answers a refusal from a cut read from nothing, and keeps nothing of a refus
     expect(replays.cuts).toBe(cuts + 2);
     // Nothing of a refused cut is kept.
     expect(replays.holds).toBe(false);
+    // Asked again, it begins from no replay, and that one cut answers.
+    expect(keeping(journal.input(bad))).toEqual(expected);
+    expect([replays.cuts, replays.resumedCuts]).toEqual([cuts + 3, resumed + 1]);
     // The next cut finds no replay, and the one after it finds its own.
     for (const expectResumed of [false, true]) {
       const typed = journal.input(type());
@@ -413,6 +421,127 @@ it("answers a cut its projection refuses, or fails on, from a second cut read fr
   failures = 0;
   journal.suffix.push(failing.candidate);
   expect([accept(), accept()]).toEqual([false, true]);
+  for (const doc of [stray, editor.page, note]) doc.destroy();
+});
+
+it("reads a cut again from nothing when it began from a replay and may leave none", () => {
+  // The first cut past a bound still begins from the last replay kept. Refused or failed in
+  // projection, it is answered by a second cut like any other.
+  for (const bounds of [
+    { maxBytes: 1_200, maxStructs: 1_000_000 },
+    { maxBytes: 1_000_000, maxStructs: 60 },
+  ]) {
+    for (const failure of ["refused", "failed"] as const) {
+      const note = notes["a first-format note"](7);
+      const journal = journalOf(note);
+      const editor = editorOf(note, 8);
+      const replays = new JournalReplays(bounds.maxBytes, bounds.maxStructs);
+      const keeping = createLiveMarkdownJournalValidator(policy, false, undefined, replays);
+      const fresh = createLiveMarkdownJournalValidator(policy);
+      // Typed while a small cut still leaves a replay, with room to spare.
+      for (let step = 0; step < 60; step++) {
+        const bytes = [journal.checkpoint, ...journal.suffix].reduce(
+          (sum, row) => sum + row.byteLength,
+          0,
+        );
+        let structs = 0;
+        for (const list of editor.page.store.clients.values()) structs += list.length;
+        if (bytes + 60 > bounds.maxBytes || structs + 6 > bounds.maxStructs) break;
+        const typed = journal.input(
+          editor.change(() => textsOf(editor.page)[0]!.insert(1 + 2 * step, "letters "))!,
+        );
+        expect(read(keeping(typed))).toEqual(read(fresh(typed)));
+        journal.suffix.push(typed.candidate);
+      }
+      expect(journal.suffix.length).toBeGreaterThan(1);
+      expect(replays.holds).toBe(true);
+      const label = `${JSON.stringify(bounds)} ${failure}`;
+      if (failure === "refused") {
+        const stray = new Y.Doc({ gc: false });
+        stray.clientID = 9;
+        Y.applyUpdate(stray, Y.encodeStateAsUpdate(editor.page));
+        const from = Y.encodeStateVector(stray);
+        // Enough to pass either bound, and a key no note has.
+        stray.getMap("meta").set("noSuchKey", "x".repeat(1_200));
+        for (let key = 0; key < 70; key++) stray.getMap("frontmatter").set(`k${key}`, key);
+        const bad = journal.input(Y.encodeStateAsUpdate(stray, from));
+        const expected = fresh(bad);
+        expect(expected, label).toEqual({
+          kind: "refused",
+          reason: "invalid-schema",
+          source: "final",
+        });
+        const [cuts, resumed] = [replays.cuts, replays.resumedCuts];
+        expect(keeping(bad), label).toEqual(expected);
+        expect([replays.cuts - cuts, replays.resumedCuts - resumed], label).toEqual([2, 1]);
+        stray.destroy();
+      } else {
+        // Enough letters, in enough places, to pass either bound.
+        const many = journal.input(
+          editor.change(() => {
+            const text = textsOf(editor.page)[0]!;
+            text.insert(0, "x".repeat(1_200));
+            for (let place = 0; place < 70; place++) text.insert(2 * place + 1, "y");
+          })!,
+        );
+        expect(fresh(many).kind, label).toBe("accepted");
+        let failures = 1;
+        const write = projection.yDocToMarkdown;
+        vi.spyOn(projection, "yDocToMarkdown").mockImplementation((doc) => {
+          if (failures-- > 0) throw new Error("The writer failed.");
+          return write(doc);
+        });
+        const [cuts, resumed] = [replays.cuts, replays.resumedCuts];
+        expect(keeping(many), label).toMatchObject({ kind: "accepted" });
+        expect([replays.cuts - cuts, replays.resumedCuts - resumed], label).toEqual([2, 1]);
+        vi.restoreAllMocks();
+      }
+      expect(replays.holds, label).toBe(false);
+      for (const doc of [editor.page, note]) doc.destroy();
+    }
+  }
+});
+
+it("answers for the bytes it was asked with, whatever its caller's timing does between cuts", () => {
+  const note = notes["a first-format note"](7);
+  const journal = journalOf(note);
+  const editor = editorOf(note, 8);
+  const replays = new JournalReplays();
+  const fresh = createLiveMarkdownJournalValidator(policy);
+  for (let step = 0; step < 2; step++) {
+    const typed = journal.input(editor.change(() => textsOf(editor.page)[0]!.insert(1, "x"))!);
+    expect(createLiveMarkdownJournalValidator(policy, false, undefined, replays)(typed).kind).toBe(
+      "accepted",
+    );
+    journal.suffix.push(typed.candidate);
+  }
+  const stray = new Y.Doc({ gc: false });
+  stray.clientID = 9;
+  Y.applyUpdate(stray, Y.encodeStateAsUpdate(editor.page));
+  const from = Y.encodeStateVector(stray);
+  stray.getMap("meta").set("noSuchKey", 1);
+  const bad = journal.input(Y.encodeStateAsUpdate(stray, from));
+  const expected = fresh({ ...bad, candidate: Uint8Array.from(bad.candidate) });
+  expect(expected).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
+  // A timing object that changes the candidate's bytes whenever it is written.
+  let written = 0;
+  const timing = {
+    set replayMs(_: number) {
+      written += 1;
+      bad.candidate.fill(0);
+    },
+    set projectionMs(_: number) {
+      written += 1;
+      bad.candidate.fill(0);
+    },
+  };
+  const keeping = createLiveMarkdownJournalValidator(policy, false, timing, replays);
+  const cuts = replays.cuts;
+  expect(keeping(bad)).toEqual(expected);
+  // It was written once every cut had read the candidate: the one that began from the replay,
+  // and the one that answered.
+  expect(replays.cuts).toBe(cuts + 2);
+  expect(written).toBeGreaterThan(0);
   for (const doc of [stray, editor.page, note]) doc.destroy();
 });
 
@@ -666,10 +795,38 @@ it("uses no replay for the engine's reader", () => {
     journal.suffix.push(typed.candidate);
   }
   expect(replays.resumedCuts).toBe(0);
-  expect((replays as JournalReplays).holds).toBe(false);
+  expect(replays.holds).toBe(false);
+  // Nor is one used, or looked for, by a cut that projects a history's prefixes.
+  const history = new JournalReplays();
+  for (let step = 0; step < 3; step++) {
+    const typed = journal.input(
+      editor.change(() => editor.page.getText("sequence").insert(1, "x"))!,
+    );
+    const result = validateJournalCutForProjection(
+      {
+        mode: "journal-candidate",
+        checkpoint: typed.checkpoint,
+        suffix: typed.suffix,
+        candidate: typed.candidate,
+      },
+      policy,
+      false,
+      { from: typed.suffix.length, project: () => undefined },
+      undefined,
+      history,
+    );
+    if (result.kind !== "accepted") throw new Error(result.reason);
+    expect(result.cut.finishAfterProjection().kind).toBe("accepted");
+    expect(history.keep(result.cut)).toBe(false);
+    result.cut.document.destroy();
+    journal.suffix.push(typed.candidate);
+  }
+  expect([history.cuts, history.holds]).toEqual([0, false]);
   expect(() =>
     createLiveMarkdownJournalValidator(policy, false, undefined, {
       clear() {},
+      holds: false,
+      cuts: 0,
       resumedCuts: 0,
     }),
   ).toThrow(TypeError);

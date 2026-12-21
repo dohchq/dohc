@@ -3950,8 +3950,6 @@ interface OfferedReplay {
   readonly replay: KeptReplay;
   /** Each root the document held when it was proven, as projection may declare more. */
   readonly roots: ReadonlyMap<string, object>;
-  /** Whether the cut began from a kept replay. */
-  readonly resumed: boolean;
   /** Whether the document was proven unchanged after projection. */
   proven: boolean;
 }
@@ -3972,9 +3970,24 @@ const MAX_KEPT_REPLAY_STRUCTS = 65_536;
 export class JournalReplays {
   #kept: KeptReplay | undefined;
   readonly #offered = new WeakMap<object, OfferedReplay>();
+  /** The accepted cuts that began from a kept replay, whether or not they leave one. */
+  readonly #resumed = new WeakSet<object>();
+  #tookLast = false;
+  #cuts = 0;
+  #resumedCuts = 0;
+
   /** How many cuts looked for a kept replay, and how many began from one, for a test. */
-  cuts = 0;
-  resumedCuts = 0;
+  get cuts(): number {
+    return this.#cuts;
+  }
+  get resumedCuts(): number {
+    return this.#resumedCuts;
+  }
+
+  /** Whether the last cut that looked for a kept replay began from one. */
+  get resumedLast(): boolean {
+    return this.#tookLast;
+  }
 
   /** A replay is kept for at most this many bytes of inputs and structs of its document. */
   constructor(
@@ -3998,7 +4011,8 @@ export class JournalReplays {
    * byte, the kept replay's inputs and then one candidate. Any other cut lets it go.
    */
   take(snapshot: InputSnapshot, policy: OrderedLiveUpdateCutPolicy): KeptReplay | undefined {
-    this.cuts += 1;
+    this.#cuts += 1;
+    this.#tookLast = false;
     const kept = this.#kept;
     if (kept === undefined) return undefined;
     this.#kept = undefined;
@@ -4008,21 +4022,26 @@ export class JournalReplays {
       kept.bytes.length === snapshot.entries.length - 1 &&
       kept.bytes.every((bytes, index) => bytesEqual(bytes, snapshot.entries[index]!.bytes))
     ) {
-      this.resumedCuts += 1;
+      this.#resumedCuts += 1;
+      this.#tookLast = true;
       return kept;
     }
     kept.document.destroy();
     return undefined;
   }
 
-  /** Remembers the replay an accepted cut would leave, until the cut is kept or let go. */
-  offer(cut: object, offered: OfferedReplay): void {
-    this.#offered.set(cut, offered);
+  /**
+   * Remembers whether an accepted cut began from a kept replay, and the replay it would leave
+   * if it is small enough to leave one, until the cut is kept or let go.
+   */
+  accepted(cut: object, resumed: boolean, offered: OfferedReplay | undefined): void {
+    if (resumed) this.#resumed.add(cut);
+    if (offered !== undefined) this.#offered.set(cut, offered);
   }
 
   /** Whether an accepted cut began from a kept replay. */
   resumed(cut: object): boolean {
-    return this.#offered.get(cut)?.resumed === true;
+    return this.#resumed.has(cut);
   }
 
   /**
@@ -4114,11 +4133,10 @@ export function validateJournalCutForProjection(
       bodySequence,
       keeping,
     ) as JournalCutForProjectionResult;
-  const resumedBefore = keeping.resumedCuts;
   const first = read();
   // A cut that began from a kept replay may only accept. The replay is gone by now, so reading
   // again reads every input from nothing.
-  if (first.kind === "accepted" || keeping.resumedCuts === resumedBefore) return first;
+  if (first.kind === "accepted" || !keeping.resumedLast) return first;
   return read();
 }
 
@@ -4247,7 +4265,7 @@ function validateCut(
     const keyedValueEvidence: KeyedValueEvidence[] = kept?.keyed ?? [];
     // Where a limit passed while charging the kept inputs is said to have been passed. A cut
     // that began from a kept replay never answers with a refusal, so this is never read.
-    const keptStage = (snapshot.entries[Math.max(from, 1) - 1] as InputBytes).stage;
+    const keptStage = (snapshot.entries[kept === undefined ? 0 : from - 1] as InputBytes).stage;
     if (kept !== undefined) {
       // Charged as reading every kept input again would be, and checked against the policy.
       budget.add(kept.usage, keptStage);
@@ -4443,7 +4461,6 @@ function validateCut(
             keyed: keyedValueEvidence,
           },
           roots: new Map(document.share),
-          resumed: kept !== undefined,
           proven: false,
         };
     }
@@ -4502,7 +4519,7 @@ function validateCut(
     if (topology !== undefined) {
       if (topology.value === undefined) fail("invalid-update", { kind: "final" });
       projectionDocument = undefined;
-      if (offered !== undefined) replays!.offer(cut, offered);
+      replays?.accepted(cut, kept !== undefined, offered);
       return Object.freeze({ kind: "accepted", cut, topology: topology.value });
     }
     return Object.freeze({ kind: "accepted", cut });

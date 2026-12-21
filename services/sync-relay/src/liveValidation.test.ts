@@ -33,6 +33,7 @@ const policy = {
   maxIndexOperations: 10_000_000,
 };
 const pools: ReturnType<typeof createLiveValidationExecutor>[] = [];
+const seedClients = { seedClientId: 11, reshapedSeedClientId: 12 };
 afterEach(async () => {
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
   cleanupLiveDeliveryFixtures();
@@ -212,35 +213,41 @@ it("checks a note's next edit from the replay its child keeps, and answers as a 
         })
       ).kind,
     ).toBe("accepted");
-  // One note: every check after its first begins from the replay its child keeps.
+  // One note: a kept replay answers every check after its first.
   for (let round = 0; round < 3; round++) await check(notes[0]!);
-  expect(pool.stats).toEqual({ resumed: 2, fresh: 0 });
+  expect(pool.stats).toEqual({ resumed: 2, ranOut: 0 });
   // Other work goes to a child that keeps no replay, a new one and then that one again, so the
   // note's replay is still there.
   await settle();
   await settle();
   await check(notes[0]!);
-  expect(pool.stats).toEqual({ resumed: 3, fresh: 0 });
+  expect(pool.stats).toEqual({ resumed: 3, ranOut: 0 });
   // Two notes in turn: each is checked by the child that keeps its replay.
   for (let round = 0; round < 4; round++) for (const note of notes) await check(note);
-  expect(pool.stats).toEqual({ resumed: 10, fresh: 0 });
+  expect(pool.stats).toEqual({ resumed: 10, ranOut: 0 });
   // Both children keep a replay now, so other work costs one note its own.
   await settle();
   for (const note of notes) await check(note);
-  expect(pool.stats).toEqual({ resumed: 11, fresh: 0 });
+  expect(pool.stats).toEqual({ resumed: 11, ranOut: 0 });
   for (const note of notes) await check(note);
-  expect(pool.stats).toEqual({ resumed: 13, fresh: 0 });
-  // A refused edit is answered the same. It began from the replay, and nothing of it is kept.
+  expect(pool.stats).toEqual({ resumed: 13, ranOut: 0 });
+  // Building a note's first state is other work too.
+  const built = await pool.buildSeed("A new note\n", seedClients, new AbortController().signal);
+  expect(built.kind).toBe("seed");
+  for (const note of notes) await check(note);
+  expect(pool.stats).toEqual({ resumed: 14, ranOut: 0 });
+  // A refused edit is answered the same. It began from the replay, a check from nothing
+  // answered it, and nothing of it is kept: the next edit of the note is checked from nothing.
   const refusedInput = { ...notes[0]!.next(), candidate: Uint8Array.of(9, 9, 9) };
   expect(sent(await validate(refusedInput))).toEqual(sent(fresh(refusedInput)));
-  expect(pool.stats).toEqual({ resumed: 14, fresh: 0 });
+  expect(pool.stats).toEqual({ resumed: 14, ranOut: 0 });
 }, 120_000);
 
-it("checks an edit once more with no replay when its child ran out of memory beside one", async () => {
-  // A child in place of the validator. It runs out of memory on a check of a note named
-  // `beside` while it may keep that note's replay, on any check of a note named `always`, on a
-  // note named `both` in either case, and on a note named `after` whenever the check is not
-  // fresh and the note has rows. Otherwise it answers, and says how it was asked.
+it("fails a check that ran out of memory beside a kept replay, and checks the edit again with none", async () => {
+  // A child in place of the validator. It says it keeps the replay of each note it answers
+  // for, unless the check was marked fresh. It runs out of memory on a note named `beside`
+  // when it keeps any replay and the check is not fresh, on any check of a note named `always`,
+  // and on a note named `both` beside a replay or when fresh. It says how it was asked.
   const root = mkdtempSync(join(tmpdir(), "dohc-validation-child-"));
   const script = join(root, "child.mjs");
   writeFileSync(
@@ -249,12 +256,11 @@ it("checks an edit once more with no replay when its child ran out of memory bes
       "let kept;",
       'process.on("message", (work) => {',
       "  const note = work.input.document.objectId;",
-      "  const beside = kept === note && !work.fresh;",
+      "  const beside = kept !== undefined && !work.fresh;",
       "  if (",
       '    note.startsWith("always") ||',
       '    (note.startsWith("beside") && beside) ||',
-      '    (note.startsWith("both") && (beside || work.fresh)) ||',
-      '    (note.startsWith("after") && !work.fresh && work.input.suffix.length > 0)',
+      '    (note.startsWith("both") && (beside || work.fresh))',
       "  ) {",
       '    process.stderr.write("FATAL ERROR: Reached heap limit - JavaScript heap out of memory\\n", () =>',
       "      process.exit(134),",
@@ -267,7 +273,7 @@ it("checks an edit once more with no replay when its child ran out of memory bes
       '    reason: "invalid-update",',
       '    source: "candidate",',
       "    askedFresh: work.fresh === true,",
-      "    timing: { workerMs: 0, resumed: false },",
+      "    timing: { workerMs: 0, resumed: false, holds: kept !== undefined },",
       "  });",
       "});",
       'process.send({ kind: "ready" });',
@@ -279,16 +285,15 @@ it("checks an edit once more with no replay when its child ran out of memory bes
     .spyOn(childProcess, "fork")
     .mockImplementation(((_worker: string, args: string[], options: childProcess.ForkOptions) =>
       fork(script, args, options)) as typeof childProcess.fork);
-  const pool = createLiveValidationExecutor();
+  const failures: string[] = [];
+  const pool = createLiveValidationExecutor(undefined, (_document, _candidate, errorClass) =>
+    failures.push(errorClass),
+  );
   pools.push(pool);
   try {
     const validate = pool.validator(policy);
-    const check = (objectId: string, rows = 0) =>
-      validate({
-        ...typedNote(objectId).next(),
-        suffix: Array.from({ length: rows }, () => Uint8Array.of(1)),
-        candidate: Uint8Array.of(1),
-      });
+    const check = (objectId: string, byte = 1) =>
+      validate({ ...typedNote(objectId).next(), candidate: Uint8Array.of(byte) });
     const answered = (askedFresh: boolean) => ({
       kind: "refused",
       reason: "invalid-update",
@@ -296,33 +301,52 @@ it("checks an edit once more with no replay when its child ran out of memory bes
       askedFresh,
     });
     const tooLarge = { kind: "refused", reason: "capacity-refused", source: "final" };
-    // The first check of a note runs beside no replay of it.
+    const ranOut = "Live validation failed with LiveCheckRanOutBesideReplay.";
+    // The first check of a note runs beside no replay.
     expect(await check("beside")).toEqual(answered(false));
-    // The next runs out beside the replay its child may keep, and a fresh check answers.
+    // The next runs out beside the replay its child keeps. That is no verdict on the edit: the
+    // check fails as the validator failing does, and the edit is tried again.
+    await expect(check("beside")).rejects.toThrow(ranOut);
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 1 });
+    expect(failures).toEqual(["LiveCheckRanOutBesideReplay"]);
+    // The same edit again is checked with no replay, in a child that keeps none.
     expect(await check("beside")).toEqual(answered(true));
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 1 });
-    // The child that answered fresh keeps no replay, so the check after it is an ordinary one.
+    // Its mark is gone with its answer, and a child that answers a fresh check keeps no replay:
+    // the check after it is an ordinary one, beside none.
     expect(await check("beside")).toEqual(answered(false));
-    expect(await check("beside")).toEqual(answered(true));
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 2 });
-    // A check that runs out beside no replay is refused as too large, as before.
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 1 });
+    // Only the edit that ran out is checked fresh. Another edit of the note is an ordinary check.
+    await expect(check("beside", 2)).rejects.toThrow(ranOut);
+    expect(await check("beside", 3)).toEqual(answered(false));
+    expect(await check("beside", 2)).toEqual(answered(true));
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 2 });
+    // A check that runs out beside no replay is refused as too large, as before. It goes to
+    // the child that keeps none.
     expect(await check("always")).toEqual(tooLarge);
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 2 });
-    // So is one whose fresh check runs out too: it is not checked a third time. Both children
-    // may keep the note's replay here, and the fresh check goes to the second of them.
-    expect(await Promise.all([check("both"), check("both")])).toEqual([
-      answered(false),
-      answered(false),
-    ]);
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 2 });
+    // Beside another note's replay, a check that runs out is no verdict either. Both children
+    // keep a replay here.
+    expect(await check("other")).toEqual(answered(false));
+    await expect(check("always")).rejects.toThrow(ranOut);
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 3 });
+    // Checked again with none, it runs out again, and is refused as too large.
+    expect(await check("always")).toEqual(tooLarge);
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 3 });
+    // So is an edit that runs out beside a replay and fresh: two checks, never a third.
+    expect(await check("both")).toEqual(answered(false));
+    await expect(check("both")).rejects.toThrow(ranOut);
     expect(await check("both")).toEqual(tooLarge);
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 3 });
-    // A child that answered a fresh check keeps no replay, so a check that runs out in it next
-    // ran out beside none.
-    expect(await check("after")).toEqual(answered(false));
-    expect(await check("after", 1)).toEqual(answered(true));
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 4 });
-    expect(await check("after", 1)).toEqual(tooLarge);
-    expect(pool.stats).toEqual({ resumed: 0, fresh: 4 });
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 4 });
+    // That edit's mark is gone too: asked once more, it is an ordinary check.
+    expect(await check("both")).toEqual(answered(false));
+    // A fresh check goes to a child that keeps no replay when there is one, or a new one. With
+    // both children keeping a replay it goes to one of them, which lets its replay go first, and
+    // running out there still refuses the edit: it is never marked a second time.
+    await expect(check("always", 5)).rejects.toThrow(ranOut);
+    expect(await check("third")).toEqual(answered(false));
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 5 });
+    expect(await check("always", 5)).toEqual(tooLarge);
+    expect(pool.stats).toEqual({ resumed: 0, ranOut: 5 });
     expect(forked).toHaveBeenCalled();
   } finally {
     forked.mockRestore();
@@ -330,7 +354,7 @@ it("checks an edit once more with no replay when its child ran out of memory bes
   }
 }, 120_000);
 
-it("lets go of its replay for a check marked fresh, and keeps none of it", async () => {
+it("lets go of its replay for another note and for a check marked fresh, and says what it keeps", async () => {
   // The worker itself, asked as the executor asks it.
   const child = childProcess.fork(
     fileURLToPath(new URL("./liveValidationWorker.ts", import.meta.url)),
@@ -342,7 +366,7 @@ it("lets go of its replay for a check marked fresh, and keeps none of it", async
     },
   );
   try {
-    const answers: { kind: string; timing?: { resumed?: boolean } }[] = [];
+    const answers: { kind: string; timing?: { resumed?: boolean; holds?: boolean } }[] = [];
     let wake = () => {};
     child.on("message", (answer) => {
       answers.push(answer as (typeof answers)[number]);
@@ -358,26 +382,40 @@ it("lets go of its replay for a check marked fresh, and keeps none of it", async
       child.send({ kind: "journal", policy, input, ...(fresh ? { fresh } : {}) });
       const answer = await next();
       expect(answer.kind).toBe("accepted");
-      return answer.timing?.resumed;
+      return [answer.timing?.resumed, answer.timing?.holds];
     };
     const take = async (fresh?: boolean) => {
       const input = note.next();
-      const resumed = await ask(input, fresh);
+      const told = await ask(input, fresh);
       note.suffix.push(input.candidate);
-      return resumed;
+      return told;
     };
-    expect([await take(), await take()]).toEqual([false, true]);
-    // A fresh check begins from nothing, though the replay kept is the one it would begin from.
+    expect([await take(), await take()]).toEqual([
+      [false, true],
+      [true, true],
+    ]);
+    // A fresh check begins from nothing, though the replay kept is the one it would begin
+    // from, and keeps none.
     const third = note.next();
-    expect(await ask(third, true)).toBe(false);
-    // And it let that replay go: the same check asked again begins from nothing too.
-    expect(await ask(third)).toBe(false);
+    expect(await ask(third, true)).toEqual([false, false]);
+    // It let that replay go: the same check asked again begins from nothing too.
+    expect(await ask(third)).toEqual([false, true]);
     note.suffix.push(third.candidate);
-    expect(await take()).toBe(true);
+    expect(await take()).toEqual([true, true]);
     // A fresh check keeps no replay of its own: the check after it begins from nothing.
-    expect(await take(true)).toBe(false);
-    expect(await take()).toBe(false);
-    expect(await take()).toBe(true);
+    expect(await take(true)).toEqual([false, false]);
+    expect(await take()).toEqual([false, true]);
+    expect(await take()).toEqual([true, true]);
+    // Another note with the very same bytes begins from nothing, and its own next check does not.
+    const twin = note.next();
+    const other = { ...twin, document: { ...twin.document, objectId: "another" } };
+    expect(await ask(other)).toEqual([false, true]);
+    expect(await ask(twin)).toEqual([false, true]);
+    note.suffix.push(twin.candidate);
+    expect(await take()).toEqual([true, true]);
+    // A refused check keeps nothing, and neither does other work.
+    child.send({ kind: "journal", policy, input: { ...note.next(), candidate: Uint8Array.of(9) } });
+    expect((await next()).timing).toMatchObject({ resumed: false, holds: false });
   } finally {
     child.kill("SIGKILL");
   }

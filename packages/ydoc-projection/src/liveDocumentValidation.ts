@@ -493,7 +493,14 @@ function captureSuffix(value: unknown): Uint8Array[] {
  * row, and gives the answer it would give without one. `clear` lets the replay go, as before
  * any other heavy work in the same process.
  */
-export function createLiveJournalReplays(): { clear(): void; readonly resumedCuts: number } {
+export function createLiveJournalReplays(): {
+  clear(): void;
+  /** Whether a replay is kept now. */
+  readonly holds: boolean;
+  /** How many cuts looked for a kept replay, and how many of them began from one. */
+  readonly cuts: number;
+  readonly resumedCuts: number;
+} {
   return new JournalReplays();
 }
 
@@ -570,7 +577,9 @@ function journalValidator(
 
   /**
    * One attempt at a cut. With `keeping`, a cut that began from a kept replay and came to
-   * anything but accepted is attempted again from nothing, and that attempt answers.
+   * anything but accepted is attempted again from nothing, and that attempt answers. `timing`
+   * is the caller's own, so it is written only once the answer is settled: nothing of the
+   * caller's runs between the two attempts, and both read the same bytes.
    */
   function validateAttempt(
     input: LiveMarkdownJournalInput,
@@ -579,19 +588,27 @@ function journalValidator(
     timing?: LiveMarkdownJournalTiming,
     keeping?: JournalReplays,
   ): Attempt {
-    let resumed = false;
-    let attempt: Attempt;
+    let times: LiveMarkdownJournalTiming = {};
     try {
-      attempt = attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {
-        resumed = true;
-      });
-    } catch (error) {
-      if (!resumed) throw error;
-      attempt = { kind: "refused", failure: { reason: "invalid-input", stage: { kind: "call" } } };
+      let resumed = false;
+      let attempt: Attempt | undefined;
+      try {
+        attempt = attemptOnce(input, includeEvidence, prefixes, timing && times, keeping, () => {
+          resumed = true;
+        });
+      } catch (error) {
+        if (!resumed) throw error;
+      }
+      if (attempt !== undefined && (!resumed || attempt.kind === "accepted")) return attempt;
+      keeping!.clear();
+      times = {};
+      return attemptOnce(input, includeEvidence, prefixes, timing && times, keeping, () => {});
+    } finally {
+      if (timing) {
+        if (times.replayMs !== undefined) timing.replayMs = times.replayMs;
+        if (times.projectionMs !== undefined) timing.projectionMs = times.projectionMs;
+      }
     }
-    if (!resumed || attempt.kind === "accepted") return attempt;
-    keeping!.clear();
-    return attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {});
   }
 
   function attemptOnce(

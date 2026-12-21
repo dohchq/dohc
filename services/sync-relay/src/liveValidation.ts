@@ -46,7 +46,7 @@ export type LiveValidationWork = { policy: OrderedLiveUpdateCutPolicy } & (
   | {
       kind: "journal";
       input: Parameters<OwnerOutboxAdmission["validate"]>[0];
-      /** Checked with no replay of an earlier check, and after any the child keeps is let go. */
+      /** Checked with no replay of an earlier check, after any the child keeps is let go. */
       fresh?: boolean;
     }
   | { kind: "settlement"; input: SettlementNormalizationInput }
@@ -54,12 +54,16 @@ export type LiveValidationWork = { policy: OrderedLiveUpdateCutPolicy } & (
   | { kind: "seed"; input: { markdown: string; clients: SeedClients } }
 );
 type SeedBuild = { kind: "seed"; update: Uint8Array } | { kind: "seed-does-not-fit" };
-/** What the worker adds to a journal verdict about its own time, and whether it began from a kept replay. */
+/**
+ * What the worker adds to a journal verdict: its own time, whether a kept replay answered the
+ * check, and whether it keeps one now.
+ */
 type WorkerTiming = {
   replayMs?: number;
   projectionMs?: number;
   workerMs: number;
   resumed?: boolean;
+  holds?: boolean;
 };
 type CapacityRetry = {
   kind: "retry";
@@ -70,7 +74,7 @@ type Slot = {
   child: ChildProcess;
   busy: boolean;
   auxiliary: boolean;
-  /** The note whose journal the child last checked, whose replay it may keep. */
+  /** The note whose replay the child said it keeps, if it keeps one. */
   journal?: string;
   heapExhausted: boolean;
   exited: Promise<void>;
@@ -148,8 +152,10 @@ export function createLiveValidationExecutor(
 ) {
   const slots = new Set<Slot>();
   const waiters = new Set<() => void>();
-  /** How many journal checks began from a kept replay, and how many were checked again fresh. */
-  const stats = { resumed: 0, fresh: 0 };
+  /** How many journal checks a kept replay answered, and how many ran out of memory beside one. */
+  const stats = { resumed: 0, ranOut: 0 };
+  // When each checked input last ran out of memory beside a kept replay.
+  const ranOut = new Map<string, number>();
   // When each checked input last ran out of time.
   const overran = new Map<string, number>();
   let closed = false;
@@ -295,8 +301,18 @@ export function createLiveValidationExecutor(
     if (closed) throw new Error("Live validation closed.");
     const auxiliary = work.kind === "activation" || work.kind === "seed";
     const journal = journalOf(work);
+    // A check of an input that ran out of memory beside a kept replay is made with none.
+    const marked =
+      work.kind === "journal" && journal !== undefined && ranOut.size > 0
+        ? checkedInput(work)
+        : undefined;
+    const ranOutAt = marked === undefined ? undefined : ranOut.get(marked);
+    const fresh =
+      ranOutAt !== undefined && performance.now() - ranOutAt < LIVE_CHECK_RETRY_WINDOW_MS;
     const slot =
-      auxiliary && [...slots].some((slot) => slot.auxiliary) ? undefined : idleSlot(journal);
+      auxiliary && [...slots].some((slot) => slot.auxiliary)
+        ? undefined
+        : idleSlot(fresh ? undefined : journal);
     if (!slot)
       return {
         kind: "retry",
@@ -305,15 +321,14 @@ export function createLiveValidationExecutor(
       };
     slot.busy = true;
     slot.auxiliary = auxiliary;
-    const fresh = work.kind === "journal" && work.fresh === true;
-    // Whether the child may have had a replay in its heap while it did this work.
-    const besideReplay = journal !== undefined && slot.journal === journal && !fresh;
-    // The child lets go of any replay before other work, and may keep this check's after it.
-    slot.journal = fresh ? undefined : journal;
+    // Whether the child kept a replay, of any note, when it was handed this work.
+    const besideReplay = slot.journal !== undefined;
+    // It lets go of a replay it does not begin from, and its answer says what it keeps then.
+    slot.journal = undefined;
     hold(slot, true);
     const startedAt = performance.now();
     const timed = work.kind === "journal" || work.kind === "settlement" ? work : undefined;
-    return new Promise<Result | CapacityRetry>((resolve, reject) => {
+    return new Promise<Result>((resolve, reject) => {
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = () => {
@@ -354,18 +369,27 @@ export function createLiveValidationExecutor(
         // Node exits 134 on Windows where POSIX reports SIGABRT.
         if (!((code === 134 || exitSignal === "SIGABRT") && slot.heapExhausted))
           return reject(new Error("Live validation worker exited."));
-        // A check that ran out beside a kept replay is no verdict on the edit: it is checked
-        // once more with no replay, as every check was before one was kept, and that answers.
-        if (work.kind === "journal" && besideReplay) {
-          stats.fresh += 1;
-          resolve(submit({ ...work, fresh: true }, tooLarge, signal));
-        } else resolve(tooLarge);
+        // A journal check that ran out beside a kept replay is no verdict on the edit. It
+        // fails as the validator failing does, so the edit is tried again, and that check is
+        // made with no replay, as every check was before one was kept. Only that one running
+        // out too refuses the edit as too large.
+        if (work.kind === "journal" && journal !== undefined && besideReplay && !fresh) {
+          if (ranOut.size >= MAX_LOGGED_VALIDATOR_FAILURES)
+            ranOut.delete(ranOut.keys().next().value!);
+          ranOut.set(checkedInput(work), performance.now());
+          stats.ranOut += 1;
+          return reject(new LiveValidatorFailure("LiveCheckRanOutBesideReplay"));
+        }
+        if (marked !== undefined) ranOut.delete(marked);
+        resolve(tooLarge);
       };
       const complete = (value: unknown) => {
         if ((value as { kind?: unknown }).kind === "ready") return;
         if (!settle()) return;
         slot.busy = false;
         slot.auxiliary = false;
+        if ((value as { timing?: WorkerTiming }).timing?.holds === true) slot.journal = journal;
+        if (fresh) ranOut.delete(marked!);
         // A result that arrives after `close` began must not release its hold.
         if (!closed) hold(slot, false);
         const failed = value as { kind?: unknown; errorClass?: unknown };
@@ -382,7 +406,7 @@ export function createLiveValidationExecutor(
       if (slot.child.pid === undefined) return;
       // Advanced serialization copies typed arrays; never detach storage or caller buffers.
       try {
-        slot.child.send(work, (error) => {
+        slot.child.send(fresh ? { ...work, fresh: true } : work, (error) => {
           if (error) fail(error);
         });
       } catch (error) {
