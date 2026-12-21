@@ -303,22 +303,17 @@ export function createWorkspaceFilesIpc<
       if (input.includeListDelivery && !workspace.shareView && visibility.status === "ready") {
         const policy = prepareVisibilityPolicy(visibility.rules);
         const files = new Set(listing.files.map((file) => file.path));
-        const path = await dependencies.waitingList?.(
-          operation,
-          (p) =>
-            files.has(p) &&
-            policy(p).visibility === "visible" &&
-            classifyEngineFilePathForRead(p, process.platform).kind === "tracked",
-        );
+        const visible = (p: string) =>
+          files.has(p) &&
+          policy(p).visibility === "visible" &&
+          classifyEngineFilePathForRead(p, process.platform).kind === "tracked";
+        const path = await dependencies.waitingList?.(operation, visible);
         operation.assertCurrent();
         if (path) {
-          return {
-            ...listing,
-            visibility,
-            files: listing.files.map((file) =>
-              file.path === path ? { ...file, listChangesWaiting: true as const } : file,
-            ),
-          };
+          const marked = listing.files.map((file) =>
+            file.path === path ? { ...file, listChangesWaiting: true as const } : file,
+          );
+          return { ...listing, visibility, files: marked };
         }
       }
       // registerOperations parses this against the operation's result schema

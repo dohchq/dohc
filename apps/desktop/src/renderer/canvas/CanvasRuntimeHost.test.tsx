@@ -1594,6 +1594,94 @@ describe("CanvasRuntimeHost", () => {
     expect(await screen.findByTestId("canvas-sync-sheet")).toBeTruthy();
   });
 
+  it("retires an old list path before rereading a move and retries a failed lookup", async () => {
+    const before = "Old/dataset.json";
+    const after = "Moved/dataset.json";
+    const files = (path: string) => ({
+      files: [before, after].map((p) => ({
+        path: p,
+        kind: "file",
+        listChangesWaiting: p === path,
+      })),
+    });
+    let refuse: ((reason: Error) => void) | undefined;
+    const listWorkspaceFiles = vi
+      .fn()
+      .mockResolvedValueOnce(files(before))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            refuse = reject;
+          }),
+      )
+      .mockResolvedValue(files(after));
+    const { emitActivity } = setupBridge({ listWorkspaceFiles });
+    renderHost();
+    const mark = within(await screen.findByTestId("sync-status"));
+    const waiting = { name: "List changes waiting" };
+    await mark.findByRole("button", waiting);
+    act(() => emitActivity([before, after], { pathSetChanged: true }));
+    expect(mark.queryByRole("button", waiting)).toBeNull();
+    await waitFor(() => expect(refuse).toBeDefined());
+    expect(mark.queryByRole("button", waiting)).toBeNull();
+    await act(async () => refuse!(new Error("List unavailable")));
+    expect(mark.queryByRole("button", waiting)).toBeNull();
+    fireEvent.click(await mark.findByRole("button", { name: /check .*status/i }));
+    fireEvent.click(await mark.findByRole("button", waiting));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(after);
+  });
+
+  it("checks again when a missing list returns or its visibility changes", async () => {
+    let queued = false;
+    const { emitActivity } = setupBridge({
+      listWorkspaceFiles: async () => ({
+        files: queued
+          ? [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: true }]
+          : [],
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+    queued = true;
+    act(() => emitActivity(["Stock/dataset.json"], { pathSetChanged: false }));
+    await within(mark).findByRole("button", { name: "List changes waiting" });
+    queued = false;
+    act(() => emitActivity([".dohc/visibility.toml"], { pathSetChanged: false }));
+    expect(within(mark).queryByRole("button")).toBeNull();
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+  });
+
+  it.each([false, true])(
+    "keeps a missing folder visible when list status cannot load (ready %s)",
+    async (ready) => {
+      setupBridge({
+        getSyncStatus: async () => ({ ...SYNCED, workspaceFolderMissing: true }),
+        listWorkspaceFiles: async () => {
+          throw Error("Folder missing");
+        },
+      });
+      renderHost(vi.fn(), { ready, statusReady: true });
+      const mark = await screen.findByTestId("sync-status");
+      await waitFor(() =>
+        expect(mark.getAttribute("aria-label")).toMatch(/cannot find this workspace.s folder/i),
+      );
+    },
+  );
+
+  it("opens conflicts even when checking saved list edits fails", async () => {
+    setupBridge({
+      getSyncStatus: async () => ({ ...SYNCED, state: "conflict", conflictCount: 1 }),
+      listWorkspaceFiles: async () => {
+        throw Error("List unavailable");
+      },
+    });
+    renderHost();
+    const mark = within(await screen.findByTestId("sync-status"));
+    fireEvent.click(await mark.findByRole("button", { name: "Conflict (1)" }));
+    expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
+  });
+
   it("shows a queued list on a cold canvas and drops its lookup on a same-home account switch", async () => {
     const listeners = new Set<(event: { phase: string }) => void>();
     let queued = true;

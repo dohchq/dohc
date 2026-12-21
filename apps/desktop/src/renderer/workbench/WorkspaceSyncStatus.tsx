@@ -248,6 +248,7 @@ export function WorkspaceSyncStatus({
   onOpenNotices,
   onRetrySync,
   onCheckStatus,
+  listCheck,
   listDelivery = null,
   onReviewList,
   onOpenPage,
@@ -267,6 +268,7 @@ export function WorkspaceSyncStatus({
   onOpenNotices?: () => void;
   onRetrySync?: () => void;
   onCheckStatus?: () => void;
+  listCheck?: "checking" | (() => void);
   listDelivery?: TableDelivery;
   onReviewList?: () => void;
   onOpenPage?: (path: string) => void;
@@ -314,6 +316,10 @@ export function WorkspaceSyncStatus({
     }
     if (state === "syncing" && syncStatus?.claimingIdentity)
       return mark("ring", "Setting up sync…");
+    if (state === "synced" && listCheck)
+      return listCheck === "checking"
+        ? mark("ring", CHECKING_LABEL)
+        : mark("stalled", "Check list status", listCheck);
     if (state === "synced" && last)
       return mark("synced", "Files synced", undefined, `Files synced as of ${last}.`);
     const action =

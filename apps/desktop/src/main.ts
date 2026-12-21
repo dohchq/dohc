@@ -10893,14 +10893,8 @@ function registerIpcHandlers(): AgentDoors {
         uniqueDatasetPaths(adapter, workspace.workspaceId, signal),
       );
       if (!paths) return;
-      const eligible = (path: string) => !isSharedWithMePath(path) && visible(path);
-      const path = await ownerDatasetCopies.firstWaitingList(
-        workspace,
-        key,
-        origin,
-        paths,
-        eligible,
-      );
+      const show = (path: string) => !isSharedWithMePath(path) && visible(path);
+      const path = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
       if (generation === credentialCacheGeneration) return path;
     },
     canUseCachedFileListing: (workspace) =>
