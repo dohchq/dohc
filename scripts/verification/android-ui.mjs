@@ -20,9 +20,19 @@ const screens = [
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
 const shell = (command) => adb("shell", command);
 const alive = () => shell(`pidof ${app} || true`).trim() !== "";
+// The last screen read, and why the last read failed, for a check that fails.
+let lastScreen = "";
+let lastReadError = "";
 const screenText = () => {
-  shell("uiautomator dump /sdcard/ui.xml > /dev/null");
-  return shell("cat /sdcard/ui.xml");
+  // A failed dump writes nothing, so an old file would stand in for this screen.
+  const said = shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1");
+  if (!said.includes("dumped to")) {
+    lastReadError = said.trim() || "uiautomator wrote nothing";
+    throw new Error(lastReadError);
+  }
+  lastReadError = "";
+  lastScreen = shell("cat /sdcard/ui.xml");
+  return lastScreen;
 };
 const now = () => shell("date +'%m-%d %H:%M:%S.000'").trim();
 // The app's crashes, JavaScript errors, and web view renderer crashes logged since a device time.
@@ -46,21 +56,33 @@ const problems = (since, uid) =>
 
 async function waitFor(label, ms = 30_000) {
   const until = Date.now() + ms;
+  lastScreen = "";
+  lastReadError = "";
   while (Date.now() < until) {
     if (!alive()) return "the app is not running";
     try {
       const text = screenText();
       if (typeof label === "string" ? text.includes(label) : text.match(label)) return "";
-    } catch {
+    } catch (error) {
       // uiautomator fails while the screen changes; read it again.
+      lastReadError = error instanceof Error ? error.message.trim().split("\n")[0] : String(error);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return `"${label}" never appeared`;
+  return `"${label}" never appeared${lastReadError ? ` (last read failed: ${lastReadError})` : ""}`;
 }
 
+// A single read, which falls back to the last good one, as a dump can fail on a screen that just showed.
+const screenNow = () => {
+  try {
+    return screenText();
+  } catch {
+    return lastScreen;
+  }
+};
+
 function tap(label) {
-  const node = screenText()
+  const node = screenNow()
     .split("<node ")
     .find((part) => part.includes(label));
   const bounds = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u);
@@ -88,7 +110,7 @@ async function jumpToLatest(shot) {
     .match(/(\d+)x(\d+)/u)
     .map(Number);
   const jump = 'content-desc="Jump to latest"';
-  if (screenText().includes(jump)) return "Jump to latest showed at the newest message";
+  if (screenNow().includes(jump)) return "Jump to latest showed at the newest message";
   shell(`input swipe ${width / 2} ${height * 0.3} ${width / 2} ${height * 0.75} 300`);
   const missing = await waitFor(jump, 10_000);
   shot();
@@ -110,6 +132,15 @@ const [apk, out] = process.argv.slice(2);
 if (!apk || !out) throw new Error("usage: android-ui.mjs <apk> <out dir>");
 mkdirSync(out, { recursive: true });
 adb("install", "-r", apk);
+// A web view builds its accessibility tree only once a reader asks, and the first reads can find it empty, while
+// Chromium can also turn the tree off again after taps and key presses. Either leaves a page's web view without the
+// words the check looks for. An emulator that is not a user build reads WebView flags from this file at app start,
+// so force the tree on for the whole run.
+console.log(`build type ${shell("getprop ro.build.type").trim()}`);
+shell(
+  "echo '_ --force-renderer-accessibility=basic --disable-features=AutoDisableAccessibility --webview-verbose-logging'" +
+    " > /data/local/tmp/webview-command-line",
+);
 const uid = shell(`pm list packages -U ${app}`).match(/uid:(\d+)/u)[1];
 let failed = 0;
 let since = now();
@@ -119,6 +150,8 @@ for (const mode of ["light", "dark"]) {
   for (const [name, link, label] of screens) {
     shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
     const missing = await waitFor(label);
+    // What the check last read, to see why a label it waited for was missing.
+    if (missing && lastScreen) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);
     const shot = (suffix = "") =>
       writeFileSync(
         `${out}/${name}${suffix}-${mode}.png`,
@@ -165,8 +198,8 @@ async function wikilink() {
     );
   const missing = await waitFor(link);
   shot("wikilink");
-  const ui = screenText();
-  writeFileSync(`${out}/wikilink-ui.xml`, ui);
+  const ui = screenNow();
+  if (ui) writeFileSync(`${out}/wikilink-ui.xml`, ui);
   if (missing) return missing;
   const [, left, top, right, bottom] = [...ui.matchAll(link)]
     .map((found) => found.map(Number))
@@ -190,6 +223,8 @@ const late = problems(since, uid);
 if (late.length)
   console.log(`FAIL after the last screen${late.map((line) => `\n  ${line}`).join("")}`);
 writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
+// The flags would otherwise stay for every web view on the device.
+shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {
   console.error(
     `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
