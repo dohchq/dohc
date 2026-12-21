@@ -365,7 +365,9 @@ export function useCanvasLayouts(
 
   useEffect(() => {
     live.current = true;
-    refreshLayouts();
+    // Healthy initial canvases were just loaded by loadHome; only recheck
+    // canvases that were unavailable at launch so their notices still surface.
+    if (initialUnavailable.length) refreshLayouts(initialUnavailable.map(marker));
     return () => {
       live.current = false;
       reads.cancel();

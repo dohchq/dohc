@@ -9,14 +9,15 @@ import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { AppAccessSummary } from "../AppPermissionsCard";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
-import { OwnerAppReviewDialog, useReviewStatus } from "../OwnerAppPublication";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
 import type { MenuEntry } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { KeepTablesHere, useKeepTablesHere } from "./CanvasAdd";
+import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
+import { LazyOwnerAppReviewDialog } from "./lazyModals";
+import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
 import { savedView, tableView } from "./canvasPlacement";
 import { WidgetMenuItems } from "./WidgetSettings";
@@ -513,17 +514,19 @@ function CanvasApp({
       )}
       {review &&
         createPortal(
-          <OwnerAppReviewDialog
-            workspaceId={workspaceId}
-            appRoot={appRoot}
-            title={title}
-            reportError={report}
-            onLocalChange={() => changed((count) => count + 1)}
-            onCollectionsChange={ctx.refresh}
-            visible={visible}
-            onClose={() => setReview(false)}
-            onReopen={showReview}
-          />,
+          <PreloadableFallback fallback={null}>
+            <LazyOwnerAppReviewDialog
+              workspaceId={workspaceId}
+              appRoot={appRoot}
+              title={title}
+              reportError={report}
+              onLocalChange={() => changed((count) => count + 1)}
+              onCollectionsChange={ctx.refresh}
+              visible={visible}
+              onClose={() => setReview(false)}
+              onReopen={showReview}
+            />
+          </PreloadableFallback>,
           document.body,
         )}
     </div>

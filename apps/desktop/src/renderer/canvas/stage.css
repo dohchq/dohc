@@ -68,7 +68,8 @@
 }
 
 .cv-card:is([data-cv-kind="table"], [data-cv-kind="room"]),
-.cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
+.cv-card:not([data-cv-expanded]) .cv-file[data-cv-markdown],
+.cv-shared .cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
   --dohc-bg: var(--cv-card);
   --dohc-ink: var(--cv-ink);
   --dohc-muted: var(--cv-muted);
@@ -319,7 +320,8 @@
   }
 }
 
-.cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
+.cv-card:not([data-cv-expanded]) .cv-file[data-cv-markdown],
+.cv-shared .cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
   container: cv-markdown / size;
 }
 @container cv-markdown (height < 320px) {

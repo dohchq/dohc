@@ -33,7 +33,6 @@ import {
 } from "../../notices/noticeTarget";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
-import { CloudLogin } from "../CloudLogin";
 import { closeHiddenEngineDocs } from "../collab/engineDocLease";
 import { beginCollectionLineageOperation } from "../collections/collectionLineageGate";
 import * as records from "../collections/recordFieldWrites";
@@ -50,14 +49,15 @@ import {
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import type { HeadingTarget } from "../MarkdownView";
+import { hasBlockingModal } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
-import { OpenSharedView, shareLevel } from "../OpenSharedView";
 import { dialogPanel, Overlay } from "../Overlay";
-import { closeTopOverlay } from "../overlayStack";
+import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
-import { RelayShareDialog, type RelayShareTarget } from "../RelayShareDialog";
+import { PreloadableFallback } from "../preloadableLazy";
+import type { RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import { useCloudPresence } from "../shell/useCloudPresence";
@@ -77,29 +77,49 @@ import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
-import { StopAndRestoreDialog, useStopAndRestore } from "../StopAndRestoreDialog";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { TitlebarUpdateButton, type DesktopUpdate } from "../UpdateButton";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
-import { ConflictReviewDialog } from "../workbench/ConflictReviewDialog";
-import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { RowOpen } from "../workbench/NoticeCenter";
-import { ProposalReviewDialog } from "../workbench/ProposalReviewDialog";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
-import { CanvasFileModal, type CanvasAutomationFocus } from "./CanvasFileModal";
-import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
-import { CanvasHomeHistoryModal, type SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
+import type { CanvasAutomationFocus } from "./CanvasFileModal";
+import type { SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
 import type { AgentRunUndoKind } from "@dohc/workspace-contracts/agent-run-undo";
-import { AgentRunUndoDialog } from "../workbench/AgentRunUndoDialog";
 import { EngineStoreRefusedCover, WorkspaceFolderMissingCover } from "./CanvasStoppedCover";
-import { CanvasSyncSheet, type CanvasSyncTab } from "./CanvasSyncSheet";
+import type { CanvasSyncTab } from "./CanvasSyncSheet";
+import {
+  LazyAgentRunUndoDialog,
+  LazyCanvasFileModal,
+  LazyCanvasHomeFilesModal,
+  LazyCanvasHomeHistoryModal,
+  LazyCanvasSyncSheet,
+  LazyCloudLogin,
+  LazyConflictReviewDialog,
+  LazyOpenSharedView,
+  LazyProposalReviewDialog,
+  LazyRelayShareDialog,
+  LazyStopAndRestoreDialog,
+} from "./lazyModals";
+import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
+
+function isHistoryPaused(syncStatus: SyncStatusResult | null | undefined): boolean {
+  return syncStatus?.historyCaptureFailed === true && !syncStatus.engineStoreRefused;
+}
+
+function shareLevel(share: RelayShareReceivedRow | null): "view" | "comment" | "edit" | null {
+  if (share === null || share.damaged) return null;
+  if (share.access === "view" || share.access === "comment" || share.access === "edit") {
+    return share.access;
+  }
+  return null;
+}
 
 const SHARE_RELAY_POLL_MS = 60_000;
 const SYNC_ACTIVE_POLL_MS = 3_000;
@@ -996,7 +1016,7 @@ export function CanvasRuntimeHost(props: {
       );
   }, [notices.reportError]);
 
-  const stopAndRestore = useStopAndRestore(workspaceId, {
+  const stopAndRestore = useStopAndRestore(session, workspaceId, {
     ready: ready && !workspaceStopped,
     onError: (fallback, error, retry, identity) =>
       notices.reportError(fallback, error, retry, undefined, identity),
@@ -1402,51 +1422,93 @@ export function CanvasRuntimeHost(props: {
   }
   const syncSheet =
     dialog.settings?.section === "cloud" ? (
-      <CanvasSyncSheet
-        workspaceId={workspaceId}
-        tab={syncSheetTab}
-        onTabChange={setSyncSheetTab}
-        sharingFocus={sharingFocus}
-        onSharingFocused={() => setSharingFocus(null)}
-        onShowSharing={(target) => {
-          setSharingFocus(target);
-          setSyncSheetTab("sharing");
-        }}
-        onSharingOpenTaken={() => setSharingFocus(null)}
-        cloud={cloudSettings}
-        agents={props.settings?.settings.agents}
-        accessContext={accessContext}
-        aboutNotices={aboutNotices}
-        conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
-        onReviewConflicts={openConflicts}
-        proposals={proposals}
-        onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
-        mounts={notices.shareMounts.shareMounts}
-        onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
-        onUnmount={(path) => notices.shareMounts.unmountShare(path)}
-        shareRemovals={notices.shareRemovalNotices}
-        sharesRevision={notices.sharesRevision}
-        reportError={(fallback, error, retry, identity) =>
-          notices.reportError(fallback, error, retry, undefined, identity)
-        }
-        onOpenMembership={(share: RelayShareReceivedRow) => {
-          setDialog("openShare", {
-            resolvedShare: { shareId: share.shareId, shareCode: share.shareCode, share },
-            level: shareLevel(share),
-            path: null,
-          });
-        }}
-        onShare={openShareTarget}
-        onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
-          setDialog("openShare", {
-            resolvedShare: { shareId, shareCode, share },
-            level: shareLevel(share),
-            path: null,
-          });
-        }}
-        onClose={embedded ? undefined : closeSync}
-      />
+      <PreloadableFallback fallback={null}>
+        <LazyCanvasSyncSheet
+          workspaceId={workspaceId}
+          tab={syncSheetTab}
+          onTabChange={setSyncSheetTab}
+          sharingFocus={sharingFocus}
+          onSharingFocused={() => setSharingFocus(null)}
+          onShowSharing={(target) => {
+            setSharingFocus(target);
+            setSyncSheetTab("sharing");
+          }}
+          onSharingOpenTaken={() => setSharingFocus(null)}
+          cloud={cloudSettings}
+          agents={props.settings?.settings.agents}
+          accessContext={accessContext}
+          aboutNotices={aboutNotices}
+          conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
+          onReviewConflicts={openConflicts}
+          proposals={proposals}
+          onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
+          mounts={notices.shareMounts.shareMounts}
+          onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
+          onUnmount={(path) => notices.shareMounts.unmountShare(path)}
+          shareRemovals={notices.shareRemovalNotices}
+          sharesRevision={notices.sharesRevision}
+          reportError={(fallback, error, retry, identity) =>
+            notices.reportError(fallback, error, retry, undefined, identity)
+          }
+          onOpenMembership={(share: RelayShareReceivedRow) => {
+            setDialog("openShare", {
+              resolvedShare: { shareId: share.shareId, shareCode: share.shareCode, share },
+              level: shareLevel(share),
+              path: null,
+            });
+          }}
+          onShare={openShareTarget}
+          onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
+            setDialog("openShare", {
+              resolvedShare: { shareId, shareCode, share },
+              level: shareLevel(share),
+              path: null,
+            });
+          }}
+          onClose={embedded ? undefined : closeSync}
+        />
+      </PreloadableFallback>
     ) : null;
+
+  useEffect(() => {
+    let bareModalObserver: MutationObserver | null = null;
+    const syncModalAttr = () => {
+      const open = hasBlockingModal();
+      document.documentElement.toggleAttribute("data-modal-open", open);
+      if (!open && bareModalObserver) {
+        bareModalObserver.disconnect();
+        bareModalObserver = null;
+      }
+    };
+    const watchIfBareModal = () => {
+      syncModalAttr();
+      const bare = document.querySelector<HTMLElement>(
+        '[aria-modal="true"]:not([data-dohc-modal="true"] *)',
+      );
+      if (bare && bare.parentNode && !bareModalObserver) {
+        bareModalObserver = new MutationObserver(() => {
+          if (!bare.isConnected || bare.getAttribute("aria-modal") !== "true") {
+            bareModalObserver?.disconnect();
+            bareModalObserver = null;
+            syncModalAttr();
+          }
+        });
+        bareModalObserver.observe(bare.parentNode, {
+          childList: true,
+          subtree: false,
+        });
+      }
+    };
+    syncModalAttr();
+    const stopOpen = onOverlayOpen(watchIfBareModal);
+    const stopClose = onOverlayClose(syncModalAttr);
+    return () => {
+      stopOpen();
+      stopClose();
+      bareModalObserver?.disconnect();
+      document.documentElement.toggleAttribute("data-modal-open", hasBlockingModal());
+    };
+  }, [workspaceStopped]);
 
   const allFiles = deskFiles ?? props.initialFiles ?? NO_FILES;
   const allFolders = deskFolders ?? props.initialFolders ?? NO_FOLDERS;
@@ -1542,108 +1604,116 @@ export function CanvasRuntimeHost(props: {
       ) : null}
 
       {!workspaceStopped && homeFilesModal ? (
-        <CanvasHomeFilesModal
-          key={`${workspaceId}:${homeFilesModal.query}`}
-          workspaceId={workspaceId}
-          files={allFiles}
-          revision={fileRevision}
-          initialQuery={homeFilesModal.query}
-          onOpenFile={openHomeFile}
-          onRefreshFiles={() => void deskRef.current?.refreshFiles()}
-          onClose={() => setHomeFilesModal(null)}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyCanvasHomeFilesModal
+            key={`${workspaceId}:${homeFilesModal.query}`}
+            workspaceId={workspaceId}
+            files={allFiles}
+            revision={fileRevision}
+            initialQuery={homeFilesModal.query}
+            onOpenFile={openHomeFile}
+            onRefreshFiles={() => void deskRef.current?.refreshFiles()}
+            onClose={() => setHomeFilesModal(null)}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {!workspaceStopped && homeFileModal ? (
-        <CanvasFileModal
-          key={`${workspaceId}:${homeFileModal}`}
-          workspaceId={workspaceId}
-          path={homeFileModal}
-          files={allFiles}
-          folders={allFolders}
-          {...(deskCanvasTitles ? { canvasTitles: deskCanvasTitles } : {})}
-          revision={fileRevision}
-          versionEpoch={versionEpoch}
-          mountContentEpoch={notices.shareMounts.mountContentEpoch}
-          presence={chatCollaboration}
-          report={report}
-          notice={notices.showSuccess}
-          onOpenPath={openHomeFile}
-          {...(homeFileHeading ? { headingTarget: homeFileHeading } : {})}
-          onRefreshFiles={() => deskRef.current?.refreshFiles()}
-          onSharePath={openSharePath}
-          onOpenToEdit={openToEditFor(homeFileModal)}
-          automationFocus={automationFocus?.path === homeFileModal ? automationFocus : null}
-          onAutomationFocused={() => setAutomationFocus(null)}
-          onOpenSettings={() => {
-            setHomeFileModal(null);
-            deskRef.current?.openCanvasSettings("automations");
-          }}
-          onPlaceOnCanvas={
-            hasActiveCanvas
-              ? () => {
-                  const target = homeFileModal;
-                  setHomeFileModal(null);
-                  if (target) deskRef.current?.placeFileOnCanvas(target);
-                }
-              : undefined
-          }
-          onClose={() => setHomeFileModal(null)}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyCanvasFileModal
+            key={`${workspaceId}:${homeFileModal}`}
+            workspaceId={workspaceId}
+            path={homeFileModal}
+            files={allFiles}
+            folders={allFolders}
+            {...(deskCanvasTitles ? { canvasTitles: deskCanvasTitles } : {})}
+            revision={fileRevision}
+            versionEpoch={versionEpoch}
+            mountContentEpoch={notices.shareMounts.mountContentEpoch}
+            presence={chatCollaboration}
+            report={report}
+            notice={notices.showSuccess}
+            onOpenPath={openHomeFile}
+            {...(homeFileHeading ? { headingTarget: homeFileHeading } : {})}
+            onRefreshFiles={() => deskRef.current?.refreshFiles()}
+            onSharePath={openSharePath}
+            onOpenToEdit={openToEditFor(homeFileModal)}
+            automationFocus={automationFocus?.path === homeFileModal ? automationFocus : null}
+            onAutomationFocused={() => setAutomationFocus(null)}
+            onOpenSettings={() => {
+              setHomeFileModal(null);
+              deskRef.current?.openCanvasSettings("automations");
+            }}
+            onPlaceOnCanvas={
+              hasActiveCanvas
+                ? () => {
+                    const target = homeFileModal;
+                    setHomeFileModal(null);
+                    if (target) deskRef.current?.placeFileOnCanvas(target);
+                  }
+                : undefined
+            }
+            onClose={() => setHomeFileModal(null)}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {!workspaceStopped && historyModal ? (
-        <CanvasHomeHistoryModal
-          workspaceId={workspaceId}
-          onShowCanvas={
-            hasActiveCanvas
-              ? () => {
-                  setHistoryModal(null);
-                  deskRef.current?.openCanvasHistory();
-                }
-              : undefined
-          }
-          initialMoment={historyModal === "timeline" ? null : historyModal}
-          paused={isHistoryPaused(syncStatus)}
-          beginLineageOperation={beginLineageOperation}
-          onRestored={(momentId) => {
-            notices.onHistoryRestored(momentId);
-            onWorkspaceStateChanged();
-          }}
-          onOpenFile={openHomeFile}
-          onStopAndRestore={stopAndRestore.open}
-          onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
-          onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
-          onError={(fallback, error, retry, identity, path) => {
-            if (path && notices.onRestoreRefused(path, error)) return;
-            notices.reportError(fallback, error, retry ?? null, undefined, identity);
-          }}
-          onSettled={notices.clearIdentity}
-          onClose={() => setHistoryModal(null)}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyCanvasHomeHistoryModal
+            workspaceId={workspaceId}
+            onShowCanvas={
+              hasActiveCanvas
+                ? () => {
+                    setHistoryModal(null);
+                    deskRef.current?.openCanvasHistory();
+                  }
+                : undefined
+            }
+            initialMoment={historyModal === "timeline" ? null : historyModal}
+            paused={isHistoryPaused(syncStatus)}
+            beginLineageOperation={beginLineageOperation}
+            onRestored={(momentId) => {
+              notices.onHistoryRestored(momentId);
+              onWorkspaceStateChanged();
+            }}
+            onOpenFile={openHomeFile}
+            onStopAndRestore={stopAndRestore.open}
+            onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
+            onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
+            onError={(fallback, error, retry, identity, path) => {
+              if (path && notices.onRestoreRefused(path, error)) return;
+              notices.reportError(fallback, error, retry ?? null, undefined, identity);
+            }}
+            onSettled={notices.clearIdentity}
+            onClose={() => setHistoryModal(null)}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {!workspaceStopped && agentRunUndo ? (
-        <AgentRunUndoDialog
-          key={`${agentRunUndo.kind ?? "agent-run"}:${agentRunUndo.agentRunId}`}
-          workspaceId={workspaceId}
-          agentRunId={agentRunUndo.agentRunId}
-          {...(agentRunUndo.kind ? { kind: agentRunUndo.kind } : {})}
-          agentName={agentRunUndo.agentName}
-          canvasTitles={deskCanvasTitles}
-          onBeforeRestore={beginLineageOperation}
-          onRestored={onWorkspaceStateChanged}
-          onSuccessNotice={notices.showSuccess}
-          // While History is paused it offers no undo, so neither do this
-          // dialog's Undo and Try again.
-          {...(historyCanUndo
-            ? { onUndoRestore: undoRestoreBatch, onReopen: () => undoAgentRun(agentRunUndo) }
-            : {})}
-          onError={(fallback, error, retry, identity) =>
-            notices.reportError(fallback, error, retry, undefined, identity)
-          }
-          onClose={() => setAgentRunUndo(null)}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyAgentRunUndoDialog
+            key={`${agentRunUndo.kind ?? "agent-run"}:${agentRunUndo.agentRunId}`}
+            workspaceId={workspaceId}
+            agentRunId={agentRunUndo.agentRunId}
+            {...(agentRunUndo.kind ? { kind: agentRunUndo.kind } : {})}
+            agentName={agentRunUndo.agentName}
+            canvasTitles={deskCanvasTitles}
+            onBeforeRestore={beginLineageOperation}
+            onRestored={onWorkspaceStateChanged}
+            onSuccessNotice={notices.showSuccess}
+            // While History is paused it offers no undo, so neither do this
+            // dialog's Undo and Try again.
+            {...(historyCanUndo
+              ? { onUndoRestore: undoRestoreBatch, onReopen: () => undoAgentRun(agentRunUndo) }
+              : {})}
+            onError={(fallback, error, retry, identity) =>
+              notices.reportError(fallback, error, retry, undefined, identity)
+            }
+            onClose={() => setAgentRunUndo(null)}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {!embedded && syncSheet}
@@ -1656,135 +1726,147 @@ export function CanvasRuntimeHost(props: {
           }}
           panelProps={dialogPanel("Sync and sharing")}
         >
-          <CloudLogin
-            initialServerUrl={dialog.cloud.serverUrl}
-            renew={dialog.cloud.renew}
-            onClose={() => {
-              closeDialog("cloud");
-              shareAfterSetup.settle(refreshCloudStatus());
-            }}
-            onConnected={() => {
-              closeDialog("cloud");
-              const status = refreshCloudStatus();
-              refreshSyncStatus();
-              shareAfterSetup.settle(status);
-            }}
-          />
+          <PreloadableFallback fallback={null}>
+            <LazyCloudLogin
+              initialServerUrl={dialog.cloud.serverUrl}
+              renew={dialog.cloud.renew}
+              onClose={() => {
+                closeDialog("cloud");
+                shareAfterSetup.settle(refreshCloudStatus());
+              }}
+              onConnected={() => {
+                closeDialog("cloud");
+                const status = refreshCloudStatus();
+                refreshSyncStatus();
+                shareAfterSetup.settle(status);
+              }}
+            />
+          </PreloadableFallback>
         </Overlay>
       ) : null}
 
       {dialog.share ? (
         <Overlay onClose={() => closeDialog("share")} panelProps={dialogPanel("Share")}>
-          <RelayShareDialog
-            workspaceId={workspaceId}
-            target={dialog.share}
-            onClose={() => closeDialog("share")}
-            onStartSetup={() => startShareSetup(dialog.share!)}
-            shareRemovals={notices.shareRemovalNotices}
-            disconnectedAgents={notices.disconnectedAgents}
-            accessContext={accessContext}
-            server={cloudStatus?.serverUrl ?? null}
-            notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
-          />
+          <PreloadableFallback fallback={null}>
+            <LazyRelayShareDialog
+              workspaceId={workspaceId}
+              target={dialog.share}
+              onClose={() => closeDialog("share")}
+              onStartSetup={() => startShareSetup(dialog.share!)}
+              shareRemovals={notices.shareRemovalNotices}
+              disconnectedAgents={notices.disconnectedAgents}
+              accessContext={accessContext}
+              server={cloudStatus?.serverUrl ?? null}
+              notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
+            />
+          </PreloadableFallback>
         </Overlay>
       ) : null}
 
       {dialog.conflictReview ? (
-        <ConflictReviewDialog
-          workspaceId={workspaceId}
-          onError={(message, cause) => notices.reportError(message, cause)}
-          beginLineageOperation={beginLineageOperation}
-          onWorkspaceStateChanged={onWorkspaceStateChanged}
-          onClose={() => closeDialog("conflictReview")}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyConflictReviewDialog
+            workspaceId={workspaceId}
+            onError={(message, cause) => notices.reportError(message, cause)}
+            beginLineageOperation={beginLineageOperation}
+            onWorkspaceStateChanged={onWorkspaceStateChanged}
+            onClose={() => closeDialog("conflictReview")}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {dialog.proposalReview ? (
-        <ProposalReviewDialog
-          workspaceId={workspaceId}
-          proposalId={dialog.proposalReview}
-          onSettled={() => {
-            void reloadProposals();
-            onWorkspaceStateChanged();
-          }}
-          onClose={() => closeDialog("proposalReview")}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyProposalReviewDialog
+            workspaceId={workspaceId}
+            proposalId={dialog.proposalReview}
+            onSettled={() => {
+              void reloadProposals();
+              onWorkspaceStateChanged();
+            }}
+            onClose={() => closeDialog("proposalReview")}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {dialog.openShare ? (
         <Overlay onClose={() => closeDialog("openShare")} panelProps={dialogPanel("Open a share")}>
           <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-            <OpenSharedView
-              resolvedShare={
-                dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
-              }
-              level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
-              onBack={() => closeDialog("openShare")}
-              onOpened={() => closeDialog("openShare")}
-              onWorkspaceReady={(opened) => {
-                const openShare = dialog.openShare;
-                closeDialog("openShare");
-                const target =
-                  openShare && openShare !== "blank"
-                    ? (openShare.controls ??
-                      (openShare.path
-                        ? ({ to: "file", path: openShare.path } as const)
-                        : undefined))
-                    : undefined;
-                if (props.onSwitchWorkspace) {
-                  props.onSwitchWorkspace(opened, target);
-                  return;
+            <PreloadableFallback fallback={null}>
+              <LazyOpenSharedView
+                resolvedShare={
+                  dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
                 }
-                void bridge()
-                  .openWorkspaceWindow({ workspaceId: opened.workspaceId })
-                  .catch((error: unknown) =>
-                    notices.reportError("dohc could not open the shared view.", error),
-                  );
-              }}
-              mountInto={{
-                workspaceId,
-                onMounted: (mounted) => {
+                level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
+                onBack={() => closeDialog("openShare")}
+                onOpened={() => closeDialog("openShare")}
+                onWorkspaceReady={(opened) => {
+                  const openShare = dialog.openShare;
                   closeDialog("openShare");
-                  void notices.shareMounts.reloadShareMounts();
-                  void deskRef.current?.refreshFiles();
-                  const added = addedShareNotice(mounted, () => {
-                    void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
-                  });
-                  notices.showSuccess(added.message, undefined, undefined, added.action);
-                },
-              }}
-            />
+                  const target =
+                    openShare && openShare !== "blank"
+                      ? (openShare.controls ??
+                        (openShare.path
+                          ? ({ to: "file", path: openShare.path } as const)
+                          : undefined))
+                      : undefined;
+                  if (props.onSwitchWorkspace) {
+                    props.onSwitchWorkspace(opened, target);
+                    return;
+                  }
+                  void bridge()
+                    .openWorkspaceWindow({ workspaceId: opened.workspaceId })
+                    .catch((error: unknown) =>
+                      notices.reportError("dohc could not open the shared view.", error),
+                    );
+                }}
+                mountInto={{
+                  workspaceId,
+                  onMounted: (mounted) => {
+                    closeDialog("openShare");
+                    void notices.shareMounts.reloadShareMounts();
+                    void deskRef.current?.refreshFiles();
+                    const added = addedShareNotice(mounted, () => {
+                      void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
+                    });
+                    notices.showSuccess(added.message, undefined, undefined, added.action);
+                  },
+                }}
+              />
+            </PreloadableFallback>
           </div>
         </Overlay>
       ) : null}
 
       {stopAndRestore.session ? (
-        <StopAndRestoreDialog
-          key={stopAndRestore.session.key}
-          workspaceId={workspaceId}
-          target={stopAndRestore.session.target}
-          start={stopAndRestore.session.start}
-          receipts={stopAndRestore.receipts}
-          onRetry={stopAndRestore.retry}
-          onClose={stopAndRestore.close}
-          onBeforeRestore={beginLineageOperation}
-          onRestored={() => {
-            notices.onHistoryRestored();
-            onWorkspaceStateChanged();
-          }}
-          onOpenFile={(path) => {
-            stopAndRestore.close();
-            openHomeFile(path);
-          }}
-          onOpenCollection={(path) => {
-            stopAndRestore.close();
-            openHomeFile(path);
-          }}
-          onError={(fallback, error, retry, identity) =>
-            notices.reportError(fallback, error, retry, undefined, identity)
-          }
-          onSettled={notices.clearIdentity}
-        />
+        <PreloadableFallback fallback={null}>
+          <LazyStopAndRestoreDialog
+            key={stopAndRestore.session.key}
+            workspaceId={workspaceId}
+            target={stopAndRestore.session.target}
+            start={stopAndRestore.session.start}
+            receipts={stopAndRestore.receipts}
+            onRetry={stopAndRestore.retry}
+            onClose={stopAndRestore.close}
+            onBeforeRestore={beginLineageOperation}
+            onRestored={() => {
+              notices.onHistoryRestored();
+              onWorkspaceStateChanged();
+            }}
+            onOpenFile={(path) => {
+              stopAndRestore.close();
+              openHomeFile(path);
+            }}
+            onOpenCollection={(path) => {
+              stopAndRestore.close();
+              openHomeFile(path);
+            }}
+            onError={(fallback, error, retry, identity) =>
+              notices.reportError(fallback, error, retry, undefined, identity)
+            }
+            onSettled={notices.clearIdentity}
+          />
+        </PreloadableFallback>
       ) : null}
 
       {engineRebuild ? (

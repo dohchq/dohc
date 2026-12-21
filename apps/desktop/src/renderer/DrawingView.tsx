@@ -187,31 +187,41 @@ export function DrawingView({
   }, [hydrationSession]);
   const hydrateAssets = useMemo<ExcalidrawCanvasProps["hydrateAssets"]>(() => {
     if (!hydrationSession) return undefined;
+    const ASSET_HYDRATION_CONCURRENCY = 4;
     return async () => {
-      const files: BinaryFileData[] = [];
+      const { descriptors, read } = hydrationSession;
+      const results = new Array<BinaryFileData | null>(descriptors.length).fill(null);
       let failures = 0;
       if (activeHydrationSession.current === hydrationSession) {
         setAssetHydrationFailures(0);
       }
-      for (const descriptor of hydrationSession.descriptors) {
-        if (activeHydrationSession.current !== hydrationSession) return [];
-        try {
-          const loaded = await hydrationSession.read(descriptor);
-          if (activeHydrationSession.current !== hydrationSession) continue;
-          const file = binaryFileDataFromArtifact(descriptor, loaded);
-          // A read that succeeds but cannot convert (a changed descriptor, a
-          // mime type outside the allowlist) is still a missing image — it
-          // must surface the hydration warning, not vanish silently.
-          if (file) files.push(file);
-          else failures += 1;
-        } catch {
-          // One missing asset cannot stop the drawing or its other assets.
-          failures += 1;
+      let nextIndex = 0;
+      const workerCount = Math.min(ASSET_HYDRATION_CONCURRENCY, descriptors.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIndex < descriptors.length) {
+          if (activeHydrationSession.current !== hydrationSession) return;
+          const index = nextIndex;
+          nextIndex += 1;
+          const descriptor = descriptors[index]!;
+          try {
+            const loaded = await read(descriptor);
+            if (activeHydrationSession.current !== hydrationSession) return;
+            const file = binaryFileDataFromArtifact(descriptor, loaded);
+            // A read that succeeds but cannot convert (a changed descriptor, a
+            // mime type outside the allowlist) is still a missing image — it
+            // must surface the hydration warning, not vanish silently.
+            if (file) results[index] = file;
+            else failures += 1;
+          } catch {
+            // One missing asset cannot stop the drawing or its other assets.
+            failures += 1;
+          }
         }
-      }
+      });
+      await Promise.all(workers);
       if (activeHydrationSession.current !== hydrationSession) return [];
       setAssetHydrationFailures(failures);
-      return files;
+      return results.filter((file): file is BinaryFileData => file !== null);
     };
   }, [assetHydrationAttempt, hydrationSession]);
   const drawingChipState =
@@ -348,7 +358,7 @@ export function DrawingView({
               receivedShare={receivedShare}
               autoFocus={autoFocus}
               onAssetRefusedChange={setAssetRefused}
-              onChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
+              onLazyChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
             />
           </PreloadableFallback>
         </div>

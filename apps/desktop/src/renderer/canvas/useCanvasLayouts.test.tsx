@@ -186,6 +186,7 @@ it("reconciles an event during a write and never rolls back the new save with a 
     return stale;
   });
   const { result } = open();
+  act(() => result.current.refreshLayouts([marker]));
   await waitFor(() => expect(held).toHaveBeenCalled());
   const written = deferred<void>();
   const write = desk.writeWorkspaceText.bind(desk);
@@ -433,4 +434,14 @@ it("keeps a newer card type in recovery copies, restores and saves", async () =>
     })),
   );
   await waitFor(() => expect(desk.disk.cards).toEqual([browser, syncedBrowser]));
+});
+
+it("skips a redundant mount refresh when initial canvases are already loaded and healthy", async () => {
+  const { desk, open } = fixture();
+  const listChannels = vi.spyOn(desk, "listChatChannels");
+  const readText = vi.spyOn(desk, "readWorkspaceText");
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(listChannels).not.toHaveBeenCalled();
+  expect(readText).not.toHaveBeenCalled();
 });

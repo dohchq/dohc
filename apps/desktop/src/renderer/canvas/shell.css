@@ -22,12 +22,17 @@
 .cv-shared-history {position:absolute;z-index:2;top:6px;right:12px;gap:6px;background:var(--cv-card)}
 .cv-shared:has(.cv-shared-history) .cv-shared-title {max-width:calc(100% - 132px)}
 .cv-shared-title {position:absolute;z-index:2;top:12px;left:16px;margin:0;max-width:calc(100% - 32px);font-size:15px;font-weight:600;pointer-events:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-[data-theme=dark] .cv-shell:has(> .cv-desk[data-cv-paper=Paper]) {
+[data-theme=dark] .cv-desk[data-cv-paper=Paper] {
   --cv-ink: #f4f4f6;
   --cv-muted: #bcbdc5;
   --cv-line: #ffffff1c;
   --cv-card: #27282c;
   --cv-glass: #27282cf2;
+  --dohc-ink: var(--cv-ink);
+  --dohc-muted: var(--cv-muted);
+  --dohc-line: var(--cv-line);
+  --dohc-panel: var(--cv-card);
+  color: var(--cv-ink);
 }
 .cv-glass,.cv-panel {
   background:var(--cv-glass);
@@ -55,7 +60,7 @@
 }
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top {padding-left:84px}
 .cv-top :is(button,input,.cv-pop),.cv-panel { -webkit-app-region:no-drag; }
-:root[data-menu-open] .cv-top,:root:has([aria-modal=true]) .cv-top { -webkit-app-region:no-drag; }
+:root[data-menu-open] .cv-top,:root[data-modal-open] .cv-top { -webkit-app-region:no-drag; }
 .cv-bar,.cv-tools,.cv-dock,.cv-icon,.cv-primary,.cv-add-button,.cv-heading,.cv-btn,.cv-row,.cv-choice,.cv-option,.cv-form,.cv-panel>header,.cv-panel>footer {
   display:flex;align-items:center;gap:8px;
 }
@@ -68,6 +73,10 @@
   box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
   border-radius:18px;
   backdrop-filter:blur(16px) saturate(125%);
+}
+.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock),
+.cv-desk[data-cv-moving][data-cv-paper=Lakeside] .cv-bar {
+  backdrop-filter:none;
 }
 [data-cv-paper=Lakeside] .cv-bar {padding:6px 8px 6px 13px}
 /* Not .cv-bar itself: the Workspace menu opens inside it and follows the app's scheme. */

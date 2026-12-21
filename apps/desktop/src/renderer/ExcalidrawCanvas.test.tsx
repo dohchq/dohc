@@ -128,6 +128,24 @@ describe("ExcalidrawCanvas", () => {
     });
   });
 
+  it("defers serializeAsJSON until materialized when onLazyChange is provided", () => {
+    const onLazyChange = vi.fn();
+    render(<ExcalidrawCanvas document={document} readOnly={false} onLazyChange={onLazyChange} />);
+
+    expect(excalidraw.serializeAsJSON).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("mock-upstream-excalidraw"));
+    expect(onLazyChange).toHaveBeenCalledTimes(1);
+    expect(excalidraw.serializeAsJSON).not.toHaveBeenCalled();
+
+    const serialize = onLazyChange.mock.calls[0]![0] as () => string;
+    const serialized = serialize();
+    expect(excalidraw.serializeAsJSON).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(serialized).files["file-1"]).toMatchObject({
+      dataURL: "data:image/png;base64,iVBORw0KGgo=",
+      mimeType: "image/png",
+    });
+  });
+
   it("opens links through the audited desktop bridge", async () => {
     const openExternalUrl = vi.fn(async () => undefined);
     vi.stubGlobal("dohcDesktop", { openExternalUrl });

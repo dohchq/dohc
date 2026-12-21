@@ -13,6 +13,7 @@ import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
+import { EXCALIDRAW_EXPORTABLE_APP_STATE } from "@dohc/excalidraw-scene";
 import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
 import { openLinkExternally } from "./linkActivation";
@@ -32,11 +33,59 @@ export type ExcalidrawCanvasProps = {
   receivedShare?: boolean;
   autoFocus?: boolean;
   onChange?: (serialized: string) => void;
+  onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
   hydrateAssets?: () => Promise<readonly BinaryFileData[]>;
   onAssetRefusedChange?: (refused: boolean) => void;
   presence?: ExcalidrawPresenceCollaboration & { topic: string };
 };
+
+type LocalSceneSnapshot = {
+  elements: readonly unknown[];
+  appState: Record<string, unknown>;
+  files: Record<string, unknown>;
+};
+
+function sameLocalScene(prev: LocalSceneSnapshot | null, next: LocalSceneSnapshot): boolean {
+  if (!prev) return false;
+  if (prev.elements !== next.elements) {
+    if (prev.elements.length !== next.elements.length) return false;
+    for (let i = 0; i < next.elements.length; i += 1) {
+      const a = prev.elements[i] as Record<string, unknown> | undefined;
+      const b = next.elements[i] as Record<string, unknown> | undefined;
+      if (a === b) continue;
+      if (
+        !a ||
+        !b ||
+        typeof a.version !== "number" ||
+        typeof b.version !== "number" ||
+        typeof a.versionNonce !== "number" ||
+        typeof b.versionNonce !== "number" ||
+        a.id !== b.id ||
+        a.version !== b.version ||
+        a.versionNonce !== b.versionNonce ||
+        a.updated !== b.updated ||
+        a.isDeleted !== b.isDeleted
+      ) {
+        return false;
+      }
+    }
+  }
+  if (prev.appState !== next.appState) {
+    for (const key of EXCALIDRAW_EXPORTABLE_APP_STATE) {
+      if (!Object.is(prev.appState[key], next.appState[key])) return false;
+    }
+  }
+  if (prev.files !== next.files) {
+    const prevKeys = Object.keys(prev.files);
+    const nextKeys = Object.keys(next.files);
+    if (prevKeys.length !== nextKeys.length) return false;
+    for (const key of nextKeys) {
+      if (!Object.is(prev.files[key], next.files[key])) return false;
+    }
+  }
+  return true;
+}
 
 export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const theme = useColorScheme();
@@ -57,7 +106,8 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           files: {},
           scrollToContent: scene.elements.length > 0,
         } as unknown as ExcalidrawInitialDataState,
-        serialized: "",
+        snapshot: null as LocalSceneSnapshot | null,
+        serialized: "" as string | null,
       };
     }
     const restored = restore(props.document as ExcalidrawInitialDataState, null, null, {
@@ -68,10 +118,39 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
         ...restored,
         scrollToContent: true,
       },
-      serialized: serializeAsJSON(restored.elements, restored.appState, restored.files, "local"),
+      snapshot: {
+        elements: restored.elements,
+        appState: restored.appState as unknown as Record<string, unknown>,
+        files: restored.files as unknown as Record<string, unknown>,
+      } as LocalSceneSnapshot | null,
+      serialized: null as string | null,
     };
   }, [props.document, sceneBinding]);
-  const lastSerialized = useRef(initial.serialized);
+  const lastSerialized = useRef<string | null>(initial.serialized);
+  const lastLocalScene = useRef<LocalSceneSnapshot | null>(initial.snapshot);
+  const ensureInitialSerialized = () => {
+    if (lastSerialized.current === null && initial.snapshot) {
+      lastSerialized.current = serializeAsJSON(
+        initial.snapshot.elements as Parameters<typeof serializeAsJSON>[0],
+        initial.snapshot.appState as Parameters<typeof serializeAsJSON>[1],
+        initial.snapshot.files as Parameters<typeof serializeAsJSON>[2],
+        "local",
+      );
+    }
+    return lastSerialized.current;
+  };
+  const serializeLatestLocalScene = useCallback(() => {
+    const latest = lastLocalScene.current;
+    if (!latest) return ensureInitialSerialized() ?? "";
+    const serialized = serializeAsJSON(
+      latest.elements as Parameters<typeof serializeAsJSON>[0],
+      latest.appState as Parameters<typeof serializeAsJSON>[1],
+      latest.files as Parameters<typeof serializeAsJSON>[2],
+      "local",
+    );
+    lastSerialized.current = serialized;
+    return serialized;
+  }, []);
   const readOnlyRef = useRef(props.readOnly);
   readOnlyRef.current = props.readOnly;
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -340,8 +419,20 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
                   }
                   return;
                 }
+                const nextLocal: LocalSceneSnapshot = {
+                  elements,
+                  appState: appState as unknown as Record<string, unknown>,
+                  files: files as unknown as Record<string, unknown>,
+                };
+                if (sameLocalScene(lastLocalScene.current, nextLocal)) return;
+                lastLocalScene.current = nextLocal;
+                if (props.onLazyChange) {
+                  props.onLazyChange(serializeLatestLocalScene);
+                  return;
+                }
+                const baseline = ensureInitialSerialized();
                 const serialized = serializeAsJSON(elements, appState, files, "local");
-                if (serialized === lastSerialized.current) return;
+                if (serialized === baseline) return;
                 lastSerialized.current = serialized;
                 props.onChange?.(serialized);
               }

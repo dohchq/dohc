@@ -1,5 +1,7 @@
 import "./tokens.css";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
+
+const defaultFormatValue = (value: number) => value.toLocaleString();
 
 const SERIES_COLORS = [
   "var(--kit-chart-1)",
@@ -175,7 +177,7 @@ export function LineChart({
   curve = "linear",
   height = 240,
   goal,
-  formatValue = (value) => value.toLocaleString(),
+  formatValue = defaultFormatValue,
   ariaLabel = "Trend chart",
   markerIndex,
 }: LineChartProps) {
@@ -184,9 +186,14 @@ export function LineChart({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
 
-  const labels = rawLabels ?? data?.map((item) => item.label) ?? [];
-  const series: readonly ChartSeries[] =
-    rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []);
+  const labels = useMemo(
+    () => rawLabels ?? data?.map((item) => item.label) ?? [],
+    [rawLabels, data],
+  );
+  const series = useMemo<readonly ChartSeries[]>(
+    () => rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []),
+    [rawSeries, data],
+  );
   const selected =
     activeIndex !== null && activeIndex >= 0 && activeIndex < labels.length ? activeIndex : null;
   const marker =
@@ -198,105 +205,135 @@ export function LineChart({
       : null;
 
   const validGoal = goal && Number.isFinite(goal.value) ? goal : undefined;
-  const finiteValues = [
-    ...series.flatMap((entry) =>
-      labels
-        .map((_, index) => finiteOrNull(entry.values[index]))
-        .filter((v): v is number => v !== null),
-    ),
-    ...(validGoal ? [validGoal.value] : []),
-  ];
+  const geometry = useMemo(() => {
+    let minVal = 0;
+    let maxVal = 0;
+    let hasFinite = false;
+    for (const entry of series) {
+      for (let index = 0; index < labels.length; index += 1) {
+        const val = finiteOrNull(entry.values[index]);
+        if (val !== null) {
+          hasFinite = true;
+          if (val < minVal) minVal = val;
+          if (val > maxVal) maxVal = val;
+        }
+      }
+    }
+    if (validGoal) {
+      hasFinite = true;
+      if (validGoal.value < minVal) minVal = validGoal.value;
+      if (validGoal.value > maxVal) maxVal = validGoal.value;
+    }
+    if (labels.length === 0 || series.length === 0 || !hasFinite) return null;
 
-  if (labels.length === 0 || series.length === 0 || finiteValues.length === 0) {
+    const scale = niceScale(minVal, maxVal, 4);
+    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
+    const plotW = Math.max(120, width - pad.left - pad.right);
+    const plotH = Math.max(80, height - pad.top - pad.bottom);
+
+    const xOf = (index: number) =>
+      labels.length === 1 ? pad.left + plotW / 2 : pad.left + (index / (labels.length - 1)) * plotW;
+    const yOf = (value: number) =>
+      pad.top + plotH - scaleRatio(value, scale.min, scale.max) * plotH;
+    const baselineY = yOf(Math.max(scale.min, Math.min(scale.max, 0)));
+
+    const maxLabels = Math.max(2, Math.floor(plotW / 52));
+    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
+    const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
+    const areaTopOpacity = series.length > 1 ? 0.09 : 0.18;
+    const zeroPct = Math.max(0, Math.min(100, ((baselineY - pad.top) / plotH) * 100));
+    const sliceW = labels.length === 1 ? plotW : plotW / (labels.length - 1);
+
+    const seriesGeometry = series.map((entry, seriesIndex) => {
+      const stroke = colorAt(seriesIndex, entry.color);
+      const segments: Array<{
+        linePath: string;
+        areaPath: string;
+        hasLine: boolean;
+      }> = [];
+      const points: Array<{ index: number; x: number; y: number } | null> = new Array(
+        labels.length,
+      ).fill(null);
+      let current: Array<{ x: number; y: number }> = [];
+      const flush = () => {
+        if (current.length === 0) return;
+        const linePath =
+          curve === "smooth"
+            ? smoothCurvePath(current)
+            : `M ${current.map((pt) => `${pt.x},${pt.y}`).join(" L ")}`;
+        const areaPath = `${linePath} L ${current[current.length - 1]!.x},${baselineY} L ${current[0]!.x},${baselineY} Z`;
+        segments.push({ linePath, areaPath, hasLine: current.length > 1 });
+        current = [];
+      };
+      for (let index = 0; index < labels.length; index += 1) {
+        const val = finiteOrNull(entry.values[index]);
+        if (val === null) {
+          flush();
+        } else {
+          const pt = { index, x: xOf(index), y: yOf(val) };
+          points[index] = pt;
+          current.push(pt);
+        }
+      }
+      flush();
+      return { name: entry.name, stroke, segments, points };
+    });
+
+    return {
+      scale,
+      pad,
+      plotW,
+      plotH,
+      xOf,
+      yOf,
+      labelStep,
+      lastRegularLabel,
+      areaTopOpacity,
+      zeroPct,
+      sliceW,
+      seriesGeometry,
+    };
+  }, [labels, series, validGoal, width, height, curve]);
+
+  const staticSvg = useMemo(() => {
+    if (!geometry) return null;
+    const {
+      scale,
+      pad,
+      plotW,
+      plotH,
+      xOf,
+      yOf,
+      labelStep,
+      lastRegularLabel,
+      areaTopOpacity,
+      zeroPct,
+      sliceW,
+      seriesGeometry,
+    } = geometry;
     return (
-      <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
-        No chart data yet.
-      </div>
-    );
-  }
-
-  const scale = niceScale(Math.min(...finiteValues, 0), Math.max(...finiteValues, 0), 4);
-  const pad = { top: 14, right: 16, bottom: 28, left: 54 };
-  const plotW = Math.max(120, width - pad.left - pad.right);
-  const plotH = Math.max(80, height - pad.top - pad.bottom);
-
-  const xOf = (index: number) =>
-    labels.length === 1 ? pad.left + plotW / 2 : pad.left + (index / (labels.length - 1)) * plotW;
-  const yOf = (value: number) => pad.top + plotH - scaleRatio(value, scale.min, scale.max) * plotH;
-  const baselineY = yOf(Math.max(scale.min, Math.min(scale.max, 0)));
-
-  const maxLabels = Math.max(2, Math.floor(plotW / 52));
-  const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-  const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
-  const areaTopOpacity = series.length > 1 ? 0.09 : 0.18;
-
-  const readout =
-    !keyboardFocused || selected === null
-      ? ""
-      : `${labels[selected]}: ${series
-          .map((entry) => {
-            const val = finiteOrNull(entry.values[selected]);
-            return `${entry.name} ${val === null ? "no data" : formatValue(val)}`;
-          })
-          .join(", ")}`;
-
-  return (
-    <div
-      ref={ref}
-      className="kit-chart"
-      role="group"
-      aria-label={marker === null ? ariaLabel : `${ariaLabel}, marked ${labels[marker]}`}
-      tabIndex={0}
-      onFocus={() => {
-        setKeyboardFocused(true);
-        setActiveIndex((current) =>
-          current !== null && current >= 0 && current < labels.length ? current : 0,
-        );
-      }}
-      onBlur={() => {
-        setKeyboardFocused(false);
-        setActiveIndex(null);
-      }}
-      onKeyDown={(event) => {
-        setKeyboardFocused(true);
-        stepIndex(event, labels.length, selected, setActiveIndex);
-      }}
-    >
-      <span className="kit-sr-only" aria-live="polite">
-        {readout}
-      </span>
-      <svg
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-        aria-hidden="true"
-        onMouseLeave={() => setActiveIndex(null)}
-      >
+      <>
         {variant === "area" ? (
           <defs>
-            {series.map((entry, seriesIndex) => {
-              const stroke = colorAt(seriesIndex, entry.color);
-              const zeroPct = Math.max(0, Math.min(100, ((baselineY - pad.top) / plotH) * 100));
-              return (
-                <linearGradient
-                  key={`grad-${seriesIndex}`}
-                  id={`${chartId}-area-${seriesIndex}`}
-                  gradientUnits="userSpaceOnUse"
-                  x1={0}
-                  y1={pad.top}
-                  x2={0}
-                  y2={pad.top + plotH}
-                >
-                  {zeroPct > 0 ? (
-                    <stop offset="0%" stopColor={stroke} stopOpacity={areaTopOpacity} />
-                  ) : null}
-                  <stop offset={`${zeroPct}%`} stopColor={stroke} stopOpacity={0} />
-                  {zeroPct < 100 ? (
-                    <stop offset="100%" stopColor={stroke} stopOpacity={areaTopOpacity} />
-                  ) : null}
-                </linearGradient>
-              );
-            })}
+            {seriesGeometry.map((entry, seriesIndex) => (
+              <linearGradient
+                key={`grad-${seriesIndex}`}
+                id={`${chartId}-area-${seriesIndex}`}
+                gradientUnits="userSpaceOnUse"
+                x1={0}
+                y1={pad.top}
+                x2={0}
+                y2={pad.top + plotH}
+              >
+                {zeroPct > 0 ? (
+                  <stop offset="0%" stopColor={entry.stroke} stopOpacity={areaTopOpacity} />
+                ) : null}
+                <stop offset={`${zeroPct}%`} stopColor={entry.stroke} stopOpacity={0} />
+                {zeroPct < 100 ? (
+                  <stop offset="100%" stopColor={entry.stroke} stopOpacity={areaTopOpacity} />
+                ) : null}
+              </linearGradient>
+            ))}
           </defs>
         ) : null}
 
@@ -355,84 +392,45 @@ export function LineChart({
           />
         ) : null}
 
-        {series.map((entry, seriesIndex) => {
-          const stroke = colorAt(seriesIndex, entry.color);
-          const segments: Array<Array<{ index: number; value: number }>> = [];
-          let current: Array<{ index: number; value: number }> = [];
-          for (let index = 0; index < labels.length; index += 1) {
-            const val = finiteOrNull(entry.values[index]);
-            if (val === null) {
-              if (current.length > 0) {
-                segments.push(current);
-                current = [];
-              }
-            } else {
-              current.push({ index, value: val });
-            }
-          }
-          if (current.length > 0) segments.push(current);
-
-          return (
-            <g key={`${seriesIndex}-${entry.name}`}>
-              {segments.map((segment, segIndex) => {
-                const pts = segment.map((pt) => ({ x: xOf(pt.index), y: yOf(pt.value) }));
-                const linePath =
-                  curve === "smooth"
-                    ? smoothCurvePath(pts)
-                    : `M ${pts.map((pt) => `${pt.x},${pt.y}`).join(" L ")}`;
-                const areaPath = `${linePath} L ${pts[pts.length - 1]!.x},${baselineY} L ${pts[0]!.x},${baselineY} Z`;
-                return (
-                  <g key={`${seriesIndex}-seg-${segIndex}`}>
-                    {variant === "area" && segment.length > 1 ? (
-                      <path d={areaPath} fill={`url(#${chartId}-area-${seriesIndex})`} />
-                    ) : null}
-                    {segment.length > 1 ? (
-                      <path
-                        d={linePath}
-                        fill="none"
-                        stroke={stroke}
-                        strokeWidth={2}
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                      />
-                    ) : null}
-                  </g>
-                );
-              })}
-              {labels.map((_, index) => {
-                const value = finiteOrNull(entry.values[index]);
-                if (value === null) return null;
-                const emphasized = selected === index || marker === index;
-                return (
-                  <circle
-                    key={`${seriesIndex}-pt-${index}`}
-                    cx={xOf(index)}
-                    cy={yOf(value)}
-                    r={emphasized ? 4.5 : 2.5}
-                    fill={stroke}
-                    stroke={emphasized ? "var(--kit-panel)" : undefined}
-                    strokeWidth={emphasized ? 1.75 : undefined}
+        {seriesGeometry.map((entry, seriesIndex) => (
+          <g key={`${seriesIndex}-${entry.name}`}>
+            {entry.segments.map((segment, segIndex) => (
+              <g key={`${seriesIndex}-seg-${segIndex}`}>
+                {variant === "area" && segment.hasLine ? (
+                  <path d={segment.areaPath} fill={`url(#${chartId}-area-${seriesIndex})`} />
+                ) : null}
+                {segment.hasLine ? (
+                  <path
+                    d={segment.linePath}
+                    fill="none"
+                    stroke={entry.stroke}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
                   />
-                );
-              })}
-            </g>
-          );
-        })}
-
-        {selected !== null ? (
-          <line
-            x1={xOf(selected)}
-            y1={pad.top}
-            x2={xOf(selected)}
-            y2={pad.top + plotH}
-            stroke="var(--kit-subtle)"
-            strokeDasharray="2 3"
-          />
-        ) : null}
+                ) : null}
+              </g>
+            ))}
+            {entry.points.map((pt, index) => {
+              if (!pt) return null;
+              const isMarker = marker === index;
+              return (
+                <circle
+                  key={`${seriesIndex}-pt-${index}`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={isMarker ? 4.5 : 2.5}
+                  fill={entry.stroke}
+                  stroke={isMarker ? "var(--kit-panel)" : undefined}
+                  strokeWidth={isMarker ? 1.75 : undefined}
+                />
+              );
+            })}
+          </g>
+        ))}
 
         {labels.map((label, index) => {
           const x = xOf(index);
-          const sliceW = labels.length === 1 ? plotW : plotW / (labels.length - 1);
           const showLabel =
             index % labelStep === 0 ||
             (index === labels.length - 1 && index - lastRegularLabel >= Math.ceil(labelStep * 0.6));
@@ -457,6 +455,91 @@ export function LineChart({
             </g>
           );
         })}
+      </>
+    );
+  }, [geometry, variant, chartId, formatValue, validGoal, marker, labels, height]);
+
+  if (!geometry) {
+    return (
+      <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
+        No chart data yet.
+      </div>
+    );
+  }
+
+  const { pad, plotH, xOf, seriesGeometry } = geometry;
+
+  const readout =
+    !keyboardFocused || selected === null
+      ? ""
+      : `${labels[selected]}: ${series
+          .map((entry) => {
+            const val = finiteOrNull(entry.values[selected]);
+            return `${entry.name} ${val === null ? "no data" : formatValue(val)}`;
+          })
+          .join(", ")}`;
+
+  return (
+    <div
+      ref={ref}
+      className="kit-chart"
+      role="group"
+      aria-label={marker === null ? ariaLabel : `${ariaLabel}, marked ${labels[marker]}`}
+      tabIndex={0}
+      onFocus={() => {
+        setKeyboardFocused(true);
+        setActiveIndex((current) =>
+          current !== null && current >= 0 && current < labels.length ? current : 0,
+        );
+      }}
+      onBlur={() => {
+        setKeyboardFocused(false);
+        setActiveIndex(null);
+      }}
+      onKeyDown={(event) => {
+        setKeyboardFocused(true);
+        stepIndex(event, labels.length, selected, setActiveIndex);
+      }}
+    >
+      <span className="kit-sr-only" aria-live="polite">
+        {readout}
+      </span>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        aria-hidden="true"
+        onMouseLeave={() => setActiveIndex(null)}
+      >
+        {staticSvg}
+
+        {selected !== null ? (
+          <g pointerEvents="none">
+            <line
+              x1={xOf(selected)}
+              y1={pad.top}
+              x2={xOf(selected)}
+              y2={pad.top + plotH}
+              stroke="var(--kit-subtle)"
+              strokeDasharray="2 3"
+            />
+            {seriesGeometry.map((entry, seriesIndex) => {
+              const pt = entry.points[selected];
+              if (!pt) return null;
+              return (
+                <circle
+                  key={`${seriesIndex}-active`}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={4.5}
+                  fill={entry.stroke}
+                  stroke="var(--kit-panel)"
+                  strokeWidth={1.75}
+                />
+              );
+            })}
+          </g>
+        ) : null}
       </svg>
 
       {selected !== null ? (
@@ -500,6 +583,65 @@ export function LineChart({
   );
 }
 
+type VerticalBarData = {
+  key: string;
+  label: string;
+  showLabel: boolean;
+  labelX: number;
+  bandPath: string;
+  rects: ReadonlyArray<{
+    key: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    fill: string;
+  }>;
+};
+
+const VerticalBarGroup = memo(function VerticalBarGroup({
+  bar,
+  index,
+  height,
+  hovered,
+  dimmed,
+  onHover,
+}: {
+  bar: VerticalBarData;
+  index: number;
+  height: number;
+  hovered: boolean;
+  dimmed: boolean;
+  onHover: (index: number) => void;
+}) {
+  return (
+    <g onMouseEnter={() => onHover(index)}>
+      <path
+        className={hovered ? "kit-chart-hover-band" : undefined}
+        fill={hovered ? undefined : "transparent"}
+        d={bar.bandPath}
+      />
+      {bar.rects.map((rect) => (
+        <rect
+          key={rect.key}
+          x={rect.x}
+          y={rect.y}
+          width={rect.width}
+          height={rect.height}
+          rx={4}
+          fill={rect.fill}
+          opacity={dimmed ? 0.42 : 1}
+        />
+      ))}
+      {bar.showLabel ? (
+        <text x={bar.labelX} y={height - 6} textAnchor="middle" className="kit-chart-axis">
+          {bar.label}
+        </text>
+      ) : null}
+    </g>
+  );
+});
+
 export interface BarChartProps {
   readonly labels?: readonly string[];
   readonly series?: readonly ChartSeries[];
@@ -518,26 +660,175 @@ export function BarChart({
   orientation = "vertical",
   stacked = false,
   height = 240,
-  formatValue = (value) => value.toLocaleString(),
+  formatValue = defaultFormatValue,
   ariaLabel = "Bar chart",
 }: BarChartProps) {
   const { ref, width } = useContainerWidth(560);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
 
-  const labels = rawLabels ?? data?.map((item) => item.label) ?? [];
-  const series: readonly ChartSeries[] =
-    rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []);
+  const labels = useMemo(
+    () => rawLabels ?? data?.map((item) => item.label) ?? [],
+    [rawLabels, data],
+  );
+  const series = useMemo<readonly ChartSeries[]>(
+    () => rawSeries ?? (data ? [{ name: "Value", values: data.map((item) => item.value) }] : []),
+    [rawSeries, data],
+  );
   const selected =
     activeIndex !== null && activeIndex >= 0 && activeIndex < labels.length ? activeIndex : null;
 
-  const rawValues = series.map((entry) =>
-    labels.map((_, index) => finiteOrNull(entry.values[index])),
-  );
-  const cleanValues = rawValues.map((row) => row.map((value) => value ?? 0));
-  const hasAnyFinite = rawValues.some((row) => row.some((value) => value !== null));
+  const model = useMemo(() => {
+    const rawValues = series.map((entry) =>
+      labels.map((_, index) => finiteOrNull(entry.values[index])),
+    );
+    const cleanValues = rawValues.map((row) => row.map((value) => value ?? 0));
+    const hasAnyFinite = rawValues.some((row) => row.some((value) => value !== null));
+    if (labels.length === 0 || series.length === 0 || !hasAnyFinite) return null;
 
-  if (labels.length === 0 || series.length === 0 || !hasAnyFinite) {
+    let domainMin = 0;
+    let domainMax = 0;
+    if (stacked) {
+      for (let index = 0; index < labels.length; index += 1) {
+        let pos = 0;
+        let neg = 0;
+        for (let s = 0; s < series.length; s += 1) {
+          const val = cleanValues[s]![index]!;
+          if (val >= 0) pos += val;
+          else neg += val;
+        }
+        if (pos > domainMax) domainMax = pos;
+        if (neg < domainMin) domainMin = neg;
+      }
+    } else {
+      for (const row of cleanValues) {
+        for (const val of row) {
+          if (val > domainMax) domainMax = val;
+          if (val < domainMin) domainMin = val;
+        }
+      }
+    }
+    const scale = niceScale(domainMin, domainMax, 4);
+    return { rawValues, cleanValues, scale };
+  }, [labels, series, stacked]);
+
+  const verticalStaticGrid = useMemo(() => {
+    if (!model || orientation === "horizontal") return null;
+    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
+    const plotW = Math.max(120, width - pad.left - pad.right);
+    const plotH = Math.max(80, height - pad.top - pad.bottom);
+    const yOf = (value: number) =>
+      pad.top + plotH - scaleRatio(value, model.scale.min, model.scale.max) * plotH;
+    return model.scale.values.map((tick) => {
+      const y = yOf(tick);
+      return (
+        <g key={tick}>
+          <line
+            x1={pad.left}
+            y1={y}
+            x2={pad.left + plotW}
+            y2={y}
+            className={tick === 0 ? "kit-chart-zero" : "kit-chart-grid"}
+          />
+          <text x={pad.left - 8} y={y + 4} textAnchor="end" className="kit-chart-axis">
+            {formatValue(tick)}
+          </text>
+        </g>
+      );
+    });
+  }, [model, orientation, width, height, formatValue]);
+
+  const verticalBars = useMemo(() => {
+    if (!model || orientation === "horizontal") return null;
+    const pad = { top: 14, right: 16, bottom: 28, left: 54 };
+    const plotW = Math.max(120, width - pad.left - pad.right);
+    const plotH = Math.max(80, height - pad.top - pad.bottom);
+    const groupW = plotW / labels.length;
+    const maxLabels = Math.max(2, Math.floor(plotW / 52));
+    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
+    const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
+    const yOf = (value: number) =>
+      pad.top + plotH - scaleRatio(value, model.scale.min, model.scale.max) * plotH;
+    const zeroY = yOf(0);
+    return labels.map((label, index) => {
+      const groupX = pad.left + index * groupW;
+      const innerPad = Math.min(10, groupW * 0.16);
+      const usableW = Math.max(0, groupW - innerPad * 2);
+      const maxBar = stacked || series.length === 1 ? 42 : 26;
+      const rawSlotW = usableW / series.length;
+      const gap = !stacked && series.length > 1 ? Math.min(4, rawSlotW * 0.22) : 0;
+      const barW = stacked
+        ? Math.min(usableW, maxBar)
+        : Math.min(Math.max(0, rawSlotW - gap), maxBar);
+      const clusterW = stacked ? barW : barW * series.length + gap * (series.length - 1);
+      const clusterStart = groupX + (groupW - clusterW) / 2;
+      const showLabel =
+        index % labelStep === 0 ||
+        (index === labels.length - 1 && index - lastRegularLabel >= Math.ceil(labelStep * 0.6));
+      let posCursor = 0;
+      let negCursor = 0;
+      const rects: Array<{
+        key: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        fill: string;
+      }> = [];
+      for (let seriesIndex = 0; seriesIndex < series.length; seriesIndex += 1) {
+        const entry = series[seriesIndex]!;
+        const value = model.rawValues[seriesIndex]![index]!;
+        if (value === null) continue;
+        const x = stacked ? clusterStart : clusterStart + seriesIndex * (barW + gap);
+        let yTop: number;
+        let yBottom: number;
+        if (stacked) {
+          if (value >= 0) {
+            yBottom = yOf(posCursor);
+            posCursor += value;
+            yTop = yOf(posCursor);
+          } else {
+            yTop = yOf(negCursor);
+            negCursor += value;
+            yBottom = yOf(negCursor);
+          }
+        } else if (value >= 0) {
+          yTop = yOf(value);
+          yBottom = zeroY;
+        } else {
+          yTop = zeroY;
+          yBottom = yOf(value);
+        }
+        const barH = Math.abs(yBottom - yTop);
+        rects.push({
+          key: `${seriesIndex}-${entry.name}-${index}`,
+          x,
+          y: Math.min(yTop, yBottom),
+          width: barW,
+          height: Math.max(value === 0 ? 0 : 1, barH),
+          fill:
+            series.length === 1 && data?.[index]?.color
+              ? data[index]!.color!
+              : colorAt(seriesIndex, entry.color),
+        });
+      }
+      return {
+        key: `${label}-${index}`,
+        label,
+        showLabel,
+        labelX: groupX + groupW / 2,
+        bandPath: `M ${groupX + 2},${pad.top} H ${groupX + groupW - 2} V ${pad.top + plotH} H ${groupX + 2} Z`,
+        rects,
+      };
+    });
+  }, [model, orientation, width, height, labels, series, stacked, data]);
+
+  const handleHover = useCallback((index: number) => {
+    setKeyboardFocused(false);
+    setActiveIndex(index);
+  }, []);
+
+  if (!model) {
     return (
       <div className="kit-chart-empty" role="img" aria-label={ariaLabel}>
         No chart data yet.
@@ -545,29 +836,7 @@ export function BarChart({
     );
   }
 
-  let domainMin = 0;
-  let domainMax = 0;
-  if (stacked) {
-    for (let index = 0; index < labels.length; index += 1) {
-      let pos = 0;
-      let neg = 0;
-      for (let s = 0; s < series.length; s += 1) {
-        const val = cleanValues[s]![index]!;
-        if (val >= 0) pos += val;
-        else neg += val;
-      }
-      if (pos > domainMax) domainMax = pos;
-      if (neg < domainMin) domainMin = neg;
-    }
-  } else {
-    for (const row of cleanValues) {
-      for (const val of row) {
-        if (val > domainMax) domainMax = val;
-        if (val < domainMin) domainMin = val;
-      }
-    }
-  }
-  const scale = niceScale(domainMin, domainMax, 4);
+  const { rawValues, cleanValues, scale } = model;
 
   const readout =
     !keyboardFocused || selected === null
@@ -760,13 +1029,7 @@ export function BarChart({
 
   const pad = { top: 14, right: 16, bottom: 28, left: 54 };
   const plotW = Math.max(120, width - pad.left - pad.right);
-  const plotH = Math.max(80, height - pad.top - pad.bottom);
   const groupW = plotW / labels.length;
-  const maxLabels = Math.max(2, Math.floor(plotW / 52));
-  const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-  const lastRegularLabel = Math.floor((labels.length - 1) / labelStep) * labelStep;
-  const yOf = (value: number) => pad.top + plotH - scaleRatio(value, scale.min, scale.max) * plotH;
-  const zeroY = yOf(0);
 
   return (
     <div
@@ -800,109 +1063,19 @@ export function BarChart({
         aria-hidden="true"
         onMouseLeave={() => setActiveIndex(null)}
       >
-        {scale.values.map((tick) => {
-          const y = yOf(tick);
-          return (
-            <g key={tick}>
-              <line
-                x1={pad.left}
-                y1={y}
-                x2={pad.left + plotW}
-                y2={y}
-                className={tick === 0 ? "kit-chart-zero" : "kit-chart-grid"}
-              />
-              <text x={pad.left - 8} y={y + 4} textAnchor="end" className="kit-chart-axis">
-                {formatValue(tick)}
-              </text>
-            </g>
-          );
-        })}
+        {verticalStaticGrid}
 
-        {labels.map((label, index) => {
-          const groupX = pad.left + index * groupW;
-          const innerPad = Math.min(10, groupW * 0.16);
-          const usableW = Math.max(0, groupW - innerPad * 2);
-          const maxBar = stacked || series.length === 1 ? 42 : 26;
-          const rawSlotW = usableW / series.length;
-          const gap = !stacked && series.length > 1 ? Math.min(4, rawSlotW * 0.22) : 0;
-          const barW = stacked
-            ? Math.min(usableW, maxBar)
-            : Math.min(Math.max(0, rawSlotW - gap), maxBar);
-          const clusterW = stacked ? barW : barW * series.length + gap * (series.length - 1);
-          const clusterStart = groupX + (groupW - clusterW) / 2;
-          const showLabel =
-            index % labelStep === 0 ||
-            (index === labels.length - 1 && index - lastRegularLabel >= Math.ceil(labelStep * 0.6));
-          let posCursor = 0;
-          let negCursor = 0;
-
-          return (
-            <g
-              key={`${label}-${index}`}
-              onMouseEnter={() => {
-                setKeyboardFocused(false);
-                setActiveIndex(index);
-              }}
-            >
-              <path
-                className={selected === index ? "kit-chart-hover-band" : undefined}
-                fill={selected === index ? undefined : "transparent"}
-                d={`M ${groupX + 2},${pad.top} H ${groupX + groupW - 2} V ${pad.top + plotH} H ${groupX + 2} Z`}
-              />
-              {series.map((entry, seriesIndex) => {
-                const value = rawValues[seriesIndex]![index]!;
-                if (value === null) return null;
-                const x = stacked ? clusterStart : clusterStart + seriesIndex * (barW + gap);
-                let yTop: number;
-                let yBottom: number;
-                if (stacked) {
-                  if (value >= 0) {
-                    yBottom = yOf(posCursor);
-                    posCursor += value;
-                    yTop = yOf(posCursor);
-                  } else {
-                    yTop = yOf(negCursor);
-                    negCursor += value;
-                    yBottom = yOf(negCursor);
-                  }
-                } else if (value >= 0) {
-                  yTop = yOf(value);
-                  yBottom = zeroY;
-                } else {
-                  yTop = zeroY;
-                  yBottom = yOf(value);
-                }
-                const barH = Math.abs(yBottom - yTop);
-                return (
-                  <rect
-                    key={`${seriesIndex}-${entry.name}-${index}`}
-                    x={x}
-                    y={Math.min(yTop, yBottom)}
-                    width={barW}
-                    height={Math.max(value === 0 ? 0 : 1, barH)}
-                    rx={4}
-                    fill={
-                      series.length === 1 && data?.[index]?.color
-                        ? data[index]!.color
-                        : colorAt(seriesIndex, entry.color)
-                    }
-                    opacity={selected === null || selected === index ? 1 : 0.42}
-                  />
-                );
-              })}
-              {showLabel ? (
-                <text
-                  x={groupX + groupW / 2}
-                  y={height - 6}
-                  textAnchor="middle"
-                  className="kit-chart-axis"
-                >
-                  {label}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
+        {verticalBars!.map((bar, index) => (
+          <VerticalBarGroup
+            key={bar.key}
+            bar={bar}
+            index={index}
+            height={height}
+            hovered={selected === index}
+            dimmed={selected !== null && selected !== index}
+            onHover={handleHover}
+          />
+        ))}
       </svg>
 
       {selected !== null ? (
@@ -963,13 +1136,33 @@ export function DonutChart({
   size = 180,
   centerLabel,
   centerValue,
-  formatValue = (value) => value.toLocaleString(),
+  formatValue = defaultFormatValue,
   ariaLabel = "Breakdown chart",
 }: DonutChartProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
-  const items = data.filter((item) => Number.isFinite(item.value) && item.value > 0);
-  const total = items.reduce((sum, item) => sum + item.value, 0);
+  const radius = size / 2 - 14;
+  const circumference = 2 * Math.PI * radius;
+  const { items, total, slices } = useMemo(() => {
+    const valid = data.filter((item) => Number.isFinite(item.value) && item.value > 0);
+    const sum = valid.reduce((acc, item) => acc + item.value, 0);
+    let consumed = 0;
+    const computed = valid.map((item, index) => {
+      const share = sum > 0 ? item.value / sum : 0;
+      const length = share * circumference;
+      const offset = -consumed * circumference;
+      consumed += share;
+      return {
+        item,
+        index,
+        stroke: colorAt(index, item.color),
+        dashArray: `${Math.max(0, length - 2)} ${circumference}`,
+        offset,
+        sharePct: Math.round(share * 100),
+      };
+    });
+    return { items: valid, total: sum, slices: computed };
+  }, [data, circumference]);
   const selected =
     activeIndex !== null && activeIndex >= 0 && activeIndex < items.length ? activeIndex : null;
 
@@ -981,9 +1174,6 @@ export function DonutChart({
     );
   }
 
-  const radius = size / 2 - 14;
-  const circumference = 2 * Math.PI * radius;
-  let consumed = 0;
   const focused = selected !== null ? items[selected]! : null;
   const readout =
     keyboardFocused && focused
@@ -1030,31 +1220,25 @@ export function DonutChart({
           stroke="var(--kit-panel-2)"
           strokeWidth={15}
         />
-        {items.map((item, index) => {
-          const share = item.value / total;
-          const length = share * circumference;
-          const offset = -consumed * circumference;
-          consumed += share;
-          return (
-            <circle
-              key={`${item.label}-${index}`}
-              cx={size / 2}
-              cy={size / 2}
-              r={radius}
-              fill="none"
-              stroke={colorAt(index, item.color)}
-              strokeWidth={selected === index ? 19 : 15}
-              strokeDasharray={`${Math.max(0, length - 2)} ${circumference}`}
-              strokeDashoffset={offset}
-              opacity={selected === null || selected === index ? 1 : 0.55}
-              transform={`rotate(-90 ${size / 2} ${size / 2})`}
-              onMouseEnter={() => {
-                setKeyboardFocused(false);
-                setActiveIndex(index);
-              }}
-            />
-          );
-        })}
+        {slices.map(({ item, index, stroke, dashArray, offset }) => (
+          <circle
+            key={`${item.label}-${index}`}
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={selected === index ? 19 : 15}
+            strokeDasharray={dashArray}
+            strokeDashoffset={offset}
+            opacity={selected === null || selected === index ? 1 : 0.55}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            onMouseEnter={() => {
+              setKeyboardFocused(false);
+              setActiveIndex(index);
+            }}
+          />
+        ))}
         <text
           x={size / 2}
           y={size / 2 - 2}
@@ -1072,34 +1256,26 @@ export function DonutChart({
       </svg>
 
       <div className="kit-donut-legend">
-        {items.map((item, index) => {
-          const share = Math.round((item.value / total) * 100);
-          return (
-            <div
-              key={`${item.label}-${index}`}
-              className={
-                selected === index ? "kit-donut-row kit-donut-row-active" : "kit-donut-row"
-              }
-              onMouseEnter={() => {
-                setKeyboardFocused(false);
-                setActiveIndex(index);
-              }}
-              onMouseLeave={() => setActiveIndex(null)}
-            >
-              <span className="kit-chart-legend-item">
-                <span
-                  className="kit-chart-swatch"
-                  style={{ background: colorAt(index, item.color) }}
-                />
-                <span>{item.label}</span>
-              </span>
-              <span className="kit-donut-meta">
-                <span>{formatValue(item.value)}</span>
-                <span className="kit-donut-share">{share}%</span>
-              </span>
-            </div>
-          );
-        })}
+        {slices.map(({ item, index, stroke, sharePct }) => (
+          <div
+            key={`${item.label}-${index}`}
+            className={selected === index ? "kit-donut-row kit-donut-row-active" : "kit-donut-row"}
+            onMouseEnter={() => {
+              setKeyboardFocused(false);
+              setActiveIndex(index);
+            }}
+            onMouseLeave={() => setActiveIndex(null)}
+          >
+            <span className="kit-chart-legend-item">
+              <span className="kit-chart-swatch" style={{ background: stroke }} />
+              <span>{item.label}</span>
+            </span>
+            <span className="kit-donut-meta">
+              <span>{formatValue(item.value)}</span>
+              <span className="kit-donut-share">{sharePct}%</span>
+            </span>
+          </div>
+        ))}
       </div>
     </div>
   );
