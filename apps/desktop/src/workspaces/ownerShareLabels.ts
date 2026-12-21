@@ -1,9 +1,13 @@
 import { normalizeShareLabel, type ShareLabels } from "@dohc/security-contract/share-labels";
+import { isCanvasFolder } from "../canvasFolder";
 export async function ownerShareLabels(input: {
   rootPath: string;
   selector: { paths?: unknown; channelWireId?: unknown };
   groupName(wireId: string): Promise<string | null>;
   appName?(path: string): Promise<string | null>;
+  // A canvas's title, by its folder; and by its Room's wire id, for the Room half of a canvas share.
+  canvasName?(folder: string): Promise<string | null>;
+  roomCanvasName?(wireId: string): Promise<string | null>;
 }): Promise<ShareLabels> {
   const paths = Array.isArray(input.selector.paths)
     ? input.selector.paths.filter((p): p is string => typeof p === "string")
@@ -14,8 +18,17 @@ export async function ownerShareLabels(input: {
       .split(/[\\/]/)
       .at(-1) ?? "";
   const isGroup = typeof input.selector.channelWireId === "string";
-  const group = isGroup ? await input.groupName(input.selector.channelWireId as string) : null;
-  const app = !group && paths.length === 1 ? await input.appName?.(paths[0]!) : null;
+  const wireId = input.selector.channelWireId as string;
+  const group = isGroup
+    ? ((await input.roomCanvasName?.(wireId)) ?? (await input.groupName(wireId)))
+    : null;
+  const only = !group && paths.length === 1 ? paths[0]! : null;
+  const app =
+    only === null
+      ? null
+      : isCanvasFolder(only)
+        ? await input.canvasName?.(only)
+        : await input.appName?.(only);
   return {
     subjectName: normalizeShareLabel(
       group ??
@@ -39,9 +52,12 @@ export async function refreshOwnerShareLabels(input: {
   }>;
   labels(selector: { paths?: unknown; channelWireId?: unknown }): Promise<ShareLabels>;
   update(shareId: string, labels: ShareLabels): Promise<unknown>;
+  // Some label changed, so lists of these shares are read again.
+  changed?(): void;
 }): Promise<void> {
   const seen = new Set<string>();
   const failures: unknown[] = [];
+  let updated = false;
   for (const row of (await input.list()).granted) {
     if (
       row.revokedAtMs != null ||
@@ -55,11 +71,15 @@ export async function refreshOwnerShareLabels(input: {
     seen.add(row.shareId);
     try {
       const labels = await input.labels(row.selector);
-      if (labels.subjectName !== row.subjectName) await input.update(row.shareId, labels);
+      if (labels.subjectName !== row.subjectName) {
+        await input.update(row.shareId, labels);
+        updated = true;
+      }
     } catch (error) {
       failures.push(error);
     }
   }
+  if (updated) input.changed?.();
   if (failures.length)
     throw new AggregateError(failures, "Some share labels could not be refreshed.");
 }

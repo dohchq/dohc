@@ -1,6 +1,7 @@
 import type { AccessShareRow } from "@dohc/workspace-contracts/access";
 import { shareSubjectFallback } from "@dohc/security-contract/share-labels";
 import { basenameOf } from "../path";
+import { isCanvasFolder } from "../../canvasFolder";
 
 export type ShareSubjectKind = "missing" | "damaged" | "chat" | "workspace" | "version" | "path";
 
@@ -35,6 +36,11 @@ export function shareSubject(row: AccessShareRow): {
       selector.versionId === null || selector.versionId === "main" ? "Main" : selector.versionId;
     const name = row.subjectName ?? `Version ${version}`;
     return { kind: "version", name, folder: null, title: name, path: null };
+  }
+  // A canvas goes by its own name; its folder is an id.
+  if (rest.length === 0 && isCanvasFolder(first) && row.subjectName) {
+    const name = row.subjectName;
+    return { kind: "path", name, folder: null, title: name, path: first };
   }
   const slash = first.lastIndexOf("/");
   return {

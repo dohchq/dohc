@@ -69,3 +69,46 @@ it("does not overwrite saved labels after a lookup fails", async () => {
     }),
   ).rejects.toThrow("offline");
 });
+
+it("names a canvas and its Room by the canvas's title", async () => {
+  const base = {
+    rootPath: "C:/Shop",
+    groupName: async () => "Print fair 57c81b99-8a8",
+    canvasName: async (folder: string) =>
+      folder === "canvas-57c81b99-8a8c-49d0-a531-a3add98e1659" ? "Print fair" : null,
+    roomCanvasName: async (wireId: string) => (wireId === "room-wire" ? "Print fair" : null),
+  };
+  expect(
+    (
+      await ownerShareLabels({
+        ...base,
+        selector: { paths: ["canvas-57c81b99-8a8c-49d0-a531-a3add98e1659"] },
+      })
+    ).subjectName,
+  ).toBe("Print fair");
+  expect(
+    (await ownerShareLabels({ ...base, selector: { channelWireId: "room-wire" } })).subjectName,
+  ).toBe("Print fair");
+  // Any other channel keeps its own name.
+  expect(
+    (await ownerShareLabels({ ...base, selector: { channelWireId: "other" } })).subjectName,
+  ).toBe("Print fair 57c81b99-8a8");
+});
+
+it("says the shares changed only when it renamed one", async () => {
+  const refresh = async (subjectName: string) => {
+    const changed = vi.fn();
+    await refreshOwnerShareLabels({
+      workspaceId: "w",
+      list: async () => ({
+        granted: [{ shareId: "s", workspaceId: "w", selector: { paths: ["a.md"] }, subjectName }],
+      }),
+      labels: async () => ({ subjectName: "a.md" }),
+      update: async () => undefined,
+      changed,
+    });
+    return changed.mock.calls.length;
+  };
+  expect(await refresh("Old name")).toBe(1);
+  expect(await refresh("a.md")).toBe(0);
+});
