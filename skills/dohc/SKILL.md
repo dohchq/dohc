@@ -26,13 +26,13 @@ Read [Collections and datasets](references/collections-and-datasets.md) before w
 
 With `dohc_dataset` or `dohc dataset <verb> '<JSON>'`, use `descriptorPath` for `prepare`, `datasetPath` for Collection actions and neither for workspace or approval actions. Paths end in `dataset.json`. Approve with `preparationId` and `revisionSha256` from `revision.revisionSha256`. For `approveMigration` include `approvalDigest`. Check migration previews’ `boundApps` for incompatible apps and forms or ones needing refresh.
 
-Read [automations](references/automations.md) before editing `automations.yaml` or connecting webhooks. List existing automations and check the host. Only create incoming webhooks in a synced workspace you own. List before retrying.
+Read [automations](references/automations.md) before editing `automations.yaml` or connecting webhooks. Verify changes with `dohc_list_automations`. For incoming webhooks check the host, use a synced workspace you own and list before retrying.
 
 ## Build and publish
 
 A Personal app is private to you in a joined workspace. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
 
-Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
+Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 
 Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`. For a rewrite use a sibling app sharing the Collection and add compatible operations. Workspace Versions are for multi-file drafts. Creating one switches folders immediately. Compare before merging. Outside Main apps are read-only previews and cannot approve Collection changes.
 
