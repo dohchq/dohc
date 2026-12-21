@@ -434,6 +434,15 @@ it("allows owner sql and trace while refusing both on shared views", async () =>
     })
     .catch((error) => error);
   expect(isDatasetOwnerOnly(traceRefusal)).toBe(true);
+  const historyRefusal = await f
+    .handler("window", {
+      action: "history",
+      workspaceId: "workspace",
+      datasetPath: "data/dataset.json",
+      limit: 10,
+    })
+    .catch((error) => error);
+  expect(isDatasetOwnerOnly(historyRefusal)).toBe(true);
 });
 
 it("names a list by its id only in a received share, where the share's own data answers", async () => {

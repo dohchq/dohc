@@ -61,7 +61,7 @@ const folder = "canvas-b537f412-cb5f-483c-a3be-01fc7308c54e";
 const source = folder + "/fair/flyer.pdf";
 function setup(lists?: { id: string; name: string; open(): void }[]) {
   const open = vi.fn();
-  function panel(path: string) {
+  function panel(path: string, pending = false, offered = lists) {
     const ctx: CanvasContext = {
       workspaceId: "workspace",
       title: "Print fair",
@@ -84,12 +84,23 @@ function setup(lists?: { id: string; name: string; open(): void }[]) {
     };
     return (
       <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-        <CanvasHistory lists={lists} ctx={ctx} close={vi.fn()} openHomeHistory={vi.fn()} />
+        <CanvasHistory
+          lists={offered}
+          listsPending={pending}
+          ctx={ctx}
+          close={vi.fn()}
+          openHomeHistory={vi.fn()}
+        />
       </WorkspaceSessionProvider>
     );
   }
   const view = render(panel(folder));
-  return { ...view, open, switchCanvas: () => view.rerender(panel("canvas-two")) };
+  return {
+    ...view,
+    open,
+    switchCanvas: () => view.rerender(panel("canvas-two")),
+    sources: (pending: boolean, offered = lists) => view.rerender(panel(folder, pending, offered)),
+  };
 }
 function file(path: string, overrides: Partial<EngineMomentRecord> = {}): TimelineEntry {
   return {
@@ -434,4 +445,43 @@ it("opens an owner's list separately from file changes and retracts it on a poli
   fireEvent.click(screen.getByRole("button", { name: "Refresh history" }));
   await screen.findByText(/access rules/);
   expect(screen.queryByText("Orders · Stock")).toBeNull();
+});
+
+it("keeps a verified list in place through saves and waits for a successful retry after failure", async () => {
+  const saving = deferred<ListHistoryResult>();
+  const retry = deferred<ListHistoryResult>();
+  listHistory
+    .mockResolvedValueOnce(timelinePage([]))
+    .mockReturnValueOnce(saving.promise)
+    .mockReturnValueOnce(retry.promise);
+  const stock = { id: "stock", name: "Stock", open: vi.fn() };
+  const { sources } = setup([stock]);
+  const button = await screen.findByRole("button", { name: /Stock/ });
+  vi.useFakeTimers();
+  activity({ workspaceId: "workspace", paths: [source] });
+  await settle();
+  sources(true, [stock, { id: "other", name: "Other", open: vi.fn() }]);
+  expect(screen.queryByRole("button", { name: /Stock/ })).toBe(button);
+  expect(screen.queryByText("Other")).toBeNull();
+  sources(false);
+  await act(async () => saving.reject(new Error("read failed")));
+  expect(screen.queryByText("Stock")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(screen.queryByText("Stock")).toBeNull();
+  await act(async () => retry.resolve(timelinePage([])));
+  expect(screen.getByText("Stock")).toBeTruthy();
+});
+
+it("drops withdrawn list actions during listing refresh and does not revive them on retry", async () => {
+  listHistory.mockResolvedValue(timelinePage([]));
+  const { sources } = setup([{ id: "stock", name: "Stock", open: vi.fn() }]);
+  const button = await screen.findByRole("button", { name: /Stock/ });
+  sources(true);
+  expect(screen.queryByRole("button", { name: /Stock/ })).toBe(button);
+  sources(true, []);
+  expect(screen.queryByText("Stock")).toBeNull();
+  sources(true);
+  expect(screen.queryByText("Stock")).toBeNull();
+  sources(false);
+  expect(screen.getByText("Stock")).toBeTruthy();
 });

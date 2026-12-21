@@ -55,6 +55,7 @@ type Props = {
   openHomeHistory?: () => void;
   addToDraft?: (answer: string) => void;
   lists?: { id: string; name: string; open(): void }[];
+  listsPending?: boolean;
 };
 
 export function CanvasHistory(props: Props) {
@@ -64,7 +65,8 @@ export function CanvasHistory(props: Props) {
   );
 }
 
-function Timeline({ ctx, close, openHomeHistory, addToDraft, lists }: Props) {
+function Timeline(props: Props) {
+  const { ctx, close, openHomeHistory, addToDraft } = props;
   const { workspaceId, folder } = ctx;
   const [selection, select] = useState<string[]>();
   const [help, setHelp] = useState(false);
@@ -93,6 +95,18 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft, lists }: Props) {
   const result = query.value;
   const blocked = result?.status === "policy-unreadable";
   const ready = result?.status === "ready" && result.workspaceId === workspaceId ? result : null;
+  // Keep verified links still offered by the current widgets through a save.
+  // A retry clears the query error before its answer, so forget withdrawn links.
+  const [verified, setVerified] = useState(() => new Map<string, string>());
+  const known = (list: { id: string; name: string }) => verified.get(list.id) === list.name;
+  const lists =
+    !ready || query.error
+      ? undefined
+      : props.listsPending || query.pending
+        ? props.lists?.filter(known)
+        : props.lists;
+  const next = new Map(lists?.map(({ id, name }) => [id, name]));
+  if (verified.size !== next.size || lists?.some((list) => !known(list))) setVerified(next);
   const message = blocked
     ? "History is hidden until dohc can read the workspace’s access rules."
     : query.error || (result?.status === "ready" && !ready)
@@ -196,11 +210,10 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft, lists }: Props) {
         <section aria-label="What’s included?" tabIndex={0}>
           <h3>What’s included?</h3>
           <p>
-            History shows layout and file changes in this canvas. It excludes edits inside apps and
-            changes to files stored elsewhere.{" "}
+            History shows layout and file changes in this canvas.{" "}
             {lists?.length
-              ? "Open a list to see changes across all its tables and canvases."
-              : "List changes have their own history."}
+              ? "It excludes edits inside apps and changes to files stored elsewhere. Open a list to see changes across all its tables and canvases."
+              : "It excludes edits inside apps and lists, and changes to files stored elsewhere."}
           </p>
           <p>
             Files open as they are now. To bring back a widget, use Undo right after removing it or
@@ -209,7 +222,7 @@ function Timeline({ ctx, close, openHomeHistory, addToDraft, lists }: Props) {
         </section>
       )}
       <section hidden={help} aria-label="Canvas changes" tabIndex={0} aria-busy={query.pending}>
-        {ready && !query.error && !query.pending && !!lists?.length && (
+        {!!lists?.length && (
           <>
             <h3>Lists on this canvas</h3>
             {lists.map((list) => (

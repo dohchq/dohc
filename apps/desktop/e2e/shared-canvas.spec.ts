@@ -85,6 +85,7 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       await changes.getByRole("button", { name: /Stock.*All changes to this list/ }).click();
       const history = canvasWidget(owner.page, "Stock").getByTestId("collection-history-panel");
       await expect(history).toContainText("History of Stock");
+      await expect(history).toBeFocused();
       await expect(history.locator("summary").first()).toContainText(/Edited|records\.edit/);
       await history.locator("summary").first().click();
       await expect(
@@ -121,7 +122,6 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
           { workspaceId: received, datasetId: prices.datasetId, ...input },
         );
       const tries = [
-        await asRecipient({ action: "history", datasetId: stock.datasetId, limit: 10 }),
         await asRecipient({ action: "describe" }),
         await asRecipient({
           action: "invoke",
@@ -134,7 +134,6 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       ];
       for (const answer of tries) {
         expect(answer).not.toContain("Secret price");
-        expect(answer).not.toContain('"kind":"history"');
         expect(answer).not.toContain('"kind":"description"');
         expect(answer).not.toContain('"kind":"invoked"');
       }

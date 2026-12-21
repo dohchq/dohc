@@ -87,7 +87,8 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
-import { basenameOf, isHtmlPath } from "../path";
+import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
@@ -932,6 +933,7 @@ function Desk({
     load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
   });
   const refresh = existing.retry;
+  const [sourcesChanging, setSourcesChanging] = useState(false);
   const listed = existing.value ?? initial.files;
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
   const stableFiles = useRef(listed.files);
@@ -1230,9 +1232,20 @@ function Desk({
       paths.filter((_, i) => !found[i]),
     );
   }, [present.value]);
+  // A new set of widget references must not cancel a pending visibility check.
+  const listing = useMemo(
+    () =>
+      createActivityCoalescer(() => {
+        setSourcesChanging(false);
+        void refresh();
+      }),
+    [refresh],
+  );
+  useEffect(() => () => listing.cancel(), [listing]);
   useEffect(() => {
-    const listing = createActivityCoalescer(() => void refresh());
     const reread = (paths: readonly string[]) => bump(setChangedFiles, paths);
+    const changesLists = (path: string) =>
+      isDatasetDescriptor(path) || isWorkspaceVisibilityPolicyPath(path, bridge().platform);
     const refs = createActivityCoalescer(() => {
       const due = held.current;
       held.current = [];
@@ -1260,6 +1273,7 @@ function Desk({
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
+      if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
       if (
         activityMovesSources(
           { ...e, ...(paths ? { paths } : {}) },
@@ -1271,10 +1285,9 @@ function Desk({
     });
     return () => {
       stop();
-      listing.cancel();
       refs.cancel();
     };
-  }, [workspaceId, refresh, refreshLayouts, lookup.retry, present.retry]);
+  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2959,13 +2972,13 @@ function Desk({
                 close();
                 addAnswerToRoom(ctx, answer);
               }}
+              listsPending={existing.pending || lookup.pending}
               lists={
                 current &&
                 !unreadable &&
                 lookup.value &&
-                !lookup.pending &&
+                !sourcesChanging &&
                 !lookup.error &&
-                !existing.pending &&
                 !existing.error
                   ? listHistoryCards(
                       current.layout.cards,
