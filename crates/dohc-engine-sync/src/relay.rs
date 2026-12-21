@@ -880,13 +880,30 @@ pub struct RelaySyncClient<T> {
 /// the row that waited, with every count, change and fact the pass had
 /// gathered: a fresh pass would skip the rows already applied and report
 /// none of it. A new request starts empty.
+///
+/// It also keeps a received canvas's Comments that the request's last run
+/// recorded and sent, while their answer waits for the next run.
 #[derive(Clone, Default)]
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
     std::sync::Arc<std::sync::Mutex<Option<FetchPullToken>>>,
     std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
+    std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
 );
+
+/// A received canvas's recorded Comments that only this request has sent,
+/// as one batch or, with `singly`, one op at a time from the record's start.
+/// The transport holds the answer to that send for the request's next run,
+/// which alone may read it as the only answer they had. A crash or a new
+/// request forgets this, so the record reads as one that went unanswered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AwaitedSharePush {
+    workspace_id: String,
+    share_id: String,
+    unanswered: UnansweredBatch,
+    singly: bool,
+}
 
 struct ShareLogReads {
     pull: (String, i64),
@@ -1239,6 +1256,49 @@ impl PullContinuation {
             reads.pages_decided = page;
         }
         true
+    }
+
+    /// Keeps that this run sent the share's recorded `unanswered`, and that
+    /// the transport holds the answer for the next run.
+    fn await_share_push(
+        &self,
+        workspace_id: &str,
+        share_id: &str,
+        unanswered: UnansweredBatch,
+        singly: bool,
+    ) {
+        *self
+            .4
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AwaitedSharePush {
+            workspace_id: workspace_id.to_owned(),
+            share_id: share_id.to_owned(),
+            unanswered,
+            singly,
+        });
+    }
+
+    /// How the last run sent the share's `recorded` batch, when only this
+    /// request sent it: `Some(singly)`. Each run reads this once.
+    fn take_awaited_share_push(
+        &self,
+        workspace_id: &str,
+        share_id: &str,
+        recorded: Option<UnansweredBatch>,
+    ) -> Option<bool> {
+        let mut awaited = self
+            .4
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if awaited.as_ref().is_none_or(|awaited| {
+            awaited.workspace_id != workspace_id || awaited.share_id != share_id
+        }) {
+            return None;
+        }
+        awaited
+            .take()
+            .filter(|awaited| Some(awaited.unanswered) == recorded)
+            .map(|awaited| awaited.singly)
     }
 
     #[cfg(test)]
@@ -5191,6 +5251,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         // Only a received canvas's Comments are ever set aside unsent, so only
         // they record a batch before it goes.
         let record = matches!(scope, SharedPushScope::FileComments);
+        let own =
+            self.continuation
+                .take_awaited_share_push(workspace_id, share_id, state.unanswered);
         if let (Some(unanswered), Some(recorded_dense)) = (state.unanswered, state.dense_seq) {
             let sent = self.resend_unanswered(
                 store,
@@ -5199,7 +5262,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 identity,
                 scope,
                 (state.scanned_seq, recorded_dense),
-                unanswered,
+                (unanswered, own),
                 faults,
             )?;
             pushed = sent.pushed;
@@ -5324,7 +5387,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// the batch and records it as unanswered in one write before it goes,
     /// from `after`, the scan position before it. An answer, which means the
     /// relay stored nothing, puts the push back before the batch. No answer
-    /// keeps the record for the next push at Comment.
+    /// keeps the record for the next push at Comment. A send the transport
+    /// answers on the request's next run stays this request's own until then.
     fn send_shared_batch(
         &self,
         store: &mut EngineStore,
@@ -5356,27 +5420,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         match self.send_shared_ops(share_id, batch.iter().map(|(_, op)| op.clone()).collect()) {
             Ok(pushed) => {
-                if record {
-                    write_shared_push_record(
-                        store,
-                        workspace_id,
-                        share_id,
-                        *last_local,
-                        last.origin_seq,
-                        None,
-                        None,
-                        faults,
-                    )?;
-                } else {
-                    write_shared_push_state(
-                        store,
-                        workspace_id,
-                        share_id,
-                        *last_local,
-                        last.origin_seq,
-                        faults,
-                    )?;
-                }
+                write_shared_push_record(
+                    store,
+                    workspace_id,
+                    share_id,
+                    *last_local,
+                    last.origin_seq,
+                    None,
+                    None,
+                    faults,
+                )?;
                 return Ok(SharedBatchSent {
                     pushed,
                     set_aside: 0,
@@ -5385,17 +5438,26 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
             Err(RelayError::ShareOperationRejected) => {}
             Err(error) => {
-                if record && !relay_may_hold_push(&error) {
-                    write_shared_push_record(
-                        store,
-                        workspace_id,
-                        share_id,
-                        after,
-                        unanswered.dense,
-                        None,
-                        None,
-                        faults,
-                    )?;
+                if record {
+                    if self.transport.request_pending() {
+                        self.continuation.await_share_push(
+                            workspace_id,
+                            share_id,
+                            unanswered,
+                            false,
+                        );
+                    } else if !relay_may_hold_push(&error) {
+                        write_shared_push_record(
+                            store,
+                            workspace_id,
+                            share_id,
+                            after,
+                            unanswered.dense,
+                            None,
+                            None,
+                            faults,
+                        )?;
+                    }
                 }
                 return Err(error);
             }
@@ -5404,7 +5466,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             scanned_seq: *last_local,
             dense_seq: last.origin_seq,
             unanswered,
-            fresh: true,
+            send: RecordedSend::Own { awaited: false },
         });
         self.send_shared_ops_singly(store, workspace_id, share_id, batch, held, faults)
     }
@@ -5415,6 +5477,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// nothing of the earlier send, so the record stays, and a share lowered
     /// to View still never sets these aside. The scan position never moves
     /// back, past the posts set aside since.
+    ///
+    /// With `own`, only this request sent them, in its last run, as one batch
+    /// or with `Some(true)` one op at a time, and the transport holds that
+    /// answer. It is then the only answer they had, as for a fresh batch.
     #[allow(clippy::too_many_arguments)]
     fn resend_unanswered(
         &self,
@@ -5424,7 +5490,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         identity: &crate::journal::SyncIdentity,
         scope: SharedPushScope<'_>,
         (scanned_seq, recorded_dense): (i64, i64),
-        unanswered: UnansweredBatch,
+        (unanswered, own): (UnansweredBatch, Option<bool>),
         faults: &dyn FaultInjector,
     ) -> Result<SharedBatchSent, RelayError> {
         let mut batch = Vec::new();
@@ -5487,7 +5553,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 dense_seq: unanswered.dense,
             });
         }
-        if batch.len() <= crate::MAX_PUSH_OPS_PER_BATCH {
+        let mut send = match own {
+            Some(_) => RecordedSend::Own { awaited: true },
+            None => RecordedSend::Unanswered,
+        };
+        if own != Some(true) && batch.len() <= crate::MAX_PUSH_OPS_PER_BATCH {
             match self.send_shared_ops(share_id, batch.iter().map(|(_, op)| op.clone()).collect()) {
                 Ok(pushed) => {
                     write_shared_push_record(
@@ -5506,15 +5576,39 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         dense_seq,
                     });
                 }
-                Err(RelayError::ShareOperationRejected) => {}
-                Err(error) => return Err(error),
+                Err(RelayError::ShareOperationRejected) => {
+                    if own.is_some() {
+                        send = RecordedSend::Own { awaited: false };
+                    }
+                }
+                Err(error) => {
+                    // Only this request sent them, so an answer means the
+                    // relay stored none. A send the transport holds no
+                    // answer for leaves the last run's unread: it stays.
+                    if own.is_some()
+                        && !self.transport.request_pending()
+                        && !relay_may_hold_push(&error)
+                    {
+                        write_shared_push_record(
+                            store,
+                            workspace_id,
+                            share_id,
+                            unanswered.after,
+                            unanswered.dense,
+                            None,
+                            None,
+                            faults,
+                        )?;
+                    }
+                    return Err(error);
+                }
             }
         }
         let held = HeldBatch {
             scanned_seq,
             dense_seq: recorded_dense,
             unanswered,
-            fresh: false,
+            send,
         };
         self.send_shared_ops_singly(store, workspace_id, share_id, &batch, Some(held), faults)
     }
@@ -5543,6 +5637,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             dense_seq: first.origin_seq - 1,
         };
         let mut settled = held.map_or(-1, |held| held.unanswered.after);
+        let mut recorded = held.map(|held| held.unanswered);
+        let mut awaited = held.is_some_and(|held| held.send == RecordedSend::Own { awaited: true });
         for (index, (local_seq, op)) in batch.iter().enumerate() {
             let origin_seq = sent
                 .dense_seq
@@ -5565,23 +5661,39 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     true
                 }
                 Err(error) => {
-                    // A batch this push recorded reached the relay only in
-                    // the sends it answered, so the rest goes again from here.
-                    if held.is_some_and(|held| held.fresh) && !relay_may_hold_push(&error) {
-                        write_shared_push_record(
-                            store,
-                            workspace_id,
-                            share_id,
-                            settled,
-                            sent.dense_seq,
-                            None,
-                            None,
-                            faults,
-                        )?;
+                    // A batch only this request sent reached the relay only
+                    // in the sends it answered, so the rest goes again from
+                    // here. A send answered on the next run stays its own
+                    // until then, unless this run found no answer it awaited.
+                    if let (Some(held), Some(recorded)) = (held, recorded)
+                        && held.send != RecordedSend::Unanswered
+                    {
+                        if self.transport.request_pending() {
+                            if !awaited {
+                                self.continuation.await_share_push(
+                                    workspace_id,
+                                    share_id,
+                                    recorded,
+                                    true,
+                                );
+                            }
+                        } else if !relay_may_hold_push(&error) {
+                            write_shared_push_record(
+                                store,
+                                workspace_id,
+                                share_id,
+                                settled,
+                                sent.dense_seq,
+                                None,
+                                None,
+                                faults,
+                            )?;
+                        }
                     }
                     return Err(error);
                 }
             };
+            awaited = false;
             match held {
                 Some(held) => {
                     let rest = (index + 1 < batch.len()).then_some(UnansweredBatch {
@@ -5589,6 +5701,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         through: held.unanswered.through,
                         dense: sent.dense_seq,
                     });
+                    recorded = rest;
                     write_shared_push_record(
                         store,
                         workspace_id,
@@ -8161,9 +8274,19 @@ struct HeldBatch {
     /// The relay sequence the push state keeps while the record stands.
     dense_seq: i64,
     unanswered: UnansweredBatch,
-    /// Recorded by this push, so an answer now means the relay holds none
-    /// of what it has not yet taken.
-    fresh: bool,
+    send: RecordedSend,
+}
+
+/// Who sent a recorded batch before this run's sends of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedSend {
+    /// A send that never heard back, so the relay may hold any of it
+    /// whatever these sends hear.
+    Unanswered,
+    /// Only this request, so an answer now means the relay holds none of
+    /// what it has not yet taken. With `awaited`, this run's first send is
+    /// one the last run made, and the transport holds its answer.
+    Own { awaited: bool },
 }
 
 /// Sets aside every post in `scope` not yet sent, sending none, and moves the
