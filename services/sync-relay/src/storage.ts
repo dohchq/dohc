@@ -185,7 +185,7 @@ import * as agentConnectionStorage from "./storage/agentConnections";
 import * as personalAgentStorage from "./storage/personalAgents";
 import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
-import { canvasShareRecipient } from "./storage/canvasShares";
+import { canvasShareOf, canvasShareRecipient } from "./storage/canvasShares";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
 import * as handoffStorage from "./storage/handoff";
@@ -2094,6 +2094,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   undoShareRemoval(input: Parameters<typeof shareRemovalStorage.undoShareRemoval>[1]) {
     return shareRemovalStorage.undoShareRemoval(this, input);
+  }
+
+  canvasRoomShareId(shareId: string) {
+    const link = canvasShareOf(this, shareId);
+    return link?.part === "canvas" ? link.roomShareId : null;
   }
 
   canvasShareRecipient(shareId: string) {

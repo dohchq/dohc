@@ -702,6 +702,24 @@ describe("sharing a canvas", () => {
     expect(JSON.stringify(listed)).not.toContain(ids.roomShareId);
   });
 
+  it("tells its recipient which share is its Room, and nothing about the owner's home", async () => {
+    const f = await setup();
+    const ids = await shared(f.h, {});
+    const canvas = await json(await f.h(request(BEN, `/sync/shares/${ids.shareId}`)));
+    expect(canvas.roomShareId).toBe(ids.roomShareId);
+    expect(canvas).not.toHaveProperty("workspaceId");
+    const room = await json(await f.h(request(BEN, `/sync/shares/${ids.roomShareId}`)));
+    expect(room).not.toHaveProperty("roomShareId");
+    expect(room).not.toHaveProperty("workspaceId");
+    const listed = (await json(await f.h(request(BEN, "/sync/shares?received=true")))) as {
+      received: Array<Record<string, unknown>>;
+    };
+    expect(listed.received.find((row) => row.shareId === ids.shareId)?.roomShareId).toBe(
+      ids.roomShareId,
+    );
+    expect(JSON.stringify(listed)).not.toContain(WS);
+  });
+
   it("ends by its grant too, and Undo of that brings the Room back", async () => {
     const f = await setup();
     const ids = await shared(f.h, { access: "view" });

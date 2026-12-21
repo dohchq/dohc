@@ -50,7 +50,7 @@ export function showsGranterEmail(selectorJson: string): boolean {
 
 // A workspace share's grants carry a file level; chat and Group grants carry a chat level.
 export function createShareSummaries(
-  storage: Pick<SyncRelayStorage, "findChannelCreateKind"> & {
+  storage: Pick<SyncRelayStorage, "findChannelCreateKind" | "canvasRoomShareId"> & {
     readonly members: Pick<WorkspaceMembers, "roleOf">;
   } & Partial<Pick<SyncRelayStorage, "memberReach">>,
   labels: (
@@ -239,9 +239,12 @@ export function createShareSummaries(
     // access is share-scoped, and the granter's workspace identity is not
     // theirs to see. Only the detail route adds a recipient source handle.
     const base = shareSummaryBase(row, "member");
+    // A canvas share names its Room's share, which the same recipient holds.
+    const roomShareId = storage.canvasRoomShareId(row.share.shareId);
     return {
       ...base,
       ...workspaceRoleOfRow(row, base.selector),
+      ...(roomShareId ? { roomShareId } : {}),
       granterUserId: row.share.granterUserId,
       granterEmail,
       sharerName,
