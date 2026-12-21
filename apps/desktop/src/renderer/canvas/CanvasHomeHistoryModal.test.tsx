@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
+import { Overlay } from "../Overlay";
 import { CanvasHomeHistoryModal } from "./CanvasHomeHistoryModal";
 
 const mocks = vi.hoisted(() => ({
@@ -117,5 +118,44 @@ describe("CanvasHomeHistoryModal", () => {
       window.dispatchEvent(new CustomEvent(EDIT_HISTORY_EVENTS.undo, { cancelable: true }));
     });
     await waitFor(() => expect(mocks.undoRun).toHaveBeenCalledTimes(2));
+  });
+  it("leaves the undo shortcut to a dialog open over History", async () => {
+    const modal = (above: boolean) => (
+      <>
+        <CanvasHomeHistoryModal
+          workspaceId="ws-1"
+          initialMoment={{ momentId: "moment-1", path: "notes/a.md" }}
+          beginLineageOperation={async () => () => undefined}
+          onRestored={vi.fn()}
+          onOpenFile={vi.fn()}
+          onStopAndRestore={vi.fn()}
+          onError={vi.fn()}
+          onSettled={vi.fn()}
+          onClose={vi.fn()}
+        />
+        {above ? (
+          <Overlay onClose={vi.fn()} panelProps={{ "aria-label": "Undo run" }}>
+            <button type="button" disabled>
+              Undo run
+            </button>
+          </Overlay>
+        ) : null}
+      </>
+    );
+    const { rerender } = render(modal(true));
+    await screen.findByTestId("mock-diff");
+    // A button that turns disabled as it runs leaves the focus on the page.
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(EDIT_HISTORY_EVENTS.undo, { cancelable: true }));
+    });
+    expect(mocks.undoRun).not.toHaveBeenCalled();
+
+    // Once that dialog closes, the shortcut undoes the restore again.
+    rerender(modal(false));
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(mocks.undoRun).toHaveBeenCalledTimes(1));
   });
 });

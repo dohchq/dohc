@@ -12,6 +12,7 @@ import { EngineMomentDiffPage, type ActiveUndoHandler } from "../workbench/Engin
 import { HistoryHiddenState } from "../workbench/HistoryPolicyStates";
 import { momentDiffTabPath } from "../workbench/workbenchState";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { topModalPanel } from "../modalFocus";
 
 export type SelectedHistoryMoment = {
   momentId: string;
@@ -46,6 +47,7 @@ export function CanvasHomeHistoryModal(props: {
   const [selected, setSelected] = useState<SelectedHistoryMoment | null>(initialMoment ?? null);
   const issueRef = useRef(0);
   const activeUndoRef = useRef<ActiveUndoHandler | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [historyAnswer, setHistoryAnswer] = useState<object | null>(null);
 
   // Keep latest callbacks in a ref so parent re-renders (e.g. sync polls) never
@@ -90,6 +92,9 @@ export function CanvasHomeHistoryModal(props: {
     const platform = bridge().platform;
     const runUndo = (event: Event) => {
       const undo = activeUndoRef.current;
+      // A dialog over History, such as Undo run, keeps the shortcut even
+      // when its focus has fallen to the page.
+      if (topModalPanel() !== panelRef.current) return;
       if (!undo || !undo.acceptsEvent(event)) return;
       event.preventDefault();
       void undo.run().catch((error: unknown) => {
@@ -170,6 +175,7 @@ export function CanvasHomeHistoryModal(props: {
   return (
     <Overlay
       onClose={props.onClose}
+      panelRef={panelRef}
       panelProps={{
         ...dialogPanel(title),
         "data-testid": "canvas-home-history-modal",
