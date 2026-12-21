@@ -77,27 +77,38 @@ it("reconstructs a checkpoint segment only at the start of an ordered owner drai
 });
 
 it.each([
-  "current_path='other.md',selector_paths_json='[\"other.md\"]' WHERE delivery_id='d-0'",
-  "restore_fence_generation=restore_fence_generation+1 WHERE delivery_id='d-0'",
-  "update_bytes=x'00' WHERE delivery_id='d-1'",
-])("rechecks the journal before acknowledging a row after a change to %s", (change) => {
-  const { f, store, coordinates } = owner();
-  try {
-    const capture = store.openOwnerDelivery(coordinates);
-    const nextAck = (localYDocSequence: number) => ({
-      ...store.nextOwnerApplication(capture)!.metadata.accepted.receipt,
-      localYDocSequence,
-      applicationReplayed: false,
-    });
-    store.acknowledgeOwnerDeliveryApplication(capture, nextAck(2));
-    const ack = nextAck(3);
-    f.write((db) => db.exec("UPDATE sync_relay_live_update_journal SET " + change));
-    expect(() => store.acknowledgeOwnerDeliveryApplication(capture, ack)).toThrow(/damaged/);
-    expect(store.ownerDeliveryProgress(capture).terminal?.deliveryId).toBe("d-0");
-  } finally {
-    f.close();
-  }
-});
+  [
+    "external",
+    "current_path='other.md',selector_paths_json='[\"other.md\"]' WHERE delivery_id='d-0'",
+  ],
+  ["external", "restore_fence_generation=restore_fence_generation+1 WHERE delivery_id='d-0'"],
+  ["local", "restore_fence_generation=restore_fence_generation+1 WHERE delivery_id='d-0'"],
+  ["local", "update_bytes=x'00' WHERE delivery_id='d-1'"],
+])(
+  "rechecks the journal before acknowledging a row after a %s change to %s",
+  (connection, change) => {
+    const { f, store, coordinates } = owner();
+    try {
+      const capture = store.openOwnerDelivery(coordinates);
+      const nextAck = (localYDocSequence: number) => ({
+        ...store.nextOwnerApplication(capture)!.metadata.accepted.receipt,
+        localYDocSequence,
+        applicationReplayed: false,
+      });
+      store.acknowledgeOwnerDeliveryApplication(capture, nextAck(2));
+      const ack = nextAck(3);
+      const sql = "UPDATE sync_relay_live_update_journal SET " + change;
+      if (connection === "local") {
+        const storage = f.storage as StorageContext;
+        storage.quietTx(() => storage.db.exec(sql));
+      } else f.write((db) => db.exec(sql));
+      expect(() => store.acknowledgeOwnerDeliveryApplication(capture, ack)).toThrow(/damaged/);
+      expect(store.ownerDeliveryProgress(capture).terminal?.deliveryId).toBe("d-0");
+    } finally {
+      f.close();
+    }
+  },
+);
 
 it.each([true, false])("checks author coverage before accepting a checkpoint, due=%s", (due) => {
   const { f, store, coordinates } = owner();

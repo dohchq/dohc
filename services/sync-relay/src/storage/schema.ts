@@ -1957,8 +1957,9 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeLiveJournalPersonalAuthority(db);
   // Owner ACKs and unrelated writes must not invalidate an ordered journal
   // read. Track journal changes on this connection, including cascades.
-  db.exec(`CREATE TEMP TABLE IF NOT EXISTS owner_journal_revision (revision INTEGER NOT NULL);
-    INSERT INTO temp.owner_journal_revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM temp.owner_journal_revision);`);
+  // An explicit INSERT would advance total_changes() and the deployment's
+  // continuity stamp even when opening an unchanged store.
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS owner_journal_revision AS SELECT 0 AS revision");
   for (const event of ["INSERT", "UPDATE", "DELETE"]) {
     db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS owner_journal_${event} AFTER ${event} ON main.${LIVE_JOURNAL_TABLE}
       BEGIN UPDATE owner_journal_revision SET revision = revision + 1; END`);
