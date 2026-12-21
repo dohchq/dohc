@@ -348,6 +348,7 @@ export function CanvasRuntimeHost(props: {
     if (statusReady) void retrySyncStatus();
   }, [statusReady, retrySyncStatus]);
 
+  const [listSession, setListSession] = useState({ ready: true, revision: 0 });
   useEffect(() => {
     if (!statusReady) return;
     const coalescer = createActivityCoalescer(() => {
@@ -360,7 +361,8 @@ export function CanvasRuntimeHost(props: {
       }
       coalescer.schedule();
     });
-    const stopCloud = bridge().onCloudSessionChanged(() => {
+    const stopCloud = bridge().onCloudSessionChanged(({ phase }) => {
+      setListSession(({ revision }) => ({ ready: phase === "ready", revision: revision + 1 }));
       coalescer.schedule();
     });
     return () => {
@@ -1197,9 +1199,32 @@ export function CanvasRuntimeHost(props: {
   const fields = useSyncExternalStore(subscribeToCollectionFieldWrites, () =>
     collectionFieldDelivery(workspaceId),
   );
-  const listDelivery = fields === "attention" ? fields : (table ?? fields);
+  // Read unmounted lists on open, account changes and queue drain.
+  const readLists = ready && !!workspace.sync && listSession.ready;
+  const savedList = useWorkspaceQuery(session, {
+    key: JSON.stringify(["list-delivery", listSession, readLists]),
+    manual: !readLists,
+    load: async () =>
+      (
+        await bridge().listWorkspaceFiles({
+          workspaceId,
+          allowCached: true,
+          includeListDelivery: true,
+        })
+      ).files.find((file) => file.listChangesWaiting)?.path ?? null,
+  });
+  const lastTable = useRef(table);
+  useEffect(() => {
+    if (lastTable.current && !table && (savedList.value || savedList.pending))
+      void savedList.retry();
+    lastTable.current = table;
+  }, [table, savedList.value, savedList.retry, savedList.pending]);
+  const checkingLists = !!workspace.sync && syncState === "synced" && savedList.value === undefined;
+  const listDelivery =
+    fields === "attention" ? fields : (table ?? fields ?? (savedList.value ? "waiting" : null));
   const showSyncPill =
     workspace.sync === "on" ||
+    syncStatus?.syncPause !== undefined ||
     cloudStatus?.workspaceSynced === true ||
     notices.failedSaves > 0 ||
     listDelivery !== null ||
@@ -1220,8 +1245,10 @@ export function CanvasRuntimeHost(props: {
       <div className="flex items-center gap-1">
         {showSyncPill ? (
           <WorkspaceSyncStatus
-            syncStatus={syncStatus}
-            onCheckStatus={stale ? refreshSyncStatus : undefined}
+            syncStatus={checkingLists ? null : syncStatus}
+            onCheckStatus={
+              stale ? refreshSyncStatus : savedList.error ? savedList.retry : undefined
+            }
             listDelivery={listDelivery}
             onOpenPage={openHomeFile}
             onReviewList={() => {
@@ -1229,6 +1256,7 @@ export function CanvasRuntimeHost(props: {
                 (entry) => entry.workspaceId === workspaceId,
               );
               if (failed) return openHomeFile(collectionFile(failed.collectionPath));
+              if (!table && savedList.value) return openHomeFile(savedList.value);
               showTableChanges(workspaceId);
               notices.openNotices();
             }}
@@ -1247,9 +1275,14 @@ export function CanvasRuntimeHost(props: {
     ),
     [
       showSyncPill,
+      checkingLists,
       stale,
       refreshSyncStatus,
       listDelivery,
+      table,
+      savedList.value,
+      savedList.error,
+      savedList.retry,
       workspaceId,
       openHomeFile,
       notices.syncFailureNotice.retry,

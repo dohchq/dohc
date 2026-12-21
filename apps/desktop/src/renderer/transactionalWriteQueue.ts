@@ -1875,7 +1875,7 @@ export function subscribeToTableChanges(listener: () => void): () => void {
   anyChange.add(listener);
   return () => anyChange.delete(listener);
 }
-type TableDelivery = "attention" | "waiting" | "pending" | null;
+export type TableDelivery = "attention" | "waiting" | "pending" | null;
 export function tableDelivery(workspaceId: string): TableDelivery {
   let result: TableDelivery = null;
   for (const queue of queues.values()) {

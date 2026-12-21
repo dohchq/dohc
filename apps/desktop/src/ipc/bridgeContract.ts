@@ -766,6 +766,7 @@ export const RetryOwnerLiveSharePayload = WorkspaceIdPayload.extend({
 export type RetryOwnerLiveSharePayload = z.infer<typeof RetryOwnerLiveSharePayload>;
 
 export const ListWorkspaceFilesPayload = WorkspaceIdPayload.extend({
+  includeListDelivery: z.literal(true).optional(),
   filePath: PATH_STRING.optional(),
   // Activity refreshes may reuse main's last complete listing. Every other
   // caller omits this and forces a disk/share walk, so direct mutations and
@@ -776,6 +777,7 @@ export type ListWorkspaceFilesPayload = z.infer<typeof ListWorkspaceFilesPayload
 
 export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
+  listChangesWaiting: z.literal(true).optional(),
   kind: z.enum(["file", "database"]),
   // Optional page emoji, read from the file's `icon` frontmatter key. The
   // explorer shows it in place of the generic file glyph. Read-only metadata,

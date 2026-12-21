@@ -4,6 +4,7 @@ import type { SyncStatusResult } from "../../ipc/bridgeContract";
 import { queueHoldsNote } from "../fileViewHost";
 import { unwrittenKeptEdits } from "../shell/liveTryAgain";
 import { formatChatTime } from "../time";
+import type { TableDelivery } from "../transactionalWriteQueue";
 import { usePendingPhase } from "../ui/useShownAfter";
 
 // A pass in flight is syncing, never saving: the files are already on disk.
@@ -192,24 +193,19 @@ function saveFailedLabel(syncStatus: SyncStatusResult | null, failedSaves: numbe
   return `Could not save ${failedSaves} ${failedSaves === 1 ? "file" : "files"}`;
 }
 
-type ListDelivery = "attention" | "waiting" | "pending" | null;
-type Delivery = {
-  label: string;
-  detail?: string;
-  dot: DotKind;
-  action?: () => void;
-};
+function mark(dot: DotKind, label: string, action?: () => void, detail = label) {
+  return { dot, label, action, detail };
+}
 
 // A file sync pass does not settle the list queue or a live page. Use
 // coarse states here. Individual edits and paths stay in their editors.
 function outstanding(
   status: SyncStatusResult | null,
-  list: ListDelivery,
+  list: TableDelivery,
   notices?: () => void,
   reviewList?: () => void,
-): Delivery | undefined {
-  if (list === "attention")
-    return { label: "Check list changes", dot: "attention", action: reviewList };
+) {
+  if (list === "attention") return mark("attention", "Check list changes", reviewList);
   if (!status) return;
   if (
     status.heldFiles?.length ||
@@ -218,38 +214,23 @@ function outstanding(
     status.fileObservationFailure ||
     status.historyCaptureFailed
   )
-    return { label: "Check file changes", dot: "attention", action: notices };
+    return mark("attention", "Check file changes", notices);
   if (
     status.ownerLiveQuarantines?.some((row) => queueHoldsNote(row) || unwrittenKeptEdits(row)) ||
     status.ownerLiveStopFailures?.length ||
     status.ownerLivePausedPaths?.length ||
     status.hasOwnerLiveRefusals
   )
-    return { label: "Check page changes", dot: "attention", action: notices };
-  if (status.collectionsWaitingForSync)
-    return {
-      label: "List updates waiting",
-      dot: status.collectionsWaitingForSync === "reopen" ? "attention" : "waiting",
-      action: notices,
-    };
-  if (list === "waiting")
-    return { label: "List changes waiting", dot: "waiting", action: reviewList };
+    return mark("attention", "Check page changes", notices);
+  if (status.collectionsWaitingForSync) {
+    const reopen = status.collectionsWaitingForSync === "reopen";
+    return mark(reopen ? "attention" : "waiting", "List updates waiting", notices);
+  }
+  if (list === "waiting") return mark("waiting", "List changes waiting", reviewList);
   if (status.notSentWhileOpen?.length || status.pendingShareWhileOpen?.length)
-    return { label: "Pages waiting", detail: "Leave the open pages to sync them.", dot: "waiting" };
-  if (status.ownerPendingShare?.length)
-    return {
-      label: "Page changes waiting",
-      detail: "Page changes are waiting to reach the server.",
-      dot: "waiting",
-    };
-  if (list === "pending") return { label: "Saving list changes…", dot: "ring" };
-  // A server without live hosting still syncs files. Its separate live
-  // editing indicator explains that capability even when no edit waits.
-  if (
-    status.ownerLiveDelivery === "retrying" &&
-    status.ownerLiveDeliveryReason !== "live-hosting-unavailable"
-  )
-    return { label: "Waiting for live editing", dot: "ring" };
+    return mark("waiting", "Pages waiting", undefined, "Leave the open pages to sync them.");
+  if (status.ownerPendingShare?.length) return mark("waiting", "Page changes waiting");
+  if (list === "pending") return mark("ring", "Saving list changes…");
 }
 
 // The workspace's save and sync state. An editor's own edits in flight show
@@ -286,7 +267,7 @@ export function WorkspaceSyncStatus({
   onOpenNotices?: () => void;
   onRetrySync?: () => void;
   onCheckStatus?: () => void;
-  listDelivery?: ListDelivery;
+  listDelivery?: TableDelivery;
   onReviewList?: () => void;
   onOpenPage?: (path: string) => void;
 }) {
@@ -298,77 +279,52 @@ export function WorkspaceSyncStatus({
   const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
   const last = syncStatus?.lastSyncedAtMs;
-  function delivery(): Delivery {
+  function delivery() {
     if (folderMissing)
-      return { label: FOLDER_MISSING_LABEL, detail: FOLDER_MISSING_DESCRIPTION, dot: "attention" };
-    if (ended) return { label: ENDED_LABEL, detail: ENDED_DESCRIPTION, dot: "off" };
+      return mark("attention", FOLDER_MISSING_LABEL, undefined, FOLDER_MISSING_DESCRIPTION);
+    if (ended) return mark("off", ENDED_LABEL, undefined, ENDED_DESCRIPTION);
     if (otherAccount)
-      return { label: OTHER_ACCOUNT_LABEL, detail: OTHER_ACCOUNT_DESCRIPTION, dot: "attention" };
-    if (saveFailed) return { label: saveFailed, dot: "attention", action: onOpenNotices };
+      return mark("attention", OTHER_ACCOUNT_LABEL, undefined, OTHER_ACCOUNT_DESCRIPTION);
+    if (saveFailed) return mark("attention", saveFailed, onOpenNotices);
     if (syncStatus?.updateRequired)
-      return {
-        label: UPDATE_REQUIRED_LABEL[syncStatus.updateRequired],
-        dot: "attention",
-        action: onOpenSyncSettings,
-      };
-    if (onCheckStatus)
-      return {
-        label: "Check sync status",
-        detail: "Sync status unavailable. Check again.",
-        dot: "stalled",
-        action: onCheckStatus,
-      };
+      return mark(
+        "attention",
+        UPDATE_REQUIRED_LABEL[syncStatus.updateRequired],
+        onOpenSyncSettings,
+      );
+    if (onCheckStatus) return mark("stalled", "Check sync status", onCheckStatus);
     if (notRunning)
-      return {
-        label: NOT_RUNNING_LABEL,
-        detail: NOT_RUNNING_DESCRIPTION,
-        dot: "attention",
-        action: onOpenNotices,
-      };
-    if (state === "synced" && syncStatus?.syncPause && !syncStatus.collectionsWaitingForSync)
-      return { label: "Sync paused", dot: "off", action: onOpenSyncSettings };
-    const paused = syncStatus?.ownerLivePauses?.[0];
-    if (paused && state === "synced")
-      return {
-        label: "Page sharing paused",
-        dot: "attention",
-        action: onOpenPage && (() => onOpenPage(paused.path)),
-      };
+      return mark("attention", NOT_RUNNING_LABEL, onOpenNotices, NOT_RUNNING_DESCRIPTION);
     if (!state || state === "synced" || state === "local-changes") {
       const pending = outstanding(syncStatus, listDelivery, onOpenNotices, onReviewList);
       if (pending) return pending;
+      if (syncStatus?.syncPause) return mark("off", "Sync paused", onOpenSyncSettings);
+      const pause = syncStatus?.ownerLivePauses?.[0];
+      if (pause) return mark("attention", "Page sharing paused", () => onOpenPage?.(pause.path));
     }
     if (!state)
       return phase === "stalled"
-        ? { label: UNAVAILABLE_LABEL, detail: UNAVAILABLE_DESCRIPTION, dot: "stalled" }
-        : { label: CHECKING_LABEL, dot: "waiting" };
+        ? mark("stalled", UNAVAILABLE_LABEL, undefined, UNAVAILABLE_DESCRIPTION)
+        : mark("waiting", CHECKING_LABEL);
     if (state === "conflict") {
-      const count = syncStatus?.conflictCount ?? 0;
-      return {
-        label: count ? `Conflict (${count})` : "Conflict",
-        dot: "attention",
-        action: onOpenConflicts,
-      };
+      const count = syncStatus?.conflictCount;
+      return mark("attention", count ? `Conflict (${count})` : "Conflict", onOpenConflicts);
     }
     if (state === "sync-failed") {
       if (syncWaitsOnBusyServer(syncStatus))
-        return { label: SERVER_BUSY_LABEL, detail: SERVER_BUSY_DESCRIPTION, dot: "ring" };
+        return mark("ring", SERVER_BUSY_LABEL, undefined, SERVER_BUSY_DESCRIPTION);
       const label = syncNamesServer(syncStatus) ? "Server unreachable" : SYNC_LABEL[state];
-      return {
-        label,
-        detail: `${label}. Try sync again.`,
-        dot: "attention",
-        action: onRetrySync ?? onOpenNotices,
-      };
+      return mark("attention", label, onRetrySync, `${label}. Try sync again.`);
     }
     if (state === "syncing" && syncStatus?.claimingIdentity)
-      return { label: "Setting up sync…", dot: "ring" };
+      return mark("ring", "Setting up sync…");
     if (state === "synced" && last)
-      return {
-        label: "Files synced",
-        detail: `Files synced as of ${formatChatTime(last).label}.`,
-        dot: "synced",
-      };
+      return mark(
+        "synced",
+        "Files synced",
+        undefined,
+        `Files synced as of ${formatChatTime(last).label}.`,
+      );
     const action =
       state === "not-connected"
         ? (onConnectServer ?? onOpenSyncSettings)
@@ -377,18 +333,12 @@ export function WorkspaceSyncStatus({
           : state === "account-unconfirmed" || state === "update-required"
             ? onOpenSyncSettings
             : undefined;
-    return {
-      label: SYNC_LABEL[state],
-      dot: SYNC_DOT[state],
-      detail: SYNC_DESCRIPTION[state],
-      action,
-    };
+    return mark(SYNC_DOT[state], SYNC_LABEL[state], action, SYNC_DESCRIPTION[state]);
   }
-  const { label: shownLabel, detail, dot, action } = delivery();
-  const summary = detail ?? shownLabel;
+  const { label: shownLabel, detail: summary, dot, action } = delivery();
   const description =
-    last && dot !== "synced" && !ended && !otherAccount && !folderMissing
-      ? `${summary.replace(/\.$/, "")}. Last file sync at ${formatChatTime(last).label}.`
+    last && dot !== "synced" && state !== "conflict" && !ended && !otherAccount && !folderMissing
+      ? `${summary.replace(/[.…]$/, "")}. Last file sync at ${formatChatTime(last).label}.`
       : summary;
   const worded =
     !ended &&

@@ -4,6 +4,7 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   addressDatasets,
+  uniqueDatasetPaths,
   datasetPathOf,
   resolveDatasetAddress,
   invalidateDatasetAddresses,
@@ -42,6 +43,20 @@ const definition: DatasetDefinition = {
   ],
 };
 const signal = new AbortController().signal;
+
+it("keeps unique list addresses when a different list has two descriptors", async () => {
+  const adapter = sourceCaptureAdapter(
+    new Map([
+      ["one/dataset.json", JSON.stringify(definition)],
+      ["two/dataset.json", JSON.stringify(definition)],
+      ["other/dataset.json", JSON.stringify({ ...definition, datasetId: id(5) })],
+    ]),
+    { workspaceId: "queues" },
+  );
+  const paths = await uniqueDatasetPaths(adapter, "queues", signal);
+  expect(paths.get(id(1))).toBeNull();
+  expect(paths.get(id(5))).toBe("other/dataset.json");
+});
 
 it("reads the Collection catalog again when it changes during a path lookup", async () => {
   const adapter = sourceCaptureAdapter(

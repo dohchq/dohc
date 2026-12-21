@@ -250,6 +250,7 @@ function TestDesk(props: {
 function renderHost(
   openCanvasSettings = vi.fn(),
   options?: {
+    workspace?: WorkspaceSummary;
     ready?: boolean;
     statusReady?: boolean;
     onEngineStoreRebuilt?: () => void;
@@ -275,9 +276,9 @@ function renderHost(
   return render(
     <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
       <CanvasRuntimeHost
-        workspace={WORKSPACE}
+        workspace={options?.workspace ?? WORKSPACE}
         workspaces={[
-          WORKSPACE,
+          options?.workspace ?? WORKSPACE,
           {
             workspaceId: "ws-canvas-2",
             rootPath: "/tmp/other",
@@ -1579,6 +1580,57 @@ describe("CanvasRuntimeHost", () => {
     expect(api.listShareProposals).toHaveBeenCalledTimes(1);
   });
 
+  it("opens sync settings after reopening a paused home without a file sync time", async () => {
+    setupBridge({
+      cloudStatus: async () => ({ connected: true, workspaceSynced: false }),
+      getSyncStatus: async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        lastSyncedAtMs: null,
+        syncPause: { atMs: 1, author: { kind: "person", personId: "self", self: true } },
+      }),
+    });
+    renderHost(vi.fn(), { workspace: { ...WORKSPACE, sync: "paused" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Sync paused" }));
+    expect(await screen.findByTestId("canvas-sync-sheet")).toBeTruthy();
+  });
+
+  it("shows a queued list on a cold canvas and drops its lookup on a same-home account switch", async () => {
+    const listeners = new Set<(event: { phase: string }) => void>();
+    let queued = true;
+    setupBridge({
+      onCloudSessionChanged: (listener: (event: { phase: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      listWorkspaceFiles: async () => ({
+        files: [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: queued }],
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await within(mark).findByRole("button", { name: "List changes waiting" });
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+    queued = false;
+    act(() => listeners.forEach((listener) => listener({ phase: "changing" })));
+    expect(mark.textContent).not.toContain("List changes waiting");
+    act(() => listeners.forEach((listener) => listener({ phase: "ready" })));
+    await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+  });
+
+  it("keeps the conflict announcement stable across later sync passes", async () => {
+    setupBridge({
+      getSyncStatus: async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "conflict",
+        conflictCount: 1,
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    await waitFor(() => expect(mark.dataset.state).toBe("conflict"));
+    expect(mark.getAttribute("aria-label")).toBe("Conflict (1)");
+  });
+
   it("keeps a previous sync from confirming waiting updates and offers recovery until they clear", async () => {
     const filesOnly: SyncStatusResult = {
       ...SYNCED,
@@ -1592,6 +1644,14 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(mark.dataset.state).not.toBe("unknown"));
     expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
     expect(mark.title).toMatch(/list updates/i);
+    fireEvent.click(within(mark).getByRole("button"));
+    expect(await screen.findByRole("button", { name: "Pause sync" })).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "Notices" });
+    const row = within(dialog)
+      .getByRole("button", { name: "Pause sync" })
+      .closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Dismiss notice" }));
+    expect(screen.queryByRole("button", { name: "Pause sync" })).toBeNull();
     fireEvent.click(within(mark).getByRole("button"));
     expect(await screen.findByRole("button", { name: "Pause sync" })).toBeTruthy();
 
@@ -1652,6 +1712,15 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(await within(mark).findByRole("button", { name: "Could not save 1 file" }));
     const notices = await screen.findByRole("dialog", { name: "Notices" });
     expect(notices.textContent).toContain("Stock.txt");
+    const row = within(notices)
+      .getByText("Could not save Stock.txt")
+      .closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Dismiss notice" }));
+    expect(notices.textContent).not.toContain("Stock.txt");
+    fireEvent.click(within(mark).getByRole("button"));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Notices" }).textContent).toContain("Stock.txt"),
+    );
     expect(retryCloudSync).not.toHaveBeenCalled();
     act(() => reportTextSave(WORKSPACE.workspaceId, "Stock.txt", null, "saved"));
     expect(mark.title).toMatch(/server unreachable/i);

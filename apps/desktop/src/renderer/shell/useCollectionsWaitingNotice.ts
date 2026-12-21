@@ -36,6 +36,7 @@ export function forgetCollectionsWaitingNoticesForTests(): void {
 // asks main for the sync retry; after a pause main repeats the reopen.
 export function useCollectionsWaitingNotice(input: {
   workspaceId: string;
+  openRequest: number;
   // `undefined` while the status is still loading: unknown, not ended.
   waiting: Waiting | null | undefined;
   paused: boolean;
@@ -203,6 +204,16 @@ export function useCollectionsWaitingNotice(input: {
     if (shown) shown.dismissed = true;
     filedRef.current = null;
   }, []);
+
+  const lastOpen = useRef(input.openRequest);
+  useEffect(() => {
+    if (lastOpen.current === input.openRequest) return;
+    lastOpen.current = input.openRequest;
+    if (waiting && !filedRef.current) {
+      shownWaits.set(workspaceId, { waiting, dismissed: false });
+      file(workspaceId, waiting, false);
+    }
+  }, [input.openRequest, file, waiting, workspaceId]);
 
   return { noteDismissed };
 }

@@ -210,6 +210,7 @@ const shownReason = (failed: FailedFile): SaveFailureReason =>
 // for the title bar.
 export function useDocumentSaveNotices(input: {
   workspaceId: string;
+  openRequest?: number;
   // True while dohc can't open the workspace folder. Once it can, every
   // failed save that Try again could fix saves again by itself.
   folderLocked?: boolean;
@@ -225,6 +226,10 @@ export function useDocumentSaveNotices(input: {
   const { workspaceId } = input;
   const [failedSaves, setFailedSaves] = useState({ workspaceId, count: 0 });
   const retryAll = useRef(() => {});
+  const showDismissed = useRef(() => {});
+  useEffect(() => {
+    if (input.openRequest) showDismissed.current();
+  }, [input.openRequest]);
   const wasLocked = useRef(input.folderLocked === true);
   useEffect(() => {
     if (wasLocked.current && input.folderLocked !== true) retryAll.current();
@@ -278,6 +283,10 @@ export function useDocumentSaveNotices(input: {
           failed.reported = false;
         },
       });
+    };
+    showDismissed.current = () => {
+      if (current())
+        for (const [path, failed] of files) if (!failed.reported) fileNotice(path, failed);
     };
     const fail = (
       path: string,

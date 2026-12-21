@@ -318,6 +318,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   });
   const failedSaves = useDocumentSaveNotices({
     workspaceId,
+    openRequest,
     folderLocked:
       syncStatus?.workspaceFolderUnreadable === true || syncStatus?.workspaceFolderMissing === true,
     report: reportShellFailure,
@@ -588,6 +589,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   const onSyncPaused = useCallback(() => latest.current.onSyncPaused?.(), []);
   const collectionsWaitingNotice = useCollectionsWaitingNotice({
     workspaceId,
+    openRequest,
     waiting: syncStatus === null ? undefined : (syncStatus.collectionsWaitingForSync ?? null),
     paused: Boolean(syncStatus?.syncPause),
     retryCloudSync,

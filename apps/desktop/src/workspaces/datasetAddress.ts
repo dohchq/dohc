@@ -145,6 +145,19 @@ async function readAddresses(
   return result;
 }
 
+export async function uniqueDatasetPaths(
+  adapter: Adapter,
+  workspaceId: string,
+  signal: AbortSignal,
+) {
+  const paths = new Map<string, string | null>();
+  for (const [path, { datasetId }] of await addresses(adapter, workspaceId, "main", signal)) {
+    if (datasetId) paths.set(datasetId, paths.has(datasetId) ? null : path);
+  }
+  signal.throwIfAborted();
+  return paths;
+}
+
 /** The engine supplies source identity; the host still authorizes every operation on its ID. */
 export async function resolveDatasetAddress(
   adapter: Adapter,

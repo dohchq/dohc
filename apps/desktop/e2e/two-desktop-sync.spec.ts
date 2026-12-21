@@ -390,7 +390,7 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
   try {
     relay = await seedSharedWorkspace(workspaceId, first, second);
     left = await joinWorkspace(first, workspaceId, relay.baseUrl);
-    await createCanvas(left.page);
+    const stockCanvas = await createCanvas(left.page);
     const list = await createCanvasList(left.page, "Stock");
     await createRecord(list, "Lantern");
     await left.page.keyboard.press("Escape");
@@ -438,6 +438,10 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await editCell(list, names.first(), "Left draft");
     await expect(list).toContainText("1 change queued");
     await expect.poll(() => pending(left!.page)).toBe(1);
+    // Reopen on another canvas. No mounted Stock widget can tell the shell
+    // about the persisted edit until the person follows the status mark.
+    await createCanvas(left.page);
+    await expect(left.page.locator(".cv-saving")).toBeEmpty();
     await expect(left.page.getByTestId("sync-status").locator('[data-dot="synced"]')).toHaveCount(
       0,
     );
@@ -454,13 +458,18 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await expect(otherNames).toHaveText(["Newer value"]);
     left = await launchDesktopApp({ workspace: first });
     await waitForWorkspaceReady(left.page);
-    const reopened = canvasWidget(left.page, "Stock");
+    await expect(canvasWidget(left.page, "Stock")).toHaveCount(0);
     await waitForWorkspaceFile(left.page, workspaceId, "Restock.txt");
     expect(await readFile(join(first.rootPath, "Restock.txt"), "utf8")).toBe(
       "Confirm order before Friday.",
     );
-    await expect(reopened).toContainText("Newer value", { timeout: 60_000 });
     const mark = left.page.getByTestId("sync-status");
+    await expect(mark).toHaveAccessibleName(/List changes waiting/, { timeout: 60_000 });
+    await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
+    await mark.getByRole("button").click();
+    const reopened = left.page.getByTestId("canvas-file-modal");
+    await expect(reopened).toContainText("Newer value", { timeout: 60_000 });
+    await closeHomeFile(left.page);
     await expect(mark).toHaveAccessibleName(/Check list changes/, { timeout: 60_000 });
     await expect(left.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
       "Live editing unavailable",
@@ -472,13 +481,18 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     await mark.getByRole("button").click();
     await expect(left.page.getByText(/did not save a change to Stock/).first()).toBeVisible();
     await left.page.keyboard.press("Escape");
+    await left.page
+      .getByRole("navigation", { name: "Open canvases" })
+      .getByRole("button", { name: stockCanvas, exact: true })
+      .click();
     // Resolving this refused edit requires an explicit new edit. Nothing
     // should have retried it against the newer record in the meantime.
-    const current = await fieldCells(reopened, "Name");
+    const stock = canvasWidget(left.page, "Stock");
+    const current = await fieldCells(stock, "Name");
     await expect(current.first().locator('[data-cell-status="refused"]')).toHaveCount(1);
     await current.first().click();
     await left.page.keyboard.press("F2");
-    const editor = reopened.locator("[data-cell-editor] input");
+    const editor = stock.locator("[data-cell-editor] input");
     await expect(editor).toHaveValue("Left draft");
     await editor.fill("Agreed value");
     await editor.press("Enter");
