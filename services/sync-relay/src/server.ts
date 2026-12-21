@@ -524,7 +524,13 @@ export function createSyncRelayHandler({
         }),
       lookupUserDisplayName: lookupAccountDisplayName,
       beginLookup: () => storage.beginAccountNameLookup(),
-      onResolved: (names, generation) => storage.recordAccountNames(names, nowMs(), generation),
+      onResolved: (names, generation) => {
+        try {
+          storage.recordAccountNames(names, nowMs(), generation);
+        } catch (error) {
+          console.error("[sync-relay] account name record failed", serverLogLine(error));
+        }
+      },
     });
   const refreshMentionAccountNames = createMentionAccountNameRefresher({
     storage,

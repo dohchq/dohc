@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  ChatBookmark,
-  ChatChannelSummary,
-  ChatMessage,
-} from "@dohc/workspace-contracts/engine";
+import type { ChatBookmark, ChatMessage } from "@dohc/workspace-contracts/engine";
 import { deferred } from "../testing/deferred";
 import { createDesktopChatBookmarks } from "./desktopChatBookmarks";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";

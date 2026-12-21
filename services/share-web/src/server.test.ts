@@ -1214,7 +1214,8 @@ describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
       discriminator: `disc-${id}`,
       grantId,
       capabilityToken: `cap-${id}`,
-      expiresAtMs: nowMs + 60_000,
+      // Keep hard expiry well past the 30-minute idle timeout so pruning relies on idleHeap.
+      expiresAtMs: nowMs + 2 * 60 * 60 * 1_000,
       profileSecret: `prof-${id}`,
       lastUsedAtMs: nowMs,
       inFlight: 0,
@@ -1227,26 +1228,30 @@ describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
     // Advance past idle timeout for s2 (lastUsed=1_000) but not s1 (lastUsed=2_000).
     const idleCutoff = 1_000 + 30 * 60 * 1_000 + 1;
     store.set(make("s3", "g2", "ip2", idleCutoff), idleCutoff);
-    expect(store.get("s2", "hash-s2", idleCutoff)).toBeNull();
+    // Query below the idle cutoff to prove set() eagerly pruned s2 (rather than get() lazily expiring it).
+    expect(store.get("s2", "hash-s2", 1_600)).toBeNull();
     expect(store.get("s1", "hash-s1", idleCutoff)).not.toBeNull();
+    store.deleteGrants(["g1"]);
+    expect(store.get("s1", "hash-s1", idleCutoff)).toBeNull();
+    expect(store.get("s3", "hash-s3", idleCutoff)).not.toBeNull();
 
-    // Clock step-back between set() and get(): s2 has an older lastUsedAtMs behind s1,
-    // and idleHeap must still prune s2 at its idle cutoff while preserving s1.
+    // Clock step-back between set() calls: rb2 has an older lastUsedAtMs behind rb1,
+    // and idleHeap must eagerly prune rb2 at rbCutoff while preserving rb1.
     const rollbackStore = new DirectMcpSessionStore();
     rollbackStore.set(make("rb1", "g1", "ip1", 2_000), 2_000);
     rollbackStore.set(make("rb2", "g1", "ip1", 1_500), 1_500);
     const rbCutoff = 1_500 + 30 * 60 * 1_000 + 1;
     rollbackStore.set(make("rb3", "g2", "ip2", rbCutoff), rbCutoff);
-    expect(rollbackStore.get("rb2", "hash-rb2", rbCutoff)).toBeNull();
+    expect(rollbackStore.get("rb2", "hash-rb2", 1_600)).toBeNull();
     expect(rollbackStore.get("rb1", "hash-rb1", rbCutoff)).not.toBeNull();
 
-    // Clock step-back between get() touch and set() also prunes expired tail sessions.
+    // Clock step-back between get() touch and set() also eagerly prunes expired tail sessions.
     const touchRollback = new DirectMcpSessionStore();
     touchRollback.set(make("tr1", "g1", "ip1", 1_000), 1_000);
     expect(touchRollback.get("tr1", "hash-tr1", 2_000)).not.toBeNull();
     touchRollback.set(make("tr2", "g1", "ip1", 1_500), 1_500);
     touchRollback.set(make("tr3", "g2", "ip2", rbCutoff), rbCutoff);
-    expect(touchRollback.get("tr2", "hash-tr2", rbCutoff)).toBeNull();
+    expect(touchRollback.get("tr2", "hash-tr2", 1_600)).toBeNull();
     expect(touchRollback.get("tr1", "hash-tr1", rbCutoff)).not.toBeNull();
   });
 });

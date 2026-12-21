@@ -131,8 +131,8 @@ async function readConversation(
       if (!isThreadNotFound(error)) throw error;
     }
     if (found === undefined) {
-      // Fall back to the filtered list so missing and hidden threads perform equal negative read work;
-      // threads denied by exact lookup stay denied in the filtered store.
+      // Fall back to the filtered list for file-linked, hidden, or missing threads so
+      // negative outcomes perform equal read work and match listThreads semantics.
       const listed = (await store.listThreads({ workspaceId })).find(
         (each) => each.id === target.threadId,
       );

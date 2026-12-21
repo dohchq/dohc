@@ -478,8 +478,7 @@ async function chatMissing(host: ChatsHost, args: ParsedChatArgs): Promise<boole
           await host.exact.getThread({ workspaceId: host.workspaceId, threadId: args.threadId });
           return false;
         } catch (error) {
-          if (isThreadNotFound(error)) return true;
-          return false;
+          if (!isThreadNotFound(error)) return false;
         }
       }
       return !(await host.store.listThreads({ workspaceId: host.workspaceId })).some(
@@ -625,26 +624,18 @@ function withoutSecretFiles(
   const channelHidden = async (workspaceId: string, channelId: string | undefined) =>
     member !== null &&
     (channelId === undefined || !(await shownChannels(workspaceId)).has(channelId));
-  // Threads this read already listed, placed as `place` placed them, plus threads
-  // authoritatively denied by exact lookup (e.g. a restricted creation-time pathHint)
-  // so a listThreads fallback (which omits pathHint) can never resurrect a hidden thread.
+  // Threads this read already listed, placed as `place` placed them.
   const listed = new Set<string>();
-  const denied = new Set<string>();
   const threads = async <
     Thread extends Pick<ChatThread, "id" | "linkedFile" | "workspaceId" | "channelId">,
   >(
     rows: Thread[],
   ): Promise<Thread[]> => {
     const placed = await place(
-      rows.flatMap((thread) =>
-        thread.linkedFile && !denied.has(thread.id) && pathShown(member, thread.linkedFile.pathHint)
-          ? [thread.linkedFile.objectId]
-          : [],
-      ),
+      rows.flatMap((thread) => (thread.linkedFile ? [thread.linkedFile.objectId] : [])),
     );
     const kept: Thread[] = [];
     for (const thread of rows) {
-      if (denied.has(thread.id)) continue;
       if (hidden(placed, thread.linkedFile?.objectId, thread.linkedFile?.pathHint)) continue;
       if (!thread.linkedFile && (await channelHidden(thread.workspaceId, thread.channelId)))
         continue;
@@ -655,6 +646,9 @@ function withoutSecretFiles(
   };
   const exact: NonNullable<ChatsHost["exact"]> = {
     getThread: async (input) => {
+      // Load visible channels for Members before the lookup so missing and
+      // hidden targets perform the exact same reads.
+      const shown = member !== null ? await shownChannels(input.workspaceId) : null;
       let found: Awaited<ReturnType<ChatsLiveAdapter["getThread"]>>;
       try {
         found = await adapter.getThread(input);
@@ -662,20 +656,26 @@ function withoutSecretFiles(
         if (isThreadNotFound(error)) throw new Error("thread-not-found");
         throw error;
       }
-      const kept = await threads([found.thread]);
-      if (kept.length === 0) {
-        denied.add(found.thread.id);
+      // File-linked threads stay on the list path so exact lookup never adds a
+      // resolveFiles round trip for hidden targets or diverges from listThreads
+      // on linkedFile.pathHint.
+      if (found.thread.linkedFile) throw new Error("thread-not-found");
+      if (
+        shown !== null &&
+        (found.thread.channelId === undefined || !shown.has(found.thread.channelId))
+      )
         throw new Error("thread-not-found");
-      }
+      listed.add(found.thread.id);
       const rawChannel = found.channel;
       let channel = null;
-      if (rawChannel && !(await channelHidden(input.workspaceId, rawChannel.channelId))) {
+      if (rawChannel && (shown === null || shown.has(rawChannel.channelId))) {
         const { channelId, ...rest } = rawChannel;
         channel = { ...rest, id: channelId };
       }
       return { ...found, channel };
     },
     getMessage: async (input) => {
+      if (member !== null) await shownChannels(input.workspaceId);
       let found: ChatMessage;
       try {
         found = await adapter.getMessage(input);
