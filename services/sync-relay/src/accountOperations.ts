@@ -680,7 +680,16 @@ function withoutSecretFiles(
       try {
         found = await adapter.getMessage(input);
       } catch (error) {
-        if (isMessageNotFound(error)) throw new Error("message-not-found");
+        if (isMessageNotFound(error)) {
+          // Run the same exact thread lookup as a hidden message so missing and
+          // hidden message targets perform identical engine reads.
+          await adapter
+            .getThread({ workspaceId: input.workspaceId, threadId: input.messageId })
+            .catch((threadError: unknown) => {
+              if (!isThreadNotFound(threadError)) throw threadError;
+            });
+          throw new Error("message-not-found");
+        }
         throw error;
       }
       try {
