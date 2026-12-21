@@ -579,22 +579,16 @@ export async function createDatasetReplica(options: {
     if (firstError !== undefined) throw firstError;
   }
   try {
-    // Scrub orphaned tail rows left by a downgraded build that deleted `copy` or rewrote `copy` without `head`.
+    // Scrub orphaned tail rows and unzeroed deleted-cell bytes left by a downgraded build that
+    // deleted `copy` or rewrote `copy` without `head`.
     const initialRow = db.prepare("SELECT binding,state FROM copy WHERE id=1").get();
     if (!initialRow) {
-      const orphaned = db.prepare("SELECT 1 FROM tail LIMIT 1").get();
-      const freelist = Number(
-        (db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)
-          ?.freelist_count ?? 0,
-      );
-      if (orphaned || freelist > 0) {
-        if (orphaned) db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
-        db.exec("VACUUM;");
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-      }
+      db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
+      db.exec("VACUUM;");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
     } else if (initialRow.binding === binding) {
       const parsed = JSON.parse(String(initialRow.state)) as Partial<StoredReplicaJson>;
-      if (parsed.head === undefined && db.prepare("SELECT 1 FROM tail LIMIT 1").get()) {
+      if (parsed.head === undefined) {
         db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
         db.exec("VACUUM;");
         db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -896,6 +890,7 @@ export async function createDatasetReplica(options: {
               checkpoint: saved!.checkpoint,
               savedAtMs: saved!.savedAtMs,
             };
+            authorize(signal);
             if (
               active &&
               activeDirectory &&
@@ -918,7 +913,6 @@ export async function createDatasetReplica(options: {
               activeDirectory = undefined;
               // The updated state is already durable; caching the warm worker is best effort.
               try {
-                authorize(signal);
                 await readWorkers.put(readWorkerKey, {
                   active: handoff,
                   directory: handoffDirectory,
@@ -931,6 +925,12 @@ export async function createDatasetReplica(options: {
                 });
               } catch {
                 await closeHandoff().catch(() => {});
+              }
+              try {
+                authorize(signal);
+              } catch (error) {
+                await readWorkers.invalidate(readWorkerKey).catch(() => {});
+                throw error;
               }
             }
             return result;

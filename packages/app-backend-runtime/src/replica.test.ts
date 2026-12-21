@@ -846,8 +846,35 @@ it("clears tail on legacy DELETE FROM copy, enforces reduced maxCheckpointBytes 
   await expect(tightened.read(f.read)).rejects.toThrow("Invalid Collection copy file");
   await tightened.close();
 
-  // 3. Simulate a downgraded build revoking via `DELETE FROM copy` only: trigger immediately clears `tail`,
-  // and reopening scrubs freed pages and WAL bytes.
+  // 3. Simulate a downgraded build revoking via `DELETE FROM copy` only (without secure_delete),
+  // including a single-event tail where deleted bytes remain on an allocated B-tree page (freelist_count=0).
+  const singleFixture = await fixture();
+  const singleDir = join(singleFixture.directory, "copy");
+  const singleReplica = await singleFixture.open();
+  await singleReplica.catchUp(singleFixture.remote);
+  const singleMarker = "SINGLE_TAIL_DOWNGRADE_MARKER_777888";
+  singleFixture.add(singleMarker);
+  await singleReplica.catchUp(singleFixture.remote);
+  await singleReplica.close();
+  const singleMeta = new DatabaseSync(join(singleDir, "replica.sqlite"));
+  try {
+    singleMeta.exec("DELETE FROM copy");
+    expect(singleMeta.prepare("SELECT count(*) AS n FROM tail").get()).toEqual({ n: 0 });
+    expect(singleMeta.prepare("PRAGMA freelist_count").get()).toEqual({ freelist_count: 0 });
+  } finally {
+    singleMeta.close();
+  }
+  const singleReopened = await singleFixture.open();
+  expect(singleReopened.state()).toBeNull();
+  await singleReopened.close();
+  expect(
+    (await readFile(join(singleDir, "replica.sqlite"))).includes(Buffer.from(singleMarker)),
+  ).toBe(false);
+  const singleWal = await readFile(join(singleDir, "replica.sqlite-wal")).catch(() =>
+    Buffer.alloc(0),
+  );
+  expect(singleWal.includes(Buffer.from(singleMarker))).toBe(false);
+
   const meta = new DatabaseSync(join(copyDir, "replica.sqlite"));
   try {
     meta.exec("DELETE FROM copy");
@@ -860,4 +887,39 @@ it("clears tail on legacy DELETE FROM copy, enforces reduced maxCheckpointBytes 
   await reopened.close();
   const scrubbed = await readFile(join(copyDir, "replica.sqlite"));
   expect(scrubbed.includes(Buffer.from(marker))).toBe(false);
+
+  // 4. Ownership failure right before or after warm worker handoff must reject catchUp rather than returning result.
+  const ownerFixture = await fixture();
+  const ownerCopyDir = await privateFolder(join(ownerFixture.directory, "copy"))();
+  let ownerCalls = 0;
+  let failOnCall = Number.POSITIVE_INFINITY;
+  const ownedReplica = await createDatasetReplica({
+    directory: ownerCopyDir,
+    scope,
+    ownerKey: "owner-1",
+    origin: "https://relay.example.test",
+    assertOwner() {
+      ownerCalls += 1;
+      if (ownerCalls >= failOnCall) throw Error("Owner access changed.");
+    },
+  });
+  await ownedReplica.catchUp(ownerFixture.remote);
+  ownerFixture.add("warm-measure");
+  ownerCalls = 0;
+  await ownedReplica.catchUp(ownerFixture.remote);
+  const callsPerWarmCatchUp = ownerCalls;
+  expect(callsPerWarmCatchUp).toBeGreaterThan(2);
+
+  // Throw on the exact pre-handoff authorize(signal) call (second-to-last) and post-handoff call (last).
+  for (const offset of [1, 0]) {
+    await ownedReplica.read(ownerFixture.read);
+    ownerFixture.add(`owner-loss-${offset}`);
+    ownerCalls = 0;
+    failOnCall = callsPerWarmCatchUp - offset;
+    await expect(ownedReplica.catchUp(ownerFixture.remote)).rejects.toThrow(
+      "Owner access changed.",
+    );
+    failOnCall = Number.POSITIVE_INFINITY;
+  }
+  await ownedReplica.close();
 });
