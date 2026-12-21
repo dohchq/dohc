@@ -602,9 +602,10 @@ it("words a raw IPC failure on first publish and retries the saved starting draf
   expect(alert.textContent).toBe("Couldn’t publish the app.");
   expect(alert.textContent).not.toMatch(/invoking remote method|TypeError/);
   expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+  const retry = await screen.findByRole("button", { name: "Try again" });
   fails = false;
   publishIntake.mockClear();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(retry);
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(publishIntake.mock.calls.slice(0, 2).map(([input]) => input)).toEqual([
     { action: "review", workspaceId: "home", appRoot: form.appRoot },
@@ -645,9 +646,10 @@ it("stops Try again for review when the draft changed after a failed publish", a
   }, form.appRoot);
   fireEvent.click(await screen.findByRole("button", { name: "Publish app" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Network interrupted.");
+  const retry = await screen.findByRole("button", { name: "Try again" });
   digest = "b".repeat(64);
   publishIntake.mockClear();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(retry);
   expect(await screen.findByRole("button", { name: "Publish app" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(publishIntake.mock.calls.map(([input]) => input.action)).not.toContain("publish");
