@@ -1417,9 +1417,38 @@ export function createWorkspaceData(options: {
   }
   seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? [], cache.watermark?.(scope) ?? null);
 
+  function applyCached(
+    target: Entry,
+    cached: Cached,
+    extra: Partial<ViewState<unknown>> = {},
+    keepProblem = false,
+  ) {
+    target.onDisk = false;
+    target.stale = target.stale || cached.stale;
+    target.cursor = cached.cursor;
+    target.prefetched = cached.prefetched;
+    const value = received(target.view, cached.value);
+    set(target, {
+      ...target.state,
+      value,
+      loading: false,
+      fromCache: true,
+      ...(keepProblem ? {} : { problem: null }),
+      ...(target.stale ? { stale: true } : {}),
+      ...extra,
+    });
+    shown(target);
+  }
+
   let nextHydration = 0;
   function hydrateTarget(target: Entry): boolean {
     if (!target.onDisk || target.hydrating || target.inFlight) return Boolean(target.hydrating);
+    // If a superseded hydration already moved the row into ReadCache memory, recover it synchronously.
+    const loaded = cache.get(scope, target.view.id);
+    if (loaded) {
+      applyCached(target, loaded, {}, true);
+      return false;
+    }
     const pending = cache.hydrate?.(scope, target.view.id);
     if (!pending) {
       target.onDisk = false;
@@ -1430,25 +1459,19 @@ export function createWorkspaceData(options: {
     if (target.listeners.size > 0 && target.state.value === null && !target.state.loading)
       set(target, { ...target.state, loading: true });
     void pending.then((hydrated) => {
-      // A newer network read, hydration, replace, or drop already superseded this disk hydration.
-      if (target.hydrating !== hydration) return;
-      target.hydrating = false;
+      const current = target.hydrating === hydration;
+      if (current) target.hydrating = false;
       if (stopped) return;
+      // A drop, replace, gone, newer hydration, successful read, or in-flight read supersedes publishing now.
       if (!target.onDisk || target.inFlight || target.state.value !== null) return;
+      if (!current) {
+        // A superseding network read already failed before hydration resolved: preserve the cached fallback
+        // with its stale flag and error without starting another network read.
+        if (!target.hydrating && hydrated) applyCached(target, hydrated, {}, true);
+        return;
+      }
       if (hydrated) {
-        target.onDisk = false;
-        target.stale = target.stale || hydrated.stale;
-        target.cursor = hydrated.cursor;
-        target.prefetched = hydrated.prefetched;
-        const value = received(target.view, hydrated.value);
-        set(target, {
-          ...target.state,
-          value,
-          loading: false,
-          fromCache: true,
-          ...(target.stale ? { stale: true } : {}),
-        });
-        shown(target);
+        applyCached(target, hydrated);
         if (
           target.listeners.size > 0 &&
           live() &&
@@ -1761,6 +1784,12 @@ export function createWorkspaceData(options: {
         if (problem === "offline") wentOffline(seen, true);
         else if (problem !== null) answered();
         if (problem === null || isAhead) return;
+        const fallback =
+          target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
+        if (fallback) {
+          applyCached(target, fallback, { problem, failures: target.state.failures + 1 }, true);
+          return;
+        }
         set(target, {
           ...target.state,
           loading: false,
@@ -1774,7 +1803,13 @@ export function createWorkspaceData(options: {
       void own.finally(() => {
         if (target.inFlight !== own) return;
         target.inFlight = null;
-        if (!target.feedAgain) return;
+        if (!target.feedAgain) {
+          if (!stopped && target.state.value === null && target.onDisk && !target.hydrating) {
+            const fallback = cache.get(scope, target.view.id);
+            if (fallback) applyCached(target, fallback, {}, true);
+          }
+          return;
+        }
         target.feedAgain = false;
         target.feedAgainCursor = null;
         if (!live()) return;

@@ -983,9 +983,10 @@ describe("persistent feed watermark and batched stale writes", () => {
     const scope = cacheScope(signInTo(server), "ws-a");
     const first = launch(disk);
     // Stale files listing still says a.md -> obj-1, while fresh unloaded page:a.md on disk holds obj-2.
+    const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     first.files.write(scope, () => ({
       views: [
-        saved("files", listing(["a.md", "obj-1"]), "0.10.0", true),
+        saved("files", cachedFiles, "0.10.0", true),
         saved(
           "page:a.md",
           { kind: "page", markdown: "# Cached Obj-2", objectId: "obj-2" },
@@ -1009,6 +1010,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const second = launch(disk);
     const data = open(server, second.cache);
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.11.0"))).toBe(1));
+    expect(data.state(views.files).value).toEqual(cachedFiles);
 
     // Journal-only edit to obj-2 arrives while page:a.md is still unloaded on disk.
     journalEdit.resolve(feed({ cursor: "0.12.1", changed: { pages: ["obj-2"] } }));
@@ -1032,9 +1034,10 @@ describe("persistent feed watermark and batched stale writes", () => {
     const disk = keptDisk();
     const scope = cacheScope(signInTo(server), "ws-a");
     const first = launch(disk);
+    const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     first.files.write(scope, () => ({
       views: [
-        saved("files", listing(["a.md", "obj-1"]), "0.10.0", false),
+        saved("files", cachedFiles, "0.10.0", false),
         saved(
           "page:a.md",
           { kind: "page", markdown: "# Cached Stale", objectId: "obj-1" },
@@ -1058,18 +1061,24 @@ describe("persistent feed watermark and batched stale writes", () => {
 
     const second = launch(disk);
     const gate = deferred<void>();
+    const hydrationDone = deferred<void>();
     const originalHydrate = second.cache.hydrate!.bind(second.cache);
     const wrappedCache: typeof second.cache = {
       ...second.cache,
       hydrate: (s, viewId) => {
         const inner = originalHydrate(s, viewId);
         if (!inner) return null;
-        return gate.promise.then(() => inner);
+        return gate.promise
+          .then(() => inner)
+          .finally(() => {
+            hydrationDone.resolve();
+          });
       },
     };
 
     const data = open(server, wrappedCache);
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+    expect(data.state(views.files).value).toEqual(cachedFiles);
 
     // Subscribe to page:a.md -> disk hydration starts and pauses on gate.
     data.subscribe(views.page("a.md"), () => {});
@@ -1081,9 +1090,9 @@ describe("persistent feed watermark and batched stale writes", () => {
 
     // Deferred disk hydration now resolves while network read #1 is still in flight.
     gate.resolve();
+    await hydrationDone.promise;
     await Promise.resolve();
     await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 10));
 
     // Hydration must NOT publish cached content, flip loading to false, or start a 2nd network read.
     expect(docCalls).toBe(1);
@@ -1102,5 +1111,149 @@ describe("persistent feed watermark and batched stale writes", () => {
     );
     expect(docCalls).toBe(1);
     data.stop();
+  });
+
+  it("preserves cached fallback when a network read superseding hydration fails (both orderings and offline reopen)", async () => {
+    const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
+    const cachedPage = { kind: "page", markdown: "# Offline Fallback", objectId: "obj-1" };
+
+    // Ordering A: hydration resolves while network read is in flight, then network read fails.
+    {
+      const server = testServer();
+      const disk = keptDisk();
+      const scope = cacheScope(signInTo(server), "ws-a");
+      const first = launch(disk);
+      first.files.write(scope, () => ({
+        views: [
+          saved("files", cachedFiles, "0.10.0", false),
+          saved("page:a.md", cachedPage, "0.10.0", false),
+        ],
+        watermark: "0.10.0",
+      }));
+      await first.files.flush();
+
+      const feedChange = deferred<Answer>();
+      const networkRead = deferred<Answer>();
+      let docCalls = 0;
+      server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
+      server.on("GET", feedPath("ws-a", "0.11.0"), held);
+      server.on("POST", "/sync/ws-a/ops/documentRead", () => {
+        docCalls += 1;
+        if (docCalls === 1) return networkRead.promise;
+        return { status: 503, body: { ok: false, code: "server_busy" } };
+      });
+
+      const second = launch(disk);
+      const gate = deferred<void>();
+      const hydrationDone = deferred<void>();
+      const originalHydrate = second.cache.hydrate!.bind(second.cache);
+      const wrappedCache: typeof second.cache = {
+        ...second.cache,
+        hydrate: (s, viewId) => {
+          const inner = originalHydrate(s, viewId);
+          if (!inner) return null;
+          return gate.promise
+            .then(() => inner)
+            .finally(() => {
+              hydrationDone.resolve();
+            });
+        },
+      };
+
+      const data = open(server, wrappedCache);
+      await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+      const close = data.subscribe(views.page("a.md"), () => {});
+      feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
+      await vi.waitFor(() => expect(docCalls).toBe(1));
+
+      // Hydration finishes while network read is still in flight; then network read fails.
+      gate.resolve();
+      await hydrationDone.promise;
+      await Promise.resolve();
+      networkRead.resolve({ status: 503, body: { ok: false, code: "server_busy" } });
+
+      await vi.waitFor(() =>
+        expect(data.state(views.page("a.md"))).toMatchObject({
+          value: cachedPage,
+          fromCache: true,
+          stale: true,
+          problem: "server-busy",
+          loading: false,
+          failures: 1,
+        }),
+      );
+
+      // Reopening while the server is still failing keeps the cached body visible.
+      close();
+      data.subscribe(views.page("a.md"), () => {});
+      await vi.waitFor(() => expect(data.state(views.page("a.md")).failures).toBe(2));
+      expect(data.state(views.page("a.md"))).toMatchObject({
+        value: cachedPage,
+        fromCache: true,
+        stale: true,
+        problem: "server-busy",
+        loading: false,
+      });
+      data.stop();
+    }
+
+    // Ordering B: superseding network read fails BEFORE hydration resolves.
+    {
+      const server = testServer();
+      const disk = keptDisk();
+      const scope = cacheScope(signInTo(server), "ws-a");
+      const first = launch(disk);
+      first.files.write(scope, () => ({
+        views: [
+          saved("files", cachedFiles, "0.10.0", false),
+          saved("page:a.md", cachedPage, "0.10.0", false),
+        ],
+        watermark: "0.10.0",
+      }));
+      await first.files.flush();
+
+      const feedChange = deferred<Answer>();
+      let docCalls = 0;
+      server.on("GET", feedPath("ws-a", "0.10.0"), () => feedChange.promise);
+      server.on("GET", feedPath("ws-a", "0.11.0"), held);
+      server.on("POST", "/sync/ws-a/ops/documentRead", () => {
+        docCalls += 1;
+        return { status: 503, body: { ok: false, code: "server_busy" } };
+      });
+
+      const second = launch(disk);
+      const gate = deferred<void>();
+      const originalHydrate = second.cache.hydrate!.bind(second.cache);
+      const wrappedCache: typeof second.cache = {
+        ...second.cache,
+        hydrate: (s, viewId) => {
+          const inner = originalHydrate(s, viewId);
+          if (!inner) return null;
+          return gate.promise.then(() => inner);
+        },
+      };
+
+      const data = open(server, wrappedCache);
+      await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+      data.subscribe(views.page("a.md"), () => {});
+      feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
+      await vi.waitFor(() => expect(data.state(views.page("a.md")).failures).toBe(1));
+      expect(docCalls).toBe(1);
+
+      // Hydration now finishes after the network read already failed -> publishes cached fallback with error intact.
+      gate.resolve();
+      await vi.waitFor(() =>
+        expect(data.state(views.page("a.md"))).toMatchObject({
+          value: cachedPage,
+          fromCache: true,
+          stale: true,
+          problem: "server-busy",
+          loading: false,
+          failures: 1,
+        }),
+      );
+      expect(docCalls).toBe(1);
+      data.stop();
+    }
   });
 });
