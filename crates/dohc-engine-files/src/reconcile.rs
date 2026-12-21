@@ -17,6 +17,7 @@
 
 use crate::diff::{ManifestEntry, ScanDiff, ScanManifest, diff_scans, gone_untracked};
 use crate::error::FilesError;
+use crate::identity::FileIdentity;
 use crate::scan::{FileEntry, ScanListing, ScanOutcome, Scanner};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -130,6 +131,9 @@ pub struct ReconcilePlan {
     pub respelled_retires: BTreeMap<String, Respelling>,
     /// What each retired path held when capture last saw its file.
     pub removed_sha256: BTreeMap<String, String>,
+    /// Which file each ingested path named when the scan read it, for the
+    /// ingests that have one. Acknowledgement records it beside the mtime.
+    pub file_identities: BTreeMap<String, FileIdentity>,
     /// The pass saw one or more readability failures or an unconfirmed retire.
     /// Callers mirror TS `onCaptureOutcome({ok:false})` while still applying
     /// every independent safe operation.
@@ -164,6 +168,12 @@ impl ReconcilePlan {
         degraded_paths: Vec<String>,
     ) -> Self {
         let mut ops: Vec<CaptureOp> = Vec::with_capacity(diff.len());
+        let file_identities = diff
+            .added
+            .iter()
+            .chain(&diff.changed)
+            .filter_map(|file| Some((file.path.clone(), file.file_identity?)))
+            .collect();
         for file in diff.added {
             ops.push(CaptureOp::Ingest {
                 path: file.path,
@@ -251,6 +261,7 @@ impl ReconcilePlan {
             unconfirmed_removed: diff.unconfirmed_removed,
             respelled_retires,
             removed_sha256: BTreeMap::new(),
+            file_identities,
             degraded,
             degraded_paths,
             prepared_from_dirty,
@@ -334,6 +345,7 @@ fn include_disk_markers(
                     mtime_ms: 0,
                     sha256: String::new(),
                     media_type: "text/plain",
+                    file_identity: None,
                 });
                 if diff.len() + missing.len() > bounds.max_diff_entries {
                     return Err(FilesError::DiffTooLarge {
@@ -687,8 +699,8 @@ pub struct ReconcileController {
     /// Acknowledged non-owned paths still too large for either capture format.
     /// Never persisted or used as a source of content or stat hints.
     oversized: BTreeSet<String>,
-    /// Moves whenever an entry's (size, sha256, mtime) pairing may have
-    /// changed, so a reader of [`Self::stat_hints`] can skip an unchanged
+    /// Moves whenever an entry's (size, sha256, mtime, file identity) may
+    /// have changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
     manifest_revision: u64,
 }
@@ -914,14 +926,20 @@ impl ReconcileController {
         // scan's hashes ([`recordable_mtime_ms`], the racy-write fence).
         // Everything downstream — the refresh pass and the plan's ops — carries
         // the clamped value, never the raw observation.
+        // A file identity is recorded only beside a non-zero mtime.
         for file in &mut listing.files {
             file.mtime_ms = recordable_mtime_ms(file.mtime_ms, scan_started_ms);
+            if file.mtime_ms == 0 {
+                file.file_identity = None;
+            }
         }
 
         // Refresh the mtime pairing of every hash-verified unchanged file so
         // the next scan can reuse its hash (a rehydrated seed carries no
         // mtimes; a touch-without-change moves the mtime while the hash stays
-        // put). Content identity (size + hash) is never touched. Changed/added
+        // put). Content identity (size + hash) is never touched. The file
+        // identity moves with the mtime, and on its own when a file with the
+        // same bytes and mtime replaced the one recorded. Changed/added
         // files get their pairing at acknowledgement instead — recording it
         // before the sink ran would let the next scan skip a path whose
         // capture failed.
@@ -929,9 +947,10 @@ impl ReconcileController {
             if let Some(entry) = self.manifest.entry_mut(&file.path)
                 && entry.size == file.size
                 && entry.sha256 == file.sha256
-                && entry.mtime_ms != file.mtime_ms
+                && (entry.mtime_ms != file.mtime_ms || entry.file_identity != file.file_identity)
             {
                 entry.mtime_ms = file.mtime_ms;
+                entry.file_identity = file.file_identity;
                 self.manifest_revision = self.manifest_revision.wrapping_add(1);
             }
         }
@@ -1094,10 +1113,10 @@ impl ReconcileController {
                     // Refused above.
                     continue;
                 };
-                let mtime_ms = if *size == held.size && sha256 == &held.sha256 {
-                    *mtime_ms
+                let (mtime_ms, file_identity) = if *size == held.size && sha256 == &held.sha256 {
+                    (*mtime_ms, plan.file_identities.get(op.path()).copied())
                 } else {
-                    0
+                    (0, None)
                 };
                 next.insert(
                     held.path.clone(),
@@ -1105,6 +1124,7 @@ impl ReconcileController {
                         size: held.size,
                         sha256: held.sha256.clone(),
                         mtime_ms,
+                        file_identity,
                     },
                 );
                 continue;
@@ -1159,10 +1179,11 @@ impl ReconcileController {
                     // leaves no mtime observation for what it captured, so
                     // that entry records 0 and the next scan re-hashes it once
                     // (the refresh pass then records a real pairing).
-                    let mtime_ms = if *size == *op_size && *sha == op_sha.as_str() {
-                        *op_mtime_ms
+                    let (mtime_ms, file_identity) = if *size == *op_size && *sha == op_sha.as_str()
+                    {
+                        (*op_mtime_ms, plan.file_identities.get(path).copied())
                     } else {
-                        0
+                        (0, None)
                     };
                     next.insert(
                         path.clone(),
@@ -1170,6 +1191,7 @@ impl ReconcileController {
                             size: *size,
                             sha256: (*sha).to_owned(),
                             mtime_ms,
+                            file_identity,
                         },
                     );
                 }
@@ -1348,6 +1370,7 @@ mod ack_receipt_tests {
             size: 1,
             sha256: byte.to_string().repeat(64),
             mtime_ms: 7,
+            file_identity: None,
         };
         let ingest = |path: &str| CaptureOp::Ingest {
             path: path.to_owned(),
@@ -1436,6 +1459,7 @@ mod ack_receipt_tests {
                         size: 1,
                         sha256: "n".repeat(64),
                         mtime_ms: 9,
+                        file_identity: None,
                     },
                 ),
                 (
@@ -1444,6 +1468,7 @@ mod ack_receipt_tests {
                         size: 1,
                         sha256: "n".repeat(64),
                         mtime_ms: 9,
+                        file_identity: None,
                     },
                 ),
             ])
@@ -1461,6 +1486,7 @@ mod ack_receipt_tests {
             unconfirmed_removed: Vec::new(),
             respelled_retires: BTreeMap::new(),
             removed_sha256: Default::default(),
+            file_identities: Default::default(),
             degraded: false,
             degraded_paths: Vec::new(),
             prepared_from_dirty: true,
@@ -1527,6 +1553,7 @@ mod stat_hint_tests {
                     size: file.size,
                     sha256: file.sha256.clone(),
                     mtime_ms: 0,
+                    file_identity: None,
                 },
             )
         }));
@@ -1603,6 +1630,206 @@ mod stat_hint_tests {
 }
 
 #[cfg(test)]
+mod file_identity_tests {
+    use super::*;
+    use crate::bounds::ScanBounds;
+    use crate::capture::{CaptureApplyResult, CapturedIngest};
+    use crate::scan::{ScanOutcome, Scanner};
+    use dohc_test_scratch::ScratchDir;
+    use std::time::{Duration, SystemTime};
+
+    fn write_backdated(root: &Path, name: &str, bytes: &[u8]) {
+        let path = root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+
+    fn identity_on_disk(root: &Path, name: &str) -> Option<FileIdentity> {
+        FileIdentity::of_file(&std::fs::File::open(root.join(name)).unwrap())
+    }
+
+    fn completed(controller: &mut ReconcileController, root: &Path) -> ReconcilePlan {
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ReconcileRun::Completed(plan) = controller
+            .reconcile(&scanner, root, &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        plan
+    }
+
+    /// The receipt of a sink that captured exactly what the plan ingests.
+    fn captured_as_planned(plan: &ReconcilePlan) -> CaptureApplyResult {
+        let mut receipt = CaptureApplyResult {
+            applied_paths: Vec::new(),
+            captured: Vec::new(),
+            not_owned_paths: Vec::new(),
+            failed_applies: Vec::new(),
+            deferred_paths: Vec::new(),
+            deferred_retires: Vec::new(),
+            deferred_writes: Vec::new(),
+            held_observations: Vec::new(),
+            crashed_after_durable_boundary: None,
+            degraded: false,
+        };
+        for op in &plan.ops {
+            receipt.applied_paths.push(op.path().to_owned());
+            if let CaptureOp::Ingest {
+                path, size, sha256, ..
+            } = op
+            {
+                receipt.captured.push(CapturedIngest {
+                    path: path.clone(),
+                    size: *size,
+                    sha256: sha256.clone(),
+                });
+            }
+        }
+        receipt
+    }
+
+    /// An acknowledged ingest records which file the scan read, beside its
+    /// mtime. A file moved into another folder brings the same identity to
+    /// its new path. A file read inside the racy-write fence records none,
+    /// and neither does a capture of other bytes than the scan read.
+    #[test]
+    fn the_manifest_records_the_identity_of_each_settled_file_it_captures() {
+        let scratch = ScratchDir::new_named("manifest-file-identity").unwrap();
+        let root = scratch.path();
+        write_backdated(root, "note.md", b"note");
+        write_backdated(root, "other.md", b"other");
+        std::fs::write(root.join("fresh.md"), b"just written").unwrap();
+        let note = identity_on_disk(root, "note.md").expect("an identity");
+
+        let mut controller = ReconcileController::new();
+        let plan = completed(&mut controller, root);
+        assert_eq!(plan.file_identities.get("note.md"), Some(&note));
+        assert!(!plan.file_identities.contains_key("fresh.md"));
+        let mut receipt = captured_as_planned(&plan);
+        let other = receipt
+            .captured
+            .iter_mut()
+            .find(|captured| captured.path == "other.md")
+            .unwrap();
+        other.sha256 = "b".repeat(64);
+        controller.acknowledge_capture(&plan, &receipt).unwrap();
+        let entry = |controller: &ReconcileController, path: &str| {
+            controller.manifest.get(path).cloned().unwrap()
+        };
+        let recorded = entry(&controller, "note.md");
+        assert!(recorded.mtime_ms > 0);
+        assert_eq!(recorded.file_identity, Some(note));
+        assert_eq!(entry(&controller, "fresh.md").file_identity, None);
+        let other = entry(&controller, "other.md");
+        assert_eq!((other.mtime_ms, other.file_identity), (0, None));
+
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::rename(root.join("note.md"), root.join("folder/note.md")).unwrap();
+        let plan = completed(&mut controller, root);
+        assert!(
+            plan.ops.contains(&CaptureOp::Retire {
+                path: "note.md".to_owned()
+            }),
+            "{:?}",
+            plan.ops
+        );
+        assert_eq!(plan.file_identities.get("folder/note.md"), Some(&note));
+        controller
+            .acknowledge_capture(&plan, &captured_as_planned(&plan))
+            .unwrap();
+        assert_eq!(
+            entry(&controller, "folder/note.md").file_identity,
+            Some(note)
+        );
+    }
+
+    /// A seed knows no identities. The first scan records each settled
+    /// file's identity with its mtime and moves the revision once, and an
+    /// identical scan leaves both alone.
+    #[test]
+    fn the_refresh_pass_records_identity_with_the_mtime() {
+        let scratch = ScratchDir::new_named("refresh-file-identity").unwrap();
+        let root = scratch.path();
+        write_backdated(root, "note.md", b"note");
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ScanOutcome::Completed(listing) =
+            scanner.scan(root, &CancellationToken::new()).unwrap()
+        else {
+            panic!("scan cancelled");
+        };
+        let seed = ScanManifest::from_entries(listing.files.iter().map(|file| {
+            (
+                file.path.clone(),
+                ManifestEntry {
+                    size: file.size,
+                    sha256: file.sha256.clone(),
+                    mtime_ms: 0,
+                    file_identity: None,
+                },
+            )
+        }));
+        let mut controller = ReconcileController::rehydrated(seed, ScanGeneration(1));
+        let plan = completed(&mut controller, root);
+        assert!(plan.ops.is_empty(), "{:?}", plan.ops);
+        let first = controller.manifest_revision();
+        assert_ne!(first, 0);
+        let recorded = controller.manifest.get("note.md").cloned().unwrap();
+        assert!(recorded.mtime_ms > 0);
+        assert_eq!(recorded.file_identity, identity_on_disk(root, "note.md"));
+        controller.outstanding = false;
+        let _ = completed(&mut controller, root);
+        assert_eq!(controller.manifest_revision(), first);
+        assert_eq!(controller.manifest.get("note.md"), Some(&recorded));
+    }
+
+    /// A file with the same bytes and mtime that replaces the recorded one
+    /// keeps its hash, and the walk's stat records its own identity. Windows
+    /// lists no file IDs, so there the recorded identity stays until a scan
+    /// reads the file again.
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_with_the_same_bytes_and_mtime_records_its_own_identity() {
+        let scratch = ScratchDir::new_named("replaced-file-identity").unwrap();
+        let root = scratch.path();
+        write_backdated(root, "note.md", b"note");
+        let mut controller = ReconcileController::new();
+        let plan = completed(&mut controller, root);
+        controller
+            .acknowledge_capture(&plan, &captured_as_planned(&plan))
+            .unwrap();
+        let before = controller.manifest.get("note.md").cloned().unwrap();
+
+        let modified = std::fs::metadata(root.join("note.md"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::fs::write(root.join("copy.md"), b"note").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("copy.md"))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(root.join("copy.md"), root.join("note.md")).unwrap();
+        let replaced = identity_on_disk(root, "note.md");
+        assert_ne!(replaced, before.file_identity);
+
+        let revision = controller.manifest_revision();
+        let plan = completed(&mut controller, root);
+        assert!(plan.ops.is_empty(), "{:?}", plan.ops);
+        assert_ne!(controller.manifest_revision(), revision);
+        let after = controller.manifest.get("note.md").cloned().unwrap();
+        assert_eq!(
+            (after.mtime_ms, after.file_identity),
+            (before.mtime_ms, replaced)
+        );
+    }
+}
+
+#[cfg(test)]
 mod respell_order_tests {
     use super::*;
     use crate::diff::ScanDiff;
@@ -1615,6 +1842,7 @@ mod respell_order_tests {
             mtime_ms: 0,
             sha256: "a".repeat(64),
             media_type: "text/markdown",
+            file_identity: None,
         }
     }
 
