@@ -1093,23 +1093,21 @@ interface KeptSuffixRow {
   readonly provenance: readonly Readonly<Record<string, unknown>>[];
   /** The row the journal keeps to itself. Its metadata is frozen through. */
   readonly row: JournalSuffixRow;
-  /** The row callers are handed: frozen, with the same metadata and its own copy of the bytes. */
-  issued: JournalSuffixRow;
+  /** About how many bytes all of this holds. */
+  readonly bytes: number;
 }
-/**
- * A note's suffix rows as last decoded, in order. A row is used again only at the place it was
- * read at, so rows left from before a checkpoint are simply decoded over.
- */
+/** The rows an earlier read of a note kept, and the rows this read finds unchanged or decodes. */
 interface KeptSuffix {
-  rows: KeptSuffixRow[];
-  bytes: number;
+  readonly earlier: readonly KeptSuffixRow[];
+  readonly rows: KeptSuffixRow[];
 }
 /** How many notes' rows a store keeps decoded, and at most how many bytes they hold together. */
 const KEPT_SUFFIX_NOTES = 8;
 const KEPT_SUFFIX_BYTES = 32 * 1024 * 1024;
-const keptSuffixes = new WeakMap<StorageContext, Map<string, KeptSuffix>>();
-/** The row a caller was handed for each row the journal keeps to itself. */
-const issuedSuffixRows = new WeakMap<object, JournalSuffixRow>();
+/** A store's kept rows by note, in order of each note's suffix, the note read last at the end. */
+const keptSuffixes = new WeakMap<StorageContext, Map<string, readonly KeptSuffixRow[]>>();
+/** Metadata this module decoded and froze through, which only it can have made. */
+const frozenJournalMetadata = new WeakSet<object>();
 
 function freezeJournalData<T>(value: T): T {
   if (value === null || typeof value !== "object" || nodeTypes.isUint8Array(value)) return value;
@@ -1125,62 +1123,83 @@ function sameColumns(
   read: Readonly<Record<string, unknown>>,
   kept: Readonly<Record<string, unknown>>,
 ): boolean {
-  for (const column in kept) if (read[column] !== kept[column]) return false;
+  for (const column in kept) if (!Object.is(read[column], kept[column])) return false;
   return true;
 }
 
-/** The suffix rows a store keeps decoded for a note, or none yet. */
-function keptSuffix(storage: StorageContext, document: LiveDocumentKey): KeptSuffix {
-  const key = JSON.stringify(documentParams(document));
-  return keptSuffixes.get(storage)?.get(key) ?? { rows: [], bytes: 0 };
+/** About how many bytes a row's columns take as kept: two for each letter, and eight otherwise. */
+function columnBytes(columns: Readonly<Record<string, unknown>>): number {
+  let bytes = 0;
+  for (const column in columns) {
+    const value = columns[column];
+    bytes += 16 + (typeof value === "string" ? 2 * value.length : 8);
+  }
+  return bytes;
 }
 
+const suffixKey = (document: LiveDocumentKey) => JSON.stringify(documentParams(document));
+
 /**
- * Keeps a note's rows as the ones read last, and lets go of the notes read longest ago once the
- * kept rows pass their count or their bytes.
+ * Keeps `rows` as the rows of the note read last, and lets go of the notes read longest ago
+ * while the kept notes pass `maxNotes` or their rows `maxBytes`. Rows that alone pass `maxBytes`
+ * are not kept, and cost no other note its place.
  */
-function keepSuffix(storage: StorageContext, document: LiveDocumentKey, read: KeptSuffix): void {
-  let notes = keptSuffixes.get(storage);
-  if (!notes) keptSuffixes.set(storage, (notes = new Map()));
-  const key = JSON.stringify(documentParams(document));
+export function keepReadLast<Row extends { readonly bytes: number }>(
+  notes: Map<string, readonly Row[]>,
+  key: string,
+  rows: readonly Row[],
+  maxNotes = KEPT_SUFFIX_NOTES,
+  maxBytes = KEPT_SUFFIX_BYTES,
+): void {
+  const size = (kept: readonly Row[]) => kept.reduce((sum, row) => sum + row.bytes, 0);
   notes.delete(key);
-  notes.set(key, read);
+  if (size(rows) > maxBytes) return;
+  notes.set(key, rows);
   let bytes = 0;
-  for (const kept of notes.values()) bytes += kept.bytes;
+  for (const kept of notes.values()) bytes += size(kept);
   for (const [oldest, kept] of notes) {
-    if (notes.size <= KEPT_SUFFIX_NOTES && bytes <= KEPT_SUFFIX_BYTES) break;
+    if (notes.size <= maxNotes && bytes <= maxBytes) break;
     notes.delete(oldest);
-    bytes -= kept.bytes;
+    bytes -= size(kept);
   }
 }
 
+function keepSuffix(
+  storage: StorageContext,
+  document: LiveDocumentKey,
+  rows: readonly KeptSuffixRow[],
+): void {
+  let notes = keptSuffixes.get(storage);
+  if (!notes) keptSuffixes.set(storage, (notes = new Map()));
+  keepReadLast(notes, suffixKey(document), rows);
+}
+
+/** About how many bytes of decoded rows a store keeps, for a test of its bounds. */
+export function keptLiveJournalBytes(storage: StorageContext): number {
+  let bytes = 0;
+  for (const rows of keptSuffixes.get(storage)?.values() ?? [])
+    for (const row of rows) bytes += row.bytes;
+  return bytes;
+}
+
 /**
- * The cut a caller is handed: its own copy of everything but the suffix rows' metadata, which is
- * frozen and the same for every caller. Each row's bytes are copied once and checked on every
- * read against the journal's own, so a caller that changed them changes no later read.
+ * The cut a caller is handed: its own copy of everything, each row's bytes too, but the rows'
+ * metadata, which is frozen through and the same object for every caller.
  */
-function issueJournalCut(cut: LiveUpdateJournalCut, kept: KeptSuffix): LiveUpdateJournalCut {
-  const issued = structuredClone({ ...cut, suffix: [] });
-  const suffix = cut.suffix.map((row, index) => {
-    const held = kept.rows[index]!;
-    if (held.row !== row) throw new Error("Journal suffix rows changed while they were issued.");
-    if (Buffer.compare(held.issued.bytes, row.bytes) !== 0)
-      held.issued = Object.freeze({ ...row, bytes: new Uint8Array(row.bytes) });
-    issuedSuffixRows.set(row, held.issued);
-    return held.issued;
-  });
-  return { ...issued, suffix };
+function issueJournalCut(cut: LiveUpdateJournalCut): LiveUpdateJournalCut {
+  return {
+    ...structuredClone({ ...cut, suffix: [] }),
+    suffix: cut.suffix.map((row) => ({ ...row, bytes: new Uint8Array(row.bytes) })),
+  };
 }
 
 // Compare data descriptors, never caller getters or proxy traps. The issued cut
-// stays private, including its byte arrays; public tokens remain mutable.
+// stays private, including its byte arrays; public tokens remain mutable, but for the suffix
+// rows' metadata, which is frozen through.
 function journalDataMatches(value: unknown, expected: unknown): boolean {
   if (expected === null || typeof expected !== "object") return Object.is(value, expected);
-  // A suffix row the caller was handed is frozen with frozen metadata, so only its bytes can
-  // have changed since.
-  const issued = issuedSuffixRows.get(expected);
-  if (issued !== undefined && value === issued)
-    return Buffer.compare(issued.bytes, (expected as JournalSuffixRow).bytes) === 0;
+  // Metadata this module froze through is what it was when it was decoded.
+  if (value === expected && frozenJournalMetadata.has(expected)) return true;
   if (typeof value !== "object" || value === null || nodeTypes.isProxy(value)) return false;
   if (nodeTypes.isUint8Array(expected)) {
     if (!nodeTypes.isUint8Array(value)) return false;
@@ -1456,7 +1475,11 @@ export function readLiveUpdateJournalCut(
   const outer = baselineRecord(input, ["document"]),
     document = journalDocument(outer.document);
   let current: (() => boolean) | undefined;
-  const kept = keptSuffix(storage, document);
+  // The rows this read decodes or finds unchanged are kept only once every one is verified.
+  const kept: KeptSuffix = {
+    earlier: keptSuffixes.get(storage)?.get(suffixKey(document)) ?? [],
+    rows: [],
+  };
   const result = storage.readTx(() => {
     if (reserveBytes) {
       const history = storage.db
@@ -1484,8 +1507,8 @@ export function readLiveUpdateJournalCut(
     verifyJournalCut(result.cut);
     const verifiedAt = timing ? performance.now() : 0;
     if (timing) timing.verifyMs += verifiedAt - readAt;
-    const cut = issueJournalCut(result.cut, kept);
-    keepSuffix(storage, document, kept);
+    const cut = issueJournalCut(result.cut);
+    keepSuffix(storage, document, kept.rows);
     if (timing) timing.copyMs += performance.now() - verifiedAt;
     issuedJournalCuts.set(cut, { storage, cut: result.cut, current: current! });
     return { kind: "cut", cut };
@@ -2374,7 +2397,6 @@ function readJournalCut(
   const matchingSuffix = expected?.highWater === highWater ? expected.suffix : undefined;
   if (matchingSuffix) journalIntegrity(matchingSuffix.length === rawSuffix.length);
   const snapshots = new Map<string, LiveAuthorSnapshot>();
-  if (kept) kept.rows.length = Math.min(kept.rows.length, rawSuffix.length);
   const suffix = rawSuffix.map((raw, index) => {
     if (matchingSuffix) {
       const entry = matchingSuffix[index]!;
@@ -2385,7 +2407,7 @@ function readJournalCut(
       return entry;
     }
     const rowProvenance = provenance.get(authorityInteger(raw.journal_cursor, 1)) ?? [];
-    const held = kept?.rows[index];
+    const held = kept?.earlier[index];
     if (
       held &&
       sameColumns(raw, held.columns) &&
@@ -2398,6 +2420,7 @@ function readJournalCut(
       journalIntegrity(held.row.cursor > last && held.row.cursor <= (highWater ?? 0));
       last = held.row.cursor;
       suffixBytes += held.row.bytes.byteLength;
+      kept!.rows.push(held);
       return held.row;
     }
     // Reuse validation only for identical SQLite values within this read.
@@ -2428,22 +2451,25 @@ function readJournalCut(
       cursor: receipt.journalCursor,
       digest: receipt.updateDigest,
       bytes: row.admitted.updateBytes,
-      metadata: kept ? freezeJournalData(row.admitted.metadata) : row.admitted.metadata,
+      metadata: row.admitted.metadata,
     };
     if (kept) {
+      frozenJournalMetadata.add(freezeJournalData(decoded.metadata));
       const { update_bytes: _bytes, ...columns } = raw;
-      kept.rows[index] = {
+      kept.rows.push({
         columns,
         provenance: rowProvenance,
         row: decoded,
-        issued: Object.freeze({ ...decoded, bytes: new Uint8Array(decoded.bytes) }),
-      };
+        // The row's bytes, its columns and provenance as read, and about as much again decoded.
+        bytes:
+          decoded.bytes.byteLength +
+          2 *
+            (columnBytes(columns) +
+              rowProvenance.reduce((sum, range) => sum + columnBytes(range), 0)),
+      });
     }
     return decoded;
   });
-  if (kept)
-    // Each row's bytes twice, and about what its columns and provenance take.
-    kept.bytes = kept.rows.reduce((sum, held) => sum + 2 * held.row.bytes.byteLength + 2_048, 0);
   journalIntegrity(last === (highWater ?? 0) && suffixBytes < 20_971_520);
   const cut: LiveUpdateJournalCut = {
     authorityHistory: history.map((row) => ({
