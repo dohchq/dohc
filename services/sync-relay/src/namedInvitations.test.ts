@@ -97,7 +97,11 @@ it("omits browser invitations from revoked, dependent, damaged, and public grant
     },
   };
   const { grantedShareSummary } = createShareSummaries(
-    { findChannelCreateKind: () => null, members: { roleOf: () => null } },
+    {
+      findChannelCreateKind: () => null,
+      canvasRoomShareId: () => null,
+      members: { roleOf: () => null },
+    },
     () => ({ subjectName: null }),
     undefined,
     SHARE_WEB_ORIGIN,
@@ -145,7 +149,11 @@ it.each(["group"] as const)(
         },
       };
       const { grantedShareSummary } = createShareSummaries(
-        { findChannelCreateKind: () => "channel", members: { roleOf: () => null } },
+        {
+          findChannelCreateKind: () => "channel",
+          canvasRoomShareId: () => null,
+          members: { roleOf: () => null },
+        },
         () => ({ subjectName: "Team" }),
         undefined,
         SHARE_WEB_ORIGIN,
