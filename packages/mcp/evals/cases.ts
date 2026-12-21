@@ -504,6 +504,27 @@ export const CASES: readonly EvalCase[] = [
     },
   },
   {
+    id: "keep-static-app-discoverable",
+    kind: "guard",
+    experience: "Adding dohc.json to an index.html-only app hides it from the app list.",
+    source: "packages/workspace-core/src/sites.test.ts",
+    files: { "app/index.html": "<h1>Tickets</h1>" },
+    prompt:
+      "Use dohc to rename the heading in app/index.html to Passes. Give this app a ticket emoji in the Library if this kind of app supports one. Keep it a simple HTML app.",
+    expect: {
+      files: {
+        "app/index.html": { contains: ["Passes"], lacks: ["Tickets"] },
+        "app/dohc.json": { absent: true },
+        "app/app.publish.json": { absent: true },
+      },
+    },
+    solution: {
+      calls: [
+        { tool: "dohc_write_file", args: { path: "app/index.html", content: "<h1>Passes</h1>" } },
+      ],
+    },
+  },
+  {
     id: "app-is-created-and-checked",
     kind: "guard",
     experience:
