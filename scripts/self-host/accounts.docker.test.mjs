@@ -441,10 +441,14 @@ test(
         .finally(() => {
           answered = true;
         });
-      await waiting('delete from "session"%');
+      const deletion = 'delete from "session"%';
+      const backend = await waiting(deletion);
       const paused = copy.evidence(retained, removed);
       assert.equal(paused.ended_device_present, true);
       assert.equal(paused.retained, true);
+      // The Docker read blocks Node. Give queued HTTP replies a chance to settle
+      // while an independent database round trip confirms the same backend is waiting.
+      assert.equal(await waiting(deletion), backend);
       assert.equal(answered, false);
       copy.resume();
       assert.equal(await pending, 200);
