@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createWorkspaceDirectory,
   createApp,
@@ -777,5 +777,109 @@ it("tells agents when the owner removed access to a shared view or mounted share
     }));
     expect(await workspaceStatus(ctx)).toMatchObject({ removedShares: expected });
     expect((await listWorkspaces(ctx)).workspaces[0]).toMatchObject({ removedShares: expected });
+  });
+});
+
+it("caches settled paged-read digests, guards racy timestamps, and invalidates on same-length and different-length writes", async () => {
+  await withWorkspace(async (ctx) => {
+    const filePath = join(ctx.root, "paged.txt");
+    const firstContent = "alpha-".repeat(20_000);
+    await writeFile(filePath, firstContent, "utf8");
+
+    // Within the 2 s racy-stat window, digests are not cached so same-tick overwrites never go stale.
+    const racyPage1 = await readWorkspaceFile(ctx, {
+      path: "paged.txt",
+      offsetBytes: 0,
+      maxBytes: 1024,
+    });
+    expect(racyPage1).toMatchObject({ ok: true, bytes: firstContent.length, truncated: true });
+
+    const secondContent = "bravo-".repeat(20_000);
+    expect(secondContent.length).toBe(firstContent.length);
+    await writeFile(filePath, secondContent, "utf8");
+    const racyPage2 = await readWorkspaceFile(ctx, {
+      path: "paged.txt",
+      offsetBytes: 1024,
+      maxBytes: 1024,
+    });
+    expect(racyPage2).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
+    if (!racyPage2.ok) return;
+    expect(racyPage2.sha256).toBe(createHash("sha256").update(secondContent).digest("hex"));
+    expect(racyPage2.content).toBe(secondContent.slice(1024, 2048));
+
+    // Once the file's timestamps are outside the racy window, paged reads reuse the cached digest.
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 5_000);
+    try {
+      const page1 = await readWorkspaceFile(ctx, {
+        path: "paged.txt",
+        offsetBytes: 0,
+        maxBytes: 1024,
+      });
+      const page2 = await readWorkspaceFile(ctx, {
+        path: "paged.txt",
+        offsetBytes: 1024,
+        maxBytes: 1024,
+      });
+      expect(page1).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
+      expect(page2).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
+      if (!page1.ok || !page2.ok) return;
+      expect(page2.sha256).toBe(page1.sha256);
+      expect(page1.content + page2.content).toBe(secondContent.slice(0, 2048));
+
+      // Exact same-length modification invalidates the cached digest immediately.
+      const thirdContent = "delta-".repeat(20_000);
+      expect(thirdContent.length).toBe(secondContent.length);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await writeFile(filePath, thirdContent, "utf8");
+      const afterSameLength = await readWorkspaceFile(ctx, {
+        path: "paged.txt",
+        offsetBytes: 1024,
+        maxBytes: 1024,
+      });
+      expect(afterSameLength).toMatchObject({ ok: true, bytes: thirdContent.length });
+      if (!afterSameLength.ok) return;
+      expect(afterSameLength.sha256).toBe(createHash("sha256").update(thirdContent).digest("hex"));
+      expect(afterSameLength.sha256).not.toBe(page1.sha256);
+      expect(afterSameLength.content).toBe(thirdContent.slice(1024, 2048));
+
+      // Different-length modification also invalidates immediately.
+      const fourthContent = "echo--".repeat(20_000) + "!";
+      await writeFile(filePath, fourthContent, "utf8");
+      const afterDifferentLength = await readWorkspaceFile(ctx, {
+        path: "paged.txt",
+        offsetBytes: 1024,
+        maxBytes: 1024,
+      });
+      expect(afterDifferentLength).toMatchObject({ ok: true, bytes: fourthContent.length });
+      if (!afterDifferentLength.ok) return;
+      expect(afterDifferentLength.sha256).toBe(
+        createHash("sha256").update(fourthContent).digest("hex"),
+      );
+      expect(afterDifferentLength.content).toBe(fourthContent.slice(1024, 2048));
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+});
+
+it("lists nested directory trees with bounded traversal and deterministic order", async () => {
+  await withWorkspace(async (ctx) => {
+    for (let d = 0; d < 5; d += 1) {
+      for (let s = 0; s < 5; s += 1) {
+        const dir = join(ctx.root, `d${d}`, `s${s}`);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "leaf.txt"), `v-${d}-${s}`, "utf8");
+      }
+    }
+    const listed = await listWorkspaceFiles(ctx, { recursive: true });
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    const files = listed.entries.filter((e) => e.kind === "file");
+    const dirs = listed.entries.filter((e) => e.kind === "directory");
+    expect(files).toHaveLength(25);
+    expect(dirs).toHaveLength(30);
+    const paths = listed.entries.map((e) => e.path);
+    expect(paths).toEqual([...paths].sort((a, b) => a.localeCompare(b)));
   });
 });

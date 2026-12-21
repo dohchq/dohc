@@ -12,6 +12,7 @@ async function bundle(input) {
     logLevel: "info",
     build: {
       target: "node22",
+      minify: "esbuild",
       ssr: input.entry,
       outDir: input.outputDir,
       emptyOutDir: input.emptyOutDir,

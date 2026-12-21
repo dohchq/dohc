@@ -21,7 +21,7 @@ import {
   type DeclaredWriteVerb,
 } from "./protocol";
 import { renderCliResult } from "./render";
-import { renderLocalResult, runLocalCommand, type LocalCommand } from "./local";
+import type { LocalCommand } from "./local";
 import { MEMBERS_REFUSED, membersWordsForCli } from "./members";
 import { readPassword, readStdinText } from "./stdin";
 import {
@@ -826,6 +826,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       parsedCommand.verb === "automationValidate" ||
       parsedCommand.verb === "workspaceInfo"
     ) {
+      const { renderLocalResult, runLocalCommand } = await import("./local");
       const result = await runLocalCommand(parsedCommand, options.cwd ?? process.cwd(), {
         ...options.client,
         env,

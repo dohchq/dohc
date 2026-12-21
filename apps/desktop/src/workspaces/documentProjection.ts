@@ -1,10 +1,16 @@
+import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import {
+  CURRENT_READING,
   documentCreateUpdate,
   documentEditUpdate,
   documentMarkdownOf,
+  keepsFileSpelling,
+  markdownToYDoc,
+  NoteDoesNotFitError,
   settledDocumentMarkdown,
   yDocToArtifactMarkdown,
+  yDocToMarkdown,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
 import * as Y from "yjs";
@@ -19,6 +25,74 @@ import { recoveredDocument, type RecoveredDocument } from "./recoveredDocument";
 // Reading a live document as Markdown and computing an edit to it take time
 // in proportion to the document: about 250 ms for 700 KB. Main runs them in a
 // worker, so no window's IPC waits behind an agent's edit.
+
+export type SeedClients = {
+  seedClientId?: number | undefined;
+  reshapedSeedClientId?: number | undefined;
+};
+
+export type SeedProjectionError = {
+  readonly seedError: "note-does-not-fit" | "response-mismatch";
+  readonly message: string;
+};
+
+export type SeedProjectionResult = Uint8Array | SeedProjectionError;
+
+const DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL = Symbol.for(
+  "dohc.workspaceEngineClient.defaultRichdocSeedBuilder",
+);
+
+type GlobalSeedSlot = typeof globalThis & {
+  [DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL]?: (
+    markdown: string,
+    clients: SeedClients,
+  ) => Promise<SeedProjectionResult>;
+};
+
+const validSeedClient = (id: number | undefined): id is number =>
+  id !== undefined && Number.isInteger(id) && id >= 1 && id <= 0xffff_ffff;
+
+// Matches buildRichdocSeed in packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.ts
+// byte-for-byte without pulling @dohc/workspace-engine-client (and effect) into the worker.
+function buildRichdocSeedInWorker(markdown: string, clients: SeedClients): SeedProjectionResult {
+  const reshaped = keepsFileSpelling(markdown);
+  const clientID = reshaped ? clients.reshapedSeedClientId : clients.seedClientId;
+  if (!validSeedClient(clientID)) {
+    return {
+      seedError: "response-mismatch",
+      message: "The engine returned seed content without a valid seed client id.",
+    };
+  }
+  let doc: Y.Doc;
+  try {
+    doc = markdownToYDoc(markdown, { clientID, ...CURRENT_READING });
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) {
+      return { seedError: "note-does-not-fit", message: error.message };
+    }
+    throw error;
+  }
+  try {
+    let projection: string | undefined;
+    try {
+      projection = yDocToMarkdown(doc);
+    } catch {
+      // Imports the serializer cannot read carry no source witness.
+    }
+    if (projection !== undefined && projection !== markdown) {
+      const meta = doc.getMap("meta");
+      meta.set("dohcMarkdownSource", markdown);
+      meta.set("dohcMarkdownSourceSha256", createHash("sha256").update(markdown).digest("hex"));
+      meta.set(
+        "dohcMarkdownSourceProjectionSha256",
+        createHash("sha256").update(projection).digest("hex"),
+      );
+    }
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    doc.destroy();
+  }
+}
 
 export type DocumentProjectionRequest =
   // Null for an old-format note, such as a shared note's unopened draft, which reads as its file.
@@ -42,7 +116,9 @@ export type DocumentProjectionRequest =
   // the verdict by `digest`, the SHA-256 of the text.
   | { kind: "lossy"; markdown: string; digest: string }
   // `kept` are a refused queue's edits, after the `accepted` updates they build on.
-  | { kind: "recover"; accepted: readonly Uint8Array[]; kept: readonly Uint8Array[] };
+  | { kind: "recover"; accepted: readonly Uint8Array[]; kept: readonly Uint8Array[] }
+  // Builds a local note's initial CRDT seed update off the main thread.
+  | { kind: "seed"; markdown: string; clients: SeedClients };
 
 type DocumentProjectionResult<Request extends DocumentProjectionRequest> = Request extends {
   kind: "recover";
@@ -50,13 +126,15 @@ type DocumentProjectionResult<Request extends DocumentProjectionRequest> = Reque
   ? RecoveredDocument | null
   : Request extends { kind: "file" }
     ? NoteFile
-    : Request extends { kind: "edit" | "create" }
-      ? Uint8Array | null
-      : Request extends { kind: "lossy" }
-        ? boolean
-        : Request extends { kind: "read" }
-          ? string | null
-          : string;
+    : Request extends { kind: "seed" }
+      ? SeedProjectionResult
+      : Request extends { kind: "edit" | "create" }
+        ? Uint8Array | null
+        : Request extends { kind: "lossy" }
+          ? boolean
+          : Request extends { kind: "read" }
+            ? string | null
+            : string;
 
 /** A note's file text, and whether it leaves out edits the state holds. */
 export type NoteFile = { markdown: string; leftOut: boolean };
@@ -89,13 +167,20 @@ type WorkerMessage =
   | {
       id: number;
       ok: true;
-      result: string | Uint8Array | boolean | RecoveredDocument | NoteFile | null;
+      result:
+        | string
+        | Uint8Array
+        | boolean
+        | RecoveredDocument
+        | NoteFile
+        | SeedProjectionError
+        | null;
     }
   | { id: number; ok: false; message: string };
 
 export function runDocumentProjection(
   request: DocumentProjectionRequest,
-): string | Uint8Array | boolean | RecoveredDocument | NoteFile | null {
+): string | Uint8Array | boolean | RecoveredDocument | NoteFile | SeedProjectionError | null {
   switch (request.kind) {
     case "read": {
       const doc = new Y.Doc();
@@ -148,6 +233,8 @@ export function runDocumentProjection(
       return isLossyMarkdownCached(request.digest, request.markdown);
     case "recover":
       return recoveredDocument(request.accepted, request.kept);
+    case "seed":
+      return buildRichdocSeedInWorker(request.markdown, request.clients);
   }
 }
 
@@ -168,7 +255,7 @@ const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
  * starts a new one.
  */
 export function createDocumentProjectionWorker(
-  options: { workerUrl?: URL; deadlineMs?: number } = {},
+  options: { workerUrl?: URL; deadlineMs?: number; registerDefaultSeed?: boolean } = {},
 ): DocumentProjection {
   const workerUrl =
     options.workerUrl ??
@@ -196,9 +283,21 @@ export function createDocumentProjectionWorker(
     void stopped.terminate().catch(() => undefined);
   }
 
+  function timeoutMessage(request: DocumentProjectionRequest): string {
+    return request.kind === "seed"
+      ? `dohc stopped preparing the note after ${deadlineMs / 1000} s. Try again.`
+      : `dohc stopped preparing the document after ${deadlineMs / 1000} s, and nothing changed. Try a smaller edit, or try again.`;
+  }
+
   function send(
     request: DocumentProjectionRequest,
-  ): Promise<string | Uint8Array | boolean | RecoveredDocument | NoteFile | null> {
+    remainingMs: number,
+  ): Promise<
+    string | Uint8Array | boolean | RecoveredDocument | NoteFile | SeedProjectionError | null
+  > {
+    if (remainingMs <= 0) {
+      return Promise.reject(new Error(timeoutMessage(request)));
+    }
     const current = started();
     const id = nextId++;
     return new Promise((resolve, reject) => {
@@ -227,14 +326,8 @@ export function createDocumentProjectionWorker(
       };
       const timer = setTimeout(() => {
         stop(current);
-        finish(() =>
-          reject(
-            new Error(
-              `dohc stopped preparing the document after ${deadlineMs / 1000} s, and nothing changed. Try a smaller edit, or try again.`,
-            ),
-          ),
-        );
-      }, deadlineMs);
+        finish(() => reject(new Error(timeoutMessage(request))));
+      }, remainingMs);
       current.on("message", onMessage);
       current.on("error", onError);
       current.on("exit", onExit);
@@ -242,11 +335,63 @@ export function createDocumentProjectionWorker(
     });
   }
 
-  return {
+  const projection: DocumentProjection = {
     run(request) {
-      const result = queue.then(() => send(request));
-      queue = result.catch(() => undefined);
-      return result as Promise<DocumentProjectionResult<typeof request>>;
+      if (request.kind !== "seed") {
+        const result = queue.then(() => send(request, deadlineMs));
+        queue = result.catch(() => undefined);
+        return result as Promise<DocumentProjectionResult<typeof request>>;
+      }
+
+      const queuedAt = performance.now();
+      let expired = false;
+      let startedInWorker = false;
+      let rejectQueued!: (error: Error) => void;
+      const queueTimeout = new Promise<never>((_, reject) => {
+        rejectQueued = reject;
+      });
+      const enqueueTimer = setTimeout(
+        () => {
+          if (startedInWorker) return;
+          expired = true;
+          rejectQueued(new Error(timeoutMessage(request)));
+        },
+        Math.max(0, deadlineMs),
+      );
+
+      const scheduled = queue.then(() => {
+        clearTimeout(enqueueTimer);
+        if (expired) return undefined;
+        const remainingMs = deadlineMs - (performance.now() - queuedAt);
+        if (remainingMs <= 0) {
+          expired = true;
+          throw new Error(timeoutMessage(request));
+        }
+        startedInWorker = true;
+        return send(request, remainingMs);
+      });
+      queue = scheduled.catch(() => undefined);
+      void scheduled.catch(() => undefined);
+
+      const raced = Promise.race([scheduled, queueTimeout]).finally(() => {
+        clearTimeout(enqueueTimer);
+      });
+      return raced as Promise<DocumentProjectionResult<typeof request>>;
     },
   };
+
+  // Register only for default production worker creation (no custom workerUrl/deadlineMs),
+  // or when explicitly opted in, so isolated test workers never pollute global state.
+  const shouldRegisterDefaultSeed =
+    options.registerDefaultSeed ??
+    (options.workerUrl === undefined && options.deadlineMs === undefined);
+  if (shouldRegisterDefaultSeed) {
+    const slot = globalThis as GlobalSeedSlot;
+    if (slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] === undefined) {
+      slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] = (markdown, clients) =>
+        projection.run({ kind: "seed", markdown, clients });
+    }
+  }
+
+  return projection;
 }

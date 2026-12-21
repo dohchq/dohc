@@ -1393,26 +1393,6 @@ async function latestMomentForPath(
   }
 }
 
-// The only rule this function's markers ever follow: unjournalable content is
-// never resolved, so its marker must survive to protect it on the next pass.
-// Everything else (captured, repaired, unchanged) is resolved, so its marker
-// clears — but only if it was actually recorded, not merely swept in by a
-// verify-everything pass that found nothing to clear in the first place.
-async function clearCapturePendingMarker(
-  records: ShareViewRecords,
-  path: string,
-  resultKind: "captured" | "repaired" | "unchanged" | "unjournalable",
-  pendingState: {
-    canClearRecord: boolean;
-    recordedPaths: ReadonlySet<string>;
-  },
-): Promise<void> {
-  if (resultKind === "unjournalable") return;
-  if (!pendingState.canClearRecord) return;
-  if (!pendingState.recordedPaths.has(path)) return;
-  await clearPendingMaterializationPaths(records, [path]);
-}
-
 type CaptureWorkItem = {
   path: string;
   tracked: CaptureTextFileMetadata | null;
@@ -1966,6 +1946,7 @@ async function captureSharedViewLocalDivergence(
     repairedPaths: 0,
     unjournalablePaths: [] as UnjournalablePath[],
     resolvedCollisionPaths: [] as string[],
+    clearedPendingPaths: [] as string[],
     failedPaths: [] as string[],
   };
   // The paths capture keeps its hands off so far: preserved ones, and ones it
@@ -2102,7 +2083,12 @@ async function captureSharedViewLocalDivergence(
             }
           }
         }
-        const needsCurrent = disk.kind === "text" || disk.kind === "binary";
+        const diskMatchesTracked =
+          (disk.kind === "text" || disk.kind === "binary") &&
+          work.tracked !== null &&
+          diskMatchesSnapshot(disk, work.tracked);
+        const needsCurrent =
+          (disk.kind === "text" || disk.kind === "binary") && !diskMatchesTracked;
         return {
           row,
           path: work.path,
@@ -2346,7 +2332,13 @@ async function captureSharedViewLocalDivergence(
       return;
     }
     if (work.pending && !work.collision) {
-      await clearCapturePendingMarker(records, work.path, verdict.kind, pendingState);
+      if (
+        verdict.kind !== "unjournalable" &&
+        pendingState.canClearRecord &&
+        pendingState.recordedPaths.has(work.path)
+      ) {
+        settlement.clearedPendingPaths.push(work.path);
+      }
     }
   };
 
@@ -2365,6 +2357,12 @@ async function captureSharedViewLocalDivergence(
         if (!bestEffort) throw error;
         settlement.failedPaths.push(work.path);
       }
+    }
+
+    if (settlement.clearedPendingPaths.length > 0) {
+      failurePath = settlement.clearedPendingPaths[0]!;
+      const toClear = settlement.clearedPendingPaths.splice(0);
+      await clearPendingMaterializationPaths(records, toClear);
     }
 
     if (settlement.resolvedCollisionPaths.length > 0) {
@@ -2387,6 +2385,10 @@ async function captureSharedViewLocalDivergence(
       await clearPullInFlightMarker(records);
     }
   } catch (error) {
+    if (settlement.clearedPendingPaths.length > 0) {
+      const toClear = settlement.clearedPendingPaths.splice(0);
+      await clearPendingMaterializationPaths(records, toClear).catch(() => {});
+    }
     throw new CapturePartialFailureError(
       settlement.capturedPaths,
       settlement.repairedPaths,

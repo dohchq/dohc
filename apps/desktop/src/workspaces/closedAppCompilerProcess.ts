@@ -79,20 +79,17 @@ export async function compileClosedAppInProcess(
     Object.defineProperty(packageMap, name, { value: path, enumerable: true });
   }
   const captured: ClosedAppBuild["dependencyLock"] = [];
-  const inputs = request.inputs.map((file) => {
+  const ownedInputs = request.inputs.map((file) => {
     if (!(file.bytes instanceof Uint8Array)) throw new Error("Invalid app input bytes.");
     inputBytes += file.bytes.byteLength + Buffer.byteLength(file.path);
     if (inputBytes > limit) throw new Error("App input bound exceeded.");
     const bytes = Buffer.from(file.bytes);
     if (sha256(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
     captured.push({ path: file.path, sha256: file.sha256, byteLength: bytes.byteLength });
-    return { path: file.path, sha256: file.sha256, bytes: bytes.toString("base64") };
+    return { path: file.path, sha256: file.sha256, bytes };
   });
   // Capture caller-owned bytes and metadata before the first await.
   const requestBounds = { ...request.bounds };
-  const input = Buffer.from(
-    JSON.stringify({ entryPath: request.entryPath, packageMap, bounds: requestBounds, inputs }),
-  );
   const inventory = [...captured].sort((a, b) => ordered(a.path, b.path));
   const sourceDigest = digest("dohc-app-source-v2", {
     entry: request.entryPath,
@@ -145,6 +142,18 @@ export async function compileClosedAppInProcess(
     builds.set(key!, cached);
     return copied(cached);
   }
+  const input = Buffer.from(
+    JSON.stringify({
+      entryPath,
+      packageMap,
+      bounds: requestBounds,
+      inputs: ownedInputs.map((file) => ({
+        path: file.path,
+        sha256: file.sha256,
+        bytes: file.bytes.toString("base64"),
+      })),
+    }),
+  );
   const result = await runOwnedCompilerProcess(capturedRuntime, {
     input,
     bounds: processBounds,
@@ -176,17 +185,18 @@ export async function compileClosedAppInProcess(
       )
         throw new Error("Invalid compiler file bytes.");
       const bytes = Buffer.from(file.bytes, "base64");
+      const fileSha256 = sha256(bytes);
       outputBytes += bytes.byteLength;
       if (
         outputBytes > outputLimit ||
         bytes.byteLength !== file.byteLength ||
-        sha256(bytes) !== file.sha256
+        fileSha256 !== file.sha256
       )
         throw new Error("Compiler output identity mismatch.");
       return {
         path: file.path,
         bytes,
-        sha256: sha256(bytes),
+        sha256: fileSha256,
         byteLength: bytes.byteLength,
         contentType,
       };

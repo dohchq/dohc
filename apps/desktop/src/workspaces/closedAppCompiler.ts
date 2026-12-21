@@ -7,12 +7,6 @@ import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
 import * as esbuild from "esbuild";
 import { APP_BUNDLE_CONTENT_TYPES } from "@dohc/app-browser/document";
-import {
-  MAX_TAILWIND_CSS_BYTES,
-  buildTailwind,
-  tailwindCandidates,
-  usesTailwind,
-} from "./closedAppTailwind.ts";
 import { unsafeInlineScript } from "@dohc/app-browser/document";
 import {
   appSourceNameAdvice,
@@ -90,6 +84,10 @@ const passiveMimeTypes = new Set([
   "font/woff2",
 ]);
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+let tailwindModule: Promise<typeof import("./closedAppTailwind.ts")> | undefined;
+function loadTailwind() {
+  return (tailwindModule ??= import("./closedAppTailwind.ts"));
+}
 const recordDigest = (domain: string, value: unknown) => sha256(JSON.stringify([domain, value]));
 const extension = (path: string) => posix.extname(path).toLowerCase();
 const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -343,32 +341,34 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
   // Tailwind reads the app's script, page and JSON text for class names once, the first time a stylesheet needs it.
   const tailwindRead = new Set<string>();
   let candidates: string[] | undefined;
-  const tailwindSources = {
-    sheet: (name: string) => builtins.files.get(`tailwind-${name}.css` as BuiltinFileName)!.bytes,
-    input: (path: string) => inputs.get(path)?.bytes,
-    candidates: () =>
-      (candidates ??= tailwindCandidates(
-        (function* () {
-          for (const file of inputs.values()) {
-            const type = extension(file.path);
-            if (!scriptLoaders.has(type) && type !== ".html" && type !== ".json") continue;
-            tailwindRead.add(file.path);
-            // Not fatal: a file's bad bytes are its own build's error, not this stylesheet's.
-            yield [file.path, new TextDecoder().decode(file.bytes)] as const;
-          }
-        })(),
-      )),
-  };
   // One stylesheet at a time: each Tailwind build holds memory for every candidate.
   let tailwindQueue: Promise<unknown> = Promise.resolve();
   let tailwindBytes = 0;
   const tailwind = async (css: string, path: string, dir?: string) => {
     const run = tailwindQueue.then(async () => {
-      const built = await buildTailwind(css, path, tailwindSources, tailwindRead, dir);
+      const tw = await loadTailwind();
+      const tailwindSources = {
+        sheet: (name: string) =>
+          builtins.files.get(`tailwind-${name}.css` as BuiltinFileName)!.bytes,
+        input: (inputPath: string) => inputs.get(inputPath)?.bytes,
+        candidates: () =>
+          (candidates ??= tw.tailwindCandidates(
+            (function* () {
+              for (const file of inputs.values()) {
+                const type = extension(file.path);
+                if (!scriptLoaders.has(type) && type !== ".html" && type !== ".json") continue;
+                tailwindRead.add(file.path);
+                // Not fatal: a file's bad bytes are its own build's error, not this stylesheet's.
+                yield [file.path, new TextDecoder().decode(file.bytes)] as const;
+              }
+            })(),
+          )),
+      };
+      const built = await tw.buildTailwind(css, path, tailwindSources, tailwindRead, dir);
       tailwindBytes += Buffer.byteLength(built);
-      if (tailwindBytes > MAX_TAILWIND_CSS_BYTES)
+      if (tailwindBytes > tw.MAX_TAILWIND_CSS_BYTES)
         throw new Error(
-          `Tailwind wrote ${(tailwindBytes / 1024 / 1024).toFixed(1)} MiB of CSS for this app, more than the ${MAX_TAILWIND_CSS_BYTES / 1024 / 1024} MiB dohc builds. Use fewer distinct utilities, such as fewer arbitrary values like p-[13px].`,
+          `Tailwind wrote ${(tailwindBytes / 1024 / 1024).toFixed(1)} MiB of CSS for this app, more than the ${tw.MAX_TAILWIND_CSS_BYTES / 1024 / 1024} MiB dohc builds. Use fewer distinct utilities, such as fewer arbitrary values like p-[13px].`,
         );
       return built;
     });
@@ -580,7 +580,8 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                 if (loader === "css") {
                   // Not fatal: esbuild has always taken a stylesheet's bytes as they are.
                   const css = new TextDecoder().decode(file.bytes);
-                  if (usesTailwind(css)) return tailwind(css, file.path);
+                  if (css.includes("@") && (await loadTailwind()).usesTailwind(css))
+                    return tailwind(css, file.path);
                 }
                 return { contents: file.bytes, loader };
               });
@@ -589,7 +590,11 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                 if (!inline) return { errors: [{ text: "App source is unavailable." }] };
                 if (inline.loader === "js")
                   await assertScript(inline.contents, "js", entry, `A module script in ${entry}`);
-                if (inline.loader === "css" && usesTailwind(inline.contents))
+                if (
+                  inline.loader === "css" &&
+                  inline.contents.includes("@") &&
+                  (await loadTailwind()).usesTailwind(inline.contents)
+                )
                   return tailwind(inline.contents, entry, page!.base);
                 return inline;
               });

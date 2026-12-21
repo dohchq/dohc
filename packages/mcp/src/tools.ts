@@ -397,6 +397,69 @@ function liveDocumentWriteRefusal(resolved: {
   return null;
 }
 
+const FILE_DIGEST_CACHE_MAX_ENTRIES = 256;
+// Require timestamps to be older than coarse filesystem ticks (HFS+ 1 s, FAT 2 s,
+// NTFS 15.6 ms, ext4 4 ms) before caching a whole-file digest.
+const FILE_DIGEST_RACY_WINDOW_NS = 2_000_000_000n;
+const MAX_CONSISTENT_READ_ATTEMPTS = 3;
+const FILE_HASH_CHUNK_BYTES = 256 * 1024;
+const LIST_STAT_CONCURRENCY = 16;
+
+interface FileStatIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
+
+interface CachedFileDigest extends FileStatIdentity {
+  readonly sha256: string;
+}
+
+const fileDigestCache = new Map<string, CachedFileDigest>();
+
+function rememberFileDigest(key: string, entry: CachedFileDigest): void {
+  fileDigestCache.delete(key);
+  fileDigestCache.set(key, entry);
+  while (fileDigestCache.size > FILE_DIGEST_CACHE_MAX_ENTRIES) {
+    const oldest = fileDigestCache.keys().next().value;
+    if (oldest === undefined) break;
+    fileDigestCache.delete(oldest);
+  }
+}
+
+function statsMatch(a: FileStatIdentity, b: FileStatIdentity): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+function isStatSafeToCache(info: FileStatIdentity, readStartedNs: bigint): boolean {
+  return (
+    readStartedNs >= info.mtimeNs + FILE_DIGEST_RACY_WINDOW_NS &&
+    readStartedNs >= info.ctimeNs + FILE_DIGEST_RACY_WINDOW_NS
+  );
+}
+
+async function readExactRange(
+  file: Awaited<ReturnType<typeof open>>,
+  target: Buffer,
+  offset: number,
+): Promise<boolean> {
+  let filled = 0;
+  while (filled < target.length) {
+    const { bytesRead } = await file.read(target, filled, target.length - filled, offset + filled);
+    if (bytesRead === 0) return false;
+    filled += bytesRead;
+  }
+  return true;
+}
+
 async function readFileWindowWithDigest(
   absolute: string,
   offsetBytes: number,
@@ -409,31 +472,108 @@ async function readFileWindowWithDigest(
 }> {
   const file = await open(absolute, "r");
   try {
-    const { size } = await file.stat();
-    const offset = Math.min(size, offsetBytes);
-    const window = Buffer.alloc(Math.min(maxBytes, size - offset));
+    for (let attempt = 0; attempt < MAX_CONSISTENT_READ_ATTEMPTS; attempt += 1) {
+      const readStartedNs = BigInt(Date.now()) * 1_000_000n;
+      const info = await file.stat({ bigint: true });
+      const size = Number(info.size);
+      const offset = Math.min(size, offsetBytes);
+      const windowLength = Math.min(maxBytes, size - offset);
+      const window = Buffer.alloc(windowLength);
+      const cacheable = isStatSafeToCache(info, readStartedNs);
 
-    const hash = createHash("sha256");
-    const chunk = Buffer.allocUnsafe(64 * 1024);
-    let position = 0;
-    while (position < size) {
-      const length = Math.min(chunk.byteLength, size - position);
-      const { bytesRead } = await file.read(chunk, 0, length, position);
-      if (bytesRead === 0)
-        throw new Error("The file ended before the reported size. Retry the read.");
-      hash.update(chunk.subarray(0, bytesRead));
-      const start = Math.max(position, offset);
-      const end = Math.min(position + bytesRead, offset + window.length);
-      if (start < end) chunk.copy(window, start - offset, start - position, end - position);
-      position += bytesRead;
+      // Full-file reads already read every byte into `window`, so hash `window`
+      // directly without consulting or polluting the paged digest cache.
+      if (offset === 0 && windowLength === size) {
+        const readAll = await readExactRange(file, window, 0);
+        if (!readAll) {
+          fileDigestCache.delete(absolute);
+          continue;
+        }
+        const after = await file.stat({ bigint: true });
+        if (!statsMatch(info, after)) {
+          fileDigestCache.delete(absolute);
+          continue;
+        }
+        const sha256 = createHash("sha256").update(window).digest("hex");
+        return { bytes: size, window, sha256, offsetBytes: 0 };
+      }
+
+      // Paged reads reuse a cached full-file digest only when the open fd's
+      // (dev, ino, size, mtimeNs, ctimeNs) is outside the racy-stat window and
+      // matches both before and after reading the requested window.
+      const cached = cacheable ? fileDigestCache.get(absolute) : undefined;
+      if (cached && statsMatch(cached, info)) {
+        const readWindow = await readExactRange(file, window, offset);
+        if (!readWindow) {
+          fileDigestCache.delete(absolute);
+          continue;
+        }
+        const after = await file.stat({ bigint: true });
+        if (statsMatch(cached, after)) {
+          // Touch LRU entry.
+          fileDigestCache.delete(absolute);
+          fileDigestCache.set(absolute, cached);
+          return {
+            bytes: size,
+            window,
+            sha256: cached.sha256,
+            offsetBytes: offset,
+          };
+        }
+        fileDigestCache.delete(absolute);
+        // Retry from a fresh stat so concurrent growth/shrink re-sizes `window`.
+        continue;
+      }
+
+      const hash = createHash("sha256");
+      const chunk = Buffer.allocUnsafe(Math.min(FILE_HASH_CHUNK_BYTES, Math.max(1, size)));
+      let position = 0;
+      let truncated = false;
+      while (position < size) {
+        const length = Math.min(chunk.byteLength, size - position);
+        const { bytesRead } = await file.read(chunk, 0, length, position);
+        if (bytesRead === 0) {
+          truncated = true;
+          break;
+        }
+        hash.update(chunk.subarray(0, bytesRead));
+        const start = Math.max(position, offset);
+        const end = Math.min(position + bytesRead, offset + window.length);
+        if (start < end) chunk.copy(window, start - offset, start - position, end - position);
+        position += bytesRead;
+      }
+      if (truncated) {
+        fileDigestCache.delete(absolute);
+        continue;
+      }
+
+      const after = await file.stat({ bigint: true });
+      if (!statsMatch(info, after)) {
+        fileDigestCache.delete(absolute);
+        continue;
+      }
+
+      const sha256 = hash.digest("hex");
+      if (cacheable) {
+        rememberFileDigest(absolute, {
+          dev: info.dev,
+          ino: info.ino,
+          size: info.size,
+          mtimeNs: info.mtimeNs,
+          ctimeNs: info.ctimeNs,
+          sha256,
+        });
+      }
+
+      return {
+        bytes: size,
+        window,
+        sha256,
+        offsetBytes: offset,
+      };
     }
 
-    return {
-      bytes: size,
-      window,
-      sha256: hash.digest("hex"),
-      offsetBytes: offset,
-    };
+    throw new Error("The file changed while being read. Retry the read.");
   } finally {
     await file.close();
   }
@@ -646,37 +786,80 @@ export async function listWorkspaceFiles(
   }> = [];
   const recursive = args.recursive ?? true;
 
-  async function walk(absolute: string, prefix: string): Promise<void> {
-    let dirents;
-    try {
-      dirents = await readdir(absolute, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const dirent of dirents) {
-      const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
-      if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
-      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
-      const child = join(absolute, dirent.name);
-      if (dirent.isDirectory()) {
-        entries.push({ path: rel, kind: "directory" });
-        if (recursive) await walk(child, rel);
-      } else if (dirent.isFile()) {
-        const info = await stat(child);
-        entries.push({
-          path: rel,
-          kind: "file",
-          bytes: info.size,
-          mediaType: mediaTypeForPath(rel) ?? "application/octet-stream",
-        });
+  const filesToStat: Array<{ rel: string; child: string }> = [];
+
+  async function walkTree(startAbsolute: string, startPrefix: string): Promise<void> {
+    const dirQueue: Array<{ absolute: string; prefix: string }> = [
+      { absolute: startAbsolute, prefix: startPrefix },
+    ];
+    let dirCursor = 0;
+    let activeDirs = 0;
+    let resolveWalk!: () => void;
+    const walkDone = new Promise<void>((resolve) => {
+      resolveWalk = resolve;
+    });
+
+    const pumpDirs = (): void => {
+      while (activeDirs < LIST_STAT_CONCURRENCY && dirCursor < dirQueue.length) {
+        const next = dirQueue[dirCursor++]!;
+        activeDirs += 1;
+        void (async () => {
+          try {
+            let dirents;
+            try {
+              dirents = await readdir(next.absolute, { withFileTypes: true });
+            } catch {
+              return;
+            }
+            for (const dirent of dirents) {
+              const rel = next.prefix ? `${next.prefix}/${dirent.name}` : dirent.name;
+              if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+              if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
+              const child = join(next.absolute, dirent.name);
+              if (dirent.isDirectory()) {
+                entries.push({ path: rel, kind: "directory" });
+                if (recursive) dirQueue.push({ absolute: child, prefix: rel });
+              } else if (dirent.isFile()) {
+                filesToStat.push({ rel, child });
+              }
+            }
+          } finally {
+            activeDirs -= 1;
+            pumpDirs();
+            if (activeDirs === 0 && dirCursor >= dirQueue.length) {
+              resolveWalk();
+            }
+          }
+        })();
       }
-    }
+    };
+
+    pumpDirs();
+    await walkDone;
   }
 
   const info = await lstat(root.absolute).catch(() => null);
   if (!info) return { ok: false as const, reason: `path not found: ${args.path ?? "."}` };
   if (info.isDirectory()) {
-    await walk(root.absolute, root.normalized);
+    await walkTree(root.absolute, root.normalized);
+    if (filesToStat.length > 0) {
+      let nextFile = 0;
+      const workers = Math.min(LIST_STAT_CONCURRENCY, filesToStat.length);
+      await Promise.all(
+        Array.from({ length: workers }, async () => {
+          while (nextFile < filesToStat.length) {
+            const item = filesToStat[nextFile++]!;
+            const fileInfo = await stat(item.child);
+            entries.push({
+              path: item.rel,
+              kind: "file",
+              bytes: fileInfo.size,
+              mediaType: mediaTypeForPath(item.rel) ?? "application/octet-stream",
+            });
+          }
+        }),
+      );
+    }
   } else if (info.isFile()) {
     const file = await stat(root.absolute);
     entries.push({

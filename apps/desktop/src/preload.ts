@@ -45,7 +45,7 @@ import {
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
 import { dispatchEditHistory } from "./editHistoryDispatch";
-import { operationTablesBridge } from "./ipc/operationTables";
+import { operationTablesBridge } from "./ipc/operationTableChannels";
 import { windowEventBridge } from "./ipc/windowEventTable";
 import type { z } from "zod";
 
