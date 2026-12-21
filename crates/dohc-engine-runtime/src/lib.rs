@@ -42,7 +42,8 @@ pub use actor::{
     RelayOperation, RelayOperationOutcome, RollbackExecutionResult, SecretWriteDisk,
     SelfWriteRecorder, ShareViewIdentityRecord, SharingDeclined, TextWriteExecutionResult,
     WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend, YdocCloseMaterialization,
-    YdocCloseSessionOutcome, YdocOpenState, YdocSettleOutcome, YdocSettlement, YdocWriteState,
+    YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState, YdocSettleOutcome, YdocSettlement,
+    YdocWriteState,
 };
 #[cfg(unix)]
 pub use actor::{

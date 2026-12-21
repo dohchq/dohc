@@ -205,16 +205,29 @@ impl ActorHandle {
     ) -> Result<WriteResult, RuntimeError> {
         let root_dir: Option<PathBuf> = None;
         self.run(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                versioned_text_write_on_store(
-                    store,
-                    &input,
-                    root_dir.as_deref(),
-                    None,
-                    faults.as_ref(),
-                    &token,
-                )
-            })
+            let selective = input.metadata_origin != "restore";
+            with_local_file_mutation_cache_evict(
+                cache,
+                || {
+                    versioned_text_write_on_store(
+                        store,
+                        &input,
+                        root_dir.as_deref(),
+                        None,
+                        faults.as_ref(),
+                        &token,
+                    )
+                },
+                |result| {
+                    selective.then(|| {
+                        DocKey::new(
+                            &result.snapshot.workspace_id,
+                            &result.snapshot.version_id,
+                            &result.snapshot.object_id,
+                        )
+                    })
+                },
+            )
         })
         .await
     }
@@ -241,16 +254,30 @@ impl ActorHandle {
     ) -> Result<WriteResult, RuntimeError> {
         let root_dir: Option<PathBuf> = Some(root_dir);
         self.run(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                versioned_text_write_on_store(
-                    store,
-                    &input,
-                    root_dir.as_deref(),
-                    restore_before_moment_id.as_deref(),
-                    faults.as_ref(),
-                    &token,
-                )
-            })
+            let selective =
+                restore_before_moment_id.is_none() && input.metadata_origin != "restore";
+            with_local_file_mutation_cache_evict(
+                cache,
+                || {
+                    versioned_text_write_on_store(
+                        store,
+                        &input,
+                        root_dir.as_deref(),
+                        restore_before_moment_id.as_deref(),
+                        faults.as_ref(),
+                        &token,
+                    )
+                },
+                |result| {
+                    selective.then(|| {
+                        DocKey::new(
+                            &result.snapshot.workspace_id,
+                            &result.snapshot.version_id,
+                            &result.snapshot.object_id,
+                        )
+                    })
+                },
+            )
         })
         .await
     }
@@ -266,16 +293,29 @@ impl ActorHandle {
         token: CancellationToken,
     ) -> Result<BinaryWriteExecutionResult, RuntimeError> {
         self.run(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                versioned_binary_write_on_store(
-                    store,
-                    &input,
-                    &root_dir,
-                    self_writes.as_ref(),
-                    faults.as_ref(),
-                    &token,
-                )
-            })
+            let selective = input.metadata_origin != "restore";
+            with_local_file_mutation_cache_evict(
+                cache,
+                || {
+                    versioned_binary_write_on_store(
+                        store,
+                        &input,
+                        &root_dir,
+                        self_writes.as_ref(),
+                        faults.as_ref(),
+                        &token,
+                    )
+                },
+                |result| {
+                    selective.then(|| {
+                        DocKey::new(
+                            &input.workspace_id,
+                            &input.version_id,
+                            &result.write.object_id,
+                        )
+                    })
+                },
+            )
         })
         .await
     }
@@ -828,6 +868,68 @@ pub(super) fn with_local_file_mutation_cache_reset<T>(
 ) -> T {
     doc_cache.clear();
     mutation()
+}
+
+/// Evict the exact committed document key from `doc_cache`, or clear the whole
+/// cache if key construction fails or the mutation returns an error (including
+/// a committed crash). Safe because local file mutations never read `doc_cache`
+/// inside their transaction and `worker_main` has no `catch_unwind`.
+pub(super) fn with_local_file_mutation_cache_evict<T, E>(
+    doc_cache: &mut WriterDocCache,
+    mutation: impl FnOnce() -> Result<T, E>,
+    key_of: impl FnOnce(&T) -> Option<Result<DocKey, dohc_engine_collab::CollabError>>,
+) -> Result<T, E> {
+    let outcome = mutation();
+    match &outcome {
+        Ok(value) => match key_of(value) {
+            Some(Ok(key)) => doc_cache.remove(&key),
+            Some(Err(_)) | None => doc_cache.clear(),
+        },
+        Err(_) => doc_cache.clear(),
+    }
+    outcome
+}
+
+/// Selective batch counterpart of [`with_local_file_mutation_cache_evict`]:
+/// removes each item's effective `DocKey` when the whole batch and every item
+/// succeeded, and clears the cache on any outer error, per-item error (partial
+/// savepoint commit), or invalid key.
+pub(super) fn with_local_file_batch_cache_evict<T, E>(
+    doc_cache: &mut WriterDocCache,
+    mutation: impl FnOnce() -> Result<Vec<Result<T, E>>, E>,
+    key_of: impl Fn(&T) -> Result<DocKey, dohc_engine_collab::CollabError>,
+) -> Result<Vec<Result<T, E>>, E> {
+    let outcome = mutation();
+    match &outcome {
+        Ok(items) => {
+            let mut keys = Vec::with_capacity(items.len());
+            let mut complete = true;
+            for item in items {
+                match item {
+                    Ok(value) => match key_of(value) {
+                        Ok(key) => keys.push(key),
+                        Err(_) => {
+                            complete = false;
+                            break;
+                        }
+                    },
+                    Err(_) => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete {
+                for key in &keys {
+                    doc_cache.remove(key);
+                }
+            } else {
+                doc_cache.clear();
+            }
+        }
+        Err(_) => doc_cache.clear(),
+    }
+    outcome
 }
 
 pub(super) fn versioned_text_write_on_store(

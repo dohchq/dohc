@@ -7367,12 +7367,40 @@ fn project_ydoc_inner(
     doc.settled_markdown(projection, || local_snapshot_text(conn, key), reader)
 }
 
+/// Validate a pre-folded scene against authoritative versioned asset state and
+/// the exact bounded portable projection cap without folding the Y.Doc again.
+pub fn validate_folded_scene_with_store(
+    conn: &Connection,
+    key: &DocKey,
+    folded: &dohc_engine_collab::FoldedScene,
+) -> Result<(), SyncError> {
+    project_folded_scene_with_store(conn, key, folded)
+        .map(|_| ())
+        .map_err(|failure| failure.error)
+}
+
 pub(crate) fn project_scene_with_store(
     conn: &Connection,
     key: &DocKey,
     doc: &dohc_engine_collab::Ydoc,
 ) -> Result<dohc_engine_collab::Projection, SceneProjectionError> {
     let folded = doc.fold_scene();
+    let content = project_folded_scene_with_store(conn, key, &folded)?;
+    Ok(dohc_engine_collab::Projection {
+        content,
+        content_kind: dohc_engine_collab::ContentKind::Scene,
+        source_state_vector_sha256: hex_sha256(&doc.encode_state_vector()),
+        destructive: false,
+        markdown_write_safety: dohc_engine_collab::ydoc::MarkdownWriteSafety::NotMarkdown,
+        witness_source_sha256: None,
+    })
+}
+
+fn project_folded_scene_with_store(
+    conn: &Connection,
+    key: &DocKey,
+    folded: &dohc_engine_collab::FoldedScene,
+) -> Result<String, SceneProjectionError> {
     // The unhydrated portable form bounds the scene-owned JSON before any
     // binary reads. Track a lower bound for the final data URLs as each asset
     // is resolved so repeated files cannot accumulate unbounded raw blobs only
@@ -7414,17 +7442,9 @@ pub(crate) fn project_scene_with_store(
         }
         bytes_by_id.insert(id.to_owned(), authorized.bytes);
     }
-    let content = folded
+    folded
         .portable_json_with_asset_bytes(&bytes_by_id)
-        .map_err(|error| map_projection_error(error, "scene projection is invalid"))?;
-    Ok(dohc_engine_collab::Projection {
-        content,
-        content_kind: dohc_engine_collab::ContentKind::Scene,
-        source_state_vector_sha256: hex_sha256(&doc.encode_state_vector()),
-        destructive: false,
-        markdown_write_safety: dohc_engine_collab::ydoc::MarkdownWriteSafety::NotMarkdown,
-        witness_source_sha256: None,
-    })
+        .map_err(|error| map_projection_error(error, "scene projection is invalid").into())
 }
 
 macro_rules! retired_scene_asset_sql {

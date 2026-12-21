@@ -6,6 +6,7 @@ use super::journal::{
 use super::materialization::SelfWriteRecorder;
 use super::versioned::{
     delete_owned_scene_assets_in_tx, materialize_scene_asset_deletes,
+    with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
 use super::versions::ensure_mutation_version_on_store;
@@ -759,16 +760,26 @@ impl ActorHandle {
             let (input, leases, faults, token) =
                 (input.clone(), leases.clone(), faults.clone(), token.clone());
             let result = self.run_blocking(move |store, cache| {
-                with_local_file_mutation_cache_reset(cache, || {
-                    capture_ingest_on_store(
-                        store,
-                        &input,
-                        &indexing,
-                        &leases,
-                        faults.as_ref(),
-                        &token,
-                    )
-                })
+                with_local_file_mutation_cache_evict(
+                    cache,
+                    || {
+                        capture_ingest_on_store(
+                            store,
+                            &input,
+                            &indexing,
+                            &leases,
+                            faults.as_ref(),
+                            &token,
+                        )
+                    },
+                    |result| {
+                        Some(DocKey::new(
+                            &result.snapshot.workspace_id,
+                            &result.snapshot.version_id,
+                            &result.snapshot.object_id,
+                        ))
+                    },
+                )
             });
             if !reader::is_stale(&result) {
                 return result;
@@ -859,18 +870,28 @@ impl ActorHandle {
                 root_guard.clone(),
             );
             result = self.run_blocking(move |store, cache| {
-                with_local_file_mutation_cache_reset(cache, || {
-                    capture_ingest_batch_with_reader_on_store(
-                        store,
-                        &batch_inputs,
-                        &search_policy,
-                        &leases,
-                        faults.as_ref(),
-                        &token,
-                        (&root_dir, root_guard.as_ref()),
-                        folds,
-                    )
-                })
+                with_local_file_batch_cache_evict(
+                    cache,
+                    || {
+                        capture_ingest_batch_with_reader_on_store(
+                            store,
+                            &batch_inputs,
+                            &search_policy,
+                            &leases,
+                            faults.as_ref(),
+                            &token,
+                            (&root_dir, root_guard.as_ref()),
+                            folds,
+                        )
+                    },
+                    |result| {
+                        DocKey::new(
+                            &result.snapshot.workspace_id,
+                            &result.snapshot.version_id,
+                            &result.snapshot.object_id,
+                        )
+                    },
+                )
             });
             if result.is_err() && completed.iter().any(Option::is_some) {
                 let error = Arc::new(result.unwrap_err());
@@ -920,9 +941,15 @@ impl ActorHandle {
     ) -> Result<CaptureIngestBinaryResult, RuntimeError> {
         let token: CancellationToken = CancellationToken::new();
         self.run_blocking(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token)
-            })
+            with_local_file_mutation_cache_evict(
+                cache,
+                || capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token),
+                |result| {
+                    (!result.released_capture_hold).then(|| {
+                        DocKey::new(&input.workspace_id, &input.version_id, &result.object_id)
+                    })
+                },
+            )
         })
     }
 
@@ -1087,16 +1114,26 @@ impl ActorHandle {
                 (input.clone(), leases.clone(), faults.clone(), token.clone());
             let result = self
                 .run(move |store, cache| {
-                    with_local_file_mutation_cache_reset(cache, || {
-                        capture_ingest_on_store(
-                            store,
-                            &input,
-                            &indexing,
-                            &leases,
-                            faults.as_ref(),
-                            &token,
-                        )
-                    })
+                    with_local_file_mutation_cache_evict(
+                        cache,
+                        || {
+                            capture_ingest_on_store(
+                                store,
+                                &input,
+                                &indexing,
+                                &leases,
+                                faults.as_ref(),
+                                &token,
+                            )
+                        },
+                        |result| {
+                            Some(DocKey::new(
+                                &result.snapshot.workspace_id,
+                                &result.snapshot.version_id,
+                                &result.snapshot.object_id,
+                            ))
+                        },
+                    )
                 })
                 .await;
             if !reader::is_stale(&result) {
@@ -1115,9 +1152,15 @@ impl ActorHandle {
         token: CancellationToken,
     ) -> Result<CaptureIngestBinaryResult, RuntimeError> {
         self.run(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token)
-            })
+            with_local_file_mutation_cache_evict(
+                cache,
+                || capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token),
+                |result| {
+                    (!result.released_capture_hold).then(|| {
+                        DocKey::new(&input.workspace_id, &input.version_id, &result.object_id)
+                    })
+                },
+            )
         })
         .await
     }

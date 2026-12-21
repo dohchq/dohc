@@ -1499,29 +1499,17 @@ impl ActorHandle {
                                 registrations,
                             )
                         };
-                        // Push handles enrollment resets below. A pull that only
-                        // redelivers durable echoes leaves the writer cache valid;
-                        // applied or materialized work still invalidates it.
-                        let pull_changed = match &outcome {
+                        // Push handles enrollment resets above. ApplyPull maintains
+                        // the writer cache directly only on a clean Complete pass
+                        // (clearing on non-skipped moments, conflict/version/secret
+                        // routes, active drains, and enrollment backfill); PullRetry,
+                        // CrashedAfterApply, and any error still clear.
+                        let pull_preserved_cache = matches!(
+                            &outcome,
                             Ok(RelayOperationOutcome::Sync(
-                                SyncPassOutcome::Complete {
-                                    applied,
-                                    changed_paths,
-                                    ..
-                                }
-                                | SyncPassOutcome::CrashedAfterApply {
-                                    applied,
-                                    changed_paths,
-                                    ..
-                                },
-                            )) => *applied > 0 || !changed_paths.is_empty(),
-                            Err(RuntimeError::Relay(RelayError::Local(reason)))
-                                if reason == RELAY_IO_PENDING =>
-                            {
-                                false
-                            }
-                            _ => true,
-                        };
+                                SyncPassOutcome::Complete { .. }
+                            ))
+                        );
                         let unchanged_commit = matches!(
                             &outcome,
                             Ok(RelayOperationOutcome::CursorCommitted {
@@ -1529,7 +1517,10 @@ impl ActorHandle {
                                 ..
                             })
                         );
-                        if !is_fetch && !is_push && !unchanged_commit && (!is_pull || pull_changed)
+                        if !is_fetch
+                            && !is_push
+                            && !unchanged_commit
+                            && (!is_pull || !pull_preserved_cache)
                         {
                             cache.clear();
                         }

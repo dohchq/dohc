@@ -338,7 +338,33 @@ pub(crate) fn write_pushed_seq(
     leases: &dyn crate::LeaseProbe,
     now_ms: i64,
 ) -> Result<TxnOutcome<Vec<crate::SharingDeclined>>, SyncError> {
-    write_pushed_seq_with_refusals(
+    match write_pushed_seq_tracking_backfill(
+        store,
+        workspace_id,
+        origin_id,
+        pushed_seq,
+        faults,
+        leases,
+        now_ms,
+    )? {
+        TxnOutcome::Committed((declined, _)) => Ok(TxnOutcome::Committed(declined)),
+        TxnOutcome::Crashed { committed } => Ok(TxnOutcome::Crashed { committed }),
+    }
+}
+
+/// Like [`write_pushed_seq`], also reporting whether the transaction ran
+/// first-time enrolment backfill so callers preserving a warm `WriterDocCache`
+/// know to clear it.
+pub(crate) fn write_pushed_seq_tracking_backfill(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    origin_id: &str,
+    pushed_seq: i64,
+    faults: &dyn FaultInjector,
+    leases: &dyn crate::LeaseProbe,
+    now_ms: i64,
+) -> Result<TxnOutcome<(Vec<crate::SharingDeclined>, bool)>, SyncError> {
+    write_pushed_seq_with_refusals_inner(
         store,
         workspace_id,
         origin_id,
@@ -367,6 +393,36 @@ pub(crate) fn write_pushed_seq_with_refusals(
     leases: &dyn crate::LeaseProbe,
     now_ms: i64,
 ) -> Result<TxnOutcome<Vec<crate::SharingDeclined>>, SyncError> {
+    match write_pushed_seq_with_refusals_inner(
+        store,
+        workspace_id,
+        origin_id,
+        pushed_seq,
+        refusals,
+        hosted_refusals,
+        batch,
+        faults,
+        leases,
+        now_ms,
+    )? {
+        TxnOutcome::Committed((declined, _)) => Ok(TxnOutcome::Committed(declined)),
+        TxnOutcome::Crashed { committed } => Ok(TxnOutcome::Crashed { committed }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_pushed_seq_with_refusals_inner(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    origin_id: &str,
+    pushed_seq: i64,
+    refusals: &[crate::SettlementPublicationRefusal],
+    hosted_refusals: &[crate::HostedPushRefusal],
+    batch: &[crate::ReplicationEnvelope],
+    faults: &dyn FaultInjector,
+    leases: &dyn crate::LeaseProbe,
+    now_ms: i64,
+) -> Result<TxnOutcome<(Vec<crate::SharingDeclined>, bool)>, SyncError> {
     if !(-1..=crate::MAX_WIRE_INTEGER).contains(&pushed_seq) {
         return Err(SyncError::InvalidInput {
             reason: "pushed_seq is outside the wire integer range",
@@ -397,9 +453,11 @@ pub(crate) fn write_pushed_seq_with_refusals(
             if passive || was_enrolled {
                 // Cursor commit owns the recurring scan. A pushed-origin
                 // update must not repeat that full-state work.
-                Ok(Vec::new())
+                Ok((Vec::new(), false))
             } else {
-                crate::enrolment::backfill_enrolment_window_in_tx(tx, workspace_id, leases, now_ms)
+                let declined =
+                    crate::enrolment::backfill_enrolment_window_in_tx(tx, workspace_id, leases, now_ms)?;
+                Ok((declined, true))
             }
         })
 }
