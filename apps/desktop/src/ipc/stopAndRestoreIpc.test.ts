@@ -526,6 +526,11 @@ describe("stop and restore in main", () => {
       expect(retry.calls.some((call) => call.path.includes(`/collection-writes/${grantId}?`))).toBe(
         true,
       );
+      // The finished Undo and the one for the reactivated grant release the
+      // server's holds in the background, then forget their entries. Wait for
+      // those writes before the folder is removed.
+      await expect.poll(() => reopened.pendingRestores()).toEqual([]);
+      expect([...retry.releases].sort()).toEqual(["pending-pass", "pending-pass:next"]);
     },
   );
 
