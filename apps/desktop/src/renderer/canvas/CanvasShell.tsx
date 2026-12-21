@@ -402,6 +402,19 @@ const HomeContent = memo(function HomeContent(
 ) {
   const { opened, blocked, homeError, retryHome, runtime } = props;
   const { notices } = runtime;
+  // History reloads Desk, but the same home's Undo notices survive that reload.
+  const live = useRef(false);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  const [appEdits] = useState(() => ({
+    live,
+    pending: new Set<string>(),
+    listeners: new Set<(root: string) => void>(),
+  }));
   const rebuildRefusal =
     runtime.syncStatus?.engineStoreRefused != null &&
     engineStoreRefusalRecovery(runtime.syncStatus.engineStoreRefused) === "rebuild"
@@ -448,6 +461,7 @@ const HomeContent = memo(function HomeContent(
           {...props}
           initial={opened}
           notice={notices.showSuccess}
+          appEdits={appEdits}
           runtime={runtime}
         />
       ) : homeError && rebuildRefusal ? (
@@ -605,10 +619,12 @@ function Desk({
   onActivationHandled,
   initial,
   notice,
+  appEdits,
   runtime,
 }: Props & {
   initial: Awaited<ReturnType<typeof loadHome>>;
   notice: CanvasContext["notice"];
+  appEdits: NonNullable<CanvasContext["appEdits"]>;
   runtime: CanvasRuntimeHandle;
 }) {
   const { workspaceId } = workspace;
@@ -735,12 +751,6 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
-  // An Undo notice outlives the widget that offered the edit.
-  const [appEdits] = useState(() => ({
-    live,
-    pending: new Set<string>(),
-    listeners: new Set<(root: string) => void>(),
-  }));
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
