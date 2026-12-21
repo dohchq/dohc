@@ -306,7 +306,7 @@ For a manual deployment, configure both services:
 - On share-web, set `DOHC_SHARE_WEB_AUTH_URL` and `DOHC_SHARE_WEB_PUBLIC_ORIGIN` with the matching public Host and relay exchange key.
   Set `DOHC_SHARE_WEB_NAMED_BROWSER_SESSION_LIMITS`, `DOHC_SHARE_WEB_NAMED_LIVE_LIMITS`, and `DOHC_SHARE_WEB_NAMED_EDITOR_LIMITS`.
 
-Serve the account service's `/account/*` and `/api/auth/*` paths on share-web's public origin for account sign-in and password reset.
+Serve the account service's `/account`, `/account/*` and `/api/auth/*` paths on share-web's public origin for account sign-in and password reset.
 Named edit, chat and app invitations open `/account/sign-in` in a separate tab. After signing in, choose Continue in the invitation tab in the same browser.
 
 Without the self-host profile, the named session, live transport, and editor settings require explicit budgets.
