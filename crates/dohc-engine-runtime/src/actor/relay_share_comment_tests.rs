@@ -539,3 +539,49 @@ fn a_thread_renamed_while_it_goes_alone_is_never_called_unsent() {
     assert_eq!(relay.held(), vec![(0, "t-new".to_owned())]);
     assert_eq!(relay.log[0].payload["linkedPath"], "canvas-1/Plan.md");
 }
+
+/// Another push set a later comment aside at View while this one's answer
+/// waited. Putting the push back before this comment would send that one
+/// too, which Notices says was not sent, so this one stays quiet instead.
+#[test]
+fn a_comment_set_aside_while_an_earlier_answer_waits_is_never_sent() {
+    let (_scratch, mut store) = received_canvas();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-plan", "c1", 2_000);
+
+    let refused = run_request_between(
+        &mut store,
+        push_at(ShareAccess::Comment),
+        &mut relay,
+        |_| Some(Err(RelayError::DiscussionRateLimited)),
+        |store, _| {
+            comment_on(store, "t-plan", "c2", 3_000);
+            let at_view = pushed(run_request(
+                store,
+                push_at(ShareAccess::View),
+                &mut Relay::default(),
+                |_| panic!("a share at View sends nothing"),
+            ));
+            assert_eq!(at_view.set_aside, 1);
+        },
+    );
+
+    assert!(
+        matches!(
+            refused,
+            Err(RuntimeError::Relay(RelayError::DiscussionRateLimited))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(not_sent(&store), vec![(2, "c2".to_owned())]);
+    assert!(recorded_unanswered(&store));
+    pushed(run_request(
+        &mut store,
+        push_at(ShareAccess::Comment),
+        &mut relay,
+        |_| None,
+    ));
+    assert!(!recorded_unanswered(&store));
+    assert_eq!(relay.held(), vec![(0, "c1".to_owned())]);
+    assert_eq!(not_sent(&store), vec![(2, "c2".to_owned())]);
+}

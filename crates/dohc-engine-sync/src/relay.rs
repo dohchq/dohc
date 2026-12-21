@@ -895,13 +895,15 @@ pub struct PullContinuation(
 /// A received canvas's recorded Comments that only this request has sent,
 /// as one batch or, with `singly`, one op at a time from the record's start.
 /// The transport holds the answer to that send for the request's next run,
-/// which alone may read it as the only answer they had. A crash or a new
+/// which alone may read it as the only answer they had, and only while the
+/// push state is still `state`: another push may set later posts aside in
+/// between, and putting the push back would send them. A crash or a new
 /// request forgets this, so the record reads as one that went unanswered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AwaitedSharePush {
     workspace_id: String,
     share_id: String,
-    unanswered: UnansweredBatch,
+    state: SharedPushState,
     singly: bool,
 }
 
@@ -1258,13 +1260,13 @@ impl PullContinuation {
         true
     }
 
-    /// Keeps that this run sent the share's recorded `unanswered`, and that
-    /// the transport holds the answer for the next run.
+    /// Keeps that this run sent the batch the share's push `state` records,
+    /// and that the transport holds the answer for the next run.
     fn await_share_push(
         &self,
         workspace_id: &str,
         share_id: &str,
-        unanswered: UnansweredBatch,
+        (scanned_seq, dense_seq, unanswered): (i64, i64, UnansweredBatch),
         singly: bool,
     ) {
         *self
@@ -1273,18 +1275,23 @@ impl PullContinuation {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AwaitedSharePush {
             workspace_id: workspace_id.to_owned(),
             share_id: share_id.to_owned(),
-            unanswered,
+            state: SharedPushState {
+                scanned_seq,
+                dense_seq: Some(dense_seq),
+                unanswered: Some(unanswered),
+            },
             singly,
         });
     }
 
-    /// How the last run sent the share's `recorded` batch, when only this
-    /// request sent it: `Some(singly)`. Each run reads this once.
+    /// How the last run sent the batch the share's push `state` records,
+    /// when only this request sent it and nothing has changed that state
+    /// since: `Some(singly)`. Each run reads this once.
     fn take_awaited_share_push(
         &self,
         workspace_id: &str,
         share_id: &str,
-        recorded: Option<UnansweredBatch>,
+        state: SharedPushState,
     ) -> Option<bool> {
         let mut awaited = self
             .4
@@ -1297,7 +1304,7 @@ impl PullContinuation {
         }
         awaited
             .take()
-            .filter(|awaited| Some(awaited.unanswered) == recorded)
+            .filter(|awaited| awaited.state == state)
             .map(|awaited| awaited.singly)
     }
 
@@ -5251,9 +5258,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         // Only a received canvas's Comments are ever set aside unsent, so only
         // they record a batch before it goes.
         let record = matches!(scope, SharedPushScope::FileComments);
-        let own =
-            self.continuation
-                .take_awaited_share_push(workspace_id, share_id, state.unanswered);
+        let own = self
+            .continuation
+            .take_awaited_share_push(workspace_id, share_id, state);
         if let (Some(unanswered), Some(recorded_dense)) = (state.unanswered, state.dense_seq) {
             let sent = self.resend_unanswered(
                 store,
@@ -5443,7 +5450,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         self.continuation.await_share_push(
                             workspace_id,
                             share_id,
-                            unanswered,
+                            (*last_local, last.origin_seq, unanswered),
                             false,
                         );
                     } else if !relay_may_hold_push(&error) {
@@ -5673,7 +5680,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                                 self.continuation.await_share_push(
                                     workspace_id,
                                     share_id,
-                                    recorded,
+                                    (held.scanned_seq, held.dense_seq, recorded),
                                     true,
                                 );
                             }
