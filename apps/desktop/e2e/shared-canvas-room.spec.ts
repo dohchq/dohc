@@ -192,6 +192,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await room(page).getByTestId("chats-lane-composer").press("Enter");
     const notSent = room(page).getByTestId("shared-room-post-not-sent");
     await expect(notSent).toBeVisible({ timeout: 30_000 });
+    await shoot(page, "shared-room-not-sent");
     await recipient.app.evaluate(() =>
       (globalThis as unknown as { restoreRoomFetch(): void }).restoreRoomFetch(),
     );
