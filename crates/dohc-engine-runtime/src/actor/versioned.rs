@@ -1088,13 +1088,15 @@ fn versioned_binary_write_conditioned_on_store(
         }
         // Bytes equal to the head of a file deleted outside dohc put it back,
         // so they are a write of their own rather than a repeat.
+        use dohc_engine_files::materialize::{
+            ProjectionTargetStamp::Absent as StampAbsent, projection_target_stamp,
+        };
         let puts_back = conditions.is_some()
             && restore_before_moment_id.is_none()
             && input.metadata_origin != "restore"
-            && matches!(
-                dohc_engine_files::materialize::projection_target_stamp(root_dir, &input.path),
-                dohc_engine_files::materialize::ProjectionTargetStamp::Absent
-            );
+            && ensure_publication_version(tx, &input.workspace_id, &input.version_id).is_ok()
+            && dohc_engine_domain::validate_plaintext_storable_path(&input.path)
+                .is_ok_and(|path| projection_target_stamp(root_dir, &path) == StampAbsent);
         let result = dohc_engine_domain::write_published_binary_in_tx(
             tx,
             input,
@@ -1299,8 +1301,13 @@ fn refuse_history_behind_disk(
     // holds its last version, so nothing on disk can be lost: the write lands
     // as the next version of the same file. Its placement creates the file
     // only where nothing is, so bytes that appear meanwhile stay. A hold or a
-    // sync conflict means History never took in the file's last bytes.
+    // sync conflict means History never took in the file's last bytes. A
+    // missing folder comes back too, but not one a file stands in for.
     if matches!(target, PublicationTarget::Absent)
+        && matches!(
+            dohc_engine_files::materialize::projection_target_stamp(root, &job.target_path),
+            dohc_engine_files::materialize::ProjectionTargetStamp::Absent
+        )
         && !path_held(tx, &job)?
         && !sync_conflict_at(tx, &job)?
     {
@@ -1331,7 +1338,9 @@ fn refuse_history_behind_disk(
 
 /// Why capture has not taken in the file at a refused job's path, checked in
 /// the order `take_in_named_disk` gives up. A missing file comes first: once
-/// capture records the deletion, the hold or conflict no longer stops a write.
+/// capture records the deletion, a hold no longer stops a write. Capture
+/// cannot record it over a version that went beside the file, which never
+/// reached disk, so writing again there does not help.
 fn disk_not_taken_in(
     tx: &rusqlite::Transaction<'_>,
     job: &dohc_engine_storage::MaterializationJob,
@@ -1345,6 +1354,9 @@ fn disk_not_taken_in(
                 .max(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES)
     };
     match target {
+        PublicationTarget::Absent if sync_conflict_at(tx, job)? => {
+            return Ok(DiskNotTakenIn::Conflict);
+        }
         PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
         _ if path_held(tx, job)? => return Ok(DiskNotTakenIn::Held),
         PublicationTarget::Untracked => return Ok(DiskNotTakenIn::TooBig),

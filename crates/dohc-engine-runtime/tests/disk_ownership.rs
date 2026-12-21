@@ -702,6 +702,33 @@ impl Fixture {
         assert_eq!(std::fs::read(self.disk(path)).unwrap(), b"edited outside");
     }
 
+    /// Record that `path` is gone, as capture does for a file it found deleted
+    /// after it last saw `seen` there, on a thread of its own, as capture's
+    /// blocking API needs.
+    fn record_deletion(&self, path: &str, seen: &str) {
+        let (actor, root, input, seen) = (
+            self.actor.clone(),
+            self.root().to_path_buf(),
+            retire("main", path, true),
+            sha(seen),
+        );
+        std::thread::spawn(move || {
+            actor.capture_retire_materialized_blocking_guarded(
+                input,
+                root,
+                true,
+                Some(seen),
+                Arc::new(()),
+                LeaseRegistry::new(),
+                Arc::new(NoFaults),
+                Arc::new(dohc_engine_testkit::capture::ExistingRootGuard),
+            )
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+    }
+
     /// Hold `path` as capture does for a file it cannot take in, or release it,
     /// with the workspace closed meanwhile.
     fn hold(&mut self, path: &str, observed: &str, held: bool) {
@@ -1330,11 +1357,10 @@ async fn agent_write_puts_back_a_deleted_binary_file_as_it_was() {
     agent_write_puts_back_a_deleted_file(BYTES, true).await;
 }
 
-/// A missing file whose last bytes History never took in: capture held them,
-/// or a synced version went beside them. The write waits for capture to
-/// record the deletion.
+/// A missing file whose last bytes capture held: the write waits for capture
+/// to record the deletion, and lands once it has.
 #[tokio::test]
-async fn agent_write_over_a_missing_file_history_never_took_in() {
+async fn agent_write_over_a_missing_held_file_waits_for_the_deletion() {
     let mut fixture = Fixture::new().await;
     let placed = WriteText {
         object_id: "object-plan.md".into(),
@@ -1345,41 +1371,73 @@ async fn agent_write_over_a_missing_file_history_never_took_in() {
     fixture.hold("plan.md", "edited outside", true);
     std::fs::remove_file(fixture.disk("plan.md")).unwrap();
     let moments = fixture.moments().await;
-    let outcome = agent_write(
+    let refused = agent_write(
         &fixture,
         "plan.md",
         "object-agent",
-        "agent",
+        "agent-1",
         Default::default(),
-    )
-    .await;
+    );
+    let refused = refused.await;
     assert_eq!(
-        not_taken_in(&outcome),
+        not_taken_in(&refused),
         Some(DiskNotTakenIn::Missing),
-        "{outcome:?}"
+        "{refused:?}"
     );
     assert_eq!(fixture.moments().await, moments, "History changed");
     assert!(!fixture.disk("plan.md").exists());
 
+    fixture.record_deletion("plan.md", "edited outside");
+    let landed = agent_write(
+        &fixture,
+        "plan.md",
+        "object-agent",
+        "agent-2",
+        Default::default(),
+    );
+    assert!(matches!(landed.await, Ok(Outcome::Applied)));
+    assert_eq!(
+        std::fs::read(fixture.disk("plan.md")).unwrap(),
+        b"agent text"
+    );
+    let history = history_at(&fixture, "plan.md").await;
+    let last: Vec<_> = history[history.len() - 2..]
+        .iter()
+        .map(|(_, object, operation, author)| (object.as_str(), operation.as_str(), author.clone()))
+        .collect();
+    assert_eq!(
+        last,
+        [
+            ("object-plan.md", "Delete", None),
+            ("object-agent", "Write", Some(AGENT.into()))
+        ],
+        "{history:?}"
+    );
+}
+
+/// A missing file a sync left in conflict: the synced version never reached
+/// disk, so capture records no deletion over it, and writing again does not
+/// help.
+#[tokio::test]
+async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
     let fixture = Fixture::new().await;
     fixture.conflicted_sync("plan.md").await;
     std::fs::remove_file(fixture.disk("plan.md")).unwrap();
     let moments = fixture.moments().await;
-    let outcome = agent_write(
-        &fixture,
-        "plan.md",
-        "object-agent",
-        "agent",
-        Default::default(),
-    )
-    .await;
-    assert_eq!(
-        not_taken_in(&outcome),
-        Some(DiskNotTakenIn::Missing),
-        "{outcome:?}"
-    );
-    assert_eq!(fixture.moments().await, moments, "History changed");
-    assert!(!fixture.disk("plan.md").exists());
+    for (key, record_deletion) in [("agent-1", false), ("agent-2", true)] {
+        if record_deletion {
+            fixture.record_deletion("plan.md", "edited outside");
+        }
+        let refused = agent_write(&fixture, "plan.md", "object-agent", key, Default::default());
+        let refused = refused.await;
+        assert_eq!(
+            not_taken_in(&refused),
+            Some(DiskNotTakenIn::Conflict),
+            "{refused:?}"
+        );
+        assert_eq!(fixture.moments().await, moments, "History changed");
+        assert!(!fixture.disk("plan.md").exists());
+    }
 }
 
 /// A file edited outside dohc past the size History takes in.
