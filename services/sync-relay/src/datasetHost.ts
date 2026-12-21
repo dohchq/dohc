@@ -2830,15 +2830,49 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           const servable =
             state === "active" && collections.every((entry) => entry.state === "ready");
           const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
-          const reaches = (grantId: string, userId: string, datasetId?: string) => {
-            try {
-              named(workspaceId, grantId, userId, datasetId, { paths, authorityRevision });
-              return true;
-            } catch (error) {
-              if (error instanceof DatasetHostError || error instanceof RelayError) return false;
-              throw error;
-            }
+          // Precompute per-collection file paths and compatible workspace defaults once inside this
+          // readTx snapshot so member readiness doesn't repeat them M × 2C times.
+          const collectionMeta = new Map(
+            declared.map((cap) => {
+              const filePaths = collectionFilePaths(storage, workspaceId, cap.datasetId);
+              const defaults = readWorkspaceDefaults(workspaceId, cap.datasetId);
+              let compatibleDefaults: Defaults | null = null;
+              if (defaults) {
+                try {
+                  resolveCompatibleDatasetRevision(
+                    storage.db,
+                    { workspaceId, datasetId: cap.datasetId },
+                    defaults,
+                  );
+                  compatibleDefaults = defaults;
+                } catch (error) {
+                  if (!(error instanceof DatasetHostError)) throw error;
+                }
+              }
+              return [cap.datasetId, { filePaths, compatibleDefaults }] as const;
+            }),
+          );
+          const defaultOpsForLevel = (defaults: Defaults | null, level: ShareAccess): string[] => {
+            if (!defaults) return [];
+            const levels = DEFAULT_LEVELS.filter(
+              (at) => shareAccessRank(at) <= shareAccessRank(level),
+            );
+            return [...new Set(levels.flatMap((at) => defaults[at]))];
           };
+          const collectionLevelFromPaths = (
+            reach: MemberReach,
+            filePaths: ReturnType<typeof collectionFilePaths>,
+          ): ShareAccess | null => {
+            if (!filePaths) return null;
+            const currentPath =
+              filePaths.current ?? (filePaths.unnamed ? filePaths.approved : null);
+            const approved = reach.levelAt(filePaths.approved),
+              moved = currentPath === null ? null : reach.levelAt(currentPath);
+            return approved && moved && lowerAccess(approved, moved);
+          };
+          const dataGrantStmt = storage.db.prepare(
+            "SELECT grant_json FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
+          );
           const rows = storage.db
             .prepare(
               `SELECT member_id,user_id,grant_id FROM sync_relay_workspace_members WHERE workspace_id=? AND state='active' AND user_id IS NOT NULL${input.memberId === undefined ? "" : " AND member_id=?"} ORDER BY COALESCE(joined_at_ms, invited_at_ms), member_id LIMIT ${MAX_READINESS_MEMBERS + 1}`,
@@ -2846,30 +2880,59 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
           const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
             const userId = String(member.user_id),
-              grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
+              standing = workspaceStanding(storage, workspaceId, userId),
+              grantId = standing?.grantId;
             const identity = {
               memberId: String(member.member_id),
               name: accountName(storage, userId),
             };
-            if (!grantId || !reaches(grantId, userId))
+            if (!grantId)
               return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
+            let granted: ReturnType<typeof namedGrant>;
+            try {
+              granted = namedGrant(workspaceId, grantId, userId);
+            } catch (error) {
+              if (error instanceof DatasetHostError || error instanceof RelayError)
+                return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
+              throw error;
+            }
+            if (!granted.reach || paths.some((path) => !granted.reach!.levelAt(path)))
+              return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
+            const principalKey = datasetPrincipalKey(workspaceId, grantId, userId);
             const access = declared.map((cap) => {
-              const reach = reaches(grantId, userId, cap.datasetId)
-                ? memberReach(workspaceId, userId, cap.datasetId)
-                : null;
+              const meta = collectionMeta.get(cap.datasetId)!;
+              const level = collectionLevelFromPaths(granted.reach!, meta.filePaths);
+              if (level === null) {
+                return { datasetId: cap.datasetId, reach: null, operations: [] as string[] };
+              }
+              const effective = lowerAccess(granted.access, level);
+              const operationIds = new Set(defaultOpsForLevel(meta.compatibleDefaults, effective));
+              const grantRow = dataGrantStmt.get(workspaceId, cap.datasetId, principalKey);
+              if (grantRow) {
+                const dataGrant = JSON.parse(String(grantRow.grant_json)) as DatasetDataGrant;
+                try {
+                  resolveCompatibleDatasetRevision(
+                    storage.db,
+                    { workspaceId, datasetId: cap.datasetId },
+                    dataGrant,
+                  );
+                  for (const id of dataGrant.operationIds) operationIds.add(id);
+                } catch (error) {
+                  if (!(error instanceof DatasetHostError)) throw error;
+                }
+              }
+              const reach = { access: effective, operationIds };
               return {
                 datasetId: cap.datasetId,
                 reach,
-                operations: reach
-                  ? cap.operations
-                      .filter(
-                        (operation) =>
-                          operation.access !== "owner" &&
-                          (reach.access === "edit" || operation.readOnly) &&
-                          (!reach.operationIds || reach.operationIds.has(operation.operationId)),
-                      )
-                      .map((operation) => operation.name)
-                  : [],
+                operations: cap.operations
+                  .filter(
+                    (operation) =>
+                      operation.access !== "owner" &&
+                      (reach.access === "edit" || operation.readOnly) &&
+                      reach.operationIds.has(operation.operationId),
+                  )
+                  .map((operation) => operation.name),
               };
             });
             const reached = access.every((entry) => entry.reach !== null);

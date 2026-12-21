@@ -22,7 +22,8 @@ export function createDatasetRecoveryFiles(
     import_id TEXT NOT NULL,workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,file_id TEXT NOT NULL,
     metadata TEXT NOT NULL,revision INTEGER NOT NULL CHECK(revision>0),
     storage_bytes INTEGER NOT NULL CHECK(storage_bytes>0),PRIMARY KEY(import_id,file_id)) STRICT;
-    CREATE INDEX IF NOT EXISTS sync_relay_dataset_import_files_scope ON sync_relay_dataset_import_files(workspace_id,dataset_id,import_id);`),
+    CREATE INDEX IF NOT EXISTS sync_relay_dataset_import_files_scope ON sync_relay_dataset_import_files(workspace_id,dataset_id,import_id);
+    CREATE INDEX IF NOT EXISTS sync_relay_dataset_import_files_sha256 ON sync_relay_dataset_import_files(workspace_id,json_extract(metadata,'$.sha256'));`),
   );
   return {
     capture(scope: DatasetScope, cursor: DatasetCursor): RecoveryAttachment[] {

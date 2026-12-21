@@ -781,6 +781,24 @@ export async function listWorkReferences(
   const checkAuthority = () => {
     if (authorize() !== shareVersion) throw new StaleReferenceCollection();
   };
+  if (owner) {
+    return storage.readLiveAuthority(() => {
+      checkAuthority();
+      const rows = storage.db
+        .prepare(`SELECT seq,reference,target_json,created_at_ms FROM sync_relay_work_references WHERE workspace_id=? AND seq>?
+        ORDER BY seq LIMIT ?`)
+        .all(input.workspaceId, scanAfter, WORK_REFERENCE_BATCH + 1);
+      const visible = rows.slice(0, WORK_REFERENCE_BATCH);
+      const hasMore = rows.length > WORK_REFERENCE_BATCH;
+      const nextAfter = String(visible.length > 0 ? Number(visible.at(-1)!.seq) : scanAfter);
+      const references: WorkReferenceMapping[] = visible.map((row) => ({
+        reference: String(row.reference),
+        target: decodeWorkTarget(JSON.parse(String(row.target_json))),
+        createdAtMs: Number(row.created_at_ms),
+      }));
+      return { references, nextAfter, hasMore };
+    });
+  }
   while (admitted.length <= WORK_REFERENCE_BATCH && scanned < WORK_REFERENCE_SCAN_LIMIT) {
     const limit = Math.min(WORK_REFERENCE_BATCH, WORK_REFERENCE_SCAN_LIMIT - scanned);
     const rows = storage.readLiveAuthority(() => {

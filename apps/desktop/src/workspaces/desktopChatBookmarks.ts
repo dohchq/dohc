@@ -56,16 +56,16 @@ export function createDesktopChatBookmarks<
   ): Pick<
     DesktopLinkedChatStore,
     | "findBookmark"
-    | "listThreads"
+    | "getThread"
     | "listMessages"
-    | "listChannels"
     | "markBookmarkReady"
     | "markBookmarkFailed"
     | "listPendingBookmarks"
     | "archiveBookmark"
     | "markBookmarkPending"
     | "retryFailedBookmark"
-  >;
+  > &
+    Partial<Pick<DesktopLinkedChatStore, "getMessage">>;
   warmCredentialCache(): Promise<void>;
   localUserId(): string;
   sharedViewOf(workspaceId: string): unknown;
@@ -163,29 +163,78 @@ export function createDesktopChatBookmarks<
           });
           return ready.bookmark;
         }
-        const threads = await store.listThreads({
-          workspaceId: workspace.workspaceId,
-        });
-        const thread = threads.find((entry) => entry.id === bookmark.threadId);
-        if (!thread) throw new Error("The source chat no longer exists.");
-        const allMessages = await store.listMessages({
-          workspaceId: workspace.workspaceId,
-          threadId: bookmark.threadId,
-        });
-        let selectedMessages = allMessages;
-        if (bookmark.messageId) {
-          const selected = allMessages.find((message) => message.id === bookmark.messageId);
-          if (!selected) throw new Error("The bookmarked message no longer exists.");
-          const parent = selected.parentMessageId
-            ? allMessages.find((message) => message.id === selected.parentMessageId)
-            : undefined;
-          selectedMessages = parent ? [parent, selected] : [selected];
+        const isMissing = (error: unknown, kind: "thread-not-found" | "message-not-found") => {
+          if (error instanceof Error && error.message === kind) return true;
+          const record = error as {
+            wireCode?: unknown;
+            wireError?: { code?: unknown; message?: unknown };
+          } | null;
+          if (
+            record?.wireCode === "INVALID_PARAMS" &&
+            error instanceof Error &&
+            error.message === kind
+          )
+            return true;
+          return record?.wireError?.code === "INVALID_PARAMS" && record.wireError.message === kind;
+        };
+        let found: Awaited<ReturnType<DesktopLinkedChatStore["getThread"]>>;
+        try {
+          found = await store.getThread({
+            workspaceId: workspace.workspaceId,
+            threadId: bookmark.threadId,
+          });
+        } catch (error) {
+          if (isMissing(error, "thread-not-found")) {
+            throw new Error("The source chat no longer exists.");
+          }
+          throw error;
         }
-        const channel = thread.channelId
-          ? (await store.listChannels({ workspaceId: workspace.workspaceId })).find(
-              (entry) => entry.id === thread.channelId,
-            )
-          : undefined;
+        const { thread, channel } = found;
+        let selectedMessages;
+        if (bookmark.messageId && store.getMessage) {
+          let selected;
+          try {
+            selected = await store.getMessage({
+              workspaceId: workspace.workspaceId,
+              messageId: bookmark.messageId,
+            });
+          } catch (error) {
+            if (isMissing(error, "message-not-found")) {
+              throw new Error("The bookmarked message no longer exists.");
+            }
+            throw error;
+          }
+          if (selected.threadId !== bookmark.threadId) {
+            throw new Error("The bookmarked message no longer exists.");
+          }
+          let parent;
+          if (selected.parentMessageId) {
+            try {
+              const candidate = await store.getMessage({
+                workspaceId: workspace.workspaceId,
+                messageId: selected.parentMessageId,
+              });
+              if (candidate.threadId === bookmark.threadId) parent = candidate;
+            } catch (error) {
+              if (!isMissing(error, "message-not-found")) throw error;
+            }
+          }
+          selectedMessages = parent ? [parent, selected] : [selected];
+        } else {
+          const allMessages = await store.listMessages({
+            workspaceId: workspace.workspaceId,
+            threadId: bookmark.threadId,
+          });
+          selectedMessages = allMessages;
+          if (bookmark.messageId) {
+            const selected = allMessages.find((message) => message.id === bookmark.messageId);
+            if (!selected) throw new Error("The bookmarked message no longer exists.");
+            const parent = selected.parentMessageId
+              ? allMessages.find((message) => message.id === selected.parentMessageId)
+              : undefined;
+            selectedMessages = parent ? [parent, selected] : [selected];
+          }
+        }
         const text = formatChatBookmarkProjection({
           bookmarkId: bookmark.bookmarkId,
           threadId: bookmark.threadId,

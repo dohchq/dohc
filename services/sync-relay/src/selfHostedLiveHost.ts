@@ -15,10 +15,11 @@ import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-ad
 import type { SyncRelayStorage } from "./storage";
 import type { SessionHostBlock } from "./linkRefusal";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
-import type {
-  ServiceHostEnrollment,
-  ServiceHostEnrollmentCursor,
-  ServiceHostRetirementPreparation,
+import {
+  observeServiceHostEnrollmentWake,
+  type ServiceHostEnrollment,
+  type ServiceHostEnrollmentCursor,
+  type ServiceHostRetirementPreparation,
 } from "./storage/serviceHostEnrollment";
 import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
@@ -190,7 +191,7 @@ export async function startSelfHostedLiveHost(options: {
     lastError: unknown,
     startFailed = false;
   let discoveryCursor: { workspaceId: string; shareId: string } | undefined;
-  let writeGeneration = 1,
+  let discoveryGeneration = 1,
     scanGeneration = 0,
     scannedGeneration = 0;
   const lifetime = new AbortController();
@@ -438,8 +439,8 @@ export async function startSelfHostedLiveHost(options: {
     left.clear();
     try {
       signal.throwIfAborted();
-      if (discoveryCursor || scannedGeneration !== writeGeneration) {
-        if (!discoveryCursor) scanGeneration = writeGeneration;
+      if (discoveryCursor || scannedGeneration !== discoveryGeneration) {
+        if (!discoveryCursor) scanGeneration = discoveryGeneration;
         discoveryCursor =
           discoverServiceHostDocuments(storage, options.onError, discoveryCursor) ?? undefined;
         if (!discoveryCursor) scannedGeneration = scanGeneration;
@@ -615,7 +616,7 @@ export async function startSelfHostedLiveHost(options: {
         lastError !== undefined ||
         !selected ||
         !!discoveryCursor ||
-        scannedGeneration !== writeGeneration ||
+        scannedGeneration !== discoveryGeneration ||
         !!retiredCursor ||
         !!selected.nextCursor ||
         selected.departing.length > 0 ||
@@ -637,14 +638,28 @@ export async function startSelfHostedLiveHost(options: {
       Effect.gen(function* () {
         yield* Effect.acquireRelease(Effect.succeed(changes), Queue.shutdown);
         yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            storage.observeLiveHostWrites((documents) => {
+          Effect.sync(() => {
+            const stopWrites = storage.observeLiveHostWrites((documents) => {
               if (!current || current.invalidated.aborted)
                 options.frameChanges.notifyWrite(documents);
-              writeGeneration++;
+              if (documents === undefined) {
+                discoveryGeneration++;
+                schedule();
+              } else if (documents.length > 0) {
+                schedule();
+              }
+            });
+            // In-memory enrollment gate changes (hold expiry, mutation fence release) can make a
+            // previously skipped document eligible for discovery without changing SQLite tables.
+            const stopEnrollmentWakes = observeServiceHostEnrollmentWake(storage, () => {
+              discoveryGeneration++;
               schedule();
-            }),
-          ),
+            });
+            return () => {
+              stopEnrollmentWakes();
+              stopWrites();
+            };
+          }),
           (stopWatching) =>
             Effect.gen(function* () {
               stopWatching();

@@ -8,10 +8,12 @@ import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import {
   createShareWebApplication,
   type CreateShareWebApplicationOptions,
+  DirectMcpSessionStore,
   isCompressibleShareWebResponse,
   LINK_SESSION_RENEWAL_GRACE_MS,
   SHARE_WEB_CSP,
   shareWebRefusalBody,
+  ShareWebSessionStore,
 } from "./server";
 
 const HOST = "share.example.test";
@@ -1168,5 +1170,69 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
         new Response("{}", { headers: { "set-cookie": "dohc_share_x=1" } }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
+  it("preserves largest-grant tie-breaking by oldest surviving session, renewal, and grant deletion", () => {
+    const store = new ShareWebSessionStore(4);
+    const make = (grantId: string, discriminator: string, expiresAtMs: number) => ({
+      discriminator,
+      grantId,
+      capabilityToken: `cap-${discriminator}`,
+      expiresAtMs,
+      createdAtMs: 1_000,
+    });
+    store.set("t1", make("g-a", "d1", 10_000), 1_000);
+    store.set("t2", make("g-b", "d2", 10_000), 1_000);
+    store.set("t3", make("g-a", "d3", 10_000), 1_000);
+    store.set("t4", make("g-b", "d4", 10_000), 1_000);
+    // Both g-a and g-b hold 2 sessions; g-a has the oldest surviving session (t1).
+    store.set("t5", make("g-c", "d5", 10_000), 1_000);
+    expect(store.get("d1", "t1", 1_000)).toBeNull();
+    expect(store.get("d2", "t2", 1_000)).not.toBeNull();
+
+    // Renew t3 past t2's expiry; advancing past t2's grace prunes t2 but keeps t3.
+    expect(store.replaceCapability("d3", "t3", "cap-d3", "cap-d3-v2", 500_000)).not.toBeNull();
+    const afterExpiry = 10_000 + LINK_SESSION_RENEWAL_GRACE_MS + 1;
+    store.set("t6", make("g-d", "d6", afterExpiry + 10_000), afterExpiry);
+    expect(store.get("d2", "t2", afterExpiry)).toBeNull();
+    expect(store.get("d3", "t3", afterExpiry)?.capabilityToken).toBe("cap-d3-v2");
+
+    // deleteGrants removes all sessions for the named grant only.
+    store.deleteGrants(["g-a"]);
+    expect(store.get("d3", "t3", afterExpiry)).toBeNull();
+    expect(store.get("d6", "t6", afterExpiry)).not.toBeNull();
+  });
+
+  it("refreshes DirectMcpSessionStore LRU order on get() and handles idle expiry and clock rollback", () => {
+    const store = new DirectMcpSessionStore();
+    const make = (id: string, grantId: string, ip: string, nowMs: number) => ({
+      id,
+      secretHash: `hash-${id}`,
+      clientIpHash: ip,
+      discriminator: `disc-${id}`,
+      grantId,
+      capabilityToken: `cap-${id}`,
+      expiresAtMs: nowMs + 60_000,
+      profileSecret: `prof-${id}`,
+      lastUsedAtMs: nowMs,
+      inFlight: 0,
+      idleWaiters: new Set<() => void>(),
+    });
+    store.set(make("s1", "g1", "ip1", 1_000), 1_000);
+    store.set(make("s2", "g1", "ip1", 1_000), 1_000);
+    // Touch s1 so s2 becomes oldest in both global and grant/IP sets.
+    expect(store.get("s1", "hash-s1", 2_000)).not.toBeNull();
+    // Advance past idle timeout for s2 (lastUsed=1_000) but not s1 (lastUsed=2_000).
+    const idleCutoff = 1_000 + 30 * 60 * 1_000 + 1;
+    store.set(make("s3", "g2", "ip2", idleCutoff), idleCutoff);
+    expect(store.get("s2", "hash-s2", idleCutoff)).toBeNull();
+    expect(store.get("s1", "hash-s1", idleCutoff)).not.toBeNull();
+
+    // Clock rollback fallback keeps unexpired sessions intact and deletes expired ones cleanly.
+    store.deleteGrants(["g1"]);
+    expect(store.get("s1", "hash-s1", 1_000)).toBeNull();
+    expect(store.get("s3", "hash-s3", 1_000)).not.toBeNull();
   });
 });

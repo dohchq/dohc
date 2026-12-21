@@ -1285,7 +1285,7 @@ describe("an account's chat writes through the server's copy", () => {
             state: "pending",
           });
           f.engine.failing.clear();
-          const held = f.engine.hold(CHATS_METHOD.threadsList);
+          const held = f.engine.hold(CHATS_METHOD.threadGet);
           const writing = f.write("reply", write);
           await held.reached;
           f.change(kind);

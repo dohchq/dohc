@@ -507,23 +507,49 @@ export function registerChatsIpcHandlers<
     });
   };
 
+  const isMissingChatError = (error: unknown, kind: "thread-not-found" | "message-not-found") => {
+    if (error instanceof Error && error.message === kind) return true;
+    const record = error as {
+      wireCode?: unknown;
+      wireError?: { code?: unknown; message?: unknown };
+    } | null;
+    if (record?.wireCode === "INVALID_PARAMS" && error instanceof Error && error.message === kind)
+      return true;
+    return record?.wireError?.code === "INVALID_PARAMS" && record.wireError.message === kind;
+  };
+
   const saveChatBookmark: ChatHandler<"saveChatBookmark"> = async (input) => {
     const { workspace, capture } = await requireEngineCapture(input.workspaceId, "Chats");
     assertWritableWorkspace(workspace);
     await warmCredentialCache();
     const store = linkedChatStoreFor(workspace);
-    const threads = await store.listThreads({
-      workspaceId: workspace.workspaceId,
-    });
-    const thread = threads.find((entry) => entry.id === input.target.threadId);
-    if (!thread) throw new Error("That chat is no longer available.");
-    if (input.target.kind === "message") {
-      const messageId = input.target.messageId;
-      const messages = await store.listMessages({
+    let thread: Awaited<ReturnType<DesktopLinkedChatStore["getThread"]>>["thread"];
+    try {
+      ({ thread } = await store.getThread({
         workspaceId: workspace.workspaceId,
         threadId: input.target.threadId,
-      });
-      if (!messages.some((message) => message.id === messageId)) {
+      }));
+    } catch (error) {
+      if (isMissingChatError(error, "thread-not-found")) {
+        throw new Error("That chat is no longer available.");
+      }
+      throw error;
+    }
+    if (input.target.kind === "message") {
+      const messageId = input.target.messageId;
+      let found: Awaited<ReturnType<DesktopLinkedChatStore["getMessage"]>>;
+      try {
+        found = await store.getMessage({
+          workspaceId: workspace.workspaceId,
+          messageId,
+        });
+      } catch (error) {
+        if (isMissingChatError(error, "message-not-found")) {
+          throw new Error("That message is no longer available.");
+        }
+        throw error;
+      }
+      if (found.threadId !== input.target.threadId) {
         throw new Error("That message is no longer available.");
       }
     }

@@ -222,6 +222,8 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     ]);
 
     // Accepted live frontmatter cut overrides stale settled Status: Todo -> Done.
+    // Seed a real current live-document row for obj-alpha so the batch live-head
+    // prefilter identifies it and skips readAcceptedLiveDocument for settled records.
     const liveDoc = markdownToYDoc(
       `---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\nTitle: Alpha Record\nStatus: Todo\nProject: ${projectRecId}\n---\nBody\n`,
     );
@@ -229,7 +231,18 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const updates: Uint8Array[] = [];
     liveDoc.on("update", (u: Uint8Array) => updates.push(u));
     patchFrontmatter(liveDoc, new Map<string, unknown>([["Status", "Done"]]));
-    vi.spyOn(storage, "readAcceptedLiveDocument").mockImplementation((wsId, path) =>
+    const claimId = "a".repeat(64);
+    storage.db
+      .prepare(
+        `INSERT INTO sync_relay_live_documents (
+          workspace_id, main_version_id, object_id, lineage_claim_id, replaces_lineage_claim_id,
+          current_path, baseline_moment_relay_seq, baseline_projected_sha256, baseline_projected_byte_length,
+          baseline_digest, baseline_bytes, lineage_state, admission_state, restore_fence_generation,
+          registered_at_ms, retired_at_ms
+        ) VALUES ('ws', 'main', 'obj-alpha', ?, NULL, 'Tasks/Alpha.md', 1, ?, 10, ?, ?, 'current', 'open', 0, 1, NULL)`,
+      )
+      .run(claimId, claimId, claimId, checkpoint);
+    const liveSpy = vi.spyOn(storage, "readAcceptedLiveDocument").mockImplementation((wsId, path) =>
       wsId === "ws" && path === "Tasks/Alpha.md"
         ? ({
             kind: "cut",
@@ -238,10 +251,11 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
                 workspaceId: "ws",
                 mainVersionId: "main",
                 objectId: "obj-alpha",
-                lineageClaimId: "claim-1",
+                lineageClaimId: claimId,
               },
-              checkpoint: { bytes: checkpoint },
-              suffix: [{ bytes: updates[0]! }],
+              restoreFenceGeneration: 0,
+              checkpoint: { cursor: null, digest: claimId, bytes: checkpoint },
+              suffix: [{ cursor: 1, digest: "b".repeat(64), bytes: updates[0]! }],
             },
           } as never)
         : { kind: "none" },
@@ -278,6 +292,9 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       postOp("ws", "documentCollectionRecords", "ana", { collectionPath: "Tasks" }),
     );
     expect(recResp.status).toBe(200);
+    // Batch live-head identification skips readAcceptedLiveDocument for settled records without a live lineage.
+    expect(liveSpy).toHaveBeenCalledTimes(1);
+    expect(liveSpy).toHaveBeenCalledWith("ws", "Tasks/Alpha.md");
     const recBody = (await recResp.json()) as {
       ok: true;
       result: {

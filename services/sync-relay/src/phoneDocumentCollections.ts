@@ -185,11 +185,82 @@ const sanitizeJson = (v: unknown): unknown =>
           ? v.map(sanitizeJson)
           : null;
 
+interface BoundedFrontmatterCache {
+  readonly entries: Map<string, { value: Readonly<Record<string, unknown>> | null; bytes: number }>;
+  totalBytes: number;
+}
+
+const SETTLED_FRONTMATTER_MAX_ENTRIES = 1_024;
+const SETTLED_FRONTMATTER_MAX_BYTES = 4 * 1024 * 1024;
+const LIVE_FRONTMATTER_MAX_ENTRIES = 512;
+const LIVE_FRONTMATTER_MAX_BYTES = 4 * 1024 * 1024;
+
+// Scoped per storage/DB instance so independent databases and tests never share cached entries.
+const settledFrontmatterCaches = new WeakMap<object, BoundedFrontmatterCache>();
+const liveFrontmatterCaches = new WeakMap<object, BoundedFrontmatterCache>();
+
+function getFrontmatterCache(
+  map: WeakMap<object, BoundedFrontmatterCache>,
+  owner: object,
+): BoundedFrontmatterCache {
+  let cache = map.get(owner);
+  if (!cache) {
+    cache = { entries: new Map(), totalBytes: 0 };
+    map.set(owner, cache);
+  }
+  return cache;
+}
+
+function getCachedFrontmatter(
+  cache: BoundedFrontmatterCache,
+  key: string,
+): { hit: true; value: Readonly<Record<string, unknown>> | null } | { hit: false } {
+  const entry = cache.entries.get(key);
+  if (!entry) return { hit: false };
+  // Refresh LRU order.
+  cache.entries.delete(key);
+  cache.entries.set(key, entry);
+  return { hit: true, value: entry.value };
+}
+
+function setCachedFrontmatter(
+  cache: BoundedFrontmatterCache,
+  key: string,
+  value: Record<string, unknown> | null,
+  maxEntries: number,
+  maxBytes: number,
+): Readonly<Record<string, unknown>> | null {
+  const frozen = value ? Object.freeze(value) : null;
+  let bytes = 64;
+  if (frozen !== null) {
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(frozen), "utf8") + 64;
+    } catch {
+      return frozen;
+    }
+  }
+  if (bytes > maxBytes) return frozen;
+  const previous = cache.entries.get(key);
+  if (previous) {
+    cache.totalBytes -= previous.bytes;
+    cache.entries.delete(key);
+  }
+  while (cache.entries.size >= maxEntries || cache.totalBytes + bytes > maxBytes) {
+    const oldest = cache.entries.entries().next().value;
+    if (!oldest) break;
+    cache.entries.delete(oldest[0]);
+    cache.totalBytes -= oldest[1].bytes;
+  }
+  cache.entries.set(key, { value: frozen, bytes });
+  cache.totalBytes += bytes;
+  return frozen;
+}
+
 function readFrontmatter(
   ctx: StorageContext,
   workspaceId: string,
   row: ScannedCollectionMarkdownFile,
-): Record<string, unknown> | null {
+): Readonly<Record<string, unknown>> | null {
   if (
     row.contentKind !== "text" ||
     row.byteLength === null ||
@@ -198,6 +269,10 @@ function readFrontmatter(
   )
     return null;
   const full = row.byteLength <= APP_COLLECTION_MAX_RECORD_BYTES;
+  const cache = getFrontmatterCache(settledFrontmatterCaches, ctx.db);
+  const cacheKey = `${workspaceId}\0${row.blobSha256}\0${full ? 1 : 0}`;
+  const cached = getCachedFrontmatter(cache, cacheKey);
+  if (cached.hit) return cached.value;
   const bytes = full
     ? readBoundedRelayBlob(ctx, workspaceId, row.blobSha256, APP_COLLECTION_MAX_RECORD_BYTES)
     : (ctx.db
@@ -207,14 +282,56 @@ function readFrontmatter(
         .get(APP_COLLECTION_MAX_RECORD_BYTES, workspaceId, row.blobSha256)?.c as
         | Uint8Array
         | undefined);
+  // Never cache a missing/unreadable blob as null.
   if (!(bytes instanceof Uint8Array)) return null;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: full }).decode(bytes);
   } catch {
-    return null;
+    return setCachedFrontmatter(
+      cache,
+      cacheKey,
+      null,
+      SETTLED_FRONTMATTER_MAX_ENTRIES,
+      SETTLED_FRONTMATTER_MAX_BYTES,
+    );
   }
-  return loadMarkdownFrontmatter(text)?.meta ?? null;
+  return setCachedFrontmatter(
+    cache,
+    cacheKey,
+    loadMarkdownFrontmatter(text)?.meta ?? null,
+    SETTLED_FRONTMATTER_MAX_ENTRIES,
+    SETTLED_FRONTMATTER_MAX_BYTES,
+  );
+}
+
+function liveCutCacheKey(
+  workspaceId: string,
+  objectId: string,
+  cut: Extract<ReturnType<SyncRelayStorage["readAcceptedLiveDocument"]>, { kind: "cut" }>["cut"],
+): string | null {
+  const { checkpoint, suffix, restoreFenceGeneration, document } = cut;
+  if (
+    typeof restoreFenceGeneration !== "number" ||
+    typeof checkpoint.digest !== "string" ||
+    !checkpoint.digest ||
+    (checkpoint.cursor !== null && typeof checkpoint.cursor !== "number")
+  )
+    return null;
+  const parts: Array<string | number> = [
+    workspaceId,
+    objectId,
+    document.lineageClaimId,
+    restoreFenceGeneration,
+    checkpoint.cursor === null ? "base" : checkpoint.cursor,
+    checkpoint.digest,
+  ];
+  for (const item of suffix) {
+    if (typeof item.cursor !== "number" || typeof item.digest !== "string" || !item.digest)
+      return null;
+    parts.push(item.cursor, item.digest);
+  }
+  return parts.join("\0");
 }
 
 function overlayLiveFrontmatter(
@@ -222,20 +339,35 @@ function overlayLiveFrontmatter(
   workspaceId: string,
   path: string,
   objectId: string,
-): Record<string, unknown> | null {
+): Readonly<Record<string, unknown>> | null {
   const live = storage.readAcceptedLiveDocument(workspaceId, path);
   if (live.kind !== "cut" || live.cut.document.objectId !== objectId) return null;
   const bytes =
     live.cut.checkpoint.bytes.byteLength +
     live.cut.suffix.reduce((n, item) => n + item.bytes.byteLength, 0);
   if (bytes > MAX_LIVE_OVERLAY_BYTES) return null;
+  const cache = getFrontmatterCache(liveFrontmatterCaches, storage);
+  const cacheKey = liveCutCacheKey(workspaceId, objectId, live.cut);
+  if (cacheKey !== null) {
+    const cached = getCachedFrontmatter(cache, cacheKey);
+    if (cached.hit) return cached.value;
+  }
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(
       doc,
       Y.mergeUpdates([live.cut.checkpoint.bytes, ...live.cut.suffix.map((i) => i.bytes)]),
     );
-    return frontmatterMapValues(doc.getMap("frontmatter"));
+    const values = frontmatterMapValues(doc.getMap("frontmatter"));
+    return cacheKey !== null
+      ? setCachedFrontmatter(
+          cache,
+          cacheKey,
+          values,
+          LIVE_FRONTMATTER_MAX_ENTRIES,
+          LIVE_FRONTMATTER_MAX_BYTES,
+        )
+      : values;
   } catch {
     return null;
   } finally {
@@ -423,7 +555,7 @@ export function runPhoneDocumentCollectionRead(
     const rows: Array<{
       path: string;
       objectId: string;
-      frontmatter: Record<string, unknown> | null;
+      frontmatter: Readonly<Record<string, unknown>> | null;
     }> = [];
     let cursorPath = search ? undefined : (body.afterPath as string | undefined);
     let scannedTotal = 0;
@@ -456,7 +588,18 @@ export function runPhoneDocumentCollectionRead(
       hasMore = scanned.hasMore;
       if (!scanned.hasMore || !scanned.rows.length) break;
     }
-    return { parsed, rows, hasMore, lastScanned: cursorPath ?? null };
+    const liveObjectIds = new Set<string>();
+    if (rows.length > 0) {
+      const uniqueIds = [...new Set(rows.map((entry) => entry.objectId))];
+      const placeholders = uniqueIds.map(() => "?").join(",");
+      const liveRows = ctx.db
+        .prepare(
+          `SELECT object_id FROM sync_relay_live_documents WHERE workspace_id=? AND main_version_id='main' AND lineage_state='current' AND object_id IN (${placeholders})`,
+        )
+        .all(workspaceId, ...uniqueIds);
+      for (const liveRow of liveRows) liveObjectIds.add(String(liveRow.object_id));
+    }
+    return { parsed, rows, liveObjectIds, hasMore, lastScanned: cursorPath ?? null };
   });
 
   const cursor = currentAccountFeedCursor(storage, workspaceId, null);
@@ -467,10 +610,11 @@ export function runPhoneDocumentCollectionRead(
     };
 
   const schemaFields = found.parsed.schema.fields.filter((f) => f.type !== "button");
-  const relationIds = new Set<string>();
   let records = found.rows.map((entry) => {
     const raw =
-      overlayLiveFrontmatter(storage, workspaceId, entry.path, entry.objectId) ??
+      (found.liveObjectIds.has(entry.objectId)
+        ? overlayLiveFrontmatter(storage, workspaceId, entry.path, entry.objectId)
+        : null) ??
       entry.frontmatter ??
       {};
     const rawId = raw[RECORD_ID_FRONTMATTER_KEY];
@@ -487,11 +631,7 @@ export function runPhoneDocumentCollectionRead(
     const values: Record<string, unknown> = Object.create(null);
     for (const field of schemaFields) {
       if (!Object.hasOwn(raw, field.name)) continue;
-      const val = sanitizeJson(raw[field.name]);
-      values[field.name] = val;
-      if (field.type === "relation")
-        for (const item of Array.isArray(val) ? val : [val])
-          if (typeof item === "string" && isRecordId(item)) relationIds.add(item);
+      values[field.name] = sanitizeJson(raw[field.name]);
     }
     return {
       path: entry.path,
@@ -510,6 +650,18 @@ export function runPhoneDocumentCollectionRead(
         search,
       ),
     );
+  const relationFields = schemaFields.filter((field) => field.type === "relation");
+  const relationIds = new Set<string>();
+  if (relationFields.length > 0) {
+    for (const record of records) {
+      for (const field of relationFields) {
+        if (!Object.hasOwn(record.values, field.name)) continue;
+        const val = record.values[field.name];
+        for (const item of Array.isArray(val) ? val : [val])
+          if (typeof item === "string" && isRecordId(item)) relationIds.add(item);
+      }
+    }
+  }
   const links = recordLinks(ctx, workspaceId, relationIds);
   const relationLabels: Record<string, string> = {};
   const relationPaths: Record<string, string> = {};

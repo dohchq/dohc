@@ -26,7 +26,12 @@ import {
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { normalizeEmail } from "@dohc/workspace-auth/signUp";
-import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
+import {
+  accountDisplayName,
+  readAccountDisplayNames,
+  type LookupUserDisplayName,
+  type LookupUserDisplayNames,
+} from "./accountDisplayName";
 import type { DiscussionActivityHub } from "./discussionActivity";
 import type { ShareInvitation, ShareInvitationEmailAnswer } from "./shareInvitationEmail";
 import { badRequest, notFound, relayError } from "./errors";
@@ -204,7 +209,11 @@ export function createWorkspaceMemberRoutes(options: {
   claimPendingShares: (userId: string, signal?: AbortSignal) => Promise<void>;
   resolveUserIdByEmail?: (email: string) => Promise<string | null> | string | null;
   lookupUserEmail?: (userId: string) => Promise<string | null> | string | null;
+  lookupUserEmails?: (
+    userIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, string>> | ReadonlyMap<string, string>;
   lookupUserDisplayName?: LookupUserDisplayName;
+  lookupUserDisplayNames?: LookupUserDisplayNames;
   linkKey?: string | Uint8Array;
   shareWebOrigin?: string;
   hasValidRelayExchangeKey(request: Request): boolean;
@@ -230,12 +239,29 @@ export function createWorkspaceMemberRoutes(options: {
     return token === null ? null : `${shareWebOrigin}/join#${token}`;
   };
 
-  const lookupEmail = async (userId: string) => {
-    try {
-      return (await options.lookupUserEmail?.(userId)) ?? null;
-    } catch {
-      return null;
+  const lookupEmails = async (
+    userIds: readonly string[],
+  ): Promise<ReadonlyMap<string, string | null>> => {
+    const unique = [...new Set(userIds)];
+    if (unique.length === 0) return new Map();
+    if (options.lookupUserEmails) {
+      try {
+        return await options.lookupUserEmails(unique);
+      } catch {
+        return new Map();
+      }
     }
+    if (!options.lookupUserEmail) return new Map();
+    const entries = await Promise.all(
+      unique.map(async (userId) => {
+        try {
+          return [userId, (await options.lookupUserEmail!(userId)) ?? null] as const;
+        } catch {
+          return [userId, null] as const;
+        }
+      }),
+    );
+    return new Map(entries);
   };
 
   const wantsBrokenMarkers = (request: Request): boolean => {
@@ -266,37 +292,43 @@ export function createWorkspaceMemberRoutes(options: {
     const shown = manages
       ? snapshot.members
       : snapshot.members.filter((entry) => entry.state === "active");
+    const userIds = [
+      snapshot.ownerUserId,
+      ...shown.flatMap((entry) => (entry.userId === null ? [] : [entry.userId])),
+    ];
+    const [names, emails] = await Promise.all([
+      readAccountDisplayNames(userIds, {
+        lookupUserDisplayNames: options.lookupUserDisplayNames,
+        lookupUserDisplayName: options.lookupUserDisplayName,
+      }),
+      manages ? lookupEmails(userIds) : Promise.resolve(new Map<string, string | null>()),
+    ]);
     const owner: WorkspacePerson = {
       memberId: "owner",
       role: "owner",
       state: "active",
-      name: await accountDisplayName(options.lookupUserDisplayName, snapshot.ownerUserId),
+      name: names.get(snapshot.ownerUserId) ?? null,
       paletteSlot: actorHueSlot(snapshot.ownerUserId),
-      email: manages ? await lookupEmail(snapshot.ownerUserId) : null,
+      email: manages ? (emails.get(snapshot.ownerUserId) ?? null) : null,
       invitedAtMs: null,
       joinedAtMs: snapshot.membership?.createdAtMs ?? null,
       removedAtMs: null,
     };
-    const people = await Promise.all(
-      shown.map(async (entry): Promise<WorkspacePerson> => ({
-        memberId: entry.memberId,
-        role: entry.role,
-        state: entry.state,
-        name:
-          entry.userId === null
-            ? null
-            : await accountDisplayName(options.lookupUserDisplayName, entry.userId),
-        paletteSlot: actorHueSlot(entry.userId ?? entry.memberId),
-        email: !manages
-          ? null
-          : entry.userId === null
-            ? entry.email
-            : await lookupEmail(entry.userId),
-        invitedAtMs: entry.invitedAtMs,
-        joinedAtMs: entry.state === "active" ? entry.joinedAtMs : null,
-        removedAtMs: entry.state === "removed" ? entry.endedAtMs : null,
-      })),
-    );
+    const people: WorkspacePerson[] = shown.map((entry) => ({
+      memberId: entry.memberId,
+      role: entry.role,
+      state: entry.state,
+      name: entry.userId === null ? null : (names.get(entry.userId) ?? null),
+      paletteSlot: actorHueSlot(entry.userId ?? entry.memberId),
+      email: !manages
+        ? null
+        : entry.userId === null
+          ? entry.email
+          : (emails.get(entry.userId) ?? null),
+      invitedAtMs: entry.invitedAtMs,
+      joinedAtMs: entry.state === "active" ? entry.joinedAtMs : null,
+      removedAtMs: entry.state === "removed" ? entry.endedAtMs : null,
+    }));
     const url = manages ? inviteUrl(snapshot.inviteLink) : null;
     const brokenMarkers =
       manages && includeBrokenMarkers ? storage.readBrokenFolderMarkers(snapshot.workspaceId) : [];

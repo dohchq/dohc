@@ -11,7 +11,12 @@ import type { ChatMessage, ChatReaction } from "@dohc/workspace-contracts/engine
 import { ChatsLiveAdapter } from "@dohc/workspace-engine-client";
 import { cliGroupKind, failure, type ChatsHost } from "@dohc/workspace-operations/chats";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
-import { copyIsCurrent, serverChats, type MissingResult } from "./accountOperations";
+import {
+  copyIsCurrent,
+  isThreadNotFound,
+  serverChats,
+  type MissingResult,
+} from "./accountOperations";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, RelayError } from "./errors";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -92,8 +97,8 @@ async function readConversation(
   target: ChatContextTarget,
 ): Promise<Conversation | MissingResult> {
   const { store, workspaceId } = host;
-  const channels = await store.listChannels({ workspaceId });
   if ("group" in target) {
+    const channels = await store.listChannels({ workspaceId });
     const channel = channels.find((each) => each.id === target.group);
     if (channel === undefined)
       return { ok: false, reason: `no such group: ${target.group}`, refusal: "missing" };
@@ -115,24 +120,50 @@ async function readConversation(
       reactions: page.items.flatMap((item) => item.reactions),
     };
   }
-  const thread = (await store.listThreads({ workspaceId })).find(
-    (each) => each.id === target.threadId,
-  );
-  if (thread === undefined)
-    return { ok: false, reason: `chat thread not found: ${target.threadId}`, refusal: "missing" };
-  const { messageCount } = await pages.getThread({ workspaceId, threadId: thread.id });
+  let threadId: string;
+  let messageCount: number;
+  let groupKind: ReturnType<typeof cliGroupKind> | null;
+  if (host.exact) {
+    let found: Awaited<ReturnType<NonNullable<ChatsHost["exact"]>["getThread"]>>;
+    try {
+      found = await host.exact.getThread({ workspaceId, threadId: target.threadId });
+    } catch (error) {
+      if (isThreadNotFound(error))
+        return {
+          ok: false,
+          reason: `chat thread not found: ${target.threadId}`,
+          refusal: "missing",
+        };
+      throw error;
+    }
+    threadId = found.thread.id;
+    messageCount = found.messageCount;
+    groupKind = found.channel === null ? null : cliGroupKind(found.channel.kind);
+  } else {
+    const [channels, listed] = await Promise.all([
+      store.listChannels({ workspaceId }),
+      store.listThreads({ workspaceId }),
+    ]);
+    const thread = listed.find((each) => each.id === target.threadId);
+    if (thread === undefined)
+      return { ok: false, reason: `chat thread not found: ${target.threadId}`, refusal: "missing" };
+    const found = await pages.getThread({ workspaceId, threadId: thread.id });
+    threadId = thread.id;
+    messageCount = found.messageCount;
+    const channel =
+      thread.channelId === undefined
+        ? undefined
+        : channels.find((each) => each.id === thread.channelId);
+    groupKind = channel === undefined ? null : cliGroupKind(channel.kind);
+  }
   const end = Math.min(target.before ?? messageCount, messageCount);
   const start = Math.max(0, end - PHONE_CONTEXT_MESSAGES_MAX);
-  const messages = await readMessages(pages, { workspaceId, threadId: thread.id, start, end });
-  const channel =
-    thread.channelId === undefined
-      ? undefined
-      : channels.find((each) => each.id === thread.channelId);
+  const messages = await readMessages(pages, { workspaceId, threadId, start, end });
   return {
     conversation: {
       kind: "thread",
-      threadId: thread.id,
-      groupKind: channel === undefined ? null : cliGroupKind(channel.kind),
+      threadId,
+      groupKind,
       nextBefore: start === 0 ? null : start,
     },
     messages,
