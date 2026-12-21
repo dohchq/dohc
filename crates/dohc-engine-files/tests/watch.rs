@@ -260,9 +260,9 @@ async fn native_watcher_metadata_single_nested_file_edit_uses_scoped_observation
     );
     let changes = feed.changes_since(Some(&cursor_before));
     assert!(!changes.resync);
-    assert_eq!(changes.changes.len(), 1);
-    assert_eq!(changes.changes[0].path, "notes/sub/a.md");
-    assert_eq!(changes.changes[0].kind, FileChangeKind::Changed);
+    assert_eq!(changes.facts.len(), 1);
+    assert_eq!(changes.facts[0].path, "notes/sub/a.md");
+    assert_eq!(changes.facts[0].kind, FileChangeKind::Changed);
     assert!(feed.scoped_observation_count() > scoped_before);
     assert_eq!(feed.full_observation_count(), full_before);
 
