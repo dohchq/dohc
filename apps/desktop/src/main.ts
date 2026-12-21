@@ -139,6 +139,9 @@ import { createIslandUpdate, workshopIslandUpdateRefusal } from "./workspaces/wo
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
 import { createAgentRunsIpc } from "./ipc/agentRunsIpc";
+import { createPrivateAsks } from "./agents/privateAsk";
+import { privateAskEvidence } from "./agents/privateAskEvidence";
+import { privateAskOperations } from "./ipc/bridgeContract";
 import { registerCollectionAutomationsIpc } from "./ipc/collectionAutomationsIpc";
 import { registerStopAndRestoreIpc, watchReleaseOutsideFile } from "./ipc/stopAndRestoreIpc";
 import { createServerRuns } from "./automations/serverRuns";
@@ -5108,6 +5111,7 @@ const chatDispatchService = createChatDispatchService({
   },
   // The tray and every window show the pause, wherever it changed.
   onPausedChanged: (paused) => {
+    if (paused) void privateAsks.cancelAll();
     void refreshDispatchTray().catch((error) => console.error("[desktop] dispatch tray:", error));
     windowEmit.chatDispatchPaused({ paused });
   },
@@ -8373,6 +8377,7 @@ const workspaceVersions = createWorkspaceVersionActions({
   noticesChanged: notifyNoticesChanged,
 });
 const anyAgentRun = () =>
+  privateAsks.active() ||
   workspaceAuthorities
     .workspaceIds()
     .some((workspaceId) =>
@@ -8381,6 +8386,7 @@ const anyAgentRun = () =>
       ),
     );
 const anyRoomOrAutomationRun = () =>
+  privateAsks.active() ||
   workspaceAuthorities
     .workspaceIds()
     .some((workspaceId) =>
@@ -8526,6 +8532,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     ),
   anyAgentRun,
   anyRoomOrAutomationRun,
+  privateAsk: privateAsks.caller,
   agentSetup: {
     readHost: (workspaceId) => scheduleHostState(workspaceId),
     useServer: (workspaceId, generation) =>
@@ -10029,7 +10036,9 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           void loginShellPathRead.then(() => {
             if (!appLifecycle.isQuitting()) chatDispatchService.start();
           }),
-        stop: () => chatDispatchService.stop(),
+        stop: async () => {
+          await Promise.all([privateAsks.cancelAll(true), chatDispatchService.stop()]);
+        },
       },
       refreshTray: refreshDispatchTray,
       releaseIdleWorkspaces,
@@ -10612,6 +10621,96 @@ const chatScope = createChatScopeCapability({
   readOwnedWorkspaceText,
 });
 
+const privateAsks = createPrivateAsks<DesktopRendererWorkspaceOperation>({
+  draftAccount: () => chatShareSessionKey(cachedCredentials) ?? localUserId(),
+  runner: {
+    stateDir,
+    appRoot: desktopPackageRootInDev,
+    isPackaged: () => app.isPackaged,
+    resourcesPath: () => process.resourcesPath,
+    agentOwner: () => windowsProbeOwner(resourcesBasePath()),
+  },
+  agents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
+  paused: () => chatDispatchService.isPaused(),
+  version: (profile) => toolVersion(profile.tool, profile.executable, resourcesBasePath()),
+  report: () => console.error("[desktop] Could not clean up the private request."),
+  async select(source, operation, signal) {
+    const { workspaceId, canvasFolder } = source;
+    await warmCredentialCache();
+    operation.assertCurrent();
+    const generation = credentialCacheGeneration;
+    const credentials = cachedCredentials;
+    const { workspace } = operation;
+    const remote = workspace.remote ?? workspace.pausedRemote;
+    const changed = () => new Error("The account or canvas access changed. Reopen the canvas.");
+    if (remote && (!credentials || !workspaceRemoteMatchesCredentials(remote, credentials)))
+      throw changed();
+    const scope = await chatScope.requireChatScope(workspaceId);
+    const received =
+      scope.kind === "share"
+        ? (await receivedScopes(workspace)).find((s) => !s.pathPrefix)
+        : undefined;
+    // receivedCanvasForAgent verifies the complete selector and live grant before any quote.
+    if (scope.kind === "share" && received?.selector.paths[0] !== canvasFolder) throw changed();
+    const identity = () =>
+      JSON.stringify([
+        generation,
+        localUserId(),
+        operation.workspace.remote,
+        operation.workspace.pausedRemote,
+        operation.workspace.shareRoster?.version,
+        operation.workspace.shareView?.receivedIdentity,
+      ]);
+    const initial = identity();
+    return privateAskEvidence(source, signal, {
+      scope,
+      identity: initial,
+      access: received?.selector.access ?? "edit",
+      describe: async (id) => (await agentDoors.promise).describeDataset(workspaceId, id),
+      history:
+        scope.kind === "workspace"
+          ? scope.capture
+          : sharedViewHistory(
+              receivedShareEngine.storeFor({
+                engineWorkspaceId: workspaceId,
+                rootPath: workspace.rootPath,
+                attachmentId: workspace.attachmentId,
+              }),
+              workspaceId,
+            ),
+      assertCurrent() {
+        operation.assertCurrent();
+        received?.assertCurrent();
+        if (generation !== credentialCacheGeneration || initial !== identity()) throw changed();
+      },
+      layout: (path) =>
+        withEngineAdapter(workspace, async (adapter) => {
+          if ((await adapter.getActiveVersion({ workspaceId }))?.id !== "main") throw changed();
+          return (
+            (await adapter.readTextFile({ workspaceId, versionId: "main", path }))?.text ?? null
+          );
+        }),
+      async links(references, signal) {
+        if (received) {
+          const result = await receivedCanvasForAgent({ ...operation, signal }, references);
+          if (
+            result.canvas.folder !== canvasFolder ||
+            result.grant.grantId !== received.pin.grantId ||
+            result.grant.generation !== received.pin.generation ||
+            result.grant.access !== received.selector.access
+          )
+            throw changed();
+          return { links: result.links, lists: result.lists };
+        }
+        return describeWorkReferences(
+          { workspaceId, references },
+          { operation, agent: "placement" },
+        );
+      },
+    });
+  },
+});
+
 const workspaceChatFileMentions = createChatFileMentionsReader({
   requireChatScope: chatScope.requireChatScope,
   syncWorkspaceSharedChannels,
@@ -10644,6 +10743,7 @@ const workspaceChatLinks = createChatLinksReader({
 
 function registerIpcHandlers(): AgentDoors {
   registerWorkspaceFolderNameIpc(operationBoundary, workspaceRootApproval.usableRoot);
+  registerOperations(operationBoundary, privateAskOperations, privateAsks.handlers);
   registerSystemMotionIpc(operationBoundary, () => systemPreferences.getAnimationSettings());
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
@@ -12093,7 +12193,16 @@ function registerIpcHandlers(): AgentDoors {
           "This list or operation isn't available on the shared canvas. Check your access.",
         );
       // Use the same live session as the canvas check, without the window's offline cache.
-      return { ...data, describe: async () => list };
+      return {
+        ...data,
+        describe: async () => list,
+        async invoke(input) {
+          const result = await data.invoke(input);
+          if (list.operations.some((op) => op.operationId === input.operationId && !op.readOnly))
+            notifyCollectionRecordsChanged(operation.workspace.workspaceId, list.datasetId);
+          return result;
+        },
+      };
     },
     withWorkspaceOperation: inAdmittedOperation,
     callerKey: (caller) => caller.key,

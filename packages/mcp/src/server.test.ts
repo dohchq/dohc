@@ -206,6 +206,51 @@ it.each(["éclair", "🌍clair"])("reads %s across the default file window", asy
   expect(first.content + last.content === source).toBe(true);
 });
 
+it("uses a private request's empty directory without advertising the home or chat", async () => {
+  const root = await workspaceRoot();
+  const args = [
+    "--workspace",
+    root,
+    "--private-ask",
+    "home",
+    "--tool",
+    "dohc_read_document",
+    "--tool",
+    "dohc_dataset",
+  ];
+  vi.stubEnv("DOHC_RUN_SECRET", undefined);
+  try {
+    expect(() => parseArgs(args)).toThrow("no run proof");
+    vi.stubEnv("DOHC_RUN_SECRET", "ask-" + "a".repeat(64));
+    const request = vi.fn(async () => {
+      throw Error("No desktop");
+    });
+    const { names, client } = await connectedToolNames({ ...parseArgs(args), request });
+    expect(names.sort()).toEqual(["dohc_dataset", "dohc_read_document"]);
+    expect(
+      (
+        await client.callTool({
+          name: "dohc_dataset",
+          arguments: { request: { action: "list" } },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+    expect(client.getServerCapabilities()?.resources).toBeUndefined();
+    await client.callTool({ name: "dohc_read_document", arguments: { path: "a/note.md" } });
+    await client.callTool({
+      name: "dohc_dataset",
+      arguments: { request: { action: "describe", datasetPath: "Library/shop/dataset.json" } },
+    });
+    expect(request.mock.calls).toMatchObject([
+      [{ verb: "documentRead", args: { path: "a/note.md" } }],
+      [{ verb: "dataset", args: { request: { workspaceId: "home" } } }],
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("returns a pending document edit as a successful tool result", async () => {
   const root = await workspaceRoot();
   const outcome = {

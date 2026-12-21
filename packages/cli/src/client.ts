@@ -180,7 +180,9 @@ async function locateCliEndpoint(options: CliClientOptions = {}): Promise<CliEnd
 // malformed one is left out, so the request is no run's.
 function runSecretOf(options: CliClientOptions): { runSecret?: string } {
   const secret = (options.env ?? process.env).DOHC_RUN_SECRET;
-  return secret !== undefined && /^[a-f0-9]{64}$/u.test(secret) ? { runSecret: secret } : {};
+  return secret !== undefined && /^(?:ask-)?[a-f0-9]{64}$/u.test(secret)
+    ? { runSecret: secret }
+    : {};
 }
 
 // An agent you run proves its id with the secret Settings › Agents gave it.

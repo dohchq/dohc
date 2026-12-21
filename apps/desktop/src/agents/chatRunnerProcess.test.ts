@@ -117,6 +117,59 @@ async function runnerFixture(
 }
 
 describe("chat runner process", () => {
+  it("keeps Claude's configured model and refuses a private run that would lose its provider", async () => {
+    const { calls, spawn, root } = await runnerFixture("linux");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", root);
+    const ask = () =>
+      spawn(
+        "",
+        undefined,
+        { tool: "claude", executable: process.execPath },
+        { ask: "home", access: "owner", allowEdits: false },
+      );
+    const path = join(root, "settings.json");
+    writeFileSync(path, JSON.stringify({ model: "sonnet", hooks: {} }));
+    await ask();
+    expect(calls[0]!.args).toContain("--model=sonnet");
+    writeFileSync(path, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://example.invalid" } }));
+    await expect(ask()).rejects.toThrow("provider");
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(["claude", "codex"] as const)(
+    "keeps a private %s ask out of chat and run logs",
+    async (tool) => {
+      const { calls, spawn, root } = await runnerFixture("linux");
+      vi.stubEnv("CLAUDE_CONFIG_DIR", root);
+      await spawn(
+        "",
+        undefined,
+        { tool, executable: process.execPath, arguments: ["--dangerous-flag"] },
+        { ask: "ws-1", access: "owner", allowEdits: false },
+      );
+      const { args, options } = calls[0]!;
+      expect(options.stdio).toEqual(["pipe", "pipe", "ignore"]);
+      expect(args).not.toContain("--dangerous-flag");
+      const server =
+        tool === "claude"
+          ? readFileSync(join(root, "logs", "run.log.mcp.json"), "utf8")
+          : args.join(" ");
+      expect(server).toContain("--private-ask");
+      expect(server).not.toContain("dohc_edit_document");
+      expect(server).not.toContain("dohc_reply_to_chat");
+      expect(server).toContain("dohc_read_document");
+      if (tool === "claude") {
+        expect(args).toContain("--restricted");
+        expect(args[args.indexOf("--tools") + 1]).toBe("");
+      } else {
+        for (const feature of ["shell_tool", "unified_exec", "view_image", "memories"]) {
+          expect(args[args.indexOf(feature) - 1]).toBe("--disable");
+        }
+        expect(args).toContain("--ephemeral");
+      }
+    },
+  );
+
   it("refuses a directory in place of the packaged runtime", async () => {
     const { root, calls, spawn } = await runnerFixture(bundledPlatform, true, bundledArch);
     mkdirSync(join(root, "resources", "app-compiler", nodeName), { recursive: true });

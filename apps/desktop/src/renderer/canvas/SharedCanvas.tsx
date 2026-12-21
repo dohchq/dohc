@@ -1,5 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { AppWindow, Globe, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
+import { AppWindow, Globe, History, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -34,6 +34,7 @@ import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
 import type { Camera, Placement, Report, Source } from "./types";
+import { CanvasHistory } from "./CanvasHistory";
 import "./shell.css";
 
 type Props = {
@@ -95,6 +96,10 @@ export function SharedCanvas(props: Props) {
   }, [canvas.error, report, reread]);
   // Changing a granted list's records needs Edit on the share, while access lasts.
   const writable = allowsFor(canvasFolder(canvasId)).editable && !accessEnded;
+  const [history, showHistory] = useState(false);
+  useEffect(() => {
+    if (!writable) showHistory(false);
+  }, [writable]);
   // A granted list's changes report here, and go only while this person may make them.
   useCanvasListChanges(workspaceId, writable, changeReports);
 
@@ -277,6 +282,23 @@ export function SharedCanvas(props: Props) {
       <h2 id={`cv-shared-${canvasId}`} className="cv-shared-title">
         {value?.layout.title ?? "Canvas"}
       </h2>
+      {value && writable && (
+        <>
+          <button
+            type="button"
+            className="cv-btn cv-shared-history"
+            onClick={() => showHistory(true)}
+          >
+            <History size={15} aria-hidden /> History
+          </button>
+          {history && (
+            <CanvasHistory
+              close={() => showHistory(false)}
+              ctx={{ ...ctx, folder: canvasFolder(canvasId), title: value.layout.title }}
+            />
+          )}
+        </>
+      )}
       {value ? (
         <CanvasStage
           ref={stage}

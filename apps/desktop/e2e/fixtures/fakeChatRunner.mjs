@@ -75,6 +75,31 @@ if (profileTool === "codex" && process.argv[3] === "mcp") {
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const prompt = Buffer.concat(chunks).toString("utf8");
+const privateAsk = process.env.DOHC_RUN_SECRET?.startsWith("ask-");
+if (privateAsk && profileTool) {
+  const args = process.argv.slice(3);
+  const launch = profileTool === "codex" ? codexReplyServer(args) : claudeReplyServer(args);
+  if (threadId || !launch?.readOnly || !launch.args.includes("--private-ask")) process.exit(2);
+  const answer = (text) => {
+    const message =
+      profileTool === "codex"
+        ? JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } })
+        : text;
+    process.stdout.write(message + "\n", () => process.exit(0));
+  };
+  const question = prompt.split("\n\nThe person's own question:\n").at(-1);
+  if (question.startsWith("Ask MCP ")) {
+    const call = JSON.parse(question.slice("Ask MCP ".length));
+    callMcpTools(
+      launch,
+      (names) => names.includes(call.name) && !names.includes("dohc_reply_to_chat"),
+      [call],
+      false,
+      (result) => answer(JSON.stringify(result.structuredContent)),
+    );
+  } else answer("Private answer from " + profileTool);
+  await new Promise(() => {});
+}
 // A runner self-test asks for one reply that carries its marker.
 const selfTestMarker = prompt.includes("This is a dohc runner self-test.")
   ? (/dohc-runner-self-test:[\w-]+/u.exec(prompt)?.[0] ?? null)
@@ -260,7 +285,7 @@ function claudeReplyServer(args) {
         "--restricted",
         "--disable-slash-commands",
         "--tools",
-        "Read,Grep,Glob",
+        privateAsk ? "" : "Read,Grep,Glob",
         "--allowedTools",
         "mcp__dohc",
       ]
@@ -310,7 +335,7 @@ function startCodexOutput(args) {
 // order. The server keeps the run's secret: Claude Code passes its own
 // environment, and Codex the variables the launch names, which
 // codexReplyServer checks. With `printResults`, each result goes to the run's log.
-function callMcpTools(launch, offersTools, calls, printResults = false) {
+function callMcpTools(launch, offersTools, calls, printResults = false, onResult) {
   const server = resolve(
     dirname(fileURLToPath(import.meta.url)),
     "../../../../packages/mcp/bin/dohc-mcp.js",
@@ -349,6 +374,12 @@ function callMcpTools(launch, offersTools, calls, printResults = false) {
         if (!failed && index + 1 < calls.length) {
           call(index + 1);
           continue;
+        }
+        if (!failed && onResult) {
+          child.removeAllListeners("exit");
+          child.kill();
+          onResult(message.result);
+          return;
         }
         child.kill();
         process.exit(failed ? 1 : 0);

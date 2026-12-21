@@ -1,4 +1,4 @@
-import { MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
+import { Bot, MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -115,6 +115,8 @@ export function ThreadedChat(props: {
   listRef: RefObject<ChatMessageListHandle | null>;
   firstUnreadMessageId?: string | null;
   flashMessageId?: string | null;
+  asking?: boolean;
+  onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
   // Delete on a message the reader may delete, last on its hover bar.
   deleteAction?: (message: ChatMessageRecord, testId: string) => ReactNode;
 }) {
@@ -406,6 +408,22 @@ export function ThreadedChat(props: {
       workingRootId,
     ],
   );
+  const { onAskAgent } = props;
+  const askAction = useCallback(
+    (message: ChatMessageRecord) =>
+      onAskAgent && message.body.trim() && message.deletedAtMs === undefined ? (
+        <button
+          type="button"
+          aria-label="Ask my agent"
+          title="Ask my agent"
+          onClick={() => onAskAgent(message, closeThread)}
+          className={TOOLBAR_BUTTON}
+        >
+          <Bot size={15} aria-hidden />
+        </button>
+      ) : null,
+    [onAskAgent, closeThread],
+  );
   const streamActions = useCallback(
     (message: ChatMessageRecord) => (
       <>
@@ -419,6 +437,7 @@ export function ThreadedChat(props: {
         >
           <MessageSquareText size={15} strokeWidth={1.9} aria-hidden />
         </button>
+        {askAction(message)}
         <CopyButton
           iconOnly
           label={chatWords.copyText}
@@ -431,11 +450,12 @@ export function ThreadedChat(props: {
         {deleteAction?.(message, `${prefix}-delete`)}
       </>
     ),
-    [deleteAction, moreAction, openThread, prefix],
+    [askAction, deleteAction, moreAction, openThread, prefix],
   );
   const threadActions = useCallback(
     (message: ChatMessageRecord) => (
       <>
+        {askAction(message)}
         <CopyButton
           iconOnly
           label={chatWords.copyText}
@@ -448,7 +468,7 @@ export function ThreadedChat(props: {
         {deleteAction?.(message, `${prefix}-thread-delete`)}
       </>
     ),
-    [deleteAction, moreAction, prefix],
+    [askAction, deleteAction, moreAction, prefix],
   );
 
   const openRoot = openRootId
@@ -528,7 +548,7 @@ export function ThreadedChat(props: {
               {hasList ? props.failed : null}
               {props.belowList}
               {centerNotice ? null : props.notice}
-              {props.composer(narrow ? "narrow" : "stream")}
+              {props.asking ? null : props.composer(narrow ? "narrow" : "stream")}
             </div>
           </div>
         </div>

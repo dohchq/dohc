@@ -419,3 +419,25 @@ it("reads the Collections a server lists, on a computer that doesn't keep the wo
   current = false;
   await expect(f.page()).rejects.toThrow("workspace changed");
 });
+
+it("keeps an incoming move in History without offering to quote its previous folder", async () => {
+  const { reads, page, write } = await fixture();
+  await write("incoming", 12, "canvas-shop/Plan.md");
+  const list = reads.engine.listMoments;
+  reads.engine.listMoments = async (input) => {
+    const result = await list(input);
+    return {
+      ...result,
+      moments: result.moments.map((m) => ({
+        ...m,
+        operation: "rename" as const,
+        beforePath: "elsewhere/Plan.md",
+      })),
+    };
+  };
+  const scoped = await page({ pathPrefix: "canvas-shop" });
+  expect(scoped.entries).toMatchObject([
+    { kind: "file", moment: { id: "incoming", fromOutsideFolder: true } },
+  ]);
+  expect(JSON.stringify(scoped.entries)).not.toContain("elsewhere");
+});

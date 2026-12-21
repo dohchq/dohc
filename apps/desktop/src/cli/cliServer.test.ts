@@ -668,6 +668,81 @@ describe("CLI socket server", () => {
     await rm(tempRoot, { recursive: true, force: true });
   });
 
+  it("never routes private calls to chat or window reads, even after the run ends", async () => {
+    const root = await post({ group: "general", actor: "human", body: "Room message" });
+    const check = vi.fn(async () => {});
+    const ask = {
+      workspaceId: WORKSPACE_ID,
+      agentId: "default",
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      project: vi.fn(),
+      check,
+    };
+    callerRunSecret = "ask-" + "a".repeat(64);
+    serverOptions.privateAsk = () => ask;
+    const common = { cwd: workspaceRoot, actor: "agent" as const };
+    const reply = () =>
+      invoke("reply", {
+        ...common,
+        thread: root.threadId,
+        body: "Keep private",
+        attachments: [],
+        needsDecision: false,
+      });
+    await expect(reply()).rejects.toThrow("unavailable in a private request");
+    await expect(invoke("linksWork", { ...common, references: ["A".repeat(43)] })).rejects.toThrow(
+      "unavailable in a private request",
+    );
+    expect(check).not.toHaveBeenCalled();
+    await invoke("documentRead", { ...common, path: "note.md" });
+    expect(check).toHaveBeenCalledOnce();
+    serverOptions.privateAsk = () => undefined;
+    await expect(reply()).rejects.toThrow("no longer available");
+    expect(
+      await store!.listMessages({
+        workspaceId: WORKSPACE_ID,
+        threadId: (await store!.listThreads({ workspaceId: WORKSPACE_ID }))[0]!.id,
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("requires both the private question and the live canvas to permit a page edit", async () => {
+    const path = "canvas-" + crypto.randomUUID() + "/Plan.md";
+    registryWorkspace.readOnly = context.readOnly = true;
+    registryWorkspace.canvasShareId = context.canvasShareId = "received";
+    let access = "comment";
+    context.receivedFiles = async () => ({ paths: [path], access });
+    const edit = vi.fn(async () => ({ path, changed: true }));
+    context.documents = {
+      edit,
+      read: async () => ({ path, markdown: "Plan" }),
+      create: vi.fn(),
+    };
+    callerRunSecret = "ask-" + "b".repeat(64);
+    const check = vi.fn(async () => {});
+    serverOptions.privateAsk = () => ({
+      workspaceId: WORKSPACE_ID,
+      agentId: "default",
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      project: vi.fn(),
+      check,
+    });
+    const args = { cwd: tempRoot, actor: "agent" as const, path };
+    const change = () => invoke("documentEdit", { ...args, replacement: "Lights" });
+    expect(await invoke("documentRead", args)).toMatchObject({ markdown: "Plan" });
+    await expect(change()).rejects.toThrow("Edit access");
+    access = "edit";
+    check.mockRejectedValueOnce(new Error("Question is read-only"));
+    await expect(change()).rejects.toThrow();
+    expect(edit).not.toHaveBeenCalled();
+    await expect(change()).resolves.toMatchObject({ changed: true });
+    expect(edit).toHaveBeenCalledOnce();
+    registryWorkspace.joined = true;
+    await expect(change()).rejects.toThrow();
+  });
+
   it("wakes for replies after the agent posts and preserves unread state", async () => {
     const root = await post({ group: "general", actor: "agent", body: "My discussion" });
     const queried = deferred<void>();

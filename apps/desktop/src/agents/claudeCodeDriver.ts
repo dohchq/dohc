@@ -3,6 +3,7 @@ import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { agentProfileArguments } from "./agentToolCatalog";
+import { AgentModelId } from "./agentModels";
 import type { AgentToolDriver, ToolRun } from "./agentToolDriver";
 import { runsDohcMcp } from "./ownerDohcServers";
 import {
@@ -132,6 +133,41 @@ function ownerDohcTools(run: ToolRun): string[] {
   );
 }
 
+// --restricted ignores user settings. Keep the model, but never copy the
+// person's settings or fall back to a different provider without telling them.
+export function privateClaudeModel(run: Pick<ToolRun, "env" | "model">) {
+  const home = toolHome({ env: run.env }, "CLAUDE_CONFIG_DIR", ".claude");
+  const incompatible = () =>
+    Error(
+      "Private questions cannot keep this Claude Code provider configuration. Choose another agent in Settings.",
+    );
+  if (!home) throw incompatible();
+  let settings: unknown;
+  try {
+    settings = JSON.parse(readFileSync(join(home, "settings.json"), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return run.model;
+    throw incompatible();
+  }
+  if (
+    !settings ||
+    typeof settings !== "object" ||
+    Array.isArray(settings) ||
+    Object.keys(settings).some((key) =>
+      /^(apiKeyHelper|forceLogin|aws|gcp|provider)/iu.test(key),
+    ) ||
+    Object.keys(field(settings, "env") ?? {}).some((key) =>
+      /^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_|GOOGLE_|VERTEX_)/iu.test(key),
+    )
+  )
+    throw incompatible();
+  const model = run.model ?? run.env.ANTHROPIC_MODEL ?? field(settings, "model");
+  if (model === undefined) return;
+  const parsed = AgentModelId.safeParse(model);
+  if (!parsed.success) throw incompatible();
+  return parsed.data;
+}
+
 export const claudeCodeDriver: AgentToolDriver = {
   // Claude Code starts dohc's MCP server in the workspace, from a config file beside the run's log.
   async launch(run) {
@@ -153,7 +189,8 @@ export const claudeCodeDriver: AgentToolDriver = {
         run.readOnly,
         run.shell,
         run.memory,
-        run.model,
+        run.privateAsk ? privateClaudeModel(run) : run.model,
+        run.privateAsk,
       ),
       env: run.env,
     };

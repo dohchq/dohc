@@ -87,6 +87,8 @@ export function ChatLane(props: {
   onNotice?: (message: string) => void;
   // Opens Settings at Agents, from a failed run whose agent is gone.
   onOpenAgentSettings?: () => void;
+  asking?: boolean;
+  onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
   // Undo run in an ended run's details, where this home can undo it.
   onUndoRun?: (run: ChatRunRecord, message: ChatMessageRecord) => void;
   // Bumped by the host when a thread starts.
@@ -766,6 +768,9 @@ export function ChatLane(props: {
       <ThreadedChat
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
+        asking={props.asking}
+        onAskAgent={props.asking ? undefined : props.onAskAgent}
+        replyNotice={props.asking ? <></> : undefined}
         replyDraftStore={room.replyDraft}
         replyPicker={roomPicker}
         testIdPrefix="chats-lane"

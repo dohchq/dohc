@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
+import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../../src/settings/userSettings";
+import { USER_SETTINGS_FILE } from "../../src/settings/userSettingsStore";
 import { AGENT_TOOLS } from "../../src/agents/agentToolCatalog";
 import { desktopRoot, testSearchPath } from "./desktopApp";
 import { createCanvas, type TempWorkspace } from "./workspace";
@@ -37,4 +39,29 @@ export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator>
   ).toBeVisible();
   await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
   return room;
+}
+
+export async function installPrivateAgent(temp: TempWorkspace) {
+  const env = await installFakeAgentTools(temp);
+  const executable = join(
+    temp.baseDir,
+    "agent tools",
+    process.platform === "win32" ? "claude.cmd" : "claude",
+  );
+  const settings: DesktopUserSettings = {
+    ...DEFAULT_USER_SETTINGS,
+    profile: { preferredName: "Sam" },
+    agents: {
+      default: {
+        name: "Nova",
+        hue: "olive",
+        launch: { tool: "claude", executable },
+        changesFiles: true,
+        enabled: true,
+        timeoutMinutes: 1,
+      },
+    },
+  };
+  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
+  return env;
 }

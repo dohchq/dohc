@@ -99,7 +99,7 @@ const requestBase = {
   // a request that carries it is that run's.
   runSecret: z
     .string()
-    .regex(/^[a-f0-9]{64}$/)
+    .regex(/^(?:ask-)?[a-f0-9]{64}$/)
     .optional(),
   // The secret Settings › Agents gave the agent you run that args.agentId
   // names (DOHC_AGENT_SECRET). The desktop refuses the id without it.

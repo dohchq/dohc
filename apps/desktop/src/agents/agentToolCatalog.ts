@@ -41,6 +41,7 @@ export interface ProfileToolCard extends AgentToolCard {
     own: readonly string[];
     runArguments: readonly string[];
     readOnly: boolean;
+    privateAsk?: boolean;
     shell: boolean;
     memory?: { sessionId: string; resume: boolean };
   }): string[];
@@ -236,12 +237,14 @@ export function agentProfileArguments(
   shell = false,
   memory?: { sessionId: string; resume: boolean },
   model?: string,
+  privateAsk = false,
 ): string[] {
   const own = readOnly ? [] : (profile.arguments ?? []);
   return profileTool(profile.tool).arguments({
     own: model === undefined ? own : withRunModel(profile.tool, own, model),
     runArguments,
     readOnly,
+    privateAsk,
     shell,
     memory,
   });

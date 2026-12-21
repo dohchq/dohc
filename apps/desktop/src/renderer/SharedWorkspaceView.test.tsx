@@ -953,6 +953,48 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
     expect(called(name)).toEqual([]);
   expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
 
+  // History stays in the share. One visible change can be reviewed before asking.
+  fake("listHistory").mockResolvedValue({
+    status: "ready",
+    workspaceId: ID,
+    entries: [
+      {
+        kind: "file",
+        moment: {
+          path: folder + "/Plan.md",
+          id: "revision",
+          versionId: "main",
+          operation: "write",
+          recordedAtMs: 1,
+        },
+      },
+    ],
+  });
+  fake("preparePrivateAsk").mockResolvedValue({
+    preview: "Plan.md saved",
+    evidence: "> Plan",
+    revision: "v1",
+    agents: [],
+  });
+  fireEvent.click(within(canvas).getByRole("button", { name: "History" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ask my agent about Plan.md" }));
+  await screen.findByText("Plan.md saved");
+  expect(called("preparePrivateAsk")).toEqual([
+    [
+      {
+        workspaceId: ID,
+        canvasFolder: folder,
+        origin: { kind: "history", momentIds: ["revision"] },
+      },
+    ],
+  ]);
+  expect(screen.queryByText("All changes")).toBeNull();
+  expect(called("askPrivately")).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "History" })).getByRole("button", { name: "Close" }),
+  );
+
   // The owner removes a widget this person has expanded: the rest of the canvas comes back.
   const grip = within(page).getByRole("group", { name: "Plan" });
   fireEvent.pointerDown(grip, { pointerId: 3, button: 0, clientX: 10, clientY: 10 });

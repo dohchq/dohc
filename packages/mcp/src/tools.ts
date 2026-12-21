@@ -247,6 +247,8 @@ export const MCP_TOOL_CAPABILITIES = distinct(
 export type McpToolName = keyof typeof MCP_TOOL_CAPABILITIES;
 
 export interface ToolContext {
+  // An Ask runs in an empty folder. Only the desktop resolves the canvas's workspace.
+  privateAsk?: string;
   // Workspace root the server is scoped to (the --workspace arg). All file
   // paths resolve under here and may never escape it.
   root: string;

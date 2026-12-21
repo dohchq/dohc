@@ -108,6 +108,26 @@ by ID. The agent gets no private app paths, browser addresses, or Room
 conversations from these operations. Only the original home can place widgets.
 Ending access stops further canvas reads. It cannot recall copies already delivered.
 
+## Asking a personal agent about a canvas
+
+Only a send from the active desktop window starts a private question. The desktop
+looks up the selected Room message or unprotected changes on Main and checks the
+canvas, account, access and agent again at send. The owner can select a Room
+message. A recipient can select History with Edit access. A shared view stays isolated. A question never starts a Room run,
+and its answer goes only to the requesting window. Posting takes a separate send.
+
+Each question starts a fresh local Claude Code or Codex process in an empty
+folder, without shell or file tools, conversation reuse or other MCP servers.
+The desktop holds the answer in memory and writes no run log. These controls
+rely on the chosen program honoring its settings. The program and its provider
+receive the question, quoted selection and tool results under their own policies.
+
+The socket accepts the run's proof only for placed pages and lists on this
+canvas. Calls are read-only unless the person enabled edits for this question.
+List operations must match the table, approved revision and current access.
+Received work also needs a live grant. Stopping, leaving the workspace or
+losing access ends the request. Changes already made remain in the work.
+
 ## Agents act with their link's access
 
 An agent connection holds no authority beyond its link grant. The relay keeps

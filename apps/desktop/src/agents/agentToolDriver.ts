@@ -17,6 +17,7 @@ export interface ToolRun {
   platform: NodeJS.Platform;
   // A reply-only run: only dohc's reply tool, and none of the agent's own tools that write.
   readOnly: boolean;
+  privateAsk?: boolean;
   // An automation-chained run (depth > 0), distinct from an owner self-test.
   chained?: boolean;
   // A Room's own run (depth 0). It uses its own dohc MCP server in place of

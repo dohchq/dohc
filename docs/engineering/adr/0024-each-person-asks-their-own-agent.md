@@ -6,7 +6,7 @@ supersedes:
 
 # Each person asks their own agent
 
-This decision guides the shared canvas work. Private questions about shared work are planned. The previous proposal to forward someone else's message to your agent never shipped.
+On desktop, each person can [ask their own agent about shared work](../../how-to/build-with-agents.md#ask-about-work-on-a-shared-canvas). The previous proposal to forward someone else's message to your agent never shipped.
 
 A printer has prepared an order and left a question about sizes in the Room. The organizer can check the order directly or ask their own agent to compare it with the stock list. The printer can close their laptop after syncing. The organizer needs access to the list and the question. They have no need for the printer's private conversation or account.
 

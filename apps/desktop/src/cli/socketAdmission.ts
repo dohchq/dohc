@@ -485,11 +485,30 @@ export async function admitSocketCall(
   caller: { runSecret?: string; agentSecret?: string; workspaceId?: string; signal?: AbortSignal },
   options: CliServerOptions,
 ): Promise<AdmittedCall> {
+  // The prefix outlives the process. A late call must never become an ordinary CLI call.
+  let ask: import("../agents/privateAsk").AskCaller | undefined;
+  if (caller.runSecret?.startsWith("ask-")) {
+    ask = options.privateAsk?.(caller.runSecret);
+    if (
+      !ask ||
+      caller.agentSecret ||
+      (caller.workspaceId && caller.workspaceId !== ask.workspaceId)
+    )
+      throw new CliCommandError("This private request is no longer available.");
+    if (
+      request.verb !== "documentRead" &&
+      request.verb !== "documentEdit" &&
+      request.verb !== "dataset"
+    )
+      throw new CliCommandError("This tool is unavailable in a private request.");
+  }
   // Undefined until looked up; null outside every workspace.
   let workspace: CliRegistryWorkspace | null | undefined;
-  if (caller.workspaceId !== undefined) {
-    workspace = await namedWorkspace(caller.workspaceId, options);
+  const workspaceId = ask?.workspaceId ?? caller.workspaceId;
+  if (workspaceId !== undefined) {
+    workspace = await namedWorkspace(workspaceId, options);
     request.args.cwd = workspace.rootPath;
+    await ask?.check(request);
   }
   const admission = admissionOf(request);
   if (admission.share !== "anywhere") {
@@ -539,9 +558,9 @@ export async function admitSocketCall(
   if (admission.share === "standalone" && found.readOnly) {
     if (found.joined) throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
     // A personal profile is never a run dispatched by a Room or an automation.
-    if (caller.runSecret !== undefined)
+    if (!ask && caller.runSecret !== undefined)
       throw new CliCommandError("Open this shared canvas with an agent you run.");
-    admission.ownerOnly = true;
+    if (!ask) admission.ownerOnly = true;
   }
   if (isDeclaredRequest(request)) {
     // A read with a read-only rule is refused by that rule when it opens, after
@@ -574,11 +593,9 @@ export async function admitSocketCall(
       open: () => openForCaller(request, found, admission, caller, options),
     };
   }
-  return {
-    at: "workspace",
-    request,
-    context: await openForCaller(request, found, admission, caller, options),
-  };
+  const context = await openForCaller(request, found, admission, ask ? { ask } : caller, options);
+  ask?.assertCurrent();
+  return { at: "workspace", request, context };
 }
 
 // Only an id this computer's registry lists selects a workspace; a
@@ -705,7 +722,11 @@ async function openForCaller(
   request: CliRequest,
   workspace: CliRegistryWorkspace,
   admission: { readOnly?: ReadOnlyRule; ownerOnly: boolean; roomBuild: boolean },
-  caller: { runSecret?: string; agentSecret?: string },
+  caller: {
+    runSecret?: string;
+    agentSecret?: string;
+    ask?: import("../agents/privateAsk").AskCaller;
+  },
   options: CliServerOptions,
 ): Promise<CliWorkspaceContext> {
   const { readOnly } = admission;
@@ -724,9 +745,13 @@ async function openForCaller(
     );
   // The run slot is read once: the request writes as the run it was
   // admitted in, even if the run ends before it finishes.
-  const slot = options.agentRunSlot(workspace.workspaceId);
+  const slot = caller.ask ? null : options.agentRunSlot(workspace.workspaceId);
   // An agent you run is never part of a run, even one whose secret it holds.
-  const run = connected ? undefined : provenRun(slot, runSecret);
+  const run = caller.ask
+    ? { agentId: caller.ask.agentId, runId: null }
+    : connected
+      ? undefined
+      : provenRun(slot, runSecret);
   const callerSlot =
     run !== undefined ? slot : runSecret === undefined ? null : options.agentRunBySecret(runSecret);
   const chainedRun = (callerSlot?.run.depth ?? 0) > 0;
@@ -757,7 +782,7 @@ async function openForCaller(
   const refuseOwnerOnly = () =>
     admission.ownerOnly && !roomBuild && refuseRoomAndAutomation(ownerOnly, options);
   refuseOwnerOnly();
-  const opened = await options.openWorkspace(workspace);
+  const opened = await options.openWorkspace(workspace, caller.ask);
   refuseOwnerOnly();
   // Opening waits for the first account load, so the person is read after it.
   const writer = admitWriter({

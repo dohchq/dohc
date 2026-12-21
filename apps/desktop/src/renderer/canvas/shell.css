@@ -19,6 +19,8 @@
   -webkit-font-smoothing: antialiased;
 }
 .cv-shared {position:relative;inset:auto;flex:1;min-height:0}
+.cv-shared-history {position:absolute;z-index:2;top:6px;right:12px;gap:6px;background:var(--cv-card)}
+.cv-shared:has(.cv-shared-history) .cv-shared-title {max-width:calc(100% - 132px)}
 .cv-shared-title {position:absolute;z-index:2;top:12px;left:16px;margin:0;max-width:calc(100% - 32px);font-size:15px;font-weight:600;pointer-events:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 [data-theme=dark] .cv-shell:has(> .cv-desk[data-cv-paper=Paper]) {
   --cv-ink: #f4f4f6;

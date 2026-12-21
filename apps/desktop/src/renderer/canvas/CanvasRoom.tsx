@@ -49,6 +49,7 @@ import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import { createMarkdown } from "./CanvasFooter";
 import { importCanvasFiles } from "./canvasImport";
+import { PrivateAsk } from "./PrivateAsk";
 import "./room.css";
 
 function read(key: string) {
@@ -145,9 +146,22 @@ export function appendDrawingDraft(
   return true;
 }
 
-/** Adds a web page and what was selected on it to the Room's draft, for the person to review and send. */
-// A page can't name people, agents, files or work in the draft: a word joiner follows each "@".
+// Keep mentions and file links in quoted material inert.
 const inert = (text: string) => text.replace(/@/g, "@\u2060");
+
+function appendPrivateAnswer(draft: TextDraft, answer: string) {
+  const { text, files } = splitComposerDraft(draft.get());
+  const block = inert(answer)
+    .split(/\r\n?|\n|\u2028|\u2029/u)
+    .map((line) => "> " + line)
+    .join("\n");
+  draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
+}
+
+export function addAnswerToRoom(ctx: CanvasContext, answer: string) {
+  appendPrivateAnswer(roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report), answer);
+  ctx.open({ kind: "room" });
+}
 
 export function appendRoomDraft(
   ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
@@ -316,6 +330,58 @@ function RoomAgent(props: {
   );
 }
 
+// Both sides of a share ask through their own window. A read-only Room has no draft.
+function useRoomQuestion({
+  workspaceId,
+  folder,
+  draft,
+  setup,
+  focusComposer,
+}: {
+  workspaceId: string;
+  folder: string;
+  draft: TextDraft | null;
+  setup?: () => void;
+  focusComposer?: () => void;
+}) {
+  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
+  const onAskAgent = useCallback(
+    (message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
+      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+    },
+    [],
+  );
+  const close = useCallback(() => setAsk(undefined), []);
+  const panel = ask && (
+    <PrivateAsk
+      source={{
+        workspaceId,
+        canvasFolder: folder,
+        origin: { kind: "message", threadId: ask.threadId, messageId: ask.messageId },
+      }}
+      setup={
+        setup &&
+        (() => {
+          close();
+          setup();
+        })
+      }
+      close={close}
+      addToDraft={
+        draft
+          ? (answer) => {
+              appendPrivateAnswer(draft, answer);
+              close();
+              ask.revealRoom();
+              focusComposer?.();
+            }
+          : undefined
+      }
+    />
+  );
+  return { onAskAgent, panel };
+}
+
 type RoomProps = {
   ctx: CanvasContext;
   onNewList: () => void;
@@ -413,6 +479,13 @@ function Room({
   );
   const setup = !!settings && !agents.length && !settings.agentProblems?.length;
   const openAgents = () => ctx.openSettings(setup ? "add" : undefined);
+  const question = useRoomQuestion({
+    workspaceId,
+    folder,
+    draft: shared ? text : null,
+    setup: openAgents,
+    focusComposer,
+  });
   const picker = shared ? null : (
     <RoomAgent
       agents={local}
@@ -427,6 +500,8 @@ function Room({
     <div className="cv-room" data-canvas-room>
       <WorkReferences.Provider value={links}>
         <ChatLane
+          asking={!!question.panel}
+          onAskAgent={question.onAskAgent}
           room={{
             focusComposer,
             resolving,
@@ -517,6 +592,7 @@ function Room({
           onFocusLanded={onFocusLanded}
         />
       </WorkReferences.Provider>
+      {question.panel}
     </div>
   );
 }
