@@ -1093,13 +1093,11 @@ mod scoped {
     #[cfg(unix)]
     #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
     fn unix_stat_mtime_ms(stat: &rustix::fs::Stat) -> i64 {
-        let Some(seconds) = i64::try_from(stat.st_mtime).ok() else {
-            return 0;
-        };
+        let seconds = i64::from(stat.st_mtime);
         if seconds < 0 {
             return 0;
         }
-        let nanos = i64::try_from(stat.st_mtime_nsec).unwrap_or(0).max(0);
+        let nanos = i64::from(stat.st_mtime_nsec).max(0);
         let ms = i128::from(seconds)
             .saturating_mul(1000)
             .saturating_add(i128::from(nanos / 1_000_000));
@@ -1240,23 +1238,18 @@ mod scoped {
 
         // Post-hash race fence: verify both the hashed descriptor and a full
         // ancestor re-walk from `root_fd` still name the same unchanged file.
-        let stable = file
-            .metadata()
-            .ok()
-            .filter(|fmd| {
-                fmd.is_file()
-                    && !unix_metadata_is_dataless(fmd)
-                    && fmd.dev() == stat_dev
-                    && fmd.ino() == stat_ino
-                    && fmd.nlink() == 1
-                    && fmd.len() == bytes
-                    && fmd.len() == stat_size
-                    && mtime_ms(fmd) == stat_mtime_ms
-            })
-            .is_some()
-            && unix_open_parent_and_stat(root_fd, rel)
-                .and_then(|(_, _, post_stat)| unix_stat_identity_tuple(&post_stat))
-                .is_some_and(|post| post == (stat_dev, stat_ino, stat_size, stat_mtime_ms));
+        let stable = file.metadata().is_ok_and(|fmd| {
+            fmd.is_file()
+                && !unix_metadata_is_dataless(&fmd)
+                && fmd.dev() == stat_dev
+                && fmd.ino() == stat_ino
+                && fmd.nlink() == 1
+                && fmd.len() == bytes
+                && fmd.len() == stat_size
+                && mtime_ms(&fmd) == stat_mtime_ms
+        }) && unix_open_parent_and_stat(root_fd, rel)
+            .and_then(|(_, _, post_stat)| unix_stat_identity_tuple(&post_stat))
+            .is_some_and(|post| post == (stat_dev, stat_ino, stat_size, stat_mtime_ms));
 
         let (stable_mtime_ms, file_identity) = if stable && stat_mtime_ms != 0 {
             (stat_mtime_ms, FileIdentity::of_file(&file))
@@ -1483,35 +1476,28 @@ mod scoped {
             }
         }
 
-        let stable = content_file
-            .metadata()
+        let stable = content_file.metadata().is_ok_and(|fmd| {
+            fmd.is_file()
+                && fmd.len() == bytes
+                && fmd.len() == stat_size
+                && mtime_ms(&fmd) == stat_mtime_ms
+        }) && dohc_windows_files::in_place::open_entry(&full)
             .ok()
-            .filter(|fmd| {
-                fmd.is_file()
-                    && fmd.len() == bytes
-                    && fmd.len() == stat_size
-                    && mtime_ms(fmd) == stat_mtime_ms
+            .filter(|(post_file, post_found)| {
+                *post_found == full
+                    && post_file.metadata().is_ok_and(|pmd| {
+                        pmd.is_file() && pmd.len() == stat_size && mtime_ms(&pmd) == stat_mtime_ms
+                    })
+                    && crate::identity::link_count(post_file) == Some(1)
             })
-            .is_some()
-            && dohc_windows_files::in_place::open_entry(&full)
-                .ok()
-                .filter(|(post_file, post_found)| {
-                    *post_found == full
-                        && post_file.metadata().ok().is_some_and(|pmd| {
-                            pmd.is_file()
-                                && pmd.len() == stat_size
-                                && mtime_ms(&pmd) == stat_mtime_ms
-                        })
-                        && crate::identity::link_count(post_file) == Some(1)
-                })
-                .and_then(|(post_file, _)| {
-                    let cloned = content_file.try_clone().ok()?;
-                    Some((
-                        same_file::Handle::from_file(cloned).ok()?,
-                        same_file::Handle::from_file(post_file).ok()?,
-                    ))
-                })
-                .is_some_and(|(a, b)| a == b);
+            .and_then(|(post_file, _)| {
+                let cloned = content_file.try_clone().ok()?;
+                Some((
+                    same_file::Handle::from_file(cloned).ok()?,
+                    same_file::Handle::from_file(post_file).ok()?,
+                ))
+            })
+            .is_some_and(|(a, b)| a == b);
 
         let (stable_mtime_ms, file_identity) = if stable && stat_mtime_ms != 0 {
             (stat_mtime_ms, FileIdentity::of_file(&content_file))

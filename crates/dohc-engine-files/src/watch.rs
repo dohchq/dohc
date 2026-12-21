@@ -762,7 +762,7 @@ fn classify_event_burst(
             let Some(segment) = name.to_str() else {
                 return WatchBurst::Full;
             };
-            if segment.is_empty() || segment.contains('/') || segment.contains('\\') {
+            if segment.is_empty() || segment.contains(['/', '\\']) {
                 return WatchBurst::Full;
             }
             #[cfg(windows)]
