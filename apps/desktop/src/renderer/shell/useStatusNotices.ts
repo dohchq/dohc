@@ -562,16 +562,18 @@ export function useStatusNotices(input: {
     const next: StatusNotice[] = [];
     const state = status?.state;
     const conflictCount = status?.conflictCount ?? 0;
+    // A live-editing step that runs reads as working, and the others for its pages wait.
     const liveStep = (
       name: string,
       action: NoticeAction,
       paths: readonly string[] = [],
     ): NoticeAction =>
+      // It runs where the row is, so Notices stays open on Working… and its result.
       runningLive?.steps.has(name)
-        ? { ...action, label: "Working…", busy: true, disabled: true }
+        ? { ...action, label: "Working…", busy: true, disabled: true, stays: true }
         : paths.some((path) => runningLive?.pages.has(path))
-          ? { ...action, disabled: true }
-          : action;
+          ? { ...action, disabled: true, stays: true }
+          : { ...action, stays: true };
     // Above the sync states: the local save is fine, and this says what is
     // not — live editing for the owner's own documents.
     if (liveDelivery && liveDeliveryKey) {

@@ -50,8 +50,13 @@ export interface LiveEditingSteps {
   busyPages: ReadonlySet<string>;
 }
 
-// A step's words for the files it acts on: what it is doing, and what it did.
-type StepWords = { doing: (files: string) => string; did: (files: string) => string };
+// A step's words for the files it acts on: what it is doing, what it waits on
+// while it runs long, and what it did, for a step that tells no result of its own.
+type StepWords = {
+  doing: (files: string) => string;
+  waits?: string;
+  did?: (files: string) => string;
+};
 
 /**
  * Runs the owner's live-editing steps for a workspace's Notices. Each document
@@ -144,7 +149,7 @@ export function useLiveEditingSteps(input: {
       )
         return;
       for (const held of holds) liveSteps.current.set(held, Infinity);
-      const shown = { workspaceId, step: name, paths: rows.map((row) => row.path) };
+      const shown = { workspaceId, step: name, paths: [...new Set(rows.map((row) => row.path))] };
       setRunning((current) => [...current, shown]);
       const reportHere = () => (latest.current.workspaceId === workspaceId ? latest.current : null);
       const files = (paths: readonly string[]) =>
@@ -158,35 +163,35 @@ export function useLiveEditingSteps(input: {
         if (!here) return;
         noted = true;
         here.showWarning(
-          `${step.words.doing(files(shown.paths))} is taking longer than usual. dohc is still waiting for the server and will show the result here.`,
+          `${step.words.doing(files(shown.paths))} is taking longer than usual. ${step.words.waits ?? "dohc is still waiting for the server"} and will show the result here.`,
           { identity: noteId },
         );
       }, LIVE_STEP_SLOW_MS);
       slowTimers.current.add(slow);
+      // The note can still come while the status read after the step waits.
+      const settled = () => {
+        clearTimeout(slow);
+        slowTimers.current.delete(slow);
+      };
       void step
         .run(workspaceId)
         .finally(() => {
-          clearTimeout(slow);
-          slowTimers.current.delete(slow);
           const reads = latest.current.statusReads;
           for (const held of holds) liveSteps.current.set(held, reads.counts.started);
           return reads.readAgain();
         })
         .then(
-          ({ tried, failed, told = [] }) => {
+          ({ tried, failed, told = [], done = [] }) => {
+            settled();
             const here = reportHere();
             if (!here) return;
-            const failedNames = new Set(failed.flatMap(({ names }) => names));
-            const done = shown.paths.filter((path) => !failedNames.has(path));
-            // A step that tells its own result, such as where a copy is, needs no other.
-            if (
-              noted &&
-              told.length === 0 &&
-              tried > failed.length &&
-              (done.length || !rows.length)
-            )
+            // Its result names only the files the answers confirm. A step with
+            // no rows of its own did what it says only if nothing failed.
+            const did = step.words.did;
+            const named = [...new Set(done)];
+            if (noted && did && tried > 0 && (rows.length ? named.length > 0 : failed.length === 0))
               here.showSuccess(
-                step.words.did(files(done)),
+                did(files(named)),
                 undefined,
                 undefined,
                 undefined,
@@ -209,6 +214,7 @@ export function useLiveEditingSteps(input: {
               here.reportError(`${couldNot} ${namedList(names)}.`, error, again);
           },
           (error: unknown) => {
+            settled();
             const here = reportHere();
             if (noted) here?.clearNotice(noteId);
             here?.reportError("dohc could not try live editing again.", error, again);
@@ -232,7 +238,7 @@ export function useLiveEditingSteps(input: {
         rows: rows.filter(canRetryRefused),
         words: {
           doing: (files) => `Sending your kept edits for ${files} again`,
-          did: (files) => `Sent your kept edits for ${files} again.`,
+          did: (files) => `Started sending your kept edits for ${files} again.`,
         },
       });
     },
@@ -267,6 +273,7 @@ export function useLiveEditingSteps(input: {
         rows: unwrittenRef.current.filter(canWriteKeptEditsAgain),
         words: {
           doing: (files) => `Writing your kept edits to ${files}`,
+          waits: "dohc is still working on it",
           did: (files) => `Wrote your kept edits to ${files}.`,
         },
       }),
@@ -282,8 +289,9 @@ export function useLiveEditingSteps(input: {
         couldNot: "dohc could not save a copy of the kept edits for",
         rows: unwrittenRef.current.filter(unwrittenKeptEdits),
         words: {
+          // A saved copy tells where it is, so its result needs no other words.
           doing: (files) => `Saving a copy of your kept edits for ${files}`,
-          did: (files) => `Saved a copy of your kept edits for ${files}.`,
+          waits: "dohc is still working on it",
         },
       }),
     [tryLiveAgain],
