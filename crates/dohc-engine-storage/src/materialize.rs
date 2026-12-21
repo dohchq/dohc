@@ -148,13 +148,24 @@ pub fn cancel_pending_jobs_for_path(
     path: &str,
     now_ms: i64,
 ) -> Result<usize, StorageError> {
-    tx.execute(
-        "UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
-         WHERE status = 'pending' AND operation = 'write' AND target_path = ?2 \
-           AND (?1 = '' OR workspace_id = ?1 OR workspace_id = '')",
-        rusqlite::params![workspace_id, path, now_ms],
-    )
-    .map_err(StorageError::persist)
+    if workspace_id.is_empty() {
+        tx.prepare_cached(
+            "UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?2 \
+             WHERE status = 'pending' AND operation = 'write' AND target_path = ?1",
+        )
+        .map_err(StorageError::persist)?
+        .execute(rusqlite::params![path, now_ms])
+        .map_err(StorageError::persist)
+    } else {
+        tx.prepare_cached(
+            "UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
+             WHERE workspace_id IN (?1, '') AND target_path = ?2 \
+               AND status = 'pending' AND operation = 'write'",
+        )
+        .map_err(StorageError::persist)?
+        .execute(rusqlite::params![workspace_id, path, now_ms])
+        .map_err(StorageError::persist)
+    }
 }
 
 /// Insert or refresh a durable projection intent. Active-version switching
@@ -490,7 +501,23 @@ pub(crate) fn has_pending_job_for_path(
     workspace_id: &str,
     path: &str,
 ) -> Result<bool, StorageError> {
-    conn.query_row("SELECT EXISTS (SELECT 1 FROM materialization_jobs WHERE status = 'pending' AND target_path = ?2 AND (?1 = '' OR workspace_id = ?1 OR workspace_id = ''))", [workspace_id, path], |row| row.get(0)).map_err(StorageError::corrupt)
+    if workspace_id.is_empty() {
+        conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM materialization_jobs \
+             WHERE status = 'pending' AND target_path = ?1)",
+        )
+        .map_err(StorageError::corrupt)?
+        .query_row([path], |row| row.get(0))
+        .map_err(StorageError::corrupt)
+    } else {
+        conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM materialization_jobs \
+             WHERE workspace_id IN (?1, '') AND target_path = ?2 AND status = 'pending')",
+        )
+        .map_err(StorageError::corrupt)?
+        .query_row([workspace_id, path], |row| row.get(0))
+        .map_err(StorageError::corrupt)
+    }
 }
 
 /// Load a single job by id.
@@ -954,15 +981,26 @@ pub(crate) fn max_completed_generation_for_path(
     path: &str,
 ) -> Result<Option<i64>, StorageError> {
     // MAX over an empty set yields a single NULL row → `None`.
-    conn.prepare_cached(
-        "SELECT MAX(target_generation) FROM materialization_jobs \
-         WHERE (?1 = '' OR workspace_id = ?1 OR workspace_id = '') \
-           AND target_path = ?2 AND status = 'complete' \
-           AND job_id NOT LIKE 'version-switch-%'",
-    )
-    .map_err(StorageError::corrupt)?
-    .query_row([workspace_id, path], |r| r.get::<_, Option<i64>>(0))
-    .map_err(StorageError::corrupt)
+    if workspace_id.is_empty() {
+        conn.prepare_cached(
+            "SELECT MAX(target_generation) FROM materialization_jobs \
+             WHERE target_path = ?1 AND status = 'complete' \
+               AND job_id NOT LIKE 'version-switch-%'",
+        )
+        .map_err(StorageError::corrupt)?
+        .query_row([path], |r| r.get::<_, Option<i64>>(0))
+        .map_err(StorageError::corrupt)
+    } else {
+        conn.prepare_cached(
+            "SELECT MAX(target_generation) FROM materialization_jobs \
+             WHERE workspace_id IN (?1, '') \
+               AND target_path = ?2 AND status = 'complete' \
+               AND job_id NOT LIKE 'version-switch-%'",
+        )
+        .map_err(StorageError::corrupt)?
+        .query_row([workspace_id, path], |r| r.get::<_, Option<i64>>(0))
+        .map_err(StorageError::corrupt)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1241,5 +1279,205 @@ mod tests {
         store.forget_staged_dacls(&["a".to_owned()]).unwrap();
         assert_eq!(store.staged_dacl("a").unwrap(), None);
         assert_eq!(store.staged_dacls_in("x").unwrap(), ["b"]);
+    }
+
+    #[test]
+    fn scoped_materialization_queries_use_workspace_path_status_index_and_preserve_semantics() {
+        let dir = dohc_test_scratch::ScratchDir::new_named("mat-index").unwrap();
+        let mut store = crate::EngineStore::open(&dir.join("engine.db"), 1).unwrap();
+        let sha = store.put_binary_blob(b"payload").unwrap();
+
+        // Verify EXPLAIN QUERY PLAN uses idx_materialization_jobs_workspace_path_status_generation
+        // for all three scoped queries.
+        store
+            .read_with(|conn| {
+                for (name, sql, params) in [
+                    (
+                        "max_completed_generation_for_path",
+                        "EXPLAIN QUERY PLAN \
+                         SELECT MAX(target_generation) FROM materialization_jobs \
+                         WHERE workspace_id IN (?1, '') \
+                           AND target_path = ?2 AND status = 'complete' \
+                           AND job_id NOT LIKE 'version-switch-%'",
+                        vec!["ws-1", "a.md"],
+                    ),
+                    (
+                        "has_pending_job_for_path",
+                        "EXPLAIN QUERY PLAN \
+                         SELECT EXISTS (SELECT 1 FROM materialization_jobs \
+                         WHERE workspace_id IN (?1, '') AND target_path = ?2 AND status = 'pending')",
+                        vec!["ws-1", "a.md"],
+                    ),
+                    (
+                        "cancel_pending_jobs_for_path",
+                        "EXPLAIN QUERY PLAN \
+                         UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
+                         WHERE workspace_id IN (?1, '') AND target_path = ?2 \
+                           AND status = 'pending' AND operation = 'write'",
+                        vec!["ws-1", "a.md", "99"],
+                    ),
+                ] {
+                    let mut stmt = conn.prepare(sql).map_err(StorageError::corrupt)?;
+                    let plan: Vec<String> = stmt
+                        .query_map(rusqlite::params_from_iter(params), |row| row.get(3))
+                        .map_err(StorageError::corrupt)?
+                        .collect::<Result<_, _>>()
+                        .map_err(StorageError::corrupt)?;
+                    assert!(
+                        plan.iter().any(|detail| detail.contains(
+                            "idx_materialization_jobs_workspace_path_status_generation"
+                        )),
+                        "{name} plan did not use workspace_path_status_generation index: {plan:#?}"
+                    );
+                }
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        // Populate jobs covering legacy '' rows, unrelated workspaces, high-timestamp
+        // version-switch-* exclusions, and pending write vs delete cancellation.
+        store
+            .write_with(&crate::NoFaults, |tx| {
+                let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO materialization_jobs \
+                         (job_id, workspace_id, target_path, content_sha256, \
+                          preimage_present, preimage_sha256, target_generation, \
+                          status, created_at_ms, completed_at_ms, operation) \
+                         VALUES (?1, ?2, ?3, ?4, 0, NULL, ?5, ?6, ?5, ?7, ?8)",
+                    )
+                    .map_err(StorageError::persist)?;
+                for row in [
+                    (
+                        "j-ws1-10",
+                        "ws-1",
+                        "a.md",
+                        10_i64,
+                        "complete",
+                        Some(10_i64),
+                        "write",
+                    ),
+                    (
+                        "version-switch-mat_999999",
+                        "ws-1",
+                        "a.md",
+                        999_999,
+                        "complete",
+                        Some(999_999),
+                        "write",
+                    ),
+                    ("j-legacy-25", "", "a.md", 25, "complete", Some(25), "write"),
+                    (
+                        "j-ws2-50",
+                        "ws-2",
+                        "a.md",
+                        50,
+                        "complete",
+                        Some(50),
+                        "write",
+                    ),
+                    (
+                        "version-switch-only",
+                        "ws-3",
+                        "b.md",
+                        500_000,
+                        "complete",
+                        Some(500_000),
+                        "write",
+                    ),
+                    ("p-ws1-write", "ws-1", "c.md", 1, "pending", None, "write"),
+                    ("p-legacy-write", "", "c.md", 2, "pending", None, "write"),
+                    ("p-ws1-delete", "ws-1", "c.md", 3, "pending", None, "delete"),
+                    ("p-ws2-write", "ws-2", "c.md", 4, "pending", None, "write"),
+                ] {
+                    stmt.execute(rusqlite::params![
+                        row.0, row.1, row.2, &sha, row.3, row.4, row.5, row.6
+                    ])
+                    .map_err(StorageError::persist)?;
+                }
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        store
+            .read_with(|conn| {
+                // Legacy '' row (25) outranks ws-1 (10), switch row (999999) ignored, ws-2 (50) isolated.
+                assert_eq!(
+                    max_completed_generation_for_path(conn, "ws-1", "a.md")?,
+                    Some(25)
+                );
+                // ws-2 (50) outranks legacy '' (25).
+                assert_eq!(
+                    max_completed_generation_for_path(conn, "ws-2", "a.md")?,
+                    Some(50)
+                );
+                // Empty caller workspace spans all workspaces -> 50.
+                assert_eq!(
+                    max_completed_generation_for_path(conn, "", "a.md")?,
+                    Some(50)
+                );
+                // Switch-only path yields None.
+                assert_eq!(
+                    max_completed_generation_for_path(conn, "ws-3", "b.md")?,
+                    None
+                );
+                assert!(has_pending_job_for_path(conn, "ws-1", "c.md")?);
+                assert!(has_pending_job_for_path(conn, "", "c.md")?);
+                assert!(!has_pending_job_for_path(conn, "ws-1", "missing.md")?);
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        // Scoped cancel for ws-1 cancels ws-1 and legacy '' pending writes, preserves ws-1 delete and ws-2 write.
+        store
+            .write_with(&crate::NoFaults, |tx| {
+                let cancelled = cancel_pending_jobs_for_path(tx, "ws-1", "c.md", 1000)?;
+                assert_eq!(cancelled, 2);
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+        store
+            .read_with(|conn| {
+                assert_eq!(
+                    load_job(conn, "p-ws1-write")?.unwrap().status,
+                    JobStatus::Cancelled
+                );
+                assert_eq!(
+                    load_job(conn, "p-legacy-write")?.unwrap().status,
+                    JobStatus::Cancelled
+                );
+                assert_eq!(
+                    load_job(conn, "p-ws1-delete")?.unwrap().status,
+                    JobStatus::Pending
+                );
+                assert_eq!(
+                    load_job(conn, "p-ws2-write")?.unwrap().status,
+                    JobStatus::Pending
+                );
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        // Empty caller workspace cancels remaining ws-2 pending write while still preserving pending delete.
+        store
+            .write_with(&crate::NoFaults, |tx| {
+                let cancelled = cancel_pending_jobs_for_path(tx, "", "c.md", 2000)?;
+                assert_eq!(cancelled, 1);
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+        store
+            .read_with(|conn| {
+                assert_eq!(
+                    load_job(conn, "p-ws2-write")?.unwrap().status,
+                    JobStatus::Cancelled
+                );
+                assert_eq!(
+                    load_job(conn, "p-ws1-delete")?.unwrap().status,
+                    JobStatus::Pending
+                );
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
     }
 }

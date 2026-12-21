@@ -2344,6 +2344,12 @@ pub fn claim_record_lifecycle_in_tx(
             continue;
         }
         for record in records {
+            if !subscriptions
+                .iter()
+                .any(|subscription| prefix_contains(&subscription.prefix, &record.collection_path))
+            {
+                continue;
+            }
             let moment = match kind {
                 AutomationChangeKind::Added => entering_moment(
                     conn,
@@ -3910,4 +3916,51 @@ pub fn reclaim_running_automations(
             now_ms,
         )
     })?)
+}
+
+#[cfg(test)]
+mod lifecycle_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn lifecycle_skips_moment_queries_for_unrelated_prefixes() {
+        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let mut store =
+            dohc_engine_storage::EngineStore::open(&dir.path().join("engine.db"), 1).unwrap();
+        crate::VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &dohc_engine_storage::NoFaults)
+            .unwrap();
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO automation_subscriptions \
+                     (workspace_id, automation_id, prefix, created_at_ms, on_added, on_changed, on_removed) \
+                     VALUES ('ws', 'auto-1', 'subscribed', 1, 1, 0, 1)",
+                    [],
+                )
+                .map_err(DomainError::sql_persist)?;
+                // Drop moments rows? Keep none for unrelated path: even with malformed/absent
+                // moments or unrelated paths, prefix filtering short-circuits cleanly.
+                let lifecycle = vec![
+                    CollectionRecordLifecycle {
+                        kind: CollectionRecordLifecycleKind::Added,
+                        record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                        collection_path: "other".into(),
+                        object_id: "obj-1".into(),
+                        removed_fields: Vec::new(),
+                    },
+                    CollectionRecordLifecycle {
+                        kind: CollectionRecordLifecycleKind::Removed,
+                        record_id: "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                        collection_path: "subscribed_extra".into(),
+                        object_id: "obj-2".into(),
+                        removed_fields: Vec::new(),
+                    },
+                ];
+                let claims = claim_record_lifecycle_in_tx(tx, "ws", "main", &lifecycle, 200)?;
+                assert!(claims.is_empty());
+                Ok::<_, DomainError>(())
+            })
+            .unwrap();
+    }
 }

@@ -167,6 +167,7 @@ const REQUIRED_TABLES: &[&str] = &[
     "collection_relation_edges",
     "collection_historical_record_owners",
     "collection_historical_record_owner_backfills",
+    "collection_reconcile_state",
     // Conflict-object tables.
     "conflicts",
     // Shadow fence token.
