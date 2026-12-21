@@ -32,6 +32,7 @@ function sync(answers: Array<LinkedRoom | null | Error> = [ROOM]) {
     send: (view: string) => sync.send(view, relay),
     queued: (view: string, id: string) => sync.queued(view, id, ROOM),
     delivery: sync.delivery,
+    deliveryChanges: sync.deliveryChanges,
   };
   return { room, sync, resolve, client, changed };
 }
@@ -52,6 +53,17 @@ describe("a received canvas's Room on this device", () => {
     await room.send("view");
     expect(client.pushSharedChannel).toHaveBeenCalledWith(CHANNEL);
     expect(room.delivery("view", "m1")).toBeUndefined();
+  });
+
+  it("counts each change in where this view's posts stand, and no send that moved none", async () => {
+    const { room } = sync();
+    expect(room.deliveryChanges("view")).toBe(0);
+    room.queued("view", "m1");
+    await room.send("view");
+    expect(room.deliveryChanges("view")).toBe(2);
+    await room.send("view");
+    expect(room.deliveryChanges("view")).toBe(2);
+    expect(room.deliveryChanges("other")).toBe(0);
   });
 
   it("marks a post not sent when its push fails, tells the caller, and sends it on the next try", async () => {

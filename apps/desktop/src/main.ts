@@ -14335,6 +14335,7 @@ function registerIpcHandlers(): AgentDoors {
     readWorkspace: findWorkspace,
     roomHome,
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
+    roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

@@ -188,20 +188,6 @@ it("shows this person's own posts as waiting to send or not sent, and sends them
   await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalledTimes(3));
 });
 
-it("stops showing a post as waiting once it's sent", async () => {
-  const waiting = Object.assign(chat.post("earlier", "waits", "Post waits"), {
-    delivery: "waiting" as const,
-  });
-  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
-  render(panel(atComment));
-  await screen.findByTestId("shared-room-post-waiting");
-  // A send changes no message in the store, only where the post stands.
-  delete (waiting as Partial<ChatMessageRecord>).delivery;
-  chat.emit({ workspaceId: VIEW, chatChanged: true });
-  await waitFor(() => expect(screen.queryByTestId("shared-room-post-waiting")).toBeNull());
-  expect(screen.getByText("Post waits")).toBeTruthy();
-});
-
 it("reads the Room's channel again when the Room is checked again after a failed read", async () => {
   const listChatChannels = vi
     .fn(chat.port.listChatChannels)

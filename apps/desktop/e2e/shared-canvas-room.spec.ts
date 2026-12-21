@@ -129,6 +129,10 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await room(page).getByTestId("chats-lane-composer").fill("Two more boxes are coming.");
     await room(page).getByTestId("chats-lane-composer").press("Enter");
     await expect(room(page)).toContainText("Two more boxes are coming.");
+    // Once it's sent, it no longer says it's waiting.
+    await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
+      timeout: 30_000,
+    });
     await shoot(page, "shared-room-comment-empty-home");
 
     // The owner sees the post in their own Room and replies.
@@ -164,6 +168,9 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await room(page).getByTestId("chats-lane-composer").press("Enter");
     await sheet.getByRole("button", { name: "Close" }).click();
     await expect(ownerRoom).toContainText("The till is set up.", { timeout: 60_000 });
+    await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
+      timeout: 30_000,
+    });
     await shoot(page, "shared-room-edit-existing");
 
     // At View the Room stays readable and takes no post.

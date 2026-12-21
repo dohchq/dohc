@@ -58,17 +58,6 @@ export function SharedRoomPanel(props: {
     (id: string) => roomDraft(`${scope}:reply:${id}`, keepQuiet),
     [scope],
   );
-  // Where a post stands changes no message in the store, so no thread's
-  // revision moves when it's sent. Any chat change here reads the Room whole.
-  const [revision, setRevision] = useState(0);
-  useEffect(
-    () =>
-      bridge().onWorkspaceActivity((event) => {
-        if (event.workspaceId === viewWorkspaceId && event.chatChanged)
-          setRevision((value) => value + 1);
-      }),
-    [viewWorkspaceId],
-  );
   const [sending, setSending] = useState(false);
   const sendAgain = useCallback(async () => {
     setSending(true);
@@ -118,7 +107,7 @@ export function SharedRoomPanel(props: {
       <ChatLane
         workspaceId={viewWorkspaceId}
         channel={channel.value}
-        revision={revision}
+        revision={0}
         mentionCandidates={NO_CANDIDATES}
         draft={{ text: draft ?? idle, poll, onPollChange: setPoll }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}

@@ -244,6 +244,8 @@ export function registerChatsIpcHandlers<
   roomHome(workspaceId: string): RoomWorkspace | null;
   // Where this person's own post in a received canvas's Room stands, until it's sent.
   roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
+  // How many times where those posts stand has changed, which no thread revision counts.
+  roomDeliveryChanges?(workspaceId: string): number;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -657,12 +659,16 @@ export function registerChatsIpcHandlers<
     });
   };
   const getChatThreadRevision: ChatHandler<"getChatThreadRevision"> = async (input) => {
-    const { workspace, store } = await requireChatScope(input.workspaceId);
-    const revision = await store.getThreadRevision({
+    const { kind, workspace, store } = await requireChatScope(input.workspaceId);
+    const stored = await store.getThreadRevision({
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
     });
-    return GetChatThreadRevisionResult.parse({ revision });
+    // A sent Room post changes no stored message. Both counts only grow, so
+    // the sum moves whenever either does.
+    const delivered =
+      kind === "share" ? (dependencies.roomDeliveryChanges?.(workspace.workspaceId) ?? 0) : 0;
+    return GetChatThreadRevisionResult.parse({ revision: stored + delivered });
   };
 
   // A send holds the sending window's workspace operation itself. Once

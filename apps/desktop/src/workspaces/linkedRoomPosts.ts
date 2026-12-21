@@ -26,6 +26,9 @@ export function createLinkedRoomSync(dependencies: {
   const posts = new Map<string, Map<string, RoomPostDelivery>>();
   // The Room each view last confirmed, to withhold under once it closes.
   const known = new Map<string, LinkedRoom>();
+  // How many times where a view's posts stand has changed. No message in the
+  // store changes with it, so the view's thread revisions count it instead.
+  const changes = new Map<string, number>();
   const postsOf = (view: string) => posts.get(view) ?? new Map<string, RoomPostDelivery>();
 
   async function resolve(view: string, relay: LinkedRoomRelay) {
@@ -40,7 +43,9 @@ export function createLinkedRoomSync(dependencies: {
       else held.delete(id);
     }
     posts.set(view, held);
-    if (ids.length > 0) dependencies.changed(view);
+    if (ids.length === 0) return;
+    changes.set(view, (changes.get(view) ?? 0) + 1);
+    dependencies.changed(view);
   }
 
   return {
@@ -57,6 +62,9 @@ export function createLinkedRoomSync(dependencies: {
     },
     delivery(view: string, messageId: string): RoomPostDelivery | undefined {
       return posts.get(view)?.get(messageId);
+    },
+    deliveryChanges(view: string): number {
+      return changes.get(view) ?? 0;
     },
     async send(view: string, relay: LinkedRoomRelay): Promise<void> {
       const going = [...postsOf(view)]

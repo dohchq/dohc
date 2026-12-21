@@ -117,6 +117,7 @@ function fixture(
   const roomPostDelivery = vi.fn<
     (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
   >(() => undefined);
+  const roomDeliveryChanges = vi.fn<(workspaceId: string) => number>(() => 0);
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
     getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
@@ -471,6 +472,7 @@ function fixture(
     readWorkspace: () => workspace,
     roomHome: () => testRoomHome(workspace),
     roomPostDelivery,
+    roomDeliveryChanges,
     currentCredentialGeneration: () => 0,
     stateDir: () => stateDirectory,
     warmCredentialCache,
@@ -507,6 +509,7 @@ function fixture(
   return {
     invoke,
     roomPostDelivery,
+    roomDeliveryChanges,
     chatLinks,
     chatWrites,
     workspace,
@@ -1197,6 +1200,22 @@ describe("a received canvas's Room as this person reads it", () => {
       ["theirs", undefined],
     ]);
     expect(h.roomPostDelivery).toHaveBeenCalledWith("workspace", "waits");
+  });
+
+  it("moves a thread's revision when one of this person's posts is sent, so the window reads it again", async () => {
+    const h = fixture("view");
+    const revision = async () =>
+      (
+        (await h.invoke(chatOperations.getChatThreadRevision.channel, {
+          workspaceId: "workspace",
+          threadId: "thread",
+        })) as { revision: number }
+      ).revision;
+    const before = await revision();
+    // Where a post stands moved, though no message in the store changed.
+    h.roomDeliveryChanges.mockReturnValue(1);
+    expect(await revision()).not.toBe(before);
+    expect(h.roomDeliveryChanges).toHaveBeenCalledWith("workspace");
   });
 
   it("names the owner's reaction the way it names their post when they have no profile name", async () => {
