@@ -1646,6 +1646,75 @@ describe("CLI socket server", () => {
     });
   });
 
+  it("shows a Room's run only the owner's messages in its Room, by chat show and the chat read", async () => {
+    const workspaceId = WORKSPACE_ID;
+    const folder = "canvas-5d1f7a9b-3c2e-4f40-8b6d-8e9fa0b1c2d3";
+    const channel = await context.store.createChannel({
+      workspaceId,
+      kind: "channel",
+      type: "chat",
+      name: "Shop",
+      folderPath: folder,
+    });
+    const { thread } = await context.store.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      lane: "chat",
+      body: "Supplier margins are 40%",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Friend" },
+      authorUserId: "friend",
+    });
+    await context.store.sendMessage({
+      workspaceId,
+      threadId: thread.id,
+      body: "Restock the mugs",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+      authorUserId: "verified-user-id",
+    });
+    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    serverOptions.ownRoomMessage = () => (message) => message.authorUserId === "verified-user-id";
+    const read = async () => {
+      const shown = await invoke("show", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        target: thread.id,
+        peek: true,
+      });
+      const chat = await invoke("chat", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        threadId: thread.id,
+      });
+      return JSON.stringify([shown, chat]);
+    };
+    expect(await read()).toContain("Supplier margins");
+    agentRunSlot = {
+      run: {
+        agentId: "default",
+        onBehalfOf: "person-local",
+        agentRunId: "room-run-1",
+        depth: 0,
+        dispatch: "run",
+        room: { folder, wireId },
+      },
+      secret: RUN_SECRET,
+    };
+    const inRun = await read();
+    expect(inRun).toContain("Restock the mugs");
+    expect(inRun).not.toContain("Supplier margins");
+    expect(inRun).toContain("Shop");
+    // Once the run ends, the Room reads as it did.
+    const slot = agentRunSlot;
+    agentRunSlot = null;
+    expect(await read()).toContain("Supplier margins");
+    // A server that can't tell whose messages they are shows the run none.
+    delete serverOptions.ownRoomMessage;
+    agentRunSlot = slot;
+    expect(await read()).not.toContain("Restock the mugs");
+  });
+
   it("drives only the pages on the canvas of the Room run that asks, and stops when the run ends", async () => {
     const workspaceId = WORKSPACE_ID;
     const id = "4c0e6f8a-2b1d-4e3f-9a5c-7d8e9f0a1b2c";

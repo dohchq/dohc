@@ -895,6 +895,10 @@ export interface CliServerOptions {
   // The run holding the workspace's run slot, or null. A request's writer
   // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
+  // Which messages a Room's run may read in its Room. Without it, none.
+  ownRoomMessage?(
+    workspaceId: string,
+  ): (message: Pick<ChatMessage, "author" | "authorUserId">) => boolean;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
   // Whether a Room run or an automation-chained run is active in any workspace.

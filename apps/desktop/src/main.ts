@@ -991,7 +991,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
-import { createCanvasBuildCheck, type RoomWorkspace } from "./workspaces/room";
+import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -4171,6 +4171,7 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
+  ownRoomMessage: (workspaceId: string) => ownRoomMessage(roomHome(workspaceId)),
   // A run has a workspace only while it holds that workspace's slot.
   agentRunWorkspace: (runId: string) =>
     workspaceAuthorities
