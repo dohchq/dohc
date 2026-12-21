@@ -1287,8 +1287,9 @@ export function requirePublishedWrite(path: string, result: { materializeOutcome
 }
 
 // What an agent's create-only write is told when History still has a file at
-// the path. With nothing on disk there, capture has not recorded the deletion
-// yet. Answers undefined while a file is there.
+// the path. With nothing on disk there, capture has not recorded a deletion
+// yet, or a version is still on its way to disk. Answers undefined while a
+// file is there.
 export async function createOverDeletedFileWords(
   absolutePath: string,
   path: string,
@@ -1298,7 +1299,7 @@ export async function createOverDeletedFileWords(
     (error: NodeJS.ErrnoException) => error.code === "ENOENT",
   );
   return gone
-    ? `${path} is not on disk, but History still has a version of it, so nothing was created. Wait a moment for dohc to record that the file was deleted, then create it again. If you are told this again, create it under another path.`
+    ? `${path} is not on disk, but History still has a version of it, so it was not created. Wait a moment, then create it again. If you are told this again, create it under another path.`
     : undefined;
 }
 
