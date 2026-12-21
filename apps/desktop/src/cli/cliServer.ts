@@ -1520,8 +1520,21 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",
-    // The workspace's own store hides no thread from its lists.
-    exact: context.store,
+    // The workspace's own store hides no thread from its lists. Its list
+    // gives a file's thread as the file's own list does, titled by its comment
+    // and not the passage it quotes, so a read by id gives it that way too.
+    exact: {
+      getMessage: (input) => context.store.getMessage(input),
+      getThread: async (input) => {
+        const found = await context.store.getThread(input);
+        const objectId = found.thread.linkedFile?.objectId;
+        if (objectId === undefined) return found;
+        const listed = (
+          await context.store.listThreadsForFile({ workspaceId: input.workspaceId, objectId })
+        ).find((thread) => thread.id === found.thread.id);
+        return listed ? { ...found, thread: listed } : found;
+      },
+    },
   };
 }
 

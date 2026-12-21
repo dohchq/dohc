@@ -370,6 +370,48 @@ describe("desktop shared-channel pass composition", () => {
       await settled(h);
     });
 
+    it("reports once for a pass several targets joined", async () => {
+      const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 2 }, (_, index) =>
+        joined(`share-${index}`),
+      );
+      const h = harness(live);
+      const started = deferred();
+      const held = deferred<typeof idle>();
+      let targetPulls = 0;
+      h.pull.mockImplementation(async (input) => {
+        if (input.shareId !== live[0]!.shareId) return idle;
+        targetPulls += 1;
+        // The plain pass's pull waits, and the joined target pass's pull fails.
+        if (targetPulls === 1) {
+          started.resolve();
+          return await held.promise;
+        }
+        if (targetPulls === 2) throw new Error("ECONNRESET");
+        return idle;
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      // A plain pass holds the lane, so the target's pass waits and both targets share it.
+      const plain = h.sync.syncWorkspaceSharedChannels("workspace");
+      await started.promise;
+      const joiners = [
+        h.sync.syncSharedChannelsForChatTarget("workspace", target),
+        h.sync.syncSharedChannelsForChatTarget("workspace", target),
+      ];
+      held.resolve(idle);
+      await expect(plain).resolves.toBe(2);
+      await expect(Promise.all(joiners)).resolves.toEqual([live.length, live.length]);
+      await settled(h);
+      expect(targetPulls).toBe(2);
+      // The plain pass left two rows. The joined pass and its rotation left two as well: the
+      // target's failed row and one the rotation never reached. One report, never the failed row alone.
+      expect(
+        info.mock.calls.map(([line]) => /covered \d+ of \d+/u.exec(String(line))?.[0]),
+      ).toEqual([`covered ${live.length - 2} of ${live.length}`]);
+      info.mockRestore();
+      errorSpy.mockRestore();
+    });
+
     it("starts no rotation for the only row, when signed out, or after a pass that stopped before its rows", async () => {
       const alone = harness([joined("one")]);
       await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(

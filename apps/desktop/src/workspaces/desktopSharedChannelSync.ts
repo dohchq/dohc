@@ -177,22 +177,31 @@ export function createDesktopSharedChannelSync<
   // Once it starts, the next target for the channel gets a pass of its own.
   // So a channel has one pass running and one waiting at most, however many
   // threads of it are read or written while the relay stalls.
-  const waitingTargetPasses = new Map<string, Promise<PassResult>>();
+  // What follows the pass, the rotation or its report, belongs to the pass
+  // and happens once, however many targets joined it.
+  const waitingTargetPasses = new Map<string, Promise<SharedChannelPassOutcome>>();
 
-  function runTargetPass(workspaceId: string, channelWireId: string): Promise<PassResult> {
+  function syncWorkspaceTargetChannel(
+    workspaceId: string,
+    channelWireId: string,
+  ): Promise<SharedChannelPassOutcome> {
     const key = `${workspaceId}\0${channelWireId}`;
     const waiting = waitingTargetPasses.get(key);
     if (waiting) return waiting;
     const started = () => {
       if (waitingTargetPasses.get(key) === pass) waitingTargetPasses.delete(key);
     };
-    const pass: Promise<PassResult> = (async () =>
-      await workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-        runInWorkspaceAuthorityLane(lease, "shared-channels", () => {
-          started();
-          return runSharedChannelSyncPass(lease, { only: channelWireId });
-        }),
-      ))();
+    const pass: Promise<SharedChannelPassOutcome> = syncTargetChannelFirst(
+      workspaceId,
+      channelWireId,
+      async () =>
+        await workspaceAuthorities.withAuthority(workspaceId, (lease) =>
+          runInWorkspaceAuthorityLane(lease, "shared-channels", () => {
+            started();
+            return runSharedChannelSyncPass(lease, { only: channelWireId });
+          }),
+        ),
+    );
     waitingTargetPasses.set(key, pass);
     // A pass refused before it started, as for a closed workspace, never ran `started`.
     void pass.then(started, started);
@@ -287,11 +296,8 @@ export function createDesktopSharedChannelSync<
         return await syncWorkspaceSharedChannels(workspaceId);
       }
       if (!joinedChannel || joinedChannel.ended === true) return 0;
-      return (
-        await syncTargetChannelFirst(workspaceId, joinedChannel.channelWireId, () =>
-          runTargetPass(workspaceId, joinedChannel.channelWireId),
-        )
-      ).unrefreshed;
+      return (await syncWorkspaceTargetChannel(workspaceId, joinedChannel.channelWireId))
+        .unrefreshed;
     });
   }
 
