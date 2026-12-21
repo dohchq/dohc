@@ -424,6 +424,13 @@ const HomeContent = memo(function HomeContent(
 ) {
   const { opened, blocked, homeError, retryHome, runtime } = props;
   const { notices } = runtime;
+  const notice = useCallback<CanvasContext["notice"]>(
+    (message, undo, options) => {
+      if (options?.warning) notices.showWarning(message, { identity: options.identity });
+      else notices.showSuccess(message, undo, undefined, undefined, undefined, options?.identity);
+    },
+    [notices.showWarning, notices.showSuccess],
+  );
   // History reloads Desk, but the same home's Undo notices survive that reload.
   const live = useRef(false);
   useLayoutEffect(() => {
@@ -482,7 +489,7 @@ const HomeContent = memo(function HomeContent(
           key={opened.generation}
           {...props}
           initial={opened}
-          notice={notices.showSuccess}
+          notice={notice}
           appEdits={appEdits}
           runtime={runtime}
         />

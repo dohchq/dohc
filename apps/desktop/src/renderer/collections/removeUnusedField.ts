@@ -1,4 +1,5 @@
 import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
+import type { CanvasContext } from "../canvas/types";
 import { sameCursor } from "../../datasetCursor";
 import { fieldReviewRequired } from "../../ipc/errorWords";
 import {
@@ -13,7 +14,7 @@ type List = {
   datasetPath: string;
   name: string;
   clean(): boolean;
-  notice(message: string, undo?: () => void): void;
+  notice: CanvasContext["notice"];
   report(message: string, error: unknown, retry: null): void;
 };
 
@@ -60,17 +61,31 @@ export async function removeUnusedField(
     undoRemoval: prepared.preparationId,
   };
   // The notice belongs to the workspace. The original widget may have closed.
+  const table = prepared.previousRevision.definition.tables[0]!.name;
+  const identity = "removed-field:" + cursor.datasetId;
+  const message = "Removed " + name + " from " + table;
   let used = false;
-  list.notice("Removed " + name, () => {
+  list.notice(message, requestUndo, { identity });
+  function requestUndo() {
     if (used) return;
+    // Clicking Undo dismisses the notice. Keep it available until we send a request.
+    if (!list.clean()) {
+      list.notice(message + ". Finish saving your edits to undo.", requestUndo, { identity });
+      return;
+    }
     used = true;
     void undo().catch((error) =>
       list.report("Couldn’t confirm Undo. Check the list and History.", error, null),
     );
-  });
+  }
+  function unavailable() {
+    list.notice(
+      table + " changed or Undo expired. Check History before restoring " + name + ".",
+      undefined,
+      { identity: "undo-unavailable:" + request.undoRemoval, warning: true },
+    );
+  }
   async function undo() {
-    if (!list.clean())
-      return list.notice("Finish saving your edits before restoring the field from History.");
     try {
       const result = await api.dataset(request);
       if (result.kind !== "migration-prepared") throw Error("Couldn’t prepare Undo.");
@@ -83,13 +98,13 @@ export async function removeUnusedField(
           workspaceId,
           preparationId: result.preparationId,
         }).catch(() => {});
-        return list.notice("The list changed. Check History before restoring the field.");
+        return unavailable();
       }
       await apply(api, workspaceId, result);
-      list.notice("Restored " + name);
+      list.notice("Restored " + name + " to " + table);
     } catch (error) {
       if (!fieldReviewRequired(error)) throw error;
-      list.notice("The list changed or Undo expired. Check History before restoring the field.");
+      unavailable();
     }
   }
   return "done";

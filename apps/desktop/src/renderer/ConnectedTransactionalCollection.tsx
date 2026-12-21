@@ -66,6 +66,7 @@ import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
+import type { CanvasContext } from "./canvas/types";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
 import { removeUnusedField } from "./collections/removeUnusedField";
 import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
@@ -109,7 +110,7 @@ export interface ConnectedTransactionalCollectionProps {
   /** The table's name, once the page reads it. The tab shows it even when no list names the Collection, as when it is archived. */
   onTitle?(title: string): void;
   /** A success notice; the ⚡ panel's can carry an Undo. */
-  onNotice?(message: string, undo?: () => void): void;
+  onNotice?: CanvasContext["notice"];
   /** Asks the page to open its ⚡ panel on one automation, as a notice's Open does. */
   automationFocus?: AutomationFocus | null;
   /** The page took the ask; the asker clears it. */

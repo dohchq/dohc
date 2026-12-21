@@ -570,13 +570,11 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             ? "dohc could not apply this field change."
             : "dohc could not prepare this field change.",
           error,
-          change.kind === "removeField"
-            ? null
-            : onRetry
-              ? () => onRetry(change)
-              : () => {
-                  if (active.current) void prepareChange(change);
-                },
+          onRetry
+            ? () => onRetry(change)
+            : () => {
+                if (active.current) void prepareChange(change);
+              },
         );
     } finally {
       if (active.current) {
@@ -897,7 +895,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <p className="m-0 text-[12px] text-muted">
             {selectedRemovableField.type === "button"
               ? `Removing ${selectedRemovableField.name} removes the button from this ${props.canvas ? "list" : "table"}. You'll review this change before applying.`
-              : `Removing ${selectedRemovableField.name} also removes any values saved in it. ${props.onRemoveUnused ? "If the field is empty and unused, you can undo its removal until the next change to this list." : "You’ll see what changes before you decide."}`}
+              : `Removing ${selectedRemovableField.name} also removes any values saved in it. ${props.onRemoveUnused ? "If dohc confirms the field is empty and unused, you’ll see Undo right away. Otherwise, you’ll review the change first." : "You’ll see what changes before you decide."}`}
           </p>
         )}
         {kind === "addField" && (
