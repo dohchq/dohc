@@ -43,17 +43,20 @@ pub fn write_binary_in_tx(
     tx: &Transaction<'_>,
     input: &WriteBinary,
 ) -> Result<BinaryWriteResult, DomainError> {
-    write_published_binary_in_tx(tx, input, None, None)
+    write_published_binary_in_tx(tx, input, None, None, true)
 }
 
 /// With `restore_before_moment_id`, the write puts back the bytes a deleted or
 /// changed file held before that moment. A file restored to a free path keeps
 /// its object identity, so references to it resolve again.
+/// Without `dedupe`, bytes equal to the head still record a moment and a
+/// write, as when they put back a file deleted outside dohc.
 pub fn write_published_binary_in_tx(
     tx: &Transaction<'_>,
     input: &WriteBinary,
     conditions: Option<&str>,
     restore_before_moment_id: Option<&str>,
+    dedupe: bool,
 ) -> Result<BinaryWriteResult, DomainError> {
     // RESERVED ORIGIN at the door, like the text write: capture's binary
     // primitive never routes through this fn, so the reservation cannot be
@@ -145,7 +148,8 @@ pub fn write_published_binary_in_tx(
         .transpose()?
         .flatten();
 
-    if let Some(before) = &before
+    if dedupe
+        && let Some(before) = &before
         && before.content_kind == "binary"
         && before.binary_sha256.as_deref() == Some(sha256.as_str())
     {

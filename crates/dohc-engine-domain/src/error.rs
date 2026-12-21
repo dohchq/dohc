@@ -96,8 +96,9 @@ pub enum DomainError {
     #[error("file changed since it was read")]
     WritePreconditionFailed { current_sha256: Option<String> },
 
-    /// The file holds bytes History has not taken in, and nothing dohc queued
-    /// explains them. A write would only leave a conflict copy beside it.
+    /// The file holds bytes History has not taken in, or is gone and History
+    /// never took in its last bytes, and nothing dohc queued explains that.
+    /// A write over the file would only leave a conflict copy beside it.
     #[error("history has not taken in the file as it is on disk")]
     HistoryBehindDisk {
         current_sha256: Option<String>,
@@ -249,7 +250,8 @@ pub enum DiskNotTakenIn {
     Held,
     /// A version dohc could not put at the path went beside the file instead.
     Conflict,
-    /// History has a version at the path, and no file is there.
+    /// No file is at the path, and History never took in its last bytes
+    /// there: capture held them, or a synced version went beside them.
     Missing,
     /// The file is over the size History takes in, or is not a file.
     TooBig,

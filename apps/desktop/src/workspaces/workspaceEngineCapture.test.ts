@@ -752,7 +752,7 @@ describe("workspaceEngineCapture agent attribution", () => {
     ],
     ["conflict", "kept the file and set that version aside", willNotHelp],
     ["too-big", "over the 10 MB History can take in", willNotHelp],
-    ["missing", "plan.md is not on disk, but History still has a version of it", onceMore],
+    ["missing", "plan.md is not on disk, and History never took in its last version", onceMore],
     ["untracked", "History has no version of the file at plan.md", onceMore],
     ["refused", "History could not take in plan.md as it is on disk", onceMore],
   ])(
