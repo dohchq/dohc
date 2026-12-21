@@ -492,12 +492,12 @@ async function fixture(sourceDataset = false, targetDataset = true) {
           },
         },
       };
-  const run = (automation: Automation) => {
+  const run = (automation: Automation, runSignal: AbortSignal = signal) => {
     const input = {
       automation,
       collection: { path: "Source", name: "Source" },
       roster: currentRoster,
-      signal,
+      signal: runSignal,
       stopped: signal,
     };
     return held.source === "document"
@@ -959,4 +959,151 @@ it.each(["revision"])("Undo refuses changed destination %s before any reversal",
     ),
   ).rejects.toThrow();
   expect(f.rows.get("Target-dataset")!.get("same")!.values.status).toBe("Closed");
+});
+
+it("reads document bound refs with bounded concurrency, preserves order and missing records, and drains in-flight reads on error", async () => {
+  const f = await fixture(true, false);
+  const collectionMeta = {
+    objectId: "Target",
+    path: "Target",
+    status: "valid" as const,
+    reasons: [],
+  };
+  const docs = new Map<string, CollectionRecord>();
+  for (let i = 0; i < 20; i += 1) {
+    const id = `doc-${String(i).padStart(2, "0")}`;
+    docs.set(id, {
+      id,
+      path: `Target/${id}.md`,
+      conflicted: false,
+      values: [
+        {
+          field: "Status",
+          value: `S${i}`,
+          validation: { status: "untyped" },
+          resolvedRelations: [],
+        },
+      ],
+    });
+  }
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let withReadsCalls = 0;
+  const origWithReads = f.dependencies.withReads;
+  f.dependencies.withReads = async (work) => {
+    withReadsCalls += 1;
+    return work({
+      queryCollectionRecords: async () => ({
+        collection: collectionMeta,
+        records: [...docs.values()],
+        groups: [],
+        nextCursor: null,
+      }),
+      getCollectionRecord: async ({ recordId }) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        inFlight -= 1;
+        if (recordId === "doc-05") throw new Error(RECORD_NOT_FOUND);
+        const found = docs.get(recordId);
+        if (!found) throw new Error(RECORD_NOT_FOUND);
+        return {
+          collection: collectionMeta,
+          record: found,
+          history: [],
+          nextBeforeHistoryId: null,
+        };
+      },
+    });
+  };
+  const outcome = await f.run(
+    automation(
+      find("Target", false) +
+        "      - set:\n          Status: \"=found.length + ':' + found[0].Status + ':' + found[found.length - 1].Status\"\n        operation: rows.edit\n",
+    ),
+  );
+  expect(outcome).toEqual({ kind: "done" });
+  expect(f.rows.get("Source-dataset")!.get("same")!.values.status).toBe("19:S0:S19");
+  expect(maxInFlight).toBeGreaterThan(1);
+  expect(maxInFlight).toBeLessThanOrEqual(8);
+  // One withReads per step (trigger/find/bound) rather than one per document record.
+  expect(withReadsCalls).toBeLessThanOrEqual(3);
+
+  // Verify lowest-index error propagation and full in-flight drain before withReads exits.
+  const f2 = await fixture(true, false);
+  let active = 0;
+  let activeAtThrow = -1;
+  f2.dependencies.withReads = async (work) => {
+    try {
+      return await work({
+        queryCollectionRecords: async () => ({
+          collection: collectionMeta,
+          records: [...docs.values()],
+          groups: [],
+          nextCursor: null,
+        }),
+        getCollectionRecord: async ({ recordId }) => {
+          active += 1;
+          try {
+            await new Promise((resolve) => setTimeout(resolve, recordId === "doc-02" ? 5 : 15));
+            if (recordId === "doc-02") throw new Error("second-error");
+            if (recordId === "doc-01") throw new Error("first-error");
+            return {
+              collection: collectionMeta,
+              record: docs.get(recordId)!,
+              history: [],
+              nextBeforeHistoryId: null,
+            };
+          } finally {
+            active -= 1;
+          }
+        },
+      });
+    } catch (error) {
+      activeAtThrow = active;
+      throw error;
+    }
+  };
+  const failed = await f2.run(
+    automation(
+      find("Target", false) +
+        '      - set:\n          Status: "=found.length"\n        operation: rows.edit\n',
+    ),
+  );
+  expect(failed).toEqual({ kind: "failed", error: "first-error", timedOut: false });
+  expect(activeAtThrow).toBe(0);
+  f.dependencies.withReads = origWithReads;
+
+  // Verify aborting mid-batch throws instead of returning a silently truncated record set.
+  const f3 = await fixture(true, false);
+  const controller = new AbortController();
+  let readsStarted = 0;
+  f3.dependencies.withReads = async (work) =>
+    work({
+      queryCollectionRecords: async () => ({
+        collection: collectionMeta,
+        records: [...docs.values()],
+        groups: [],
+        nextCursor: null,
+      }),
+      getCollectionRecord: async ({ recordId }) => {
+        readsStarted += 1;
+        if (readsStarted === 3) controller.abort();
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return {
+          collection: collectionMeta,
+          record: docs.get(recordId)!,
+          history: [],
+          nextBeforeHistoryId: null,
+        };
+      },
+    });
+  const aborted = await f3.run(
+    automation(
+      find("Target", false) +
+        '      - set:\n          Status: "=found.length"\n        operation: rows.edit\n',
+    ),
+    controller.signal,
+  );
+  expect(aborted).toMatchObject({ kind: "failed", timedOut: true });
 });

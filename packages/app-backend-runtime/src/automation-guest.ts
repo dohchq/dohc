@@ -14,18 +14,25 @@ type GuestScope = {
 type GuestTextPart = { kind: "text"; text: string } | { kind: "expression"; expression: string };
 
 export type GuestKind = "expression" | "text" | "code";
+export type GuestMode = GuestKind | "formula";
 
-export type GuestEvaluate = (source: string, resultChars: number) => string;
+export type GuestEvaluate = (
+  source: string,
+  resultChars: number,
+  itemKind?: "expression" | "text",
+) => string;
 
 /**
  * Prepares one formula or code step's scope inside a fresh QuickJS context, before authored code runs.
  * It returns a function that evaluates the source and returns the outcome as JSON, or that outcome
  * already when the scope cannot be read. For `text`, the source is the parts as JSON.
+ * When `kind` is `"formula"`, the prepared context serves both `"expression"` and `"text"` items
+ * (via `itemKind`), while the host reseeds QuickJS's native `Math.random` state before each item.
  * A reply longer than `resultChars` reports `too_large`.
  * The worker sends this function's source text to the guest, so it must not use anything declared outside it.
  * The client validates `scope.now` and the worker refuses bindings named after globals before the call.
  */
-export function automationGuest(scopeJson: string, kind: GuestKind): GuestEvaluate | string {
+export function automationGuest(scopeJson: string, kind: GuestMode): GuestEvaluate | string {
   const freeze = Object.freeze,
     isArray = Array.isArray,
     stringify = JSON.stringify;
@@ -431,15 +438,16 @@ export function automationGuest(scopeJson: string, kind: GuestKind): GuestEvalua
         .join("");
   };
 
-  return (source, resultChars) => {
+  return (source, resultChars, itemKind) => {
+    const activeKind = kind === "formula" ? (itemKind ?? "expression") : kind;
     let run: () => unknown;
     try {
-      if (kind === "code") {
+      if (activeKind === "code") {
         const body = new Function("ctx", `"use strict";\n${source}\n`) as (ctx: unknown) => unknown;
         const ctx = freeze(names);
         run = () => body(ctx);
       } else {
-        run = kind === "expression" ? compile(source) : messageText(source);
+        run = activeKind === "expression" ? compile(source) : messageText(source);
       }
     } catch (error) {
       return failure(error, "syntax");

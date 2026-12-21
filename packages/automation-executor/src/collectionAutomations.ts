@@ -3520,9 +3520,21 @@ export class CollectionAutomations {
     const hash = this.currentHash(automationId);
     const runs: CollectionAutomationRun[] = [];
     const entries: Array<{ stored: StoredRun[]; row: CollectionAutomationRun }> = [];
+    const loaded = await this.options.store.runsForClaims(
+      automationId,
+      page.claims.map((claim) => claim.claimId),
+    );
     // Only the runs shown are read.
     for (const claim of page.claims)
-      runs.push(await this.runRow(automationId, claim, hash, entries));
+      runs.push(
+        await this.runRow(
+          automationId,
+          claim,
+          hash,
+          entries,
+          loaded.get(claim.claimId)?.runs ?? [],
+        ),
+      );
     await this.readSharedSettlement(entries);
     return { runs, next: page.next };
   }
@@ -3554,8 +3566,9 @@ export class CollectionAutomations {
     claim: HistoryClaim,
     hash: string | null,
     batch?: Array<{ stored: StoredRun[]; row: CollectionAutomationRun }>,
+    preloaded?: readonly StoredRun[],
   ): Promise<CollectionAutomationRun> {
-    const { stored, run } = await this.runOf(automationId, claim, hash);
+    const { stored, run } = await this.runOf(automationId, claim, hash, preloaded);
     const row: CollectionAutomationRun = {
       ...run,
       writes: stepWritesOf(stored).map(({ write }) => write),
@@ -3660,56 +3673,83 @@ export class CollectionAutomations {
    */
   async reportRefusedSharedUpdates(report: (run: StoredRun) => Promise<void>): Promise<void> {
     const failures: unknown[] = [];
-    for (const listed of await this.options.store.sharedWaiting()) {
-      try {
-        const found = await this.options.store.runsOf(listed.automationId, listed.claimId);
-        const run = found.runs.find((stored) => stored.keySeed === listed.keySeed);
-        if (run === undefined) {
-          if (!found.unreadable) await this.options.store.settleSharedWaiting(listed, 0);
-          continue;
-        }
-        const writes = run.applied.flatMap((step) =>
-          step.writes.flatMap((write) =>
-            write.kind === "field" && write.sharedFileUpdate ? [write] : [],
-          ),
-        );
-        const ended = new Map(
-          (run.sharedSettlements ?? []).map((status) => [
-            sharedFileUpdateKey(status.draft),
-            status.state,
-          ]),
-        );
-        const open = writes.filter(
-          (write) => !ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)),
-        );
-        if (open.length > 0) {
-          const states = await this.options.withEngine((engine) =>
-            engine.sharedFileUpdateStates(open.map((write) => write.sharedFileUpdate!)),
+    const waiting = await this.options.store.sharedWaiting();
+    const pageSize = 50;
+    for (let offset = 0; offset < waiting.length; offset += pageSize) {
+      const slice = waiting.slice(offset, offset + pageSize);
+      const byAutomation = new Map<string, string[]>();
+      for (const listed of slice) {
+        const list = byAutomation.get(listed.automationId);
+        if (list === undefined) byAutomation.set(listed.automationId, [listed.claimId]);
+        else list.push(listed.claimId);
+      }
+      const loadedByAutomation = new Map<
+        string,
+        Awaited<ReturnType<AutomationRunStore["runsForClaims"]>> | { error: unknown }
+      >();
+      for (const [automationId, claimIds] of byAutomation) {
+        try {
+          loadedByAutomation.set(
+            automationId,
+            await this.options.store.runsForClaims(automationId, claimIds),
           );
-          const settlements =
-            states === null || states.length !== open.length
-              ? []
-              : open.flatMap((write, index) => {
-                  const state = states[index]!;
-                  return state === "pending" ? [] : [{ draft: write.sharedFileUpdate!, state }];
-                });
-          if (settlements.length > 0) {
-            await this.options.store.updateState(run, { sharedSettlements: settlements });
-            for (const { draft, state } of settlements)
-              ended.set(sharedFileUpdateKey(draft), state);
-          }
+        } catch (error) {
+          loadedByAutomation.set(automationId, { error });
         }
-        const refused = writes.filter(
-          (write) => ended.get(sharedFileUpdateKey(write.sharedFileUpdate!)) === "not-accepted",
-        );
-        if (refused.length > 0 && !listed.told) await report(run);
-        const done =
-          run.finishedAtMs !== null &&
-          writes.every((write) => ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)));
-        if (done || (refused.length > 0 && !listed.told))
-          await this.options.store.settleSharedWaiting(listed, done ? run.applied.length : null);
-      } catch (error) {
-        failures.push(error);
+      }
+      for (const listed of slice) {
+        try {
+          const batch = loadedByAutomation.get(listed.automationId);
+          if (batch !== undefined && "error" in batch) throw batch.error;
+          const found = batch?.get(listed.claimId) ?? { runs: [], unreadable: false };
+          const run = found.runs.find((stored) => stored.keySeed === listed.keySeed);
+          if (run === undefined) {
+            if (!found.unreadable) await this.options.store.settleSharedWaiting(listed, 0);
+            continue;
+          }
+          const writes = run.applied.flatMap((step) =>
+            step.writes.flatMap((write) =>
+              write.kind === "field" && write.sharedFileUpdate ? [write] : [],
+            ),
+          );
+          const ended = new Map(
+            (run.sharedSettlements ?? []).map((status) => [
+              sharedFileUpdateKey(status.draft),
+              status.state,
+            ]),
+          );
+          const open = writes.filter(
+            (write) => !ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)),
+          );
+          if (open.length > 0) {
+            const states = await this.options.withEngine((engine) =>
+              engine.sharedFileUpdateStates(open.map((write) => write.sharedFileUpdate!)),
+            );
+            const settlements =
+              states === null || states.length !== open.length
+                ? []
+                : open.flatMap((write, index) => {
+                    const state = states[index]!;
+                    return state === "pending" ? [] : [{ draft: write.sharedFileUpdate!, state }];
+                  });
+            if (settlements.length > 0) {
+              await this.options.store.updateState(run, { sharedSettlements: settlements });
+              for (const { draft, state } of settlements)
+                ended.set(sharedFileUpdateKey(draft), state);
+            }
+          }
+          const refused = writes.filter(
+            (write) => ended.get(sharedFileUpdateKey(write.sharedFileUpdate!)) === "not-accepted",
+          );
+          if (refused.length > 0 && !listed.told) await report(run);
+          const done =
+            run.finishedAtMs !== null &&
+            writes.every((write) => ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)));
+          if (done || (refused.length > 0 && !listed.told))
+            await this.options.store.settleSharedWaiting(listed, done ? run.applied.length : null);
+        } catch (error) {
+          failures.push(error);
+        }
       }
     }
     if (failures.length > 0) throw failures[0];
@@ -3777,12 +3817,13 @@ export class CollectionAutomations {
     automationId: string,
     claim: HistoryClaim,
     hash: string | null,
+    preloaded?: readonly StoredRun[],
   ): Promise<{ stored: StoredRun[]; run: Omit<CollectionAutomationRun, "writes"> }> {
     // A run a person started over under a newer definition still changed
     // records, so its writes stay in the list.
-    const stored = (await this.options.store.runsOf(automationId, claim.claimId)).runs.sort(
-      (left, right) => left.startedAtMs - right.startedAtMs,
-    );
+    const stored = [
+      ...(preloaded ?? (await this.options.store.runsOf(automationId, claim.claimId)).runs),
+    ].sort((left, right) => left.startedAtMs - right.startedAtMs);
     const live = stored.filter((run) => !run.superseded);
     return {
       stored,
@@ -5794,20 +5835,28 @@ export class CollectionAutomations {
         await this.indexAutomation(automationId);
         const listed = await this.everyClaim(automationId);
         if (listed === null) throw new Error("The workspace engine is not running.");
-        for (const claim of listed) {
-          const stored = await this.options.store.runsOf(automationId, claim.claimId);
-          const runs = stored.runs.filter((run) => wanted.has(run.definitionHash));
-          if (stored.unreadable || runs.length > 0)
-            reportClaims.push({ automationId, wanted, claim, stored });
-          if (
-            stored.unreadable ||
-            runs.some((run) => run.undo !== "done") ||
-            documentUndoKept(runs).length > 0 ||
-            sharedReversalsOf(runs).some(
-              (write) => write.state === "pending" || write.state === "not-accepted",
-            )
-          ) {
-            claims.push({ automationId, wanted, claim, stored });
+        const batchSize = 200;
+        for (let offset = 0; offset < listed.length; offset += batchSize) {
+          const slice = listed.slice(offset, offset + batchSize);
+          const batch = await this.options.store.runsForClaims(
+            automationId,
+            slice.map((claim) => claim.claimId),
+          );
+          for (const claim of slice) {
+            const stored = batch.get(claim.claimId) ?? { runs: [], unreadable: false };
+            const runs = stored.runs.filter((run) => wanted.has(run.definitionHash));
+            if (stored.unreadable || runs.length > 0)
+              reportClaims.push({ automationId, wanted, claim, stored });
+            if (
+              stored.unreadable ||
+              runs.some((run) => run.undo !== "done") ||
+              documentUndoKept(runs).length > 0 ||
+              sharedReversalsOf(runs).some(
+                (write) => write.state === "pending" || write.state === "not-accepted",
+              )
+            ) {
+              claims.push({ automationId, wanted, claim, stored });
+            }
           }
         }
       }
@@ -7787,19 +7836,33 @@ export class CollectionAutomations {
       claim.change.kind === "message" && "key" in claim.trigger ? claim.trigger.key : null;
     if (!message && claim.change.kind !== "added") return null;
     const page = await this.claimPage(automationId, { limit: CLAIM_PAGE_LIMIT });
-    for (const candidate of page?.claims ?? []) {
-      if (candidate.trigger.depth + 1 !== claim.depth) continue;
-      const { runs } = await this.options.store.runsOf(automationId, candidate.claimId);
-      if (
-        stepWritesOf(runs).some(
-          ({ write }) =>
-            !write.unconfirmed &&
-            (message
-              ? write.kind === "message" && message === `message:${write.messageId}`
-              : write.kind === "created" && write.recordId === claim.recordId),
-        )
-      )
-        return candidate.claimId;
+    const candidates = (page?.claims ?? []).filter(
+      (candidate) => candidate.trigger.depth + 1 === claim.depth,
+    );
+    const matches = (runs: readonly StoredRun[]) =>
+      stepWritesOf(runs).some(
+        ({ write }) =>
+          !write.unconfirmed &&
+          (message
+            ? write.kind === "message" && message === `message:${write.messageId}`
+            : write.kind === "created" && write.recordId === claim.recordId),
+      );
+    // The newest candidate matches in the common case, so check it alone, then scan the rest in
+    // small batches with early exit so peak memory stays bounded.
+    const [first, ...rest] = candidates;
+    if (first === undefined) return null;
+    if (matches((await this.options.store.runsOf(automationId, first.claimId)).runs))
+      return first.claimId;
+    const chunkSize = 10;
+    for (let offset = 0; offset < rest.length; offset += chunkSize) {
+      const slice = rest.slice(offset, offset + chunkSize);
+      const loaded = await this.options.store.runsForClaims(
+        automationId,
+        slice.map((candidate) => candidate.claimId),
+      );
+      for (const candidate of slice) {
+        if (matches(loaded.get(candidate.claimId)?.runs ?? [])) return candidate.claimId;
+      }
     }
     return null;
   }
