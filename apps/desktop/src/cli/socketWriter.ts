@@ -37,9 +37,9 @@ export interface SocketWriter {
     // The run the agent's writes name: the one holding the slot, unless the
     // agent is one you run, the run is the runner's self-test, or a person
     // started the run in a Room and the agent can't prove it is that run. A
-    // Room's run reaches dohc only through its own server, which proves it,
-    // so another agent writing then is not the run, and the run's Undo run
-    // must not take its work.
+    // Room's run proves itself with its run secret, and is kept off the
+    // person's own dohc servers, so another agent writing then is not the
+    // run, and the run's Undo run must not take its work.
     readonly runId: string | null;
   };
 }

@@ -554,8 +554,19 @@ async function writeThroughOutsideMcp(
     });
     expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
   } finally {
+    // The bin starts the server as its own process, which shares this stdin and
+    // ends with it. Killing only the bin would leave the server in the folder.
     child.removeAllListeners("exit");
-    child.kill();
+    const exited = new Promise<void>((done) => {
+      if (child.exitCode !== null || child.signalCode !== null) done();
+      else child.once("exit", () => done());
+    });
+    child.stdin.end();
+    const stopped = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((done) => setTimeout(() => done(false), 10_000)),
+    ]);
+    if (!stopped) child.kill();
   }
 }
 
@@ -639,7 +650,17 @@ test("Undo run leaves out what an agent you run outside dohc saves during a Room
     for (const path of outside) expect(existsSync(join(temp.rootPath, path))).toBe(true);
     expect(await readFile(join(temp.rootPath, outside[2]!), "utf8")).toBe("From Scout\n");
 
-    // History names the other agent for its saves, and offers no Undo run for them.
+    // History keeps the other agent's saves as its own, in no run.
+    for (const path of outside) {
+      const { changes } = JSON.parse(
+        (await runDohcCli(temp, ["--json", "history", "list", path])).stdout,
+      ) as { changes: Array<{ authors?: Array<{ kind: string; agentRunId?: string }> }> };
+      expect(changes.length).toBeGreaterThan(0);
+      for (const { authors } of changes) {
+        expect(authors).toEqual([expect.objectContaining({ kind: "agent" })]);
+        expect(authors![0]!.agentRunId).toBeUndefined();
+      }
+    }
     history = await openHomeHistory(page);
     const source = (path: string) =>
       history
@@ -648,10 +669,6 @@ test("Undo run leaves out what an agent you run outside dohc saves during a Room
         .getByTestId("engine-moment-source");
     for (const path of outside.slice(0, 2)) await expect(source(path)).toContainText("Helper");
     await expect(source(outside[2]!)).toContainText("Scout");
-    for (const toggle of await history.getByTestId("engine-moment-group-toggle").all()) {
-      if ((await toggle.textContent())?.includes("Agent run")) await toggle.click();
-    }
-    await expect(history.getByTestId("engine-moment-undo-run")).toHaveCount(0);
     await shot(page, "outside-agent-history-after");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
