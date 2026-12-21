@@ -21,6 +21,7 @@ import {
   type AppViewRequest,
   type AppViewResult,
 } from "../ipc/bridgeContract";
+import { AppInspectionError } from "../ipc/errorWords";
 import { CHANNELS } from "../ipc/channels";
 import {
   startAppNetworkGuard,
@@ -234,6 +235,7 @@ interface Entry {
   // The owner's Main app on a Canvas widget.
   ownerMain: boolean;
   received: boolean;
+  temporary?: boolean;
   autoUpdate?: boolean;
   interacted?: boolean;
   initial?: Live;
@@ -362,6 +364,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     operation: AppViewOperation<Workspace>,
     reference: string,
   ): ReturnType<typeof receivedCanvasApp>;
+  temporaryApp?(
+    operation: AppViewOperation<Workspace>,
+    appRoot: string,
+  ): Promise<{
+    digest: string;
+    launch(actions: Pick<AppLaunchActions, "onCrash" | "onNotice">): Promise<LocalAppLaunchSession>;
+  } | null>;
   activePublication(
     operation: AppViewOperation<Workspace>,
     appRoot: string,
@@ -425,7 +434,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const recentlyPressed = (entry: Entry) =>
     entry.lastPress !== undefined && Date.now() - entry.lastPress <= EXTERNAL_LINK_ACTIVATION_MS;
   const external = (entry: Entry, raw: string) => {
-    if (entry.received) return;
+    if (entry.received || entry.temporary) return;
     const pressed = recentlyPressed(entry);
     entry.lastPress = undefined;
     const url = appViewExternalUrl(raw);
@@ -453,16 +462,27 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (entry.guest.debugger.isAttached()) entry.guest.debugger.detach();
         entry.guest.close({ waitForBeforeUnload: false });
       }
-      await entry.launch?.stop();
-      if (entry.received && entry.partition) {
-        const guard = guarded.get(entry.partition);
-        guarded.delete(entry.partition);
-        partitions.delete(entry.partition);
-        visitorPartitions.delete(entry.partition);
-        await guard?.then(
-          (active) => active.close(),
-          () => {},
-        );
+      try {
+        await entry.launch?.stop();
+      } finally {
+        if ((entry.received || entry.temporary) && entry.partition) {
+          const guard = guarded.get(entry.partition);
+          guarded.delete(entry.partition);
+          partitions.delete(entry.partition);
+          visitorPartitions.delete(entry.partition);
+          await guard?.then(
+            (active) => active.close(),
+            () => {},
+          );
+          if (entry.temporary) {
+            const isolated = session.fromPartition(entry.partition);
+            await Promise.allSettled([
+              isolated.closeAllConnections(),
+              isolated.clearStorageData(),
+              isolated.clearCache(),
+            ]);
+          }
+        }
       }
     });
     return entry.closing;
@@ -796,7 +816,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const watchEnd = (entry: Entry, launch: LocalAppLaunchSession) => {
     const ended = () => {
       if (entry.launch !== launch) return;
-      const approval = launch.ended.reason === "needs-approval";
+      const approval = entry.temporary || launch.ended.reason === "needs-approval";
       emit(entry, { kind: approval ? "approval-ended" : "session-ended", viewId: entry.viewId });
       if (approval || entry.received) void close(entry);
     };
@@ -1047,7 +1067,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     }
     if (input.action === "agent") {
       const entry = entries.get(input.viewId);
-      if (entry && !entry.closed && entry.workspaceId === input.workspaceId)
+      if (entry && !entry.closed && !entry.temporary && entry.workspaceId === input.workspaceId)
         entry.agentId = input.agentId ?? undefined;
       return { kind: "agent", viewId: input.viewId };
     }
@@ -1160,6 +1180,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           partition: entry.partition,
           liveReload,
           ...(entry.autoUpdate && { autoUpdate: true }),
+          ...(entry.temporary && { temporary: true }),
           visitors,
         };
       };
@@ -1184,13 +1205,50 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           if (entry.closed) throw Error("This app closed.");
           return await opened(await received.launch(), received.publicationId, false, false);
         }
-        const active = await dependencies.activePublication(
-          operation,
-          input.appRoot,
-          input.versionId,
-        );
+        const { sessionDigest, appRoot, viewId } = input;
+        let active;
+        if (!sessionDigest) {
+          active = await dependencies
+            .activePublication(operation, appRoot, input.versionId)
+            .catch((error: unknown) => {
+              if (error instanceof CollectionsRefusalError && error.refusal.kind === "unclaimed")
+                return error;
+              throw error;
+            });
+        }
         operation.assertCurrent();
         if (entry.closed) throw Error("This app tab closed. Open the app again.");
+        if (sessionDigest || active instanceof CollectionsRefusalError) {
+          const expired = new AppInspectionError("The app or home changed. Check it again.");
+          entry.temporary = true;
+          const page =
+            input.canvasPlacementId &&
+            input.versionId === "main" &&
+            !input.visitor &&
+            (await dependencies.temporaryApp?.(operation, appRoot));
+          operation.assertCurrent();
+          if (!page) throw active instanceof CollectionsRefusalError ? active : expired;
+          if (!sessionDigest) {
+            await close(entry);
+            return { kind: "temporary", viewId, digest: page.digest };
+          }
+          if (page.digest !== sessionDigest || entry.closed || pendingByView.get(key) !== pending)
+            throw expired;
+          entry.agentId = undefined;
+          entry.partition = appViewPartition(input.workspaceId, appRoot, randomUUID());
+          await guardPartition(entry.partition);
+          operation.assertCurrent();
+          if (entry.closed || pendingByView.get(key) !== pending) throw expired;
+          const launched = await page.launch({
+            onNotice: (notice) => emit(entry, { kind: "app-notice", viewId, ...notice }),
+            onCrash: (message) => emit(entry, { kind: "app-crashed", viewId, message }),
+          });
+          if (pendingByView.get(key) !== pending) {
+            await launched.stop();
+            throw expired;
+          }
+          return await opened(launched, page.digest, false, false);
+        }
         if (!active) {
           await close(entry);
           return { kind: "unapproved", viewId: input.viewId };
@@ -1348,6 +1406,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         return await opened(launch, publicationId, liveReload, visitors);
       } catch (error) {
         await close(entry);
+        if (error instanceof AppInspectionError) throw error;
+        if (input.action === "open" && input.sessionDigest)
+          throw new AppInspectionError("Couldn’t open this page for this session. Check it again.");
         if (error instanceof LocalAppNeedsApprovalError)
           return { kind: "unapproved", viewId: input.viewId };
         if (error instanceof CollectionsRefusalError) throw error;
@@ -1412,6 +1473,16 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             else paths.forEach((path) => pending.paths.add(path));
           }
         }
+    },
+    async closeTemporary(workspaceId: string) {
+      const pending: Promise<void>[] = [];
+      for (const entries of issuedByOwner.values())
+        for (const entry of entries.values()) {
+          if (entry.workspaceId !== workspaceId || !entry.temporary) continue;
+          emit(entry, { kind: "approval-ended", viewId: entry.viewId });
+          pending.push(close(entry));
+        }
+      await Promise.all(pending);
     },
     async closeWorkspace(workspaceId: string) {
       await Promise.all(

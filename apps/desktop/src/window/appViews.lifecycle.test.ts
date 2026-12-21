@@ -63,6 +63,7 @@ function fixture(
     Parameters<typeof registerAppViews>[0],
     | "askAgent"
     | "receivedApp"
+    | "temporaryApp"
     | "appFile"
     | "liveBaseline"
     | "liveLaunch"
@@ -72,6 +73,9 @@ function fixture(
   limit?: number,
 ) {
   const isolated = Object.assign(new EventEmitter(), {
+    closeAllConnections: vi.fn(),
+    clearStorageData: vi.fn(),
+    clearCache: vi.fn(),
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(),
@@ -196,6 +200,42 @@ function fixture(
     open,
   };
 }
+it("retires a temporary Open even while the page is being checked", async () => {
+  const digest = "a".repeat(64);
+  const launch = vi.fn(async () => {
+    throw Error("Unexpected launch");
+  });
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const f = fixture({
+    temporaryApp: async () => {
+      started.resolve();
+      await resume.promise;
+      return { digest, launch };
+    },
+  });
+  const result = f.invoke({
+    action: "open",
+    workspaceId: "w",
+    viewId: "one",
+    canvasPlacementId: "card",
+    appRoot: "app",
+    versionId: "main",
+    colorScheme: "dark",
+    sessionDigest: digest,
+  });
+  await started.promise;
+  await f.manager.closeTemporary("w");
+  resume.resolve();
+  await expect(result).rejects.toThrow();
+  expect(f.activePublication).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+  expect(f.owner.send).toHaveBeenCalledWith(CHANNELS.appViewEvent, {
+    kind: "approval-ended",
+    viewId: "one",
+  });
+});
+
 it("isolates two received widgets, denies outside links and never asks for local approval", async () => {
   const publicationId = "a".repeat(64);
   const reference = "b".repeat(43);

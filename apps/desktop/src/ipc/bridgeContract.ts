@@ -4075,6 +4075,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       appRoot: z.string().min(1).max(4096),
       versionId: OPAQUE_ID.optional(),
       colorScheme: z.enum(["light", "dark"]),
+      // Only an explicit Open of a previously inspected, store-free page.
+      sessionDigest: WORKSPACE_TEXT_CONTENT_HASH.optional(),
       // Routes native pointer input and identifies a canvas widget placement.
       canvasPlacementId: AppViewId.optional(),
       // Optional preferred local agent (e.g. the canvas Room's selected agent) for approved agent: true presses.
@@ -4119,9 +4121,15 @@ export const AppViewResult = z.discriminatedUnion("kind", [
       partition: z.string(),
       liveReload: z.boolean(),
       autoUpdate: z.literal(true).optional(),
+      temporary: z.literal(true).optional(),
       visitors: z.boolean(),
     })
     .strict(),
+  z.strictObject({
+    kind: z.literal("temporary"),
+    viewId: AppViewId,
+    digest: WORKSPACE_TEXT_CONTENT_HASH,
+  }),
   z.object({ kind: z.literal("unapproved"), viewId: AppViewId }).strict(),
   z.object({ kind: z.literal("closed"), viewId: AppViewId }).strict(),
   z.object({ kind: z.literal("colorScheme") }).strict(),

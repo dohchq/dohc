@@ -24,13 +24,20 @@ import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
 import "./add.css";
 
+export type OpenAppRequest = {
+  key: string;
+  root: string;
+  consume: (start?: (current: () => boolean) => Promise<void>) => void;
+};
+
 type LiveProps = {
   ctx: CanvasContext;
   placement: Placement;
   expanded: boolean;
   focused: boolean;
   visible: boolean;
-  openingApp?: boolean;
+  openingApp?: OpenAppRequest;
+  openRequest?: { current: number };
   cancelAppOpen?: () => void;
   onTitle?: (title: string) => void;
 };
@@ -291,6 +298,7 @@ function CanvasApp({
   placement,
   appRoot,
   openingApp,
+  openRequest,
   cancelAppOpen,
   focused,
   visible,
@@ -326,6 +334,7 @@ function CanvasApp({
     canvasPlacementId: placement.id,
     agentId: roomAgentId,
     enabled: true,
+    openRequest,
     visible,
     focused,
     approvals,
@@ -343,6 +352,33 @@ function CanvasApp({
       clear() {},
     },
   });
+  const lastOpen = useRef<OpenAppRequest | undefined>(undefined);
+  // Wait for this placement's lookup. A restore or retry carries no Open request.
+  useEffect(() => {
+    const fresh = lastOpen.current !== openingApp;
+    lastOpen.current = openingApp;
+    if (!openingApp || openingApp.root !== appRoot || !visible || review) return;
+    if (view.state.status === "checking") return;
+    // Library Open can revisit a failed widget after the person has fixed the page.
+    if (fresh && view.state.status === "failed") {
+      view.relaunch();
+      return;
+    }
+    if (view.state.status === "temporary") openingApp.consume(view.openSession);
+    else if (view.state.status === "unapproved" && !view.state.ended)
+      openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
+    else openingApp.consume();
+  }, [
+    openingApp,
+    appRoot,
+    visible,
+    review,
+    workspaceId,
+    view.state,
+    view.openSession,
+    view.relaunch,
+  ]);
+  const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
   const launch = view.state.status === "open" ? view.state.launch : undefined;
   const started = useRef<number | undefined>(undefined);
@@ -355,7 +391,7 @@ function CanvasApp({
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && !liveReload && view.state.status === "open",
+    visible && !review && !liveReload && !temporary && view.state.status === "open",
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
@@ -410,6 +446,14 @@ function CanvasApp({
   return (
     <div className="cv-live">
       <WidgetMenuItems entries={menuEntries} />
+      {temporary && (
+        <div className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]">
+          <span>This session only</span>
+          <button type="button" onClick={view.relaunch}>
+            Close app
+          </button>
+        </div>
+      )}
       {((reloadWords && !automatic) || visitorLabel) && (
         <div
           role="status"
@@ -495,6 +539,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
     return (
       x.path === y.path &&
       a.openingApp === b.openingApp &&
+      a.openRequest === b.openRequest &&
       a.cancelAppOpen === b.cancelAppOpen &&
       a.expanded === b.expanded &&
       a.focused === b.focused &&

@@ -111,6 +111,7 @@ import {
 import { createWorkspaceFileProtocol } from "./security/workspaceFileProtocol";
 import {
   CollectionMoveUnfinishedError,
+  AppInspectionError,
   CollectionServerUnreachableError,
   datasetOwnerOnlyError,
   ipcWireError,
@@ -176,6 +177,8 @@ import {
 import { atSyncedHead, createPhoneAppSender } from "./workspaces/phoneAppSender";
 import {
   createLocalOwnerAppPublicationHandler,
+  candidateDigest,
+  standaloneApp,
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
 import {
@@ -204,6 +207,7 @@ import { finalizeWorkSummary } from "./workspaces/workSummary";
 import { localCollectionAuthor } from "./workspaces/localCollectionApps";
 import {
   collectionsHolderRequired,
+  canOpenWithoutStore,
   CollectionsRefusalError,
   keepCollectionsHere,
   keepQuestionWords,
@@ -776,6 +780,7 @@ import {
 import {
   joinedByAccount,
   shareViewTakesPosts,
+  writableLocalHome,
   shareViewWriteLevel,
   shareViewWriteScopeOf,
   workspaceCreateOffers,
@@ -12171,7 +12176,11 @@ function registerIpcHandlers(): AgentDoors {
         },
       );
       operation.assertCurrent();
-      if (kept) notifyRenderer({ workspaceId: workspace.workspaceId });
+      if (kept) {
+        await appViews?.closeTemporary(workspace.workspaceId);
+        windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+        notifyRenderer({ workspaceId: workspace.workspaceId });
+      }
       return { kept };
     },
     readOfflineCollectionWrites: async ({ datasetId, tableId, verifyServer }, { operation }) => {
@@ -12670,6 +12679,92 @@ function registerIpcHandlers(): AgentDoors {
             : undefined,
         send: (path, init) => relayShareResponseWithCredentials(credentials, path, init),
       });
+    },
+    temporaryApp: async (operation, appRoot) => {
+      const { workspace, signal } = operation;
+      const { workspaceId, rootPath } = workspace;
+      const eligible = async () => {
+        const entry = findWorkspace(workspaceId);
+        if (
+          !entry ||
+          entry.mode !== "local-first" ||
+          !writableLocalHome(entry) ||
+          !collectionsHolderRequired(entry) ||
+          !writableLocalHome(workspace) ||
+          signal.aborted
+        )
+          return false;
+        const active = await withEngineAdapter(workspace, (adapter) =>
+          adapter.getActiveVersion({ workspaceId }),
+        );
+        return active?.id === "main" && (await canOpenWithoutStore(rootPath, workspaceId));
+      };
+      if (!(await eligible())) return null;
+      operation.assertCurrent();
+      const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
+      operation.assertCurrent();
+      const manifest = new Error("Check App access.");
+      const prepared = await withEngineAdapter(workspace, (adapter) =>
+        prepareLocalAppPublication(
+          { workspaceId, appRoot, versionId: "main" },
+          {
+            adapter,
+            signal,
+            assertCurrent: () => operation.assertCurrent(),
+            deferredWrites,
+            compile: ownerPublicationDependencies.compile,
+            onManifest() {
+              throw manifest;
+            },
+          },
+        ),
+      ).catch((error: unknown) => {
+        operation.assertCurrent();
+        if (error === manifest) return null;
+        const scrub = createDiagnosticScrubber(rootPath);
+        throw new AppInspectionError(
+          scrub(readError(error).words ?? "") || "Couldn’t check this app.",
+        );
+      });
+      operation.assertCurrent();
+      if (!prepared || !standaloneApp(appRoot, prepared)) return null;
+      return {
+        digest: candidateDigest(prepared.candidate),
+        async launch(actions) {
+          const dry = await createDryRunAppHost({
+            ...dryRunRuntime(),
+            candidate: prepared.candidate,
+            files: prepared.files,
+            resolvedDatasets: new Map(),
+            signal,
+            assertCurrent: () => operation.assertCurrent(),
+            async checkBrowserPublication(_id, _revision, checkSignal) {
+              const allowed = await eligible().catch(() => false);
+              if (!allowed || signal.aborted || checkSignal.aborted)
+                throw new Error("This home changed. Open the app again.");
+            },
+          });
+          try {
+            const session = await dry.host.launchSession(dry.publicationId, signal, {
+              keepAlive: true,
+              ...actions,
+            });
+            return {
+              ...session,
+              async stop() {
+                try {
+                  await session.stop();
+                } finally {
+                  await dry.close();
+                }
+              },
+            };
+          } catch (error) {
+            await dry.close();
+            throw error;
+          }
+        },
+      };
     },
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(

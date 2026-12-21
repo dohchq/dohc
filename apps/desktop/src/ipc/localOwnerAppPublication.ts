@@ -46,6 +46,27 @@ import {
 import { createDiagnosticScrubber } from "../workspaces/appFrontendVerifier";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
 
+export function standaloneApp(
+  appRoot: string,
+  { candidate, likelySecrets }: Awaited<ReturnType<typeof prepareLocalAppPublication>>,
+) {
+  return (
+    candidate.versionId === "main" &&
+    candidate.appRoot === appRoot &&
+    candidate.entryPath === appRoot + "/index.html" &&
+    !candidate.capabilities.length &&
+    !carriesAppGrant(candidate) &&
+    !likelySecrets.length &&
+    candidate.inputs.every(
+      ({ path }) => path.startsWith(appRoot + "/") && path !== appRoot + "/app.publish.json",
+    )
+  );
+}
+
+export const candidateDigest = (
+  candidate: Awaited<ReturnType<typeof prepareLocalAppPublication>>["candidate"],
+) => createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
+
 type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
 
 /** The CLI's caller key. Agents use this door, so it never counts as the dohc window. */
@@ -832,7 +853,7 @@ export function createLocalOwnerAppPublicationHandler<
       )
         throw new Error("Place this app on the canvas. Its owner can allow access there.");
       const approvalId = randomUUID(),
-        digest = createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
+        digest = candidateDigest(candidate);
       const shown = candidate.capabilities.map((capability) => {
         const dataset =
           capability.kind === "dataset" ? datasets.get(capability.datasetId) : undefined;
@@ -859,15 +880,7 @@ export function createLocalOwnerAppPublicationHandler<
           });
         if (
           typeof opening === "object" &&
-          (!writableLocalHome(operation.workspace) ||
-            candidate.versionId !== "main" ||
-            candidate.appRoot !== appRoot ||
-            candidate.entryPath !== appRoot + "/index.html" ||
-            candidate.capabilities.length ||
-            candidate.inputs.some(
-              ({ path }) =>
-                !path.startsWith(appRoot + "/") || path === appRoot + "/app.publish.json",
-            ))
+          (!writableLocalHome(operation.workspace) || !standaloneApp(appRoot, prepared))
         )
           throw new Error("Check App access before opening this app.");
         if ((typeof opening === "object" ? opening.direct : opening) !== digest)

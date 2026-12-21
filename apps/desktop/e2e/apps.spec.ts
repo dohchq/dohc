@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
-import { mkdir, readFile, rename } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -187,6 +187,115 @@ test("@apps undo a doctype repair after restoring another file in History", asyn
     await expect(fix).toBeVisible();
     expect(await entry()).toBe(html);
     await expect(widget.getByTestId("app-view-webview")).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@apps a standalone page in an older home runs only for the session and leaves storage untouched", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const entry = "garden/index.html";
+  const write = (label: string) =>
+    writeWorkspaceFiles(temp, [
+      {
+        path: entry,
+        contents: `<!doctype html><title>Kitchen garden</title><main>${label}</main>`,
+      },
+    ]);
+  const checkStorage = async () => {
+    const files = await readdir(path.join(temp.rootPath, ".dohc"), { recursive: true });
+    expect(
+      files.filter((file) =>
+        /^(collections\.json|(?:local\/)?datasets\/state\.sqlite.*)$/.test(
+          file.replaceAll("\\", "/"),
+        ),
+      ),
+    ).toEqual([]);
+  };
+  try {
+    await seedWorkspaceManifest(temp, randomUUID());
+    await write("Water the basil");
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Open an existing folder", exact: true }).click();
+    await createCanvas(page);
+    await checkStorage();
+    const widget = await placeCanvasApp(page, "garden");
+    await expect(widget.getByTestId("app-view-webview")).toBeVisible();
+    await expect(widget.getByText("This session only")).toBeVisible();
+    await checkStorage();
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace: temp });
+    const restored = desktop.page.locator('article[data-cv-kind="app"]');
+    const open = restored.getByRole("button", { name: "Open app", exact: true });
+    const guest = restored.getByTestId("app-view-webview");
+    await expect(open).toBeVisible();
+    await expect(guest).toHaveCount(0);
+    await write("Pick the mint");
+    await open.click();
+    await expect(restored.getByText("The app or home changed. Check it again.")).toBeVisible();
+    await expect(guest).toHaveCount(0);
+    await restored.getByRole("button", { name: "Try again" }).click();
+    await open.click();
+    await expect(guest).toBeVisible();
+    await checkStorage();
+    const { app } = desktop;
+    await expect
+      .poll(() =>
+        app.evaluate(({ webContents }) => {
+          const frame = webContents
+            .getAllWebContents()
+            .find((w) => w.getType() === "webview")
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
+          return frame?.executeJavaScript("document.querySelector('main')?.textContent");
+        }),
+      )
+      .toBe("Pick the mint");
+    await restored.getByRole("button", { name: "Close app" }).click();
+    await expect(open).toBeVisible();
+    await expect(guest).toHaveCount(0);
+    await checkStorage();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@apps Library Open rechecks a corrected page and choosing list storage ends the session", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const write = (prefix: string) =>
+    writeWorkspaceFiles(temp, [
+      {
+        path: "garden/index.html",
+        contents: prefix + "<title>Garden</title><main>Water the basil</main>",
+      },
+    ]);
+  try {
+    await seedWorkspaceManifest(temp, randomUUID());
+    await write("");
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await page.getByRole("button", { name: "Open an existing folder", exact: true }).click();
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "garden");
+    await expect(widget.getByText(/doctype html/i)).toBeVisible();
+    await expect(page.getByText(/doctype html/i)).toHaveCount(1);
+    await write("<!doctype html>");
+    await placeCanvasApp(page, "garden");
+    await expect(page.locator('article[data-cv-kind="app"]')).toHaveCount(1);
+    const guest = widget.getByTestId("app-view-webview");
+    await expect(guest).toBeVisible();
+    await expect(widget.getByText("This session only")).toBeVisible();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Add to canvas" });
+    await picker.getByRole("button", { name: "Table", exact: true }).click();
+    await picker.getByRole("button", { name: "Use this computer", exact: true }).click();
+    await expect(picker.getByRole("button", { name: "New table", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(widget.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    await expect(widget.getByText("Open for this session")).toHaveCount(0);
+    await expect(guest).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

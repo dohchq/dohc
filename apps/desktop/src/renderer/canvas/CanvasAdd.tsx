@@ -871,7 +871,7 @@ export function CanvasAdd({
   const canKeep = refusal && KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind);
   const queries = [
     ...(section === "Table" || layout ? [] : [apps]),
-    ...(section === "Apps" && !canKeep ? [] : [tables]),
+    ...(section === "Apps" ? [] : [tables]),
   ];
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);

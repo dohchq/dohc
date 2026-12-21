@@ -617,6 +617,7 @@ export async function createDryRunAppHost(
     files: ClosedAppBuild["files"];
     publicationId?: string;
     authorityRevision?: number;
+    checkBrowserPublication?: LocalAppLaunchBackend["checkBrowserPublication"];
     resolvedDatasets: ReadonlyMap<string, DryRunDataset>;
     collectionSchemaText?: string;
     member?: AppReadiness["members"][number];
@@ -909,6 +910,9 @@ export async function createDryRunAppHost(
   };
 
   const dryBackend: LocalAppLaunchBackend = {
+    ...(input.checkBrowserPublication && {
+      checkBrowserPublication: input.checkBrowserPublication,
+    }),
     browserPublication(id) {
       if (id !== publicationId) throw new Error("Unknown verification publication.");
       return { authorityRevision, files };
@@ -1244,7 +1248,11 @@ export async function createDryRunAppHost(
   const lifetime = new AbortController();
   const abortLifetime = () => lifetime.abort(input.signal.reason);
   input.signal.addEventListener("abort", abortLifetime, { once: true });
-  const host = await createLocalAppLaunchHost({ backend: dryBackend, lifetime: lifetime.signal });
+  const host = await createLocalAppLaunchHost({
+    backend: dryBackend,
+    lifetime: lifetime.signal,
+    checkOnHandoff: !!input.checkBrowserPublication,
+  });
   return {
     host,
     publicationId,
