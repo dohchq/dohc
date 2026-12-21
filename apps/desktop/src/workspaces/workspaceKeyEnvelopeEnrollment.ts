@@ -100,15 +100,7 @@ async function unwrapForWorkspace(input: {
   }
 }
 
-export async function verifyWorkspacePassphrase(input: {
-  workspaceId: string;
-  envelopeJson: string;
-  passphrase: string | undefined;
-}): Promise<void> {
-  (await unwrapForWorkspace(input)).fill(0);
-}
-
-async function unlock(input: {
+export async function unlockWorkspaceKeyEnvelope(input: {
   workspaceId: string;
   envelopeJson: string;
   passphrase: string | undefined;
@@ -190,7 +182,7 @@ export async function enrollWorkspaceKeyEnvelope(input: {
     if (dataKey === "missing") throw new Error(NO_PASSPHRASE_YET);
     return;
   }
-  await unlock({
+  await unlockWorkspaceKeyEnvelope({
     workspaceId: input.workspaceId,
     envelopeJson,
     passphrase: input.passphrase,

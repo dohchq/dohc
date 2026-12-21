@@ -1,6 +1,8 @@
 import { ownActorPresentation } from "../workspaces/actorPresentation";
 import { describe, expect, it, vi } from "vitest";
 import { resolve } from "node:path";
+import { mkdir, readdir, symlink } from "node:fs/promises";
+import { createTestScratch } from "../workspaces/testTemp";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { CHANNELS } from "./channels";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
@@ -338,6 +340,7 @@ async function harness() {
     }),
     notifyRenderer: notify,
     findWorkspace: (id) => registry.get(id) ?? null,
+    listWorkspaces: () => [...registry.values()],
     engineDaemonStartup: daemonStartup,
     requireEngineSessions: () => sessions,
     currentEngineSessions: () => sessions,
@@ -729,6 +732,73 @@ describe("registered cloud handlers", () => {
     });
     expect(h.steps.indexOf("probe")).toBeLessThan(h.steps.indexOf("confirm-folder"));
     expect(h.createFolder).toHaveBeenCalledWith(expect.objectContaining({ newFolderOnly: true }));
+  });
+
+  it.each(["default", "picked"])(
+    "refuses a %s destination inside another home before writing",
+    async (mode) => {
+      const h = await harness();
+      const base = h.joinPayload.rootPath.replace(/\/joined$/u, "/dohc");
+      h.registry.set("parent", { ...h.workspace, workspaceId: "parent", rootPath: base });
+      const rootPath = mode === "picked" ? `${base}/Studio` : undefined;
+      if (rootPath) h.roots.approveRoot(rootPath);
+      await expect(
+        h.invoke(CHANNELS.cloudJoinWorkspace, {
+          ...h.joinPayload,
+          preferredName: "Studio",
+          rootPath,
+        }),
+      ).rejects.toThrow(/outside/i);
+      expect(h.mkdir).not.toHaveBeenCalled();
+      expect(h.createFolder).not.toHaveBeenCalled();
+      expect(h.enable).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a picked folder linked into another registered home", async () => {
+    const h = await harness();
+    const base = await createTestScratch("join-linked-parent-");
+    const parent = resolve(base, "parent");
+    const child = resolve(parent, "empty");
+    const rootPath = resolve(base, "linked");
+    await mkdir(child, { recursive: true });
+    await symlink(child, rootPath, process.platform === "win32" ? "junction" : "dir");
+    h.registry.set("parent", { ...h.workspace, workspaceId: "parent", rootPath: parent });
+    h.roots.approveRoot(rootPath);
+    await expect(
+      h.invoke(CHANNELS.cloudJoinWorkspace, { ...h.joinPayload, rootPath }),
+    ).rejects.toThrow(/outside/i);
+    expect(h.mkdir).not.toHaveBeenCalled();
+    expect(h.createFolder).not.toHaveBeenCalled();
+    expect(await readdir(child)).toEqual([]);
+  });
+
+  it("installs newly protected files' key before retry and stays pending if installation fails", async () => {
+    const h = await harness();
+    h.enable.mockRejectedValueOnce(new Error("offline"));
+    await h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload);
+    const dataKey = randomBytes(32);
+    const passphrase = "illustrated winter travel notebook";
+    const { envelopeJson } = await wrapWorkspaceDataKey({
+      workspaceId: "joined",
+      dataKey,
+      passphrase,
+    });
+    h.fetchKeyEnvelope.mockResolvedValue(envelopeJson);
+    const retry = { ...h.joinPayload, rootPath: undefined, resume: true, passphrase };
+    h.installDataKey.mockRejectedValueOnce(new Error("could not store the key"));
+    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, retry)).rejects.toThrow(/could not store/);
+    expect(h.enable).toHaveBeenCalledOnce();
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
+    h.installDataKey.mockImplementationOnce(async (path, key) => {
+      expect(path).toBe(h.joinPayload.rootPath);
+      expect(key).toEqual(dataKey);
+      expect(h.enable).toHaveBeenCalledOnce();
+    });
+    await h.invoke(CHANNELS.cloudJoinWorkspace, retry);
+    expect(h.installDataKey).toHaveBeenCalledTimes(2);
+    expect(h.enable).toHaveBeenCalledTimes(2);
+    expect(h.registry.get("joined")?.joinBootstrapPending).toBeUndefined();
   });
 
   it("retries a registered interruption only in the original folder for the same account and stream", async () => {

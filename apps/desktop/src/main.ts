@@ -11198,6 +11198,7 @@ function registerIpcHandlers(): AgentDoors {
       void chatWakes.runnersChanged();
     },
     usableRoot,
+    listWorkspaces,
     joinFolderIdentity,
     closeInterruptedJoin: (workspace) =>
       closeDispatchRunActivity(workspace, { notifyRenderer: false }),

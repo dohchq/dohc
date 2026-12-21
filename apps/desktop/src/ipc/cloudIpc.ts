@@ -34,6 +34,8 @@ import { parseSyncCode, relayUrlsMatch } from "../workspaces/syncCode";
 import { pendingJoinFor } from "../workspaces/cloudSyncedHomes";
 import { folderSegment } from "./workspaceRegistryIpc";
 import { firstFreeFolderName } from "./workspaceFolderNameIpc";
+import { isInsideOrUnknownSync } from "../security/pathContainment";
+import { existingAncestor } from "../workspaces/workspaceFiles";
 import {
   RelayUnauthorizedError,
   RelayWorkspaceUnavailableError,
@@ -54,7 +56,7 @@ import type {
   WorkspaceSecretState,
 } from "../workspaces/workspaceSecretEnrollmentState";
 import {
-  verifyWorkspacePassphrase,
+  unlockWorkspaceKeyEnvelope,
   type enrollWorkspaceKeyEnvelope,
 } from "../workspaces/workspaceKeyEnvelopeEnrollment";
 import type { bootstrapJoinedWorkspace } from "../workspaces/workspaceJoinEnrollment";
@@ -106,6 +108,7 @@ export function registerCloudIpcHandlers<
   };
   notifyRenderer(): void;
   findWorkspace(workspaceId: string): RegistryEntry | null;
+  listWorkspaces(): RegistryEntry[];
   engineDaemonStartup(): Promise<unknown>;
   requireEngineSessions(): EngineWorkspaceSessions;
   currentEngineSessions(): EngineWorkspaceSessions | null;
@@ -541,6 +544,28 @@ export function registerCloudIpcHandlers<
       );
     }
     const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
+    async function requireSeparateFolder(path: string) {
+      const real = await existingAncestor(path);
+      for (const entry of dependencies.listWorkspaces()) {
+        if (entry.workspaceId === parsed.workspaceId) continue;
+        if (
+          isInsideOrUnknownSync(entry.rootPath, path) ||
+          isInsideOrUnknownSync(entry.rootPath, real)
+        ) {
+          throw new Error("Choose an empty folder outside your other workspaces.");
+        }
+      }
+    }
+    async function checkRecoveryFolder(entry: RegistryEntry) {
+      await requireSeparateFolder(entry.rootPath);
+      if (
+        !recovery?.folder ||
+        (await dependencies.joinFolderIdentity(entry).catch(() => null)) !== recovery.folder ||
+        findWorkspace(entry.workspaceId)?.joinRecovery?.folder !== recovery.folder
+      )
+        throw new Error(unsafeRetry);
+      assertJoinSession();
+    }
     let probe: RelayWorkspaceBootstrapResult;
     try {
       probe = await probeRelayWorkspace({
@@ -554,11 +579,25 @@ export function registerCloudIpcHandlers<
       }
       assertJoinSession();
       const envelopeJson = await fetchRelayKeyEnvelope({ workspaceId: parsed.workspaceId, relay });
+      if (existing && recovery) {
+        if (
+          !probe.identity ||
+          probe.identity.replicationEpoch !== recovery.identity?.replicationEpoch ||
+          probe.identity.streamIdentity !== recovery.identity.streamIdentity
+        )
+          throw new Error(unsafeRetry);
+      }
       if (envelopeJson !== null) {
-        await verifyWorkspacePassphrase({
+        await unlockWorkspaceKeyEnvelope({
           workspaceId: parsed.workspaceId,
           envelopeJson,
           passphrase: input.passphrase,
+          // A home can gain protected files while its first download is paused.
+          installDataKey: async (key) => {
+            if (!existing) return;
+            await checkRecoveryFolder(existing);
+            await installWorkspaceDataKey(existing.rootPath, key);
+          },
         });
       }
     } catch (error) {
@@ -630,15 +669,7 @@ export function registerCloudIpcHandlers<
     };
 
     if (existing && recovery) {
-      if (
-        !probe.identity ||
-        probe.identity.replicationEpoch !== recovery.identity?.replicationEpoch ||
-        probe.identity.streamIdentity !== recovery.identity.streamIdentity ||
-        !recovery.folder ||
-        (await dependencies.joinFolderIdentity(existing).catch(() => null)) !== recovery.folder
-      )
-        throw new Error(unsafeRetry);
-      assertJoinSession();
+      await checkRecoveryFolder(existing);
       await populate(existing);
       notifyRenderer();
       return CloudJoinWorkspaceResult.parse(
@@ -652,6 +683,7 @@ export function registerCloudIpcHandlers<
       if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(path, event))) {
         throw cloudSyncFolderCancelledError();
       }
+      await requireSeparateFolder(path);
       assertJoinSession();
     };
     const reserveDefault = async () => {

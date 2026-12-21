@@ -45,40 +45,10 @@ async function seedSharedWorkspace(
   try {
     const seedRoot = join(first.baseDir, "seed");
     await mkdir(seedRoot);
-    const source = await openLiveDaemonWorkspace({ workspaceId, rootPath: seedRoot });
-    const capture = createWorkspaceEngineCapture({
-      ...source.workspace,
-      rustEngineSessions: source.sessions,
-    });
-    try {
-      const remote = source.relay.bind({
-        ...source.workspace,
-        relay: { baseUrl: relay.baseUrl, token: "test:e2e-user" },
-      });
-      await remote.claim();
-      if (files.length) {
-        await writeWorkspaceFiles({ rootPath: seedRoot }, files);
-        for (const file of files) await waitForPathMoments(capture, file.path, 1);
-        if (files.some((file) => file.path === ".env")) {
-          await enrollWorkspaceKeyEnvelope({
-            workspaceId,
-            dataKey: await readWorkspaceDataKeyForEnrollment(source.workspace, source.sessions),
-            passphrase: testPassphrase,
-            transport: remote,
-            installDataKey: (key) => installWorkspaceDataKey(seedRoot, key),
-          });
-        }
-      }
-      await writeFile(join(seedRoot, "shared.md"), "# Shared\n\nStarting together.\n");
-      await waitForPathMoments(capture, "shared.md", 1);
-      expect((await remote.push()).pushed).toBeGreaterThan(0);
-    } finally {
-      try {
-        await capture.stop();
-      } finally {
-        await source.close();
-      }
-    }
+    await pushSourceFiles(workspaceId, seedRoot, relay, [
+      ...files,
+      { path: "shared.md", contents: "# Shared\n\nStarting together.\n" },
+    ]);
     for (const workspace of [first, second])
       await seedCloudCredentials(workspace, {
         serverUrl: relay.baseUrl,
@@ -90,6 +60,44 @@ async function seedSharedWorkspace(
   } catch (error) {
     await relay.stop();
     throw error;
+  }
+}
+
+async function pushSourceFiles(
+  workspaceId: string,
+  seedRoot: string,
+  relay: Relay,
+  files: WorkspaceFileWrite[],
+) {
+  const source = await openLiveDaemonWorkspace({ workspaceId, rootPath: seedRoot });
+  const capture = createWorkspaceEngineCapture({
+    ...source.workspace,
+    rustEngineSessions: source.sessions,
+  });
+  try {
+    const remote = source.relay.bind({
+      ...source.workspace,
+      relay: { baseUrl: relay.baseUrl, token: "test:e2e-user" },
+    });
+    await remote.claim();
+    await writeWorkspaceFiles({ rootPath: seedRoot }, files);
+    for (const file of files) await waitForPathMoments(capture, file.path, 1);
+    if (files.some((file) => file.path === ".env")) {
+      await enrollWorkspaceKeyEnvelope({
+        workspaceId,
+        dataKey: await readWorkspaceDataKeyForEnrollment(source.workspace, source.sessions),
+        passphrase: testPassphrase,
+        transport: remote,
+        installDataKey: (key) => installWorkspaceDataKey(seedRoot, key),
+      });
+    }
+    expect((await remote.push()).pushed).toBeGreaterThan(0);
+  } finally {
+    try {
+      await capture.stop();
+    } finally {
+      await source.close();
+    }
   }
 }
 
@@ -298,7 +306,11 @@ test("@second-desktop finds an owned home after reconnect with the first compute
   }
 });
 
-for (const interruption of ["lost connection", "process crash"] as const) {
+for (const interruption of [
+  "lost connection",
+  "process crash",
+  "pause before files were protected",
+] as const) {
   test(`@second-desktop finishes a download in place after a ${interruption}`, async () => {
     test.setTimeout(150_000);
     const first = await createTempWorkspace();
@@ -331,13 +343,13 @@ for (const interruption of ["lost connection", "process crash"] as const) {
     let desktop: Desktop | null = null;
     let relay: Relay | null = null;
     try {
-      const protectedCopy = interruption === "process crash";
+      const protectedCopy = interruption !== "lost connection";
       const protectedFile = { path: ".env", contents: "PAPER_SIZE=A4\n" };
       relay = await seedSharedWorkspace(
         workspaceId,
         first,
         second,
-        protectedCopy ? [protectedFile] : [],
+        interruption === "process crash" ? [protectedFile] : [],
       );
       proxy.routeRelayTo(relay.baseUrl);
       await signIn("e2e-user");
@@ -346,7 +358,7 @@ for (const interruption of ["lost connection", "process crash"] as const) {
       await desktop.page.getByTestId("first-run-join-synced").click();
       await desktop.page.getByTestId("synced-home").click();
       await desktop.page.getByTestId("join-workspace-start").click();
-      if (protectedCopy) {
+      if (interruption === "process crash") {
         const passphrase = desktop.page.getByTestId("join-sync-passphrase");
         await passphrase.fill("a different notebook passphrase");
         await desktop.page.getByTestId("join-workspace-start").click();
@@ -363,11 +375,14 @@ for (const interruption of ["lost connection", "process crash"] as const) {
         { workspaceId, joinBootstrapPending: true, joinRecovery: expect.anything() },
       ]);
       await expect(desktop.page.getByTestId("workspace-shell")).toHaveCount(0);
-      if (interruption === "lost connection") {
+      if (interruption !== "process crash") {
         await desktop.page.keyboard.press("Escape");
         await expect(desktop.page.getByTestId("join-workspace-start")).toBeDisabled();
         proxy.pause();
         await expect(desktop.page.getByText(/Download paused/)).toBeVisible({ timeout: 30_000 });
+        if (protectedCopy) {
+          await pushSourceFiles(workspaceId, join(first.baseDir, "seed"), relay, [protectedFile]);
+        }
         proxy.resume();
       } else {
         const exited = desktop.app.waitForEvent("close");
