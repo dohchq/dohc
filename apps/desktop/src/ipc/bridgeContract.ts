@@ -7099,6 +7099,24 @@ export const CheckSharedViewAccessResult = z.object({
 });
 export type CheckSharedViewAccessResult = z.infer<typeof CheckSharedViewAccessResult>;
 
+// A received canvas's Room under its own chat grant. See workspaces/linkedRoom.ts.
+export const SharedRoomResult = z.object({
+  room: z
+    .object({
+      roomShareId: z.string().min(1),
+      fileShareId: z.string().min(1),
+      ownerWorkspaceId: z.string().min(1),
+      channelWireId: z.string().min(1),
+      granterUserId: z.string().min(1),
+      recipientUserId: z.string().min(1),
+      access: ChatShareAccess,
+      grant: z.object({ grantId: z.string().min(1), generation: z.number().int().nonnegative() }),
+    })
+    .nullable(),
+});
+export type SharedRoomResult = z.infer<typeof SharedRoomResult>;
+export type LinkedRoom = NonNullable<SharedRoomResult["room"]>;
+
 export const sharedViewAccessOperations = {
   openSharedView: {
     capabilityId: "share.view.open",
@@ -7165,6 +7183,16 @@ export const sharedViewAccessOperations = {
     payload: CheckSharedViewAccessPayload,
     result: CheckSharedViewAccessResult,
     guard: "trusted-sender",
+  },
+  // Brings the Room in first, so the panel opens on its history.
+  sharedRoom: {
+    capabilityId: "share.access.read",
+    scope: "workspace",
+    channel: "desktop:shared-room",
+    payload: WorkspaceIdPayload,
+    result: SharedRoomResult,
+    guard: "active-workspace",
+    inactiveMessage: "This shared canvas is no longer open in this window.",
   },
 } satisfies OperationTable;
 

@@ -294,6 +294,7 @@ export async function createSharedViewsIpcHarness(
     },
     fetchShareViewInfo: fetchInfo,
     fetchShareViewAccess: fetchAccess,
+    syncLinkedRoom: async () => null,
     fetchShareViewReach: fetchReach,
     usableRoot: roots.usableRoot,
     readdir: readDir,

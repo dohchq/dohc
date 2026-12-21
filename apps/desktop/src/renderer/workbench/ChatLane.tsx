@@ -109,6 +109,9 @@ export function ChatLane(props: {
   // One line over the composer when something stops the agent answering,
   // with the action that fixes it.
   notice?: ReactNode;
+  // Shown in place of every composer, and reactions only show, when the
+  // reader can read but not post.
+  readOnly?: ReactNode;
   selectedAgent?: Agent;
   room: {
     focusComposer?: () => void;
@@ -119,6 +122,7 @@ export function ChatLane(props: {
     picker: ReactNode;
     picture: ReactNode;
     emptyAction?: ReactNode;
+    emptyLabel?: string;
     replyDraft: (messageId: string) => TextDraft;
   };
   // A message to land on once it loads, such as the reply a notice named.
@@ -516,7 +520,7 @@ export function ChatLane(props: {
       ? {
           reactions: view.reactions.reactions,
           viewerAuthorId,
-          readOnly: false,
+          readOnly: props.readOnly !== undefined,
           onToggle: view.reactions.toggle,
         }
       : undefined;
@@ -769,7 +773,7 @@ export function ChatLane(props: {
         deleteAction={messageDelete.action}
         asking={props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
-        replyNotice={props.asking ? <></> : undefined}
+        replyNotice={props.readOnly ?? (props.asking ? <></> : undefined)}
         replyDraftStore={room.replyDraft}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
@@ -779,7 +783,7 @@ export function ChatLane(props: {
         loading={loading}
         emptyPicture={room.picture}
         emptyAction={room.emptyAction}
-        emptyLabel="Send a message to the Room"
+        emptyLabel={room.emptyLabel ?? "Send a message to the Room"}
         failed={
           failed ? (
             <RetryRow testId="chats-lane-retry" onRetry={readAgain}>
@@ -821,6 +825,16 @@ export function ChatLane(props: {
         }
         notice={props.notice}
         centerNoticeWhenEmpty
+        composerNotice={
+          props.readOnly === undefined ? undefined : (
+            <p
+              className="mx-5 mb-3 text-sm text-muted-foreground"
+              data-testid="chats-lane-read-only"
+            >
+              {props.readOnly}
+            </p>
+          )
+        }
         composer={(inset) => (
           <>
             {batch.active && batch.polls.length > 0 ? (

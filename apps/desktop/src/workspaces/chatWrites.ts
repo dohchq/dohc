@@ -23,6 +23,7 @@ import { assertJoinedChannelWritable, joinedSharedChannelForWireId } from "./sha
 import { shareViewIsPresent } from "./shareViewMarker";
 import { logUnlessClosedCopy } from "./shareViewRebuild";
 import { recordedShareSelector } from "./shareViewRecords";
+import type { LinkedRoom } from "./linkedRoom";
 import {
   joinedByAccount,
   shareViewTakesPosts,
@@ -149,6 +150,8 @@ interface Admission {
   // thread's place, a channel's kind and its wire id never change, so
   // admission decides it once. Its level can change, so commit reads it again.
   inReach: boolean;
+  // A received canvas's Room, which its read-write chat grant admitted.
+  linkedRoom: boolean;
   place: TargetPlace;
   generation: number;
   stamp: string | null | undefined;
@@ -275,6 +278,8 @@ export function createChatWrites(dependencies: {
   // Where a file sits now in a joined workspace's store, or null when it
   // sits nowhere. A file's thread takes the level at that path.
   currentPathOf(workspaceId: string, objectId: string): Promise<string | null>;
+  // A received canvas's Room, as the relay states it now (`resolveLinkedRoom`).
+  linkedRoomFor?(workspaceId: string): Promise<LinkedRoom | null>;
 }) {
   const {
     findWorkspace,
@@ -314,10 +319,10 @@ export function createChatWrites(dependencies: {
     recordedShareSelector(findWorkspace(workspaceId)?.shareView?.grantedSelector)
       ?.wholeWorkspace === true;
 
-  function chatWorkspace(workspaceId: string): ChatWorkspace {
+  function chatWorkspace(workspaceId: string, linkedRoom = false): ChatWorkspace {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) throw new Error("This workspace is not open. Open it again.");
-    if (shareViewIsPresent(workspace.shareView) && !viewPosts(workspace)) {
+    if (shareViewIsPresent(workspace.shareView) && !viewPosts(workspace) && !linkedRoom) {
       const pin = recordedShareSelector(workspace.shareView?.grantedSelector);
       throw new SharedFileReadOnlyError(
         pin?.wholeWorkspace !== true
@@ -332,8 +337,12 @@ export function createChatWrites(dependencies: {
 
   // The admitted workspace for one write. In a joined workspace only a Group
   // or a file's thread takes it.
-  function writableWorkspace(workspaceId: string, inReach: boolean): ChatWorkspace {
-    const workspace = chatWorkspace(workspaceId);
+  function writableWorkspace(
+    workspaceId: string,
+    inReach: boolean,
+    linkedRoom = false,
+  ): ChatWorkspace {
+    const workspace = chatWorkspace(workspaceId, linkedRoom);
     if (shareViewIsPresent(workspace.shareView) && !inReach) {
       throw new SharedFileReadOnlyError(
         isMembership(workspaceId)
@@ -456,7 +465,10 @@ export function createChatWrites(dependencies: {
         : channel
           ? await store.getChannelWireId({ workspaceId, channelId: channel.id })
           : null;
-    refuseChatFileLinks(chatFileLinkScope(chatWorkspace(workspaceId), channel, wireId), texts);
+    refuseChatFileLinks(
+      chatFileLinkScope(chatWorkspace(workspaceId, admission.linkedRoom), channel, wireId),
+      texts,
+    );
   }
 
   // Synchronous: it reads the registry and the session as they are now, and
@@ -470,11 +482,12 @@ export function createChatWrites(dependencies: {
     generation: number,
     inReach: boolean,
     stamp?: string | null,
+    linkedRoom = false,
   ): string | undefined {
     if (stamp !== undefined && (sessionChanging() || currentSessionKey() !== stamp)) {
       throw Object.assign(new Error(SESSION_CHANGED), { code: CHAT_SESSION_HELD });
     }
-    const workspace = writableWorkspace(place.workspaceId, inReach);
+    const workspace = writableWorkspace(place.workspaceId, inReach, linkedRoom);
     const joinedChannel =
       channelWireId === undefined
         ? null
@@ -499,6 +512,21 @@ export function createChatWrites(dependencies: {
     return authorUserId;
   }
 
+  // A received canvas posts only in its own Room, and only while the relay
+  // says the Room's grant is read-write. Asked on every write.
+  async function postsInLinkedRoom(
+    place: ChatWritePlace,
+    target: ChatRelayIdentityTarget,
+  ): Promise<boolean> {
+    const workspace = findWorkspace(place.workspaceId);
+    if (!workspace || !shareViewIsPresent(workspace.shareView) || isMembership(place.workspaceId))
+      return false;
+    const room = await dependencies.linkedRoomFor?.(place.workspaceId);
+    return (
+      room?.access === "read-write" && (await lookUpWireId(place, target)) === room.channelWireId
+    );
+  }
+
   // Refuses a received share before any await, then fixes the session the
   // write runs under. A session replaced while the target resolves refuses.
   async function admit(
@@ -506,9 +534,17 @@ export function createChatWrites(dependencies: {
     target: ChatRelayIdentityTarget,
     stamp?: string | null,
   ): Promise<Admission> {
-    const joinedWorkspace = shareViewIsPresent(chatWorkspace(place.workspaceId).shareView);
-    // A path share posts on its files' threads only, and a channel is none.
-    if (joinedWorkspace && "channelId" in target && !isMembership(place.workspaceId)) {
+    const linkedRoom = await postsInLinkedRoom(place, target);
+    const joinedWorkspace = shareViewIsPresent(
+      chatWorkspace(place.workspaceId, linkedRoom).shareView,
+    );
+    // A path share posts on its files' threads only, and in its own Room.
+    if (
+      joinedWorkspace &&
+      !linkedRoom &&
+      "channelId" in target &&
+      !isMembership(place.workspaceId)
+    ) {
       writableWorkspace(place.workspaceId, false);
     }
     await warmCredentials();
@@ -517,12 +553,13 @@ export function createChatWrites(dependencies: {
       joinedWorkspace || hasJoinedChannels(place.workspaceId)
         ? await lookUpWireId(place, target)
         : undefined;
-    const targetPlace = joinedWorkspace
-      ? await targetPlaceOf(place, target, channelWireId ?? null)
-      : null;
+    const targetPlace =
+      joinedWorkspace && !linkedRoom
+        ? await targetPlaceOf(place, target, channelWireId ?? null)
+        : null;
     const at = await levelPlaceOf(place.workspaceId, targetPlace);
-    const inReach = joinedWorkspace && takesPostsAt(place.workspaceId, at);
-    const authorUserId = check(place, channelWireId, generation, inReach, stamp);
+    const inReach = linkedRoom || (joinedWorkspace && takesPostsAt(place.workspaceId, at));
+    const authorUserId = check(place, channelWireId, generation, inReach, stamp, linkedRoom);
     const credentials = currentCredentials();
     const actorCredentials =
       credentials === null
@@ -535,6 +572,7 @@ export function createChatWrites(dependencies: {
       target,
       channelWireId,
       inReach,
+      linkedRoom,
       place: targetPlace,
       generation,
       stamp,
@@ -562,10 +600,17 @@ export function createChatWrites(dependencies: {
     }
     // Where the file sits now. Its level is read below, with the check.
     const at = admission.inReach ? await levelPlaceOf(place.workspaceId, admission.place) : null;
-    const inReach = admission.inReach && takesPostsAt(place.workspaceId, at);
+    const inReach =
+      admission.linkedRoom || (admission.inReach && takesPostsAt(place.workspaceId, at));
     if (
-      check(place, admission.channelWireId, admission.generation, inReach, admission.stamp) !==
-      expected.authorUserId
+      check(
+        place,
+        admission.channelWireId,
+        admission.generation,
+        inReach,
+        admission.stamp,
+        admission.linkedRoom,
+      ) !== expected.authorUserId
     ) {
       throw new Error(SESSION_CHANGED);
     }
@@ -765,8 +810,10 @@ export function createChatWrites(dependencies: {
         }
       }
     }
-    const wakeAgentIds =
-      input.writer.via === "renderer"
+    // A post in someone else's Room wakes no agent: only its owner starts theirs.
+    const wakeAgentIds = admission.linkedRoom
+      ? []
+      : input.writer.via === "renderer"
         ? await agentIdsToWake(userText, dmAgentId, [...answered])
         : input.writer.via === "app"
           ? [input.writer.agentId]

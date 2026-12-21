@@ -856,6 +856,7 @@ import { createExactMountOperationRunner } from "./workspaces/exactMountOperatio
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
+import { resolveLinkedRoom, type LinkedRoom } from "./workspaces/linkedRoom";
 import { createMoveAcceptedEditsGuard } from "./workspaces/moveAcceptedEditsGuard";
 import { createRelayLogWait } from "./workspaces/relayLogWait";
 import {
@@ -8195,18 +8196,71 @@ function shareViewChatPush(
     });
 }
 
-async function pushShareViewChat(workspaceId: string): Promise<unknown> {
+// A received canvas's Room, under its own chat grant: the view's own posts
+// go first, then the Room comes in. Null when the relay doesn't confirm it.
+async function syncLinkedRoom(
+  workspace: RegistryEntry & { attachmentId?: symbol },
+  relay: { baseUrl: string; token: string },
+): Promise<LinkedRoom | null> {
+  const room = workspace.shareView
+    ? await resolveLinkedRoom(
+        { workspaceId: workspace.workspaceId, shareView: workspace.shareView },
+        { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
+      )
+    : null;
+  if (!room) return null;
+  const client = receivedShareEngine.relayFor({
+    engineWorkspaceId: workspace.workspaceId,
+    rootPath: workspace.rootPath,
+    ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
+    relay,
+  });
+  const channel = { shareId: room.roomShareId, channelWireId: room.channelWireId };
+  if (room.access === "read-write") await client.pushSharedChannel(channel);
+  if ((await client.pullSharedChannel(channel)).applied > 0) {
+    signalChatWrite(workspace.workspaceId);
+    notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+  }
+  return room;
+}
+
+async function withReceivedRelay<Result>(
+  workspaceId: string,
+  work: (
+    workspace: RegistryEntry & { attachmentId?: symbol },
+    relay: { baseUrl: string; token: string },
+  ) => Promise<Result> | null,
+): Promise<Result | null> {
   await warmCredentialCache();
   return await workspaceAuthorities.withAuthority(workspaceId, async (lease) => {
     const workspace = canonicalWorkspaceFor(lease);
     const credentials = cachedCredentials;
     const view = workspace.shareView;
     if (!view || !joinedByAccount(view, credentials)) return null;
-    return await shareViewChatPush(workspace, {
+    return await work(workspace, { baseUrl: credentials.relayUrl, token: credentials.token });
+  });
+}
+
+const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
+  withReceivedRelay<unknown>(
+    workspaceId,
+    (workspace, relay) => shareViewChatPush(workspace, relay) ?? syncLinkedRoom(workspace, relay),
+  );
+
+// The write gate's question, asked on each write without holding the workspace.
+async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
+  await warmCredentialCache();
+  const view = findWorkspace(workspaceId)?.shareView;
+  const credentials = cachedCredentials;
+  if (!view || !joinedByAccount(view, credentials)) return null;
+  return await resolveLinkedRoom(
+    { workspaceId, shareView: view },
+    {
       baseUrl: credentials.relayUrl,
       token: credentials.token,
-    });
-  });
+      fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
+    },
+  );
 }
 
 const chatWrites = createChatWrites({
@@ -8236,6 +8290,7 @@ const chatWrites = createChatWrites({
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
   syncSharedChannelsForChatTarget,
   pushShareViewChat,
+  linkedRoomFor,
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
@@ -9584,16 +9639,15 @@ function createShareViewFilesForOperation(operation: DesktopWorkspaceOperation):
       // left in its store. A refusal or outage keeps the post queued and
       // never fails the pull.
       if (target.kind === "standalone") {
-        const workspace = currentWorkspace();
-        await shareViewChatPush(
-          {
-            ...workspace,
-            workspaceId: target.storeWorkspaceId,
-            rootPath: target.rootPath,
-            ...(target.attachmentId ? { attachmentId: target.attachmentId } : {}),
-          },
-          relay,
-        )?.catch((error: unknown) => console.error("[desktop] joined workspace chat push:", error));
+        const workspace = {
+          ...currentWorkspace(),
+          workspaceId: target.storeWorkspaceId,
+          rootPath: target.rootPath,
+          ...(target.attachmentId ? { attachmentId: target.attachmentId } : {}),
+        };
+        await (shareViewChatPush(workspace, relay) ?? syncLinkedRoom(workspace, relay)).catch(
+          (error: unknown) => console.error("[desktop] joined workspace chat push:", error),
+        );
       }
       return pulled;
     },
@@ -13969,6 +14023,7 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
+    syncLinkedRoom: (workspaceId) => withReceivedRelay(workspaceId, syncLinkedRoom),
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,

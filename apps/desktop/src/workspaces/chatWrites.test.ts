@@ -21,6 +21,7 @@ import {
   answerWithReply,
 } from "@dohc/workspace-operations/chat-writes";
 import type { CloudCredentials } from "./cloudCredentialStore";
+import type { LinkedRoom } from "./linkedRoom";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
 import { createShareRosters } from "../automations/shareRoster";
@@ -212,7 +213,10 @@ function fixture() {
     list: async (_workspaceId: string, _signal?: AbortSignal): Promise<{ kind: string } | void> =>
       undefined,
   };
+  const room: { now: LinkedRoom | null } = { now: null };
+  const linkedRoomFor = vi.fn(async () => room.now);
   const writes = createChatWrites({
+    linkedRoomFor,
     readRoomAgents: async () => [
       { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
       { id: "default", ...testAgent({ enabled: false }) },
@@ -261,6 +265,8 @@ function fixture() {
     return [{ objectId: "object", pathHint: "notes.md" }];
   });
   return {
+    room,
+    linkedRoomFor,
     events,
     row,
     rooms,
@@ -596,6 +602,113 @@ describe("chat writes", () => {
         expectNothingWritten(test);
         expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
       }
+    });
+  });
+
+  describe("a received canvas's Room", () => {
+    const ROOM_CLOSED = "In a shared view you can comment on its files only.";
+    const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+    const ROOM: LinkedRoom = {
+      roomShareId: "room-share",
+      fileShareId: "canvas-share",
+      ownerWorkspaceId: `share-source:v1:${"a".repeat(64)}`,
+      channelWireId: "wire",
+      granterUserId: "owner",
+      recipientUserId: "user-1",
+      access: "read-write",
+      grant: { grantId: "room-grant", generation: 1 },
+    };
+    function recipient(room: LinkedRoom | null = ROOM) {
+      const test = fixture();
+      delete test.row.remote;
+      test.row.shareView = {
+        shareId: "canvas-share",
+        granterUserId: "owner",
+        granterEmail: null,
+        genericChatWritable: false,
+        relayUrl: "https://relay.test",
+        recipientUserId: "user-1",
+        grantedSelector: { paths: [CANVAS], versionId: null, access: "comment" },
+      };
+      test.room.now = room;
+      return test;
+    }
+    const post = (test: ReturnType<typeof fixture>, body = "Hi") =>
+      test.writes.sendMessage(test.place, {
+        writer: PERSON,
+        threadId: "thread",
+        body,
+        resolveAttachments: test.attachments,
+      });
+
+    it("posts and starts threads there as the recipient, waking no agent", async () => {
+      const test = recipient();
+      await post(test, "@nova @codex can you check stock?");
+      await test.writes.startThread(test.place, {
+        writer: PERSON,
+        channelId: "channel",
+        body: "@nova new thread",
+        resolveAttachments: test.attachments,
+      });
+      for (const written of [
+        test.store.sendMessage.mock.calls[0]![0],
+        test.store.startChannelThread.mock.calls[0]![0],
+      ]) {
+        expect(written.authorUserId).toBe("user-1");
+        expect(written).not.toHaveProperty("wakeAgentIds");
+      }
+      expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace");
+      expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
+    });
+
+    it("leaves a post in the person's own home alone, waking its agent", async () => {
+      const test = fixture();
+      test.channel.type = "chat";
+      test.room.now = ROOM;
+      await test.writes.startThread(test.place, {
+        writer: PERSON,
+        channelId: "channel",
+        lane: "chat",
+        body: "Hello @codex",
+        resolveAttachments: test.attachments,
+      });
+      expect(test.store.startChannelThread.mock.calls[0]?.[0].wakeAgentIds).toEqual(["codex"]);
+      expect(test.linkedRoomFor).not.toHaveBeenCalled();
+    });
+
+    it("asks the relay on every post, and stops when the Room goes to View", async () => {
+      const test = recipient();
+      await post(test);
+      test.room.now = { ...ROOM, access: "read-only" };
+      await expect(post(test)).rejects.toThrow(ROOM_CLOSED);
+      expect(test.linkedRoomFor).toHaveBeenCalledTimes(2);
+      expect(test.store.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["the relay can't confirm the Room", null],
+      ["the Room is read-only", { ...ROOM, access: "read-only" as const }],
+      ["the post is in another channel", { ...ROOM, channelWireId: "room-wire" }],
+    ])("refuses a post when %s", async (_why, room) => {
+      const test = recipient(room);
+      await expect(post(test)).rejects.toThrow(ROOM_CLOSED);
+      expectNothingWritten(test);
+    });
+
+    it("refuses a post from another account than the one that received it", async () => {
+      const test = recipient();
+      test.setCredentials(signedIn("user-2"));
+      await expect(post(test)).rejects.toThrow();
+      expectNothingWritten(test);
+    });
+
+    it("reacts there as the recipient, until the Room goes to View", async () => {
+      const test = recipient();
+      await test.writeEach.react();
+      expect(test.store.setReaction.mock.calls[0]![0].author.authorId).toBe("user-1");
+      test.room.now = { ...ROOM, access: "read-only" };
+      await expect(test.writeEach.toggle()).rejects.toThrow(ROOM_CLOSED);
+      expect(test.store.setReaction).toHaveBeenCalledTimes(1);
     });
   });
 

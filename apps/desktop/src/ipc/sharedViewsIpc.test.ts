@@ -126,6 +126,7 @@ describe("registered received-view handlers", () => {
       sharedViewAccessOperations.dismissShareCaptureNotice.channel,
       sharedViewAccessOperations.dismissAccessSavedNotice.channel,
       sharedViewAccessOperations.checkSharedViewAccess.channel,
+      sharedViewAccessOperations.sharedRoom.channel,
     ]);
     for (const channel of h.handlers.keys())
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
