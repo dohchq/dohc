@@ -18,6 +18,40 @@ const {
 } = datasetAutomationFixture();
 
 describe("named shared document Buttons on the desktop host", () => {
+  it("keeps the granted operation and skips the owner's agent on a relayed press", async () => {
+    const f = await sharedButtonWorld(
+      "      - wake-agent: Check\n        person: user-owner\n      - set: {Status: Done}",
+      {
+        roster: {
+          kind: "owner",
+          ownerUserId: "user-owner",
+          grants: [
+            {
+              grantId: "g-recipient",
+              recipientUserId: "user-recipient",
+              recipientEmail: null,
+              files: { paths: ["Log"], versionId: null, access: "edit" },
+              chat: null,
+            },
+          ],
+        },
+      },
+    );
+    const inspection = await f.executor.inspectRelayed(f.input.pressId);
+    expect(f.errors).toEqual([]);
+    expect(inspection).toMatchObject({ kind: "ready" });
+    await f.executor.pressRelayed(f.input, () => undefined);
+    await f.until(
+      () => f.engineClaims[0]?.state === "done" || f.engineClaims[0]?.state === "failed",
+    );
+    expect(f.engineClaims[0]).toMatchObject({ state: "done" });
+    expect(f.documents.get("source")?.status).toBe("Done");
+    expect(f.messages).toEqual([]);
+    expect((await f.executor.runs(f.input.automationId)).runs[0]?.writes).toContainEqual({
+      kind: "wake-skipped",
+    });
+    await f.executor.dispose();
+  });
   it("requires the implicit read and refuses a forged identity", async () => {
     const f = await sharedButtonWorld(
       "      - add-record: {Status: Open}\n        collection: Budget\n        operation: invoices.create\n        as: added\n      - set: {Status: Done}\n        records: added\n        operation: invoices.status",

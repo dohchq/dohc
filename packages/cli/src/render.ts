@@ -368,6 +368,8 @@ function changeText(change: AutomationRunChange): string {
       return `kept ${change.field} on record ${change.recordId} as someone changed it: ${json(change.current)}, not ${json(change.planned)}`;
     case "dataset-skipped":
       return `skipped record ${change.recordId}: ${lineSafe(change.reason)}`;
+    case "wake-skipped":
+      return "Skipped your agent because dohc couldn’t verify that you or your schedule started this run.";
     case "message":
       return `posted to ${lineSafe(change.name)} · ${change.messageId}`;
     case "notice":

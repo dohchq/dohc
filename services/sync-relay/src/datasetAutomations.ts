@@ -67,6 +67,7 @@ export function createDatasetAutomationAuthority(current: () => void, storage: S
       return {
         caller: { kind: "automation", automationId: held.context.automationId },
         chainDepth: held.context.depth,
+        parentClaimId: held.context.claimId,
         ...(held.context.person === null ? {} : { person: held.context.person }),
         authorizeOperation: held.context.authorizeOperation,
         principalKey: createHash("sha256")

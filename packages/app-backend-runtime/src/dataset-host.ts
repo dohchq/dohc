@@ -264,6 +264,8 @@ export interface DatasetAuthority {
    * those callers, refused for any other.
    */
   chainDepth?: number;
+  /** From the host's automation context. Older commits and Undo can have no parent. */
+  parentClaimId?: string;
   /**
    * Set only when the owner's agent writes, directly or through an app, with
    * the chain depth its run's writes declare: 0 outside a chain, and the id
@@ -536,6 +538,7 @@ function actor(authority: DatasetAuthority): DatasetActor {
       kind: "automation",
       automationId: authority.caller.automationId,
       depth: authority.chainDepth!,
+      ...(authority.parentClaimId ? { parentClaimId: authority.parentClaimId } : {}),
       ...person,
     };
   if (authority.caller.kind === "webhook")
@@ -758,6 +761,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       authorityToken:
         result.authorityToken === undefined ? undefined : text(result.authorityToken, 1024),
       chainDepth: chainDepth(result.chainDepth, caller),
+      parentClaimId: caller.kind === "automation" ? result.parentClaimId : undefined,
       agent: agent(result.agent, caller),
       person: person(result.person, caller),
       authorizeOperation: result.authorizeOperation,

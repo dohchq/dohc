@@ -93,6 +93,8 @@ export function replicaAutomationChat(input: {
       const authorOwnerDisplayName = await input.ownerName();
       run.throwIfAborted();
       if (message.target.kind === "agent") {
+        if (savedRun.wakeFor !== replica.ownerUserId)
+          throw new Error("This wake does not belong to the workspace owner.");
         const posted = input.storage.postAutomationWake({
           workspaceId,
           ownerUserId: replica.ownerUserId,

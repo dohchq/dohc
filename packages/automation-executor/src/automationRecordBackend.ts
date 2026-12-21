@@ -320,6 +320,8 @@ export async function prepareRecordBackend(
     if (!(await resolves(...savedRules))) return { outcome: failed(RULES_CHANGED_ERROR) };
   }
   const readable = new Set<string>();
+  if (!input.ownerStarted)
+    inventory.reach = inventory.reach.filter((step) => step.kind !== "personal");
   // Existing messages need no new permission. Unsent saved messages check
   // their own reach against the current roster immediately before sending.
   if (current !== null)
@@ -1465,6 +1467,10 @@ export async function prepareRecordBackend(
           },
         ];
       }
+      // Keep the receipt for a message already sent. A saved plan may
+      // predate the origin check, so check again before sending a new wake.
+      if (effect.kind === "wake-skipped" || (effect.kind === "wake" && !input.ownerStarted))
+        return [{ kind: "wake-skipped" }];
       if (effect.kind === "message" && effect.to.kind === "direct-message") {
         return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
       }

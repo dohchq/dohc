@@ -25,6 +25,8 @@ automations:
     name: Finish
     when: {button: Finish}
     do:
+      - wake-agent: Review this task
+        person: e2e-granter
       - set: {Status: Done}
   - id: fail
     name: Fail
@@ -283,6 +285,21 @@ test("@two-client shared Buttons use host identity and show the named presser in
         timeout: 120_000,
       })
       .toContain("Status: Done");
+    await expect
+      .poll(() =>
+        owner!.page.evaluate(
+          async (input) => {
+            const result = await (
+              window as unknown as { dohcDesktop: DohcDesktopBridge }
+            ).dohcDesktop.listCollectionAutomationRuns(input);
+            return result.status === "listed"
+              ? result.runs[0]?.writes.map((write) => write.kind)
+              : [];
+          },
+          { workspaceId, automationId: `collection:${ownerCollection.objectId}#finish` },
+        ),
+      )
+      .toEqual(["wake-skipped", "field"]);
     const history = await owner.page.evaluate(
       async (input) =>
         (

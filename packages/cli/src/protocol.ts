@@ -2767,6 +2767,7 @@ const automationRunChangeSchema = z.discriminatedUnion("kind", [
       reason: z.string(),
     })
     .strict(),
+  z.object({ kind: z.literal("wake-skipped") }).strict(),
   z.object({ kind: z.literal("message"), messageId: z.string(), name: z.string() }).strict(),
   z.object({ kind: z.literal("notice"), noticeId: z.string(), name: z.string() }).strict(),
   z

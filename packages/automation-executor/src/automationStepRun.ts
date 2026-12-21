@@ -149,6 +149,7 @@ export interface StepBackend {
 export type EffectMode = "fresh" | "may-have-landed" | "resumed";
 
 export interface StepRunInput {
+  ownerStarted?: boolean;
   automation: RunContext["automation"];
   collection: ReachCollection;
   roster: Exclude<ReachRoster, { kind: "unknown" }>;
@@ -411,6 +412,10 @@ async function walkSteps(
     entry: OrderedStep,
   ): Promise<{ step: StoredStep } | { outcome: CollectionAutomationRunOutcome }> => {
     const { ordinal, step } = entry;
+    // A skipped wake has no text to evaluate. A missing field or invalid
+    // expression in that text must not prevent subsequent steps.
+    if (step.kind === "wake-agent" && !input.ownerStarted)
+      return { step: { ordinal, effects: [{ kind: "wake-skipped" }] } };
     const timing = { findMs: 0, planMs: 0 };
     let stage: keyof typeof timing = "findMs";
     let since = dependencies.nowMs();
