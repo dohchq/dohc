@@ -762,6 +762,17 @@ describe("chat writes", () => {
       expect(test.linkedRoomFor).not.toHaveBeenCalled();
     });
 
+    it("asks the relay nothing for a share of a canvas and another path, which comes with no Room", async () => {
+      const test = recipient();
+      test.row.shareView!.grantedSelector = {
+        paths: [CANVAS, "notes"],
+        versionId: null,
+        access: "comment",
+      };
+      await post(test).catch(() => undefined);
+      expect(test.linkedRoomFor).not.toHaveBeenCalled();
+    });
+
     it("posts with a file link in the Room at Comment while the canvas itself is at View", async () => {
       const test = recipient();
       test.row.shareView!.grantedSelector = {
