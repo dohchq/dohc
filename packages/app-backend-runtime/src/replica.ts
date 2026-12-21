@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { lstat, mkdtemp, open, readdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -28,6 +28,7 @@ export {
 import {
   openPersistentAppBackend,
   PersistentRuntimeError,
+  type CommittedChangeset,
   type PersistentAppBackend,
   type PersistentRuntimeOptions,
   type PersistentSqlParam,
@@ -43,7 +44,11 @@ export {
 export type { PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
 import type { JsonValue } from "./protocol.js";
 import type { DatasetReplicaCapture, DatasetReplicaPage } from "./replica-host.js";
-import { createReplayBatch } from "./persistent-protocol.js";
+import {
+  createReplayBatch,
+  REPLAY_BATCH_BYTES,
+  REPLAY_BATCH_EVENTS,
+} from "./persistent-protocol.js";
 import { createReplicaReadPool } from "./replica-read-pool.js";
 
 type Checkpoint = Extract<JournalExportRecord, { kind: "checkpoint" }>;
@@ -67,20 +72,53 @@ export interface DatasetReplicaState {
   checkpoint: Checkpoint;
   savedAtMs: number;
 }
+interface StoredReplicaJson {
+  snapshot: string;
+  sha256: string;
+  checkpoint: Checkpoint;
+  /** The base snapshot file's cursor, kept in `cursor` for downgrade compatibility. */
+  cursor: DatasetCursor;
+  /** The current committed head cursor after replaying `tail`. Present on all v2 rows. */
+  head?: DatasetCursor;
+  savedAtMs: number;
+}
 interface StoredReplica extends DatasetReplicaState {
   snapshot: string;
   sha256: string;
+  snapshotCursor: DatasetCursor;
+  tailCount: number;
+  tailBytes: number;
+}
+interface SnapshotStamp {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
 }
 interface ReplicaReadWorker {
   active: PersistentAppBackend;
+  directory: string;
   snapshot: string;
   sha256: string;
+  snapshotCursor: DatasetCursor;
   cursor: DatasetCursor;
+  stamp: SnapshotStamp;
   close(): Promise<void>;
 }
 const readWorkers = createReplicaReadPool<ReplicaReadWorker>();
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex"),
-  CHUNK = 1024 * 1024;
+  CHUNK = 1024 * 1024,
+  MAX_TAIL_EVENTS = Math.min(64, REPLAY_BATCH_EVENTS),
+  MAX_TAIL_BYTES = Math.min(4 * CHUNK, REPLAY_BATCH_BYTES);
+const DIGEST_RE = /^[a-f0-9]{64}$/;
+const WARM_RETRYABLE_CODES = new Set(["worker_stopped", "worker_closed", "worker_stalled"]);
+const sameStamp = (a: SnapshotStamp, b: SnapshotStamp) =>
+  a.dev === b.dev &&
+  a.ino === b.ino &&
+  a.size === b.size &&
+  a.mtimeNs === b.mtimeNs &&
+  a.ctimeNs === b.ctimeNs;
 async function sync(path: string, flags: "r" | "r+") {
   const handle = await open(path, flags);
   try {
@@ -116,7 +154,22 @@ export async function createDatasetReplica(options: {
   const db = new DatabaseSync(join(root, "replica.sqlite"));
   try {
     db.exec(
-      "PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS copy(id INTEGER PRIMARY KEY CHECK(id=1),binding TEXT NOT NULL,state TEXT NOT NULL) STRICT; BEGIN IMMEDIATE; COMMIT;",
+      `PRAGMA locking_mode=EXCLUSIVE;
+      PRAGMA journal_mode=WAL;
+      PRAGMA synchronous=FULL;
+      PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS copy(id INTEGER PRIMARY KEY CHECK(id=1),binding TEXT NOT NULL,state TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS tail(
+        revision INTEGER PRIMARY KEY NOT NULL,
+        digest TEXT NOT NULL,
+        previous_digest TEXT NOT NULL,
+        changeset_sha256 TEXT NOT NULL,
+        changeset BLOB NOT NULL
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS copy_delete_tail AFTER DELETE ON copy BEGIN
+        DELETE FROM tail;
+      END;
+      BEGIN IMMEDIATE; COMMIT;`,
     );
   } catch (error) {
     db.close();
@@ -138,41 +191,164 @@ export async function createDatasetReplica(options: {
     options.assertOwner();
     signal?.throwIfAborted();
   }
+  function damaged(): never {
+    throw Error("The Collection copy is damaged. Download it again.");
+  }
   function read(): StoredReplica | null {
     authorize();
     const row = db.prepare("SELECT binding,state FROM copy WHERE id=1").get();
     if (!row) return null;
     if (row.binding !== binding)
       throw Error("This Collection copy belongs to another owner or server.");
-    const value = JSON.parse(String(row.state)) as StoredReplica;
-    const cursor = parseRecoveryCursor(value.cursor),
-      checkpoint = parseRecoveryJournalRecord(value.checkpoint);
+    const value = JSON.parse(String(row.state)) as StoredReplicaJson;
+    const snapshotCursor = parseRecoveryCursor(value.cursor),
+      checkpoint = parseRecoveryJournalRecord(value.checkpoint),
+      cursor = value.head === undefined ? snapshotCursor : parseRecoveryCursor(value.head);
     if (
       checkpoint.kind !== "checkpoint" ||
+      !sameScope(snapshotCursor, options.scope) ||
       !sameScope(cursor, options.scope) ||
+      !sameEpoch(snapshotCursor, checkpoint.cursor) ||
       !sameEpoch(cursor, checkpoint.cursor) ||
-      cursor.revision < checkpoint.cursor.revision ||
+      snapshotCursor.revision < checkpoint.cursor.revision ||
+      cursor.revision < snapshotCursor.revision ||
+      (cursor.revision === snapshotCursor.revision &&
+        !equalRecoveryCursor(cursor, snapshotCursor)) ||
       !/^[a-f0-9-]{36}\.sqlite$/.test(value.snapshot) ||
-      !/^[a-f0-9]{64}$/.test(value.sha256)
+      !DIGEST_RE.test(value.sha256)
     )
-      throw Error("The Collection copy is damaged. Download it again.");
-    return { ...value, cursor, checkpoint };
+      damaged();
+    const stats = db
+      .prepare(
+        "SELECT count(*) AS n, min(revision) AS lo, max(revision) AS hi, coalesce(sum(length(changeset)),0) AS bytes FROM tail",
+      )
+      .get() as { n: number; lo: number | null; hi: number | null; bytes: number };
+    const expectedTail = cursor.revision - snapshotCursor.revision;
+    if (
+      stats.n !== expectedTail ||
+      expectedTail > MAX_TAIL_EVENTS ||
+      stats.bytes > MAX_TAIL_BYTES ||
+      (expectedTail > 0 &&
+        (stats.lo !== snapshotCursor.revision + 1 || stats.hi !== cursor.revision))
+    )
+      damaged();
+    return {
+      snapshot: value.snapshot,
+      sha256: value.sha256,
+      checkpoint,
+      snapshotCursor,
+      cursor,
+      savedAtMs: value.savedAtMs,
+      tailCount: stats.n,
+      tailBytes: stats.bytes,
+    };
+  }
+  function readTailEvents(state: StoredReplica): CommittedChangeset[] {
+    if (state.tailCount === 0) return [];
+    const rows = db
+      .prepare(
+        "SELECT revision,digest,previous_digest,changeset_sha256,changeset FROM tail ORDER BY revision",
+      )
+      .all();
+    if (rows.length !== state.tailCount) damaged();
+    const events: CommittedChangeset[] = [];
+    let prevRevision = state.snapshotCursor.revision,
+      prevDigest = state.snapshotCursor.digest,
+      totalBytes = 0;
+    for (const row of rows) {
+      const rev = Number(row.revision),
+        dig = String(row.digest),
+        prev = String(row.previous_digest),
+        csSha = String(row.changeset_sha256),
+        raw = row.changeset;
+      if (
+        !Number.isSafeInteger(rev) ||
+        rev !== prevRevision + 1 ||
+        prev !== prevDigest ||
+        !DIGEST_RE.test(dig) ||
+        !DIGEST_RE.test(csSha) ||
+        !(raw instanceof Uint8Array)
+      )
+        damaged();
+      const changeset = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      totalBytes += changeset.byteLength;
+      if (totalBytes > MAX_TAIL_BYTES || hash(changeset) !== csSha) damaged();
+      events.push({
+        revision: rev,
+        digest: dig,
+        previousDigest: prev,
+        changesetSha256: csSha,
+        changeset,
+      });
+      prevRevision = rev;
+      prevDigest = dig;
+    }
+    if (prevRevision !== state.cursor.revision || prevDigest !== state.cursor.digest) damaged();
+    return events;
   }
   function enqueue<T>(run: () => Promise<T>): Promise<T> {
     const result = pending.then(run, run);
     pending = result.catch(() => {});
     return result;
   }
-  async function digestFile(path: string, signal?: AbortSignal) {
-    const info = await lstat(path);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > maximum)
+  async function statSnapshot(path: string): Promise<SnapshotStamp> {
+    const info = await lstat(path, { bigint: true });
+    if (!info.isFile() || info.isSymbolicLink() || info.size > BigInt(maximum))
       throw Error("Invalid Collection copy file.");
+    return {
+      dev: info.dev,
+      ino: info.ino,
+      size: info.size,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+    };
+  }
+  async function digestFileWithStamp(
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ sha256: string; stamp: SnapshotStamp }> {
+    const before = await statSnapshot(path);
     const digest = createHash("sha256");
     for await (const bytes of createReadStream(path, { highWaterMark: CHUNK })) {
       authorize(signal);
       digest.update(bytes);
     }
-    return digest.digest("hex");
+    const after = await statSnapshot(path);
+    if (!sameStamp(before, after)) throw Error("The Collection copy changed. Download it again.");
+    return { sha256: digest.digest("hex"), stamp: after };
+  }
+  async function verifyBaseUnchanged(
+    state: StoredReplica,
+    expectedStamp: SnapshotStamp | undefined,
+    signal?: AbortSignal,
+  ): Promise<SnapshotStamp> {
+    const path = join(root, state.snapshot);
+    let current: SnapshotStamp;
+    try {
+      current = await statSnapshot(path);
+    } catch {
+      authorize(signal);
+      throw Error("The Collection copy changed. Download it again.");
+    }
+    if (expectedStamp && sameStamp(current, expectedStamp)) return current;
+    const verified = await digestFileWithStamp(path, signal).catch(() => {
+      authorize(signal);
+      throw Error("The Collection copy changed. Download it again.");
+    });
+    if (verified.sha256 !== state.sha256)
+      throw Error("The Collection copy changed. Download it again.");
+    return verified.stamp;
+  }
+  async function workerDbWithinLimit(directory: string): Promise<boolean> {
+    const main = await stat(join(directory, "app.sqlite"));
+    let total = main.size;
+    try {
+      const wal = await stat(join(directory, "app.sqlite-wal"));
+      total += wal.size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return total <= maximum;
   }
   function revision(checkpoint: Checkpoint): DatasetRevision {
     const value = parseDatasetRevision(JSON.parse(checkpoint.definitionJson));
@@ -188,12 +364,14 @@ export async function createDatasetReplica(options: {
     cursor: DatasetCursor,
     path: string,
     directory: string,
+    requireCheckpointCursor = false,
   ) {
     const approved = revision(checkpoint);
     return openPersistentAppBackend(
       {
         directory,
         checkpointPath: path,
+        requireCheckpointCursor,
         schemaSql: checkpoint.schemaSql,
         tables: approved.definition.tables.map((table) => table.sqlName),
         scope: cursor,
@@ -202,6 +380,49 @@ export async function createDatasetReplica(options: {
       },
       options.runtime,
     );
+  }
+  async function openWorkerForState(
+    state: StoredReplica,
+    directory: string,
+    signal?: AbortSignal,
+  ): Promise<{ active: PersistentAppBackend; stamp: SnapshotStamp }> {
+    authorize(signal);
+    const verified = await digestFileWithStamp(join(root, state.snapshot), signal).catch(() => {
+      authorize(signal);
+      throw Error("The Collection copy changed. Download it again.");
+    });
+    if (verified.sha256 !== state.sha256)
+      throw Error("The Collection copy changed. Download it again.");
+    const events = readTailEvents(state);
+    if (events.length && state.tailBytes > maximum) throw Error("Invalid Collection copy file.");
+    const active = await worker(
+      state.checkpoint,
+      state.snapshotCursor,
+      join(root, state.snapshot),
+      directory,
+      true,
+    );
+    try {
+      if (events.length) {
+        const applied = await active.applyBatch(events);
+        if (applied.revision !== state.cursor.revision || applied.digest !== state.cursor.digest)
+          damaged();
+        if (!(await workerDbWithinLimit(directory))) {
+          const checkPath = join(directory, "size-check.sqlite");
+          try {
+            await active.snapshot(checkPath);
+            await statSnapshot(checkPath);
+          } finally {
+            await rm(checkPath, { force: true }).catch(() => {});
+          }
+        }
+      }
+      authorize(signal);
+      return { active, stamp: verified.stamp };
+    } catch (error) {
+      await active.close().catch(() => {});
+      throw error;
+    }
   }
   async function download(
     source: DatasetReplicaSource,
@@ -240,27 +461,89 @@ export async function createDatasetReplica(options: {
     checkpoint: Checkpoint,
     cursor: DatasetCursor,
     signal?: AbortSignal,
-  ): Promise<StoredReplica> {
+  ): Promise<{ state: StoredReplica; stamp: SnapshotStamp }> {
     authorize(signal);
     const snapshot = `${randomUUID()}.sqlite`,
       path = join(root, snapshot);
-    await active.snapshot(path);
-    const sha256 = await digestFile(path, signal),
-      value = { snapshot, sha256, checkpoint, cursor, savedAtMs: Date.now() };
-    // The row below makes this file current and cleanup then deletes the previous one,
-    // so its bytes and its folder entry must reach the disk first.
-    await sync(path, "r+");
-    // Windows flushes a folder only through a handle opened for writing; POSIX cannot open one that way.
-    // As in SQLite, the folder flush is best effort: network shares and some mounts refuse it.
-    await sync(root, process.platform === "win32" ? "r+" : "r").catch((error) => {
-      if (!["EISDIR", "EINVAL", "ENOTSUP"].includes(error?.code)) throw error;
-    });
-    await readWorkers.invalidate(readWorkerKey);
+    let committed = false;
+    try {
+      await active.snapshot(path);
+      const { sha256, stamp } = await digestFileWithStamp(path, signal);
+      const value: StoredReplicaJson = {
+        snapshot,
+        sha256,
+        checkpoint,
+        cursor,
+        head: cursor,
+        savedAtMs: Date.now(),
+      };
+      // The row below makes this file current and cleanup then deletes the previous one,
+      // so its bytes and its folder entry must reach the disk first.
+      await sync(path, "r+");
+      // Windows flushes a folder only through a handle opened for writing; POSIX cannot open one that way.
+      // As in SQLite, the folder flush is best effort: network shares and some mounts refuse it.
+      await sync(root, process.platform === "win32" ? "r+" : "r").catch((error) => {
+        if (!["EISDIR", "EINVAL", "ENOTSUP"].includes(error?.code)) throw error;
+      });
+      await readWorkers.invalidate(readWorkerKey);
+      authorize(signal);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec("DELETE FROM tail");
+        db.prepare(
+          "INSERT INTO copy VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET binding=excluded.binding,state=excluded.state",
+        ).run(binding, JSON.stringify(value));
+        db.exec("COMMIT");
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+      committed = true;
+      return { state: read()!, stamp };
+    } finally {
+      if (!committed) await rm(path, { force: true }).catch(() => {});
+    }
+  }
+  async function appendTail(
+    saved: StoredReplica,
+    events: readonly CommittedChangeset[],
+    headCursor: DatasetCursor,
+    stamp: SnapshotStamp,
+    signal?: AbortSignal,
+  ): Promise<{ state: StoredReplica; stamp: SnapshotStamp }> {
+    const verifiedStamp = await verifyBaseUnchanged(saved, stamp, signal);
     authorize(signal);
-    db.prepare(
-      "INSERT INTO copy VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET binding=excluded.binding,state=excluded.state",
-    ).run(binding, JSON.stringify(value));
-    return value;
+    const value: StoredReplicaJson = {
+      snapshot: saved.snapshot,
+      sha256: saved.sha256,
+      checkpoint: saved.checkpoint,
+      cursor: saved.snapshotCursor,
+      head: headCursor,
+      savedAtMs: Date.now(),
+    };
+    const insert = db.prepare(
+      "INSERT INTO tail(revision,digest,previous_digest,changeset_sha256,changeset) VALUES(?,?,?,?,?)",
+    );
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const event of events) {
+        insert.run(
+          event.revision,
+          event.digest,
+          event.previousDigest,
+          event.changesetSha256,
+          event.changeset,
+        );
+      }
+      db.prepare(
+        "INSERT INTO copy VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET binding=excluded.binding,state=excluded.state",
+      ).run(binding, JSON.stringify(value));
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+    return { state: read()!, stamp: verifiedStamp };
   }
   async function cleanup() {
     const kept = read()?.snapshot;
@@ -269,11 +552,48 @@ export async function createDatasetReplica(options: {
         await rm(join(root, name), { force: true });
   }
   async function erase() {
-    db.prepare("DELETE FROM copy").run();
-    for (const name of await readdir(root))
-      if (/^[a-f0-9-]{36}\.sqlite$/.test(name)) await rm(join(root, name), { force: true });
+    let firstError: unknown;
+    try {
+      db.exec("BEGIN IMMEDIATE; DELETE FROM copy; DELETE FROM tail; COMMIT;");
+      db.exec("VACUUM;");
+      const checkpoint = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all()[0];
+      if (
+        checkpoint &&
+        (checkpoint.busy !== 0 || checkpoint.log !== 0 || checkpoint.checkpointed !== 0)
+      )
+        throw Error("Could not finish clearing this Collection copy.");
+    } catch (error) {
+      try {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      } catch {
+        /* Preserve the first erase error and still remove snapshot files below. */
+      }
+      firstError = error;
+    }
+    try {
+      for (const name of await readdir(root))
+        if (/^[a-f0-9-]{36}\.sqlite$/.test(name)) await rm(join(root, name), { force: true });
+    } catch (error) {
+      firstError ??= error;
+    }
+    if (firstError !== undefined) throw firstError;
   }
   try {
+    // Scrub orphaned tail rows and unzeroed deleted-cell bytes left by a downgraded build that
+    // deleted `copy` or rewrote `copy` without `head`.
+    const initialRow = db.prepare("SELECT binding,state FROM copy WHERE id=1").get();
+    if (!initialRow) {
+      db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
+      db.exec("VACUUM;");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } else if (initialRow.binding === binding) {
+      const parsed = JSON.parse(String(initialRow.state)) as Partial<StoredReplicaJson>;
+      if (parsed.head === undefined) {
+        db.exec("BEGIN IMMEDIATE; DELETE FROM tail; COMMIT;");
+        db.exec("VACUUM;");
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      }
+    }
     read();
     for (const name of await readdir(root))
       if (/^(work|worker|read)-[A-Za-z0-9]{6}$/.test(name)) {
@@ -295,28 +615,24 @@ export async function createDatasetReplica(options: {
   ): Promise<T> {
     const lease = await readWorkers.acquire(readWorkerKey, async () => {
       authorize(signal);
-      if ((await digestFile(join(root, state.snapshot), signal)) !== state.sha256)
-        throw Error("The Collection copy changed. Download it again.");
       const directory = await mkdtemp(join(root, "read-"));
-      let active: PersistentAppBackend;
+      let opened: { active: PersistentAppBackend; stamp: SnapshotStamp };
       try {
-        active = await worker(
-          state.checkpoint,
-          state.cursor,
-          join(root, state.snapshot),
-          directory,
-        );
+        opened = await openWorkerForState(state, directory, signal);
       } catch (error) {
         await rm(directory, { recursive: true, force: true });
         throw error;
       }
       return {
-        active,
+        active: opened.active,
+        directory,
         snapshot: state.snapshot,
         sha256: state.sha256,
+        snapshotCursor: state.snapshotCursor,
         cursor: state.cursor,
+        stamp: opened.stamp,
         async close() {
-          await active.close();
+          await opened.active.close();
           await rm(directory, { recursive: true, force: true });
         },
       };
@@ -327,9 +643,11 @@ export async function createDatasetReplica(options: {
       if (
         lease.value.snapshot !== state.snapshot ||
         lease.value.sha256 !== state.sha256 ||
+        !equalRecoveryCursor(lease.value.snapshotCursor, state.snapshotCursor) ||
         !equalRecoveryCursor(lease.value.cursor, state.cursor)
       )
         throw Error("The Collection copy changed. Download it again.");
+      lease.value.stamp = await verifyBaseUnchanged(state, lease.value.stamp, signal);
       const result = await run(lease.value.active);
       authorize(signal);
       return result;
@@ -366,131 +684,283 @@ export async function createDatasetReplica(options: {
           initial.kind !== "checkpoint" ||
           !sameEpoch(initial.cursor, through) ||
           initial.cursor.revision > through.revision ||
+          (initial.cursor.revision === through.revision &&
+            !equalRecoveryCursor(initial.cursor, through)) ||
           initial.byteLength > maximum
         )
           throw Error("The server sent records for another Collection copy. Download it again.");
-        let saved = read();
-        if (saved && saved.cursor.revision > through.revision)
-          throw Error("The sharing server is behind this Collection copy.");
-        if (saved && equalRecoveryCursor(saved.cursor, through))
-          return { cursor: saved.cursor, checkpoint: saved.checkpoint, savedAtMs: saved.savedAtMs };
-        const scratch = await mkdtemp(join(root, "work-"));
-        let active: PersistentAppBackend | undefined,
-          activeDirectory: string | undefined,
-          checkpoint = saved?.checkpoint ?? initial,
-          cursor = saved?.cursor ?? initial.cursor;
-        try {
-          if (saved) {
-            if ((await digestFile(join(root, saved.snapshot), signal)) !== saved.sha256)
-              throw Error("The Collection copy changed. Download it again.");
-            activeDirectory = await mkdtemp(join(root, "worker-"));
-            active = await worker(checkpoint, cursor, join(root, saved.snapshot), activeDirectory);
-          } else {
-            checkpoint = initial;
-            cursor = initial.cursor;
-            const path = await download(source, checkpoint, scratch, signal);
-            activeDirectory = await mkdtemp(join(root, "worker-"));
-            active = await worker(checkpoint, cursor, path, activeDirectory);
-            await rm(path, { force: true });
-            saved = await persist(active, checkpoint, cursor, signal);
-            await cleanup();
-          }
-          const replay = (worker: PersistentAppBackend) =>
-            createReplayBatch(
-              worker,
-              () => authorize(signal),
-              async (record) => {
-                const bytes = new Uint8Array(record.byteLength);
-                let offset = 0;
-                while (offset < bytes.length) {
-                  authorize(signal);
-                  const length = Math.min(CHUNK, bytes.length - offset),
-                    chunk = await source.blob({ record, offset, length, signal });
-                  authorize(signal);
-                  if (!(chunk instanceof Uint8Array) || chunk.length !== length)
-                    throw Error("The Collection download was interrupted. Retry it.");
-                  bytes.set(chunk, offset);
-                  offset += length;
+        const runCatchUp = async (allowWarm: boolean): Promise<DatasetReplicaState> => {
+          let saved = read();
+          if (saved && saved.cursor.revision > through.revision)
+            throw Error("The sharing server is behind this Collection copy.");
+          if (saved && equalRecoveryCursor(saved.cursor, through))
+            return {
+              cursor: saved.cursor,
+              checkpoint: saved.checkpoint,
+              savedAtMs: saved.savedAtMs,
+            };
+          const scratch = await mkdtemp(join(root, "work-"));
+          let active: PersistentAppBackend | undefined,
+            activeDirectory: string | undefined,
+            activeStamp: SnapshotStamp | undefined,
+            checkpoint = saved?.checkpoint ?? initial,
+            cursor = saved?.cursor ?? initial.cursor,
+            usedWarm = false,
+            advanced = false;
+          try {
+            if (saved) {
+              const warm = allowWarm ? await readWorkers.take(readWorkerKey) : undefined;
+              if (warm) {
+                const matches =
+                  warm.snapshot === saved.snapshot &&
+                  warm.sha256 === saved.sha256 &&
+                  equalRecoveryCursor(warm.snapshotCursor, saved.snapshotCursor) &&
+                  equalRecoveryCursor(warm.cursor, saved.cursor);
+                if (matches) {
+                  try {
+                    activeStamp = await verifyBaseUnchanged(saved, warm.stamp, signal);
+                    active = warm.active;
+                    activeDirectory = warm.directory;
+                    usedWarm = true;
+                  } catch (error) {
+                    await warm.close().catch(() => {});
+                    throw error;
+                  }
+                } else {
+                  await warm.close().catch(() => {});
                 }
-                if (hash(bytes) !== record.changesetSha256)
-                  throw Error("The Collection history changed. Retry it.");
-                return bytes;
-              },
-            );
-          let batch = replay(active);
-          while (!equalRecoveryCursor(cursor, through)) {
-            const page = await source.page({ through, after: cursor, limit: 32, signal });
+              }
+              if (!active) {
+                activeDirectory = await mkdtemp(join(root, "worker-"));
+                const opened = await openWorkerForState(saved, activeDirectory, signal);
+                active = opened.active;
+                activeStamp = opened.stamp;
+              }
+            } else {
+              checkpoint = initial;
+              cursor = initial.cursor;
+              const path = await download(source, checkpoint, scratch, signal);
+              activeDirectory = await mkdtemp(join(root, "worker-"));
+              active = await worker(checkpoint, cursor, path, activeDirectory, false);
+              await rm(path, { force: true });
+              const persisted = await persist(active, checkpoint, cursor, signal);
+              saved = persisted.state;
+              activeStamp = persisted.stamp;
+              advanced = true;
+              await cleanup();
+            }
+            let sawCheckpoint = false,
+              bufferingTail = false,
+              pageTail: CommittedChangeset[] = [],
+              pageTailBytes = 0;
+            const replay = (worker: PersistentAppBackend) =>
+              createReplayBatch(
+                worker,
+                () => authorize(signal),
+                async (record) => {
+                  const bytes = new Uint8Array(record.byteLength);
+                  let offset = 0;
+                  while (offset < bytes.length) {
+                    authorize(signal);
+                    const length = Math.min(CHUNK, bytes.length - offset),
+                      chunk = await source.blob({ record, offset, length, signal });
+                    authorize(signal);
+                    if (!(chunk instanceof Uint8Array) || chunk.length !== length)
+                      throw Error("The Collection download was interrupted. Retry it.");
+                    bytes.set(chunk, offset);
+                    offset += length;
+                  }
+                  if (hash(bytes) !== record.changesetSha256)
+                    throw Error("The Collection history changed. Retry it.");
+                  if (bufferingTail && saved) {
+                    const nextCount = saved.tailCount + pageTail.length + 1;
+                    const nextBytes = saved.tailBytes + pageTailBytes + bytes.byteLength;
+                    if (nextCount <= MAX_TAIL_EVENTS && nextBytes <= MAX_TAIL_BYTES) {
+                      pageTail.push({
+                        revision: record.cursor.revision,
+                        digest: record.cursor.digest,
+                        previousDigest: record.previousDigest,
+                        changesetSha256: record.changesetSha256,
+                        changeset: bytes,
+                      });
+                      pageTailBytes += bytes.byteLength;
+                    } else {
+                      bufferingTail = false;
+                      pageTail = [];
+                    }
+                  }
+                  return bytes;
+                },
+              );
+            let batch = replay(active);
+            while (!equalRecoveryCursor(cursor, through)) {
+              const page = await source.page({ through, after: cursor, limit: 32, signal });
+              authorize(signal);
+              if (
+                !equalRecoveryCursor(parseRecoveryCursor(page.through), through) ||
+                !equalRecoveryCursor(parseRecoveryCursor(page.after), cursor) ||
+                !Array.isArray(page.records) ||
+                !page.records.length ||
+                page.records.length > 64 ||
+                Buffer.byteLength(JSON.stringify(page.records)) >
+                  (page.records.length === 1 ? JOURNAL_RECORD_BYTES : CHUNK) +
+                    page.records.length +
+                    1
+              )
+                throw Error("The Collection history has a gap. Download it again.");
+              sawCheckpoint = false;
+              bufferingTail = Boolean(saved && activeStamp);
+              pageTail = [];
+              pageTailBytes = 0;
+              for (const raw of page.records) {
+                const record = parseRecoveryJournalRecord(raw);
+                if (
+                  !sameScope(record.cursor, options.scope) ||
+                  record.cursor.revision !== cursor.revision + 1 ||
+                  record.cursor.revision > through.revision
+                )
+                  throw Error("The Collection history is out of order.");
+                if (record.kind === "checkpoint") {
+                  if (
+                    !record.previous ||
+                    !equalRecoveryCursor(record.previous, cursor) ||
+                    record.byteLength > maximum
+                  )
+                    throw Error(
+                      "The server's records do not continue this Collection copy. Download it again.",
+                    );
+                  sawCheckpoint = true;
+                  bufferingTail = false;
+                  pageTail = [];
+                  await batch.flush();
+                  const path = await download(source, record, scratch, signal),
+                    directory = await mkdtemp(join(root, "worker-"));
+                  let next: PersistentAppBackend;
+                  try {
+                    next = await worker(record, record.cursor, path, directory, false);
+                  } catch (error) {
+                    await rm(directory, { recursive: true, force: true });
+                    throw error;
+                  }
+                  // The new worker is the active one before anything else can fail, so the finally closes it.
+                  const previous = active,
+                    previousDirectory = activeDirectory;
+                  active = next;
+                  batch = replay(active);
+                  activeDirectory = directory;
+                  checkpoint = record;
+                  await previous.close();
+                  if (previousDirectory)
+                    await rm(previousDirectory, { recursive: true, force: true });
+                  await rm(path, { force: true });
+                } else {
+                  if (!sameEpoch(record.cursor, cursor) || record.previousDigest !== cursor.digest)
+                    throw Error("The Collection moved to another host. Download it again.");
+                  await batch.add(record);
+                }
+                cursor = record.cursor;
+              }
+              if (cursor.revision === through.revision && !equalRecoveryCursor(cursor, through))
+                throw Error("The Collection history has a gap. Download it again.");
+              await batch.flush();
+              const canAppendTail =
+                !sawCheckpoint &&
+                bufferingTail &&
+                pageTail.length > 0 &&
+                saved !== null &&
+                activeStamp !== undefined &&
+                activeDirectory !== undefined &&
+                Number(activeStamp.size) + saved.tailBytes + pageTailBytes <= maximum &&
+                (await workerDbWithinLimit(activeDirectory));
+              if (canAppendTail) {
+                const appended = await appendTail(saved!, pageTail, cursor, activeStamp!, signal);
+                saved = appended.state;
+                activeStamp = appended.stamp;
+              } else {
+                const persisted = await persist(active, checkpoint, cursor, signal);
+                saved = persisted.state;
+                activeStamp = persisted.stamp;
+                await cleanup();
+              }
+              advanced = true;
+            }
+            await cleanup();
+            const result: DatasetReplicaState = {
+              cursor: saved!.cursor,
+              checkpoint: saved!.checkpoint,
+              savedAtMs: saved!.savedAtMs,
+            };
             authorize(signal);
             if (
-              !equalRecoveryCursor(parseRecoveryCursor(page.through), through) ||
-              !equalRecoveryCursor(parseRecoveryCursor(page.after), cursor) ||
-              !Array.isArray(page.records) ||
-              !page.records.length ||
-              page.records.length > 64 ||
-              Buffer.byteLength(JSON.stringify(page.records)) >
-                (page.records.length === 1 ? JOURNAL_RECORD_BYTES : CHUNK) + page.records.length + 1
-            )
-              throw Error("The Collection history has a gap. Download it again.");
-            for (const raw of page.records) {
-              const record = parseRecoveryJournalRecord(raw);
-              if (
-                !sameScope(record.cursor, options.scope) ||
-                record.cursor.revision !== cursor.revision + 1 ||
-                record.cursor.revision > through.revision
-              )
-                throw Error("The Collection history is out of order.");
-              if (record.kind === "checkpoint") {
-                if (
-                  !record.previous ||
-                  !equalRecoveryCursor(record.previous, cursor) ||
-                  record.byteLength > maximum
-                )
-                  throw Error(
-                    "The server's records do not continue this Collection copy. Download it again.",
-                  );
-                await batch.flush();
-                const path = await download(source, record, scratch, signal),
-                  directory = await mkdtemp(join(root, "worker-"));
-                let next: PersistentAppBackend;
-                try {
-                  next = await worker(record, record.cursor, path, directory);
-                } catch (error) {
-                  await rm(directory, { recursive: true, force: true });
-                  throw error;
-                }
-                // The new worker is the active one before anything else can fail, so the finally closes it.
-                const previous = active,
-                  previousDirectory = activeDirectory;
-                active = next;
-                batch = replay(active);
-                activeDirectory = directory;
-                checkpoint = record;
-                await previous.close();
-                if (previousDirectory)
-                  await rm(previousDirectory, { recursive: true, force: true });
-                await rm(path, { force: true });
-              } else {
-                if (!sameEpoch(record.cursor, cursor) || record.previousDigest !== cursor.digest)
-                  throw Error("The Collection moved to another host. Download it again.");
-                await batch.add(record);
+              active &&
+              activeDirectory &&
+              activeStamp &&
+              saved &&
+              !closed &&
+              !closing &&
+              !revoked &&
+              equalRecoveryCursor(cursor, saved.cursor)
+            ) {
+              const handoff = active,
+                handoffDirectory = activeDirectory,
+                handoffStamp = activeStamp,
+                handoffSaved = saved;
+              const closeHandoff = async () => {
+                await handoff.close();
+                await rm(handoffDirectory, { recursive: true, force: true });
+              };
+              active = undefined;
+              activeDirectory = undefined;
+              // The updated state is already durable; caching the warm worker is best effort.
+              try {
+                await readWorkers.put(readWorkerKey, {
+                  active: handoff,
+                  directory: handoffDirectory,
+                  snapshot: handoffSaved.snapshot,
+                  sha256: handoffSaved.sha256,
+                  snapshotCursor: handoffSaved.snapshotCursor,
+                  cursor: handoffSaved.cursor,
+                  stamp: handoffStamp,
+                  close: closeHandoff,
+                });
+              } catch {
+                await closeHandoff().catch(() => {});
               }
-              cursor = record.cursor;
+              try {
+                authorize(signal);
+              } catch (error) {
+                await readWorkers.invalidate(readWorkerKey).catch(() => {});
+                throw error;
+              }
             }
-            await batch.flush();
-            saved = await persist(active, checkpoint, cursor, signal);
-            await cleanup();
+            return result;
+          } catch (error) {
+            const retryCold =
+              usedWarm &&
+              !advanced &&
+              !closed &&
+              !closing &&
+              !revoked &&
+              !signal?.aborted &&
+              error instanceof PersistentRuntimeError &&
+              WARM_RETRYABLE_CODES.has(error.code);
+            if (!retryCold) throw error;
+            await active?.close().catch(() => {});
+            active = undefined;
+            if (activeDirectory) {
+              await rm(activeDirectory, { recursive: true, force: true }).catch(() => {});
+              activeDirectory = undefined;
+            }
+            await rm(scratch, { recursive: true, force: true }).catch(() => {});
+            return runCatchUp(false);
+          } finally {
+            await active?.close().catch(() => {});
+            await rm(scratch, { recursive: true, force: true }).catch(() => {});
+            if (activeDirectory)
+              await rm(activeDirectory, { recursive: true, force: true }).catch(() => {});
           }
-          await cleanup();
-          return {
-            cursor: saved!.cursor,
-            checkpoint: saved!.checkpoint,
-            savedAtMs: saved!.savedAtMs,
-          };
-        } finally {
-          await active?.close();
-          await rm(scratch, { recursive: true, force: true });
-          if (activeDirectory) await rm(activeDirectory, { recursive: true, force: true });
-        }
+        };
+        return runCatchUp(true);
       });
     },
     read(input: {
@@ -580,8 +1050,14 @@ export async function createDatasetReplica(options: {
         authorize(signal);
         const state = read();
         if (!state) return null;
-        if ((await digestFile(join(root, state.snapshot), signal)) !== state.sha256)
+        const verified = await digestFileWithStamp(join(root, state.snapshot), signal).catch(() => {
+          authorize(signal);
           throw Error("The Collection copy changed. Download it again.");
+        });
+        if (verified.sha256 !== state.sha256)
+          throw Error("The Collection copy changed. Download it again.");
+        // Verify stored tail rows and digest chain before exporting, even when a worker is warm.
+        readTailEvents(state);
         // The worker's saved copy includes its private replay cursor. As in recovery
         // export, make a schema-checked copy without that table for the app runtime.
         return withReadWorker(state, signal, async (active) => {
@@ -622,20 +1098,42 @@ export async function createDatasetReplica(options: {
         return;
       }
       return enqueue(async () => {
-        await readWorkers.invalidate(readWorkerKey);
-        await erase();
+        let firstError: unknown;
+        try {
+          await readWorkers.invalidate(readWorkerKey);
+        } catch (error) {
+          firstError = error;
+        }
+        try {
+          await erase();
+        } catch (error) {
+          firstError ??= error;
+        }
+        if (firstError !== undefined) throw firstError;
       });
     },
     close() {
       if (!closePromise) {
         closing = true;
         closePromise = enqueue(async () => {
-          await readWorkers.invalidate(readWorkerKey);
+          let firstError: unknown;
+          try {
+            await readWorkers.invalidate(readWorkerKey);
+          } catch (error) {
+            firstError = error;
+          }
           if (!closed) {
-            if (revoked) await erase();
+            if (revoked) {
+              try {
+                await erase();
+              } catch (error) {
+                firstError ??= error;
+              }
+            }
             closed = true;
             db.close();
           }
+          if (firstError !== undefined) throw firstError;
         });
       }
       return closePromise;

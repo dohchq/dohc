@@ -140,6 +140,12 @@ export function resolveCompatibleDatasetRevision(
   reference: { revision: number; revisionSha256: string },
   current?: DatasetRevision,
 ): DatasetRevision {
+  if (
+    current &&
+    reference.revision === current.revision &&
+    reference.revisionSha256 === current.revisionSha256
+  )
+    return current;
   const catalogRow = db
     .prepare(
       "SELECT revision_json, artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",

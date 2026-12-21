@@ -101,8 +101,14 @@ function validateEntryPath(entryPath: string | undefined): void {
   }
 }
 
+type ParentChildRequest = ChildRequest extends infer R
+  ? R extends ChildRequest
+    ? Omit<R, "directory">
+    : never
+  : never;
+
 async function run(
-  request: Omit<ChildRequest, "directory">,
+  request: ParentChildRequest,
   signal?: AbortSignal,
   launch: AppRuntimeLauncher = nodeLauncher,
   entryPath?: string,
@@ -110,6 +116,15 @@ async function run(
   validateEntryPath(entryPath);
   if (signal?.aborted) throw new Error("App operation was cancelled.");
   if (active >= MAX_ACTIVE) throw new Error("App runtime is busy. Try again.");
+  const readOnlyRequest =
+    request.kind === "validate" || (request.kind === "evaluate" && request.readOnly);
+  // Copy the caller's baseline once before dispatch so concurrent mutation of the
+  // input buffer cannot diverge the evaluated snapshot from the returned one.
+  const ownedReadOnlyDatabase = readOnlyRequest ? new Uint8Array(request.database) : undefined;
+  const dispatchRequest: ParentChildRequest =
+    ownedReadOnlyDatabase !== undefined
+      ? ({ ...request, database: ownedReadOnlyDatabase } as ParentChildRequest)
+      : request;
   active += 1;
   let directory: string | undefined;
   try {
@@ -153,7 +168,7 @@ async function run(
           onExit,
         });
         if (failure) child.kill();
-        else child.postMessage({ ...request, directory });
+        else child.postMessage({ ...dispatchRequest, directory });
       } catch (error) {
         if (child) onError(error instanceof Error ? error : new Error(String(error)));
         else {
@@ -167,20 +182,33 @@ async function run(
       if (reply.refusal) throw new AppBackendRuntimeError(reply.refusal);
       throw new Error(reply.error);
     }
-    if (
-      !(reply.database instanceof Uint8Array) ||
-      reply.database.byteLength > request.limits.databaseBytes
-    )
-      throw new Error("Invalid app database result.");
     boundedText(reply.resultJson, request.limits.resultBytes, "Operation result");
     if (
       !(reply.changeset instanceof Uint8Array) ||
       reply.changeset.byteLength > request.limits.databaseBytes
     )
       throw new Error("Invalid app changeset result.");
+    if (!Array.isArray(reply.attachedFileIds)) throw new Error("Invalid app database result.");
+    let database: Uint8Array;
+    if (ownedReadOnlyDatabase !== undefined) {
+      if (
+        reply.changed !== false ||
+        reply.changeset.byteLength !== 0 ||
+        reply.attachedFileIds.length !== 0
+      )
+        throw new Error("Invalid app database result.");
+      database = ownedReadOnlyDatabase;
+    } else {
+      if (
+        !(reply.database instanceof Uint8Array) ||
+        reply.database.byteLength > request.limits.databaseBytes
+      )
+        throw new Error("Invalid app database result.");
+      database = reply.database;
+    }
     return {
       result: JSON.parse(reply.resultJson),
-      database: reply.database,
+      database,
       changeset: reply.changeset,
       changed: reply.changed,
       attachedFileIds: reply.attachedFileIds,
@@ -254,7 +282,7 @@ export async function evaluateAppOperation(
         sha256,
       })),
       secret,
-    } as Omit<ChildRequest, "directory">,
+    },
     input.signal,
     options.launch,
     options.entryPath,
@@ -274,7 +302,7 @@ export async function initializeAppDatabase(
         tables: approvedTables(input.tables),
         limits,
         schemaSql: boundedText(input.schemaSql, limits.sourceBytes, "Database schema"),
-      } as Omit<ChildRequest, "directory">,
+      },
       input.signal,
       options.launch,
       options.entryPath,
@@ -301,7 +329,7 @@ export async function validateAppDatabase(
       limits,
       database: input.database,
       schemaSql: boundedText(input.schemaSql, limits.sourceBytes, "Database schema"),
-    } as Omit<ChildRequest, "directory">,
+    },
     input.signal,
     options.launch,
     options.entryPath,

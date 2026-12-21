@@ -69,3 +69,56 @@ it("does not open a replacement until the previous worker exits", async () => {
   (await next).release();
   await pool.invalidate(b);
 });
+
+it("transfers idle workers via take/put, enforces capacity, and closes workers on busy rejection", async () => {
+  vi.useFakeTimers();
+  const pool = createReplicaReadPool(2, 60_000),
+    a = Symbol(),
+    b = Symbol(),
+    c = Symbol();
+  const wA = { close: vi.fn(async () => {}) },
+    wA2 = { close: vi.fn(async () => {}) },
+    wB = { close: vi.fn(async () => {}) },
+    wC = { close: vi.fn(async () => {}) },
+    wD = { close: vi.fn(async () => {}) };
+
+  // take() on missing key returns undefined.
+  expect(await pool.take(a)).toBeUndefined();
+
+  // put() admits idle worker and schedules idle eviction timer; take() clears the timer.
+  await pool.put(a, wA);
+  expect(await pool.take(a)).toBe(wA);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(wA.close).not.toHaveBeenCalled();
+
+  // put() replaces an existing idle worker for the same key and closes the previous one.
+  await pool.put(a, wA);
+  await pool.put(a, wA2);
+  expect(wA.close).toHaveBeenCalledOnce();
+
+  // put() evicts oldest idle when at capacity, and closes incoming worker if all slots are busy.
+  const leaseA = await pool.acquire(a, async () => {
+    throw Error("should reuse wA2");
+  });
+  expect(leaseA.value).toBe(wA2);
+  // take() and put() reject while key is busy, and put() closes incoming value.
+  await expect(pool.take(a)).rejects.toThrow("still reading");
+  await expect(pool.put(a, wC)).rejects.toThrow("still reading");
+  expect(wC.close).toHaveBeenCalledOnce();
+
+  const leaseB = await pool.acquire(b, async () => wB);
+  // Both slots busy: put(c, wD) closes wD without throwing.
+  await pool.put(c, wD);
+  expect(wD.close).toHaveBeenCalledOnce();
+
+  // Release B, then put(c, ...) evicts idle B and admits C with idle eviction timer.
+  leaseB.release();
+  const wC2 = { close: vi.fn(async () => {}) };
+  await pool.put(c, wC2);
+  expect(wB.close).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(wC2.close).toHaveBeenCalledOnce();
+
+  leaseA.release();
+  await pool.invalidate(a);
+});

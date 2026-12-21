@@ -1164,5 +1164,74 @@ describe("guest memory", () => {
         expect(seen.size).toBe(6);
       });
     });
+
+    it("grows linear memory on demand up to memoryBytes, preserves Math.random reseeding, and isolates memory after growth and deep recursion", async () => {
+      await withDatabase(async (db) => {
+        const deepAndLargeSource = `
+          function dive(n) { return n <= 0 ? 1 : 1 + dive(n - 1); }
+          const depth = dive(500);
+          globalThis.operations = {
+            grow(ctx, input) {
+              const held = [];
+              for (let i = 0; i < input.megs; i++) {
+                const buf = new Uint8Array(1 << 20);
+                buf.fill(0x5a);
+                held.push(buf);
+              }
+              return { depth, count: held.length, rand: Math.random() };
+            },
+            probe() {
+              const buf = new Uint8Array(12 << 20);
+              let found = false;
+              for (let i = 0; i < buf.length; i += 4096) {
+                if (buf[i] === 0x5a) { found = true; break; }
+              }
+              return { depth, found, rand: Math.random() };
+            },
+          };
+        `;
+        // Starts at 16 MiB initial, grows smoothly past 16 MiB up to 24 MiB ceiling (18 MiB allocation).
+        const grown = JSON.parse(
+          (
+            await evaluate(
+              db,
+              request("", {
+                source: deepAndLargeSource,
+                operation: "grow",
+                inputJson: '{"megs":17}',
+                limits: { ...DEFAULT_LIMITS, stackBytes: 512 * 1024 },
+              }),
+              persistent,
+            )
+          ).resultJson,
+        ) as { depth: number; count: number; rand: number };
+        expect(grown.depth).toBe(501);
+        expect(grown.count).toBe(17);
+
+        restoreIdleQuickJS();
+        const seen = new Set<number>([grown.rand]);
+        for (let i = 0; i < 4; i++) {
+          const probed = JSON.parse(
+            (
+              await evaluate(
+                db,
+                request("", {
+                  source: deepAndLargeSource,
+                  operation: "probe",
+                  limits: { ...DEFAULT_LIMITS, stackBytes: 512 * 1024 },
+                }),
+                persistent,
+              )
+            ).resultJson,
+          ) as { depth: number; found: boolean; rand: number };
+          expect(probed.depth).toBe(501);
+          expect(probed.found).toBe(false);
+          seen.add(probed.rand);
+          restoreIdleQuickJS();
+        }
+        // Math.random() still reseeded across restores after Wasm memory growth.
+        expect(seen.size).toBe(5);
+      });
+    });
   });
 });

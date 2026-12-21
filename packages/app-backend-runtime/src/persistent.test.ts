@@ -975,3 +975,168 @@ it("resends source after a rejected prepare and keeps pending writes finalizable
     ).toBe("A");
   });
 });
+
+it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefix and shadow fallback, and fires them on subsequent writes", async () => {
+  const triggerSchema = `
+    CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL UNIQUE);
+    CREATE TABLE audit(id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+    CREATE TRIGGER tr_insert AFTER INSERT ON items BEGIN INSERT INTO audit(note) VALUES('ins:' || NEW.value); END;
+    CREATE TRIGGER tr_update AFTER UPDATE ON items BEGIN INSERT INTO audit(note) VALUES('upd:' || NEW.value); END;
+  `;
+  const triggerSource = `globalThis.operations={
+    add(ctx, input){ ctx.db.execute('INSERT INTO items(id,value) VALUES(?,?)', [input.id, input.value]); return true; },
+    swap(ctx){ ctx.db.execute("UPDATE items SET value='tmp' WHERE id=1"); ctx.db.execute("UPDATE items SET value='a' WHERE id=2"); ctx.db.execute("UPDATE items SET value='b' WHERE id=1"); return true; },
+    read(ctx){ return { items: ctx.db.query('SELECT id,value FROM items ORDER BY id'), audit: ctx.db.query('SELECT note FROM audit ORDER BY id') }; }
+  };`;
+  const directory = await mkdtemp(join(tmpdir(), "dohc-trigger-batch-"));
+  const opened: PersistentAppBackend[] = [];
+  const open = async (name: string) => {
+    const dir = join(directory, name);
+    await mkdir(dir, { recursive: true });
+    const worker = await openPersistentAppBackend({
+      directory: dir,
+      schemaSql: triggerSchema,
+      tables: ["items", "audit"],
+      scope,
+      cursor: initial,
+    });
+    opened.push(worker);
+    return worker;
+  };
+  try {
+    const writer = await open("writer");
+    const events: Array<{
+      revision: number;
+      digest: string;
+      previousDigest: string;
+      changesetSha256: string;
+      changeset: Uint8Array;
+    }> = [];
+    let cur = initial;
+    const record = async (op: string, input: Record<string, string | number> = {}) => {
+      const prep = await writer.prepare({
+        expected: cur,
+        source: triggerSource,
+        operation: op,
+        caller: { kind: "owner" },
+        input,
+        nowMs: 1,
+        requestId: `req-${cur.revision + 1}`,
+        readOnly: false,
+      });
+      const next = { revision: cur.revision + 1, digest: hash(`rev-${cur.revision + 1}`) };
+      await writer.finalize({
+        proposalId: prep.proposalId,
+        previousDigest: cur.digest,
+        revision: next.revision,
+        digest: next.digest,
+        changesetSha256: prep.changesetSha256,
+      });
+      events.push({
+        revision: next.revision,
+        digest: next.digest,
+        previousDigest: cur.digest,
+        changesetSha256: prep.changesetSha256,
+        changeset: prep.changeset,
+      });
+      cur = next;
+    };
+    await record("add", { id: 1, value: "a" });
+    await record("add", { id: 2, value: "b" });
+    // Triggers a secondary-constraint conflict (replayThroughShadow) mid-batch!
+    await record("swap");
+    await record("add", { id: 3, value: "c" });
+
+    // 1. Full batch including mid-batch shadow fallback: no duplicate trigger rows, and triggers fire on next write.
+    const full = await open("full");
+    expect(await full.applyBatch(events)).toEqual(cur);
+    const livePrep = await full.prepare({
+      expected: cur,
+      source: triggerSource,
+      operation: "add",
+      caller: { kind: "owner" },
+      input: { id: 4, value: "d" },
+      nowMs: 1,
+      requestId: "req-live",
+      readOnly: false,
+    });
+    const liveCursor = { revision: cur.revision + 1, digest: hash("live") };
+    await full.finalize({
+      proposalId: livePrep.proposalId,
+      previousDigest: cur.digest,
+      revision: liveCursor.revision,
+      digest: liveCursor.digest,
+      changesetSha256: livePrep.changesetSha256,
+    });
+    const fullRead = await full.prepare({
+      expected: liveCursor,
+      source: triggerSource,
+      operation: "read",
+      caller: { kind: "owner" },
+      input: {},
+      nowMs: 1,
+      requestId: "req-read",
+      readOnly: true,
+    });
+    expect(fullRead.result).toEqual({
+      items: [
+        { id: 1, value: "b" },
+        { id: 2, value: "a" },
+        { id: 3, value: "c" },
+        { id: 4, value: "d" },
+      ],
+      audit: [
+        { note: "ins:a" },
+        { note: "ins:b" },
+        { note: "upd:tmp" },
+        { note: "upd:a" },
+        { note: "upd:b" },
+        { note: "ins:c" },
+        { note: "ins:d" },
+      ],
+    });
+
+    // 2. chunkMs: 0 returns a partial prefix with triggers restored and firing on subsequent writes.
+    const partial = await open("partial");
+    const prefix = await partial.applyBatch(events, 0);
+    expect(prefix.revision).toBe(1);
+    const afterPrefix = await partial.prepare({
+      expected: prefix,
+      source: triggerSource,
+      operation: "add",
+      caller: { kind: "owner" },
+      input: { id: 9, value: "z" },
+      nowMs: 1,
+      requestId: "req-after-prefix",
+      readOnly: false,
+    });
+    const afterPrefixCursor = { revision: 2, digest: hash("after-prefix") };
+    await partial.finalize({
+      proposalId: afterPrefix.proposalId,
+      previousDigest: prefix.digest,
+      revision: afterPrefixCursor.revision,
+      digest: afterPrefixCursor.digest,
+      changesetSha256: afterPrefix.changesetSha256,
+    });
+    const partialRead = await partial.prepare({
+      expected: afterPrefixCursor,
+      source: triggerSource,
+      operation: "read",
+      caller: { kind: "owner" },
+      input: {},
+      nowMs: 1,
+      requestId: "req-partial-read",
+      readOnly: true,
+    });
+    expect(partialRead.result).toEqual({
+      items: [
+        { id: 1, value: "a" },
+        { id: 9, value: "z" },
+      ],
+      audit: [{ note: "ins:a" }, { note: "ins:z" }],
+    });
+  } finally {
+    await Promise.allSettled(opened.map((worker) => worker.close()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

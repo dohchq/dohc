@@ -992,5 +992,27 @@ describe("the computer that keeps a workspace's Collections", () => {
       expect(await oldFiles(root)).toEqual(["state.sqlite", "state.sqlite-wal"]);
       expect(trash.trashItem).not.toHaveBeenCalled();
     });
+
+    it("indexes attachment sha256 lookups on both local_dataset_files and local_dataset_recovery_files", async () => {
+      const { host, workspaceRoot } = await open();
+      await host.close();
+      hosts.splice(hosts.indexOf(host), 1);
+      const db = new DatabaseSync(localStore(workspaceRoot));
+      try {
+        const plan = db
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
+            UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`,
+          )
+          .all("w", "a".repeat(64), "w", "a".repeat(64))
+          .map((row) => String(row.detail));
+        expect(plan.some((line) => line.includes("local_dataset_files_sha256"))).toBe(true);
+        expect(plan.some((line) => line.includes("local_dataset_recovery_files_sha256"))).toBe(
+          true,
+        );
+      } finally {
+        db.close();
+      }
+    });
   });
 });

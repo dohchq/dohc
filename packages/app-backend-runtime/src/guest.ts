@@ -303,7 +303,18 @@ type CallDispatch = Record<HostFnName, (...args: QuickJSHandle[]) => CallbackRes
 type QuickJSInstance = Awaited<ReturnType<typeof createQuickJSInstance>>;
 
 const MAX_SOURCE_SNAP_DELTA = 2 * MiB;
+const MIN_COMPACT_GAP_BYTES = 64 * 1024;
+const COMPACT_BLOCK_WORDS = 1024; // 4 KiB
+const EMPTY_SNAPSHOT_BYTES = new Uint8Array(0);
+const WASM_INITIAL_PAGES = 256; // QuickJS Wasm module minimum (16 MiB)
 const seedBuf = new BigUint64Array(1);
+
+interface CompactSnapshot {
+  readonly before: Uint8Array;
+  readonly afterOffset: number;
+  readonly after: Uint8Array;
+  readonly end: number;
+}
 const BOOTSTRAP = `(() => {
   const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze, keys = Object.keys, hasOwn = Object.hasOwn, finite = Number.isFinite, isArray = Array.isArray, JsError = Error;
   const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate, s = globalThis.__search;
@@ -341,7 +352,10 @@ const BOOTSTRAP = `(() => {
 })();`;
 
 // Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() without a JS wrapper.
-function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
+function locateRandomState(
+  vm: QuickJSContext,
+  raw: Uint8Array,
+): { offset: number; view: DataView } {
   const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
   if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
     throw new Error("QuickJS context pointer missing.");
@@ -360,11 +374,12 @@ function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
     for (let slot = 0; slot < 512; slot += 8) {
       if (raw.subarray(ctxPtr + slot, ctxPtr + slot + 8).every((b, i) => b === before[slot + i]))
         continue;
-      const view = new DataView(raw.buffer, ctxPtr + slot, 8),
+      const offset = ctxPtr + slot,
+        view = new DataView(raw.buffer, offset, 8),
         saved = view.getBigUint64(0, true),
         a = sample(0x123456789abcdef1n, view);
       if (a === sample(0x123456789abcdef1n, view) && a !== sample(0xfedcba9876543211n, view))
-        return view;
+        return { offset, view };
       view.setBigUint64(0, saved, true);
     }
     throw new Error("QuickJS's random state layout changed.");
@@ -372,18 +387,68 @@ function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
     rand.value.dispose();
   }
 }
-function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): Uint8Array | undefined {
+function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): CompactSnapshot | undefined {
   const words = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength >>> 2);
-  let end = words.length;
-  while (end > 0 && words[end - 1] === 0) end -= 1;
-  const bytes = end << 2;
-  return bytes <= maxBytes ? raw.slice(0, bytes) : undefined;
+  let endWord = words.length;
+  while (endWord > 0 && words[endWord - 1] === 0) endWord -= 1;
+  const end = endWord << 2;
+  if (end > maxBytes) return undefined;
+  // Detect the largest 4 KiB-aligned zero run inside this specific snapshot (e.g., unused C stack)
+  // so restores write zeros directly without keeping or reading megabytes of zero bytes.
+  let bestStart = 0,
+    bestEnd = 0,
+    runStart = -1;
+  for (let block = 0; block + COMPACT_BLOCK_WORDS <= endWord; block += COMPACT_BLOCK_WORDS) {
+    let allZero = true;
+    const limit = block + COMPACT_BLOCK_WORDS;
+    for (let index = block; index < limit; index += 1) {
+      if (words[index] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) {
+      if (runStart < 0) runStart = block;
+    } else if (runStart >= 0) {
+      if (block - runStart > bestEnd - bestStart) {
+        bestStart = runStart;
+        bestEnd = block;
+      }
+      runStart = -1;
+    }
+  }
+  if (runStart >= 0) {
+    const runEnd = Math.floor(endWord / COMPACT_BLOCK_WORDS) * COMPACT_BLOCK_WORDS;
+    if (runEnd - runStart > bestEnd - bestStart) {
+      bestStart = runStart;
+      bestEnd = runEnd;
+    }
+  }
+  const gapStart = bestStart << 2,
+    gapEnd = bestEnd << 2;
+  if (gapEnd - gapStart >= MIN_COMPACT_GAP_BYTES) {
+    return {
+      before: raw.slice(0, gapStart),
+      afterOffset: gapEnd,
+      after: raw.slice(gapEnd, end),
+      end,
+    };
+  }
+  return {
+    before: raw.slice(0, end),
+    afterOffset: end,
+    after: EMPTY_SNAPSHOT_BYTES,
+    end,
+  };
 }
 // The module's only mutable Wasm global is __stack_pointer, restored by every normal C return;
 // traps and abnormal unwinds discard the instance via finally.
-function restoreSnapshot(instance: QuickJSInstance, bytes: Uint8Array): void {
-  instance.raw.set(bytes);
-  instance.raw.fill(0, bytes.length);
+function restoreSnapshot(instance: QuickJSInstance, snap: CompactSnapshot): void {
+  const { raw } = instance;
+  raw.set(snap.before, 0);
+  if (snap.afterOffset > snap.before.length) raw.fill(0, snap.before.length, snap.afterOffset);
+  if (snap.after.length) raw.set(snap.after, snap.afterOffset);
+  raw.fill(0, snap.end);
   instance.state.exhausted = false;
 }
 function reseed(instance: QuickJSInstance): void {
@@ -394,14 +459,35 @@ function reseed(instance: QuickJSInstance): void {
 }
 
 /**
- * A QuickJS instance with fixed linear memory. One-shot evaluations use a fresh instance;
- * persistent workers restore linear memory bit-for-bit from a clean pre-operation snapshot
- * before every operation so no operation reads memory or state left by an earlier one.
- * QuickJS's own memory limit cannot count allocations in this build, so the memory's fixed size is the limit.
+ * A QuickJS instance with bounded linear memory. One-shot evaluations use a fresh instance;
+ * persistent workers start at the module's 16 MiB minimum, grow on demand up to `memoryBytes`,
+ * and restore every byte of linear memory bit-for-bit from a clean pre-operation snapshot before
+ * every operation so no operation reads memory or state left by an earlier one.
+ * QuickJS's own memory limit cannot count allocations in this build, so the memory's maximum size is the limit.
  */
 async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
   const pages = memoryBytes / WASM_PAGE_BYTES,
-    wasmMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+    initialPages = Math.min(WASM_INITIAL_PAGES, pages),
+    wasmMemory = new WebAssembly.Memory({ initial: initialPages, maximum: pages });
+  // Emscripten's geometric resize helper asks for +5%..+20% over the current size, which can
+  // overshoot `pages` even when the requested size fits. Clamp growth to the remaining room.
+  const nativeGrow = wasmMemory.grow.bind(wasmMemory);
+  wasmMemory.grow = (delta: number) => {
+    const currentPages = wasmMemory.buffer.byteLength >>> 16;
+    const room = pages - currentPages;
+    if (!Number.isSafeInteger(delta) || delta < 0 || room < 0) return nativeGrow(delta);
+    return nativeGrow(Math.min(delta, room));
+  };
+  const views = {
+    raw: new Uint8Array(wasmMemory.buffer),
+    randomState: undefined as DataView | undefined,
+  };
+  let randomStateOffset: number | undefined;
+  const refreshMemoryViews = () => {
+    views.raw = new Uint8Array(wasmMemory.buffer);
+    if (randomStateOffset !== undefined)
+      views.randomState = new DataView(wasmMemory.buffer, randomStateOffset, 8);
+  };
   const code = await compiledQuickJS();
   let booted = false,
     allocator: Allocator | undefined;
@@ -416,8 +502,8 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
     thisProgram: "./guest",
     onAbort: () => (state.tainted = true),
     onExit: () => (state.tainted = true),
-    // The memory starts at its limit. Emscripten asks to resize it only when an allocation does not fit,
-    // and refuses a resize past 2 GiB without asking the memory, so the resize import records every refusal.
+    // Grow on demand only up to `memoryBytes`, refreshing host views after any growth and
+    // recording every refusal so guest OOMs report the memory limit consistently.
     instantiateWasm(
       imports: WebAssembly.Imports,
       onSuccess: (instance: WebAssembly.Instance) => void,
@@ -429,10 +515,22 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
         if (found.length !== count) throw new Error(`QuickJS's ${label} changed.`);
         return found;
       };
-      glue[find(/\.grow\(/, 1, "memory resize import")[0]] = () => (
-        (state.exhausted = true),
-        false
-      );
+      const resizeName = find(/\.grow\(/, 1, "memory resize import")[0],
+        origResize = glue[resizeName] as (requestedSize: number) => boolean;
+      glue[resizeName] = (requestedSize: number) => {
+        const target = requestedSize >>> 0;
+        if (target > memoryBytes) {
+          state.exhausted = true;
+          return false;
+        }
+        const grown = origResize(target);
+        refreshMemoryViews();
+        if (!grown || wasmMemory.buffer.byteLength < target) {
+          state.exhausted = true;
+          return false;
+        }
+        return true;
+      };
       for (const name of find(/Date\.now\(\)|new Date/, 3, "clock imports")) {
         const fn = glue[name] as (...args: unknown[]) => unknown;
         glue[name] = (...args: unknown[]) => ((state.clockCalls += 1), fn(...args));
@@ -481,16 +579,24 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
     .getProp(vm.global, "__guestHooks")
     .consume((a) => [vm.getProp(a, 0), vm.getProp(a, 1), vm.getProp(a, 2)] as const);
   vm.evalCode("delete globalThis.__guestHooks;").dispose();
-  const raw = new Uint8Array(wasmMemory.buffer),
-    randomState = cacheable ? locateRandomState(vm, raw) : undefined;
+  refreshMemoryViews();
+  if (cacheable) {
+    const located = locateRandomState(vm, views.raw);
+    randomStateOffset = located.offset;
+    views.randomState = located.view;
+  }
   booted = true;
   return {
     memoryBytes,
     memoryLimit,
     runtime,
     vm,
-    raw,
-    randomState,
+    get raw() {
+      return views.raw;
+    },
+    get randomState() {
+      return views.randomState;
+    },
     limitError,
     hooks,
     state,
@@ -501,13 +607,13 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
       if (pointer) heap._free(pointer);
       return pointer !== 0;
     },
-    bootSnap: cacheable ? captureSnapshot(raw) : undefined,
+    bootSnap: cacheable ? captureSnapshot(views.raw) : undefined,
     sourceSnap: undefined as
-      | { source: string; stackBytes: number; bytes: Uint8Array | undefined }
+      | { source: string; stackBytes: number; snap: CompactSnapshot | undefined }
       | undefined,
     // The snapshot restoreIdleQuickJS restored after the last reply. Only run() reads it, and clears it
     // before any QuickJS entry, so a set marker means nothing has run in the instance since that restore.
-    cleanFor: undefined as Uint8Array | undefined,
+    cleanFor: undefined as CompactSnapshot | undefined,
   };
 }
 
@@ -526,7 +632,7 @@ function evictQuickJS(instance: QuickJSInstance): void {
 /** Restores the idle instance after a reply, so the next operation starts without waiting for it. */
 export function restoreIdleQuickJS(): void {
   const instance = cached,
-    snap = instance?.sourceSnap?.bytes ?? instance?.bootSnap;
+    snap = instance?.sourceSnap?.snap ?? instance?.bootSnap;
   if (!instance || !snap || instance.state.tainted || instance.cleanFor === snap) return;
   restoreSnapshot(instance, snap);
   instance.cleanFor = snap;
@@ -583,8 +689,8 @@ function run(
     [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
     knownSource = persistent && knows(instance, request),
-    sourceBytes = knownSource ? instance.sourceSnap!.bytes : undefined;
-  const snap = sourceBytes ?? instance.bootSnap,
+    sourceSnap = knownSource ? instance.sourceSnap!.snap : undefined;
+  const snap = sourceSnap ?? instance.bootSnap,
     clean = instance.cleanFor === snap;
   instance.cleanFor = undefined;
   if (snap && !clean) restoreSnapshot(instance, snap);
@@ -864,7 +970,7 @@ function run(
       localDate,
       search,
     };
-    if (!sourceBytes) {
+    if (!sourceSnap) {
       if (!room(request.source)) throw failGuest(memoryLimit);
       const clockBefore = state.clockCalls,
         randBefore = instance.randomState?.getBigUint64(0, true) ?? 0n,
@@ -880,12 +986,12 @@ function run(
         instance.sourceSnap = {
           source: request.source,
           stackBytes: request.limits.stackBytes,
-          bytes: deterministic
-            ? captureSnapshot(instance.raw, instance.bootSnap.length + MAX_SOURCE_SNAP_DELTA)
+          snap: deterministic
+            ? captureSnapshot(instance.raw, instance.bootSnap.end + MAX_SOURCE_SNAP_DELTA)
             : undefined,
         };
         // Every later operation with this source starts from its snapshot; evaluate replaces the instance for any other.
-        if (instance.sourceSnap.bytes) instance.bootSnap = undefined;
+        if (instance.sourceSnap.snap) instance.bootSnap = undefined;
       }
     }
     const parts = [request.callerJson, request.inputJson, request.requestId, request.secret].map(

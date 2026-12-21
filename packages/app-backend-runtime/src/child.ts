@@ -46,6 +46,8 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
       };
     }
   }
+  const readOnlyRequest =
+    request.kind === "validate" || (request.kind === "evaluate" && request.readOnly);
   const path = join(request.directory, "app.sqlite");
   if (request.kind !== "initialize")
     writeFileSync(path, request.database, { flag: "wx", mode: 0o600 });
@@ -57,11 +59,15 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
   let transaction = false;
   try {
     db.exec(
-      `PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES};`,
+      readOnlyRequest
+        ? `PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES}; PRAGMA query_only=ON;`
+        : `PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=${SQLITE_HARD_HEAP_LIMIT_BYTES};`,
     );
-    const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
-    db.exec(`PRAGMA max_page_count=${Math.floor(request.limits.databaseBytes / pageSize)}`);
-    db.exec("BEGIN IMMEDIATE");
+    if (!readOnlyRequest) {
+      const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
+      db.exec(`PRAGMA max_page_count=${Math.floor(request.limits.databaseBytes / pageSize)}`);
+    }
+    db.exec(readOnlyRequest ? "BEGIN" : "BEGIN IMMEDIATE");
     transaction = true;
     let resultJson = "null",
       changeset = new Uint8Array(),
@@ -108,6 +114,12 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
           expected.close();
         }
       }
+    } else if (request.readOnly) {
+      verifySchema(db, request);
+      ({ resultJson, attachedFileIds } = await evaluate(db, request));
+      db.setAuthorizer(null);
+      if (attachedFileIds.length)
+        throw new Error("A Collection action that only reads tried to change records.");
     } else {
       verifySchema(db, request);
       const session = db.createSession();
@@ -128,9 +140,18 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
         session.close();
       }
     }
-    db.exec("COMMIT");
+    db.exec(readOnlyRequest ? "ROLLBACK" : "COMMIT");
     transaction = false;
     db.close();
+    if (readOnlyRequest) {
+      return {
+        ok: true,
+        resultJson,
+        changeset,
+        attachedFileIds,
+        changed: false,
+      };
+    }
     const database = readFileSync(path);
     if (database.byteLength > request.limits.databaseBytes)
       throw new Error(

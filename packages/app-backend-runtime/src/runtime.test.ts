@@ -246,4 +246,86 @@ describe("app operation runtime", () => {
     await expect(evaluateAppOperation({ ...input, files: [] })).rejects.toThrow();
     await expect(evaluateAppOperation({ ...input, readOnly: true })).rejects.toThrow();
   });
+
+  it("omits unchanged database bytes from read-only child IPC, returns an isolated copy, and rejects malformed replies", async () => {
+    const input = request({ operation: "inspect", readOnly: true });
+    const snapshotBefore = Uint8Array.from(input.database);
+    const read = await evaluateAppOperation(input);
+    expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
+    expect(read.changed).toBe(false);
+    expect(read.database).toEqual(snapshotBefore);
+    // Mutating returned read-only database must not mutate caller's input buffer.
+    read.database[0] ^= 0xff;
+    expect(Uint8Array.from(input.database)).toEqual(snapshotBefore);
+
+    // Mutating caller's input buffer while a read-only call is in flight cannot alter the evaluated or returned bytes.
+    const mutable = Uint8Array.from(snapshotBefore);
+    let dispatchedByte = -1;
+    const inFlight = await evaluateAppOperation(
+      { ...input, database: mutable },
+      {
+        launch: (options) => ({
+          postMessage(message) {
+            dispatchedByte = (message as { database: Uint8Array }).database[0]!;
+            mutable[0] ^= 0xff;
+            options.onMessage({
+              ok: true,
+              resultJson: "null",
+              changeset: new Uint8Array(),
+              attachedFileIds: [],
+              changed: false,
+            });
+            options.onExit(0);
+          },
+          kill() {
+            options.onExit(1);
+          },
+        }),
+      },
+    );
+    expect(dispatchedByte).toBe(snapshotBefore[0]);
+    expect(inFlight.database[0]).toBe(snapshotBefore[0]);
+
+    // A forged child reply omitting `database` on a writable operation is rejected.
+    await expect(
+      evaluateAppOperation(request({ readOnly: false }), {
+        launch: (options) => ({
+          postMessage() {
+            options.onMessage({
+              ok: true,
+              resultJson: "null",
+              changeset: new Uint8Array(),
+              attachedFileIds: [],
+              changed: false,
+            });
+            options.onExit(0);
+          },
+          kill() {
+            options.onExit(1);
+          },
+        }),
+      }),
+    ).rejects.toThrow("Invalid app database result.");
+
+    // A forged child reply reporting changed=true or non-empty attachments on a read-only op is rejected.
+    for (const forged of [
+      { changed: true, changeset: new Uint8Array(), attachedFileIds: [] },
+      { changed: false, changeset: new Uint8Array([1]), attachedFileIds: [] },
+      { changed: false, changeset: new Uint8Array(), attachedFileIds: ["file-1"] },
+    ]) {
+      await expect(
+        evaluateAppOperation(input, {
+          launch: (options) => ({
+            postMessage() {
+              options.onMessage({ ok: true, resultJson: "null", ...forged });
+              options.onExit(0);
+            },
+            kill() {
+              options.onExit(1);
+            },
+          }),
+        }),
+      ).rejects.toThrow("Invalid app database result.");
+    }
+  });
 });
