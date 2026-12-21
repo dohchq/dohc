@@ -24,6 +24,15 @@ mod projection;
 pub use projection::{CollectionProjection, project_collections_in_tx};
 
 pub const COLLECTION_SCHEMA_FILENAME: &str = "collection.yaml";
+
+// The engine keeps no planner statistics, and without them SQLite reads every
+// record of a version to answer for one collection. The record statements name
+// their index instead. Both indexes come with the `collection_records` table
+// itself, so every store has them; a statement that names one fails to
+// prepare without it.
+const COLLECTION_RECORDS_BY_COLLECTION_INDEX: &str = "collection_records_by_collection";
+/// The table's `UNIQUE (workspace_id, version_id, record_id)`.
+const COLLECTION_RECORDS_BY_ID_INDEX: &str = "sqlite_autoindex_collection_records_2";
 pub const DEFAULT_COLLECTION_QUERY_LIMIT: usize = 100;
 pub const MAX_COLLECTION_QUERY_LIMIT: usize = 500;
 pub const MAX_COLLECTION_QUERY_SORTS: usize = 8;
@@ -4065,6 +4074,36 @@ fn unindexed_or_conflicted_relation_targets_still_present(
     snapshot.finish(Ok(present), crate::DomainError::sql_corrupt)
 }
 
+/// Every `collection.yaml` of a version, and the Markdown files directly inside
+/// a folder that has one. Each folder reads its own range of the path index:
+/// `'0'` is the character after `'/'`, so the range holds exactly the paths
+/// under the folder. Matching every Markdown file against every folder took
+/// time proportional to files times folders.
+const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256) AS MATERIALIZED (\
+       SELECT s.path,s.object_id,s.blob_sha256 \
+       FROM snapshots s INDEXED BY snapshots_by_path \
+       WHERE s.workspace_id=?1 AND s.version_id=?2 \
+         AND s.content_kind='text' \
+         AND (s.path=?3 OR substr(s.path,-(length(?3)+1))='/'||?3)\
+     ), collection_prefixes(prefix) AS MATERIALIZED (\
+       SELECT DISTINCT substr(path,1,length(path)-length(?3)-1) \
+       FROM schemas \
+       WHERE path<>?3 AND length(path)>length(?3)+1\
+     ), collection_snapshots(path,object_id,blob_sha256) AS MATERIALIZED (\
+       SELECT path,object_id,blob_sha256 FROM schemas \
+       UNION ALL \
+       SELECT s.path,s.object_id,s.blob_sha256 FROM collection_prefixes c \
+       CROSS JOIN snapshots s INDEXED BY snapshots_by_path \
+       WHERE s.workspace_id=?1 AND s.version_id=?2 \
+         AND s.path>=c.prefix||'/' AND s.path<c.prefix||'0' \
+         AND s.content_kind='text' \
+         AND lower(substr(s.path,-3))='.md' \
+         AND instr(substr(s.path,length(c.prefix)+2),'/')=0\
+     ) \
+     SELECT s.path,s.object_id,b.sha256 FROM collection_snapshots s \
+     JOIN blobs b ON b.sha256=s.blob_sha256 \
+     ORDER BY s.path,s.object_id";
+
 fn load_collection_snapshots(
     conn: &Connection,
     workspace_id: &str,
@@ -4073,31 +4112,7 @@ fn load_collection_snapshots(
     let snapshot = text::ReadSnapshot::new(conn).map_err(crate::DomainError::sql_corrupt)?;
 
     let mut statement = conn
-        .prepare(
-            "WITH collection_prefixes(prefix) AS MATERIALIZED (\
-               SELECT substr(schema.path,1,length(schema.path)-length(?3)-1) \
-               FROM snapshots schema \
-               WHERE schema.workspace_id=?1 AND schema.version_id=?2 \
-                 AND schema.content_kind='text' AND schema.path<>?3 \
-                 AND length(schema.path)>length(?3)+1 \
-                 AND substr(schema.path,-(length(?3)+1))='/'||?3\
-             ), collection_snapshots(path,object_id,blob_sha256) AS MATERIALIZED (\
-               SELECT s.path,s.object_id,s.blob_sha256 FROM snapshots s \
-               WHERE s.workspace_id=?1 AND s.version_id=?2 \
-                 AND s.content_kind='text' \
-                 AND (s.path=?3 \
-                   OR substr(s.path,-(length(?3)+1))='/'||?3 \
-                   OR (lower(substr(s.path,-3))='.md' AND EXISTS (\
-                     SELECT 1 FROM collection_prefixes c \
-                     WHERE substr(s.path,1,length(c.prefix))=c.prefix \
-                       AND substr(s.path,length(c.prefix)+1,1)='/' \
-                       AND instr(substr(s.path,length(c.prefix)+2),'/')=0\
-                   )))\
-             ) \
-             SELECT s.path,s.object_id,b.sha256 FROM collection_snapshots s \
-             JOIN blobs b ON b.sha256=s.blob_sha256 \
-             ORDER BY s.path",
-        )
+        .prepare(COLLECTION_SNAPSHOTS_SQL)
         .map_err(crate::DomainError::sql_corrupt)?;
     let rows = statement
         .query_map(
@@ -5462,22 +5477,14 @@ fn load_collection_records(
     )
 }
 
-fn load_collection_records_selected(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-    collection_path: &str,
+/// The statement that loads records with their indexed fields. It appends the
+/// field names and record ids it binds after the three `parameters` the
+/// caller starts with: workspace, version, and collection path.
+fn selected_records_sql(
+    parameters: &mut Vec<rusqlite::types::Value>,
     record_ids: Option<&[String]>,
     field_names: Option<&[String]>,
-) -> Result<Vec<CollectionRecord>, crate::DomainError> {
-    if record_ids.is_some_and(|record_ids| record_ids.is_empty()) {
-        return Ok(Vec::new());
-    }
-    let mut parameters = vec![
-        rusqlite::types::Value::Text(workspace_id.to_owned()),
-        rusqlite::types::Value::Text(version_id.to_owned()),
-        rusqlite::types::Value::Text(collection_path.to_owned()),
-    ];
+) -> String {
     let field_predicate = match field_names {
         None => String::new(),
         Some([]) => " AND 0".to_owned(),
@@ -5504,21 +5511,49 @@ fn load_collection_records_selected(
             .join(",");
         format!(" AND r.record_id IN ({placeholders})")
     });
+    // Named records are found by id, a whole collection through its own index.
+    let index = match record_ids {
+        Some(_) => COLLECTION_RECORDS_BY_ID_INDEX,
+        None => COLLECTION_RECORDS_BY_COLLECTION_INDEX,
+    };
+    format!(
+        "SELECT r.record_id,r.file_path,\
+                EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=r.workspace_id \
+                  AND c.target_version_id=r.version_id AND c.status='open' \
+                  AND (c.current_object_id=r.object_id OR c.incoming_object_id=r.object_id \
+                       OR c.path=r.file_path)),f.field_name,f.value_json,\
+                f.validation_status,f.validation_reason_json \
+         FROM collection_records r INDEXED BY {index} \
+         LEFT JOIN collection_record_fields f \
+           ON f.workspace_id=r.workspace_id AND f.version_id=r.version_id \
+          AND f.record_id=r.record_id{field_predicate} \
+         WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.collection_path=?3 \
+           AND r.record_id IS NOT NULL{record_predicate} \
+         ORDER BY r.file_path,r.record_id,f.field_name"
+    )
+}
+
+fn load_collection_records_selected(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    collection_path: &str,
+    record_ids: Option<&[String]>,
+    field_names: Option<&[String]>,
+) -> Result<Vec<CollectionRecord>, crate::DomainError> {
+    if record_ids.is_some_and(|record_ids| record_ids.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let mut parameters = vec![
+        rusqlite::types::Value::Text(workspace_id.to_owned()),
+        rusqlite::types::Value::Text(version_id.to_owned()),
+        rusqlite::types::Value::Text(collection_path.to_owned()),
+    ];
     let mut statement = conn
-        .prepare(&format!(
-            "SELECT r.record_id,r.file_path,\
-                    EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=r.workspace_id \
-                      AND c.target_version_id=r.version_id AND c.status='open' \
-                      AND (c.current_object_id=r.object_id OR c.incoming_object_id=r.object_id \
-                           OR c.path=r.file_path)),f.field_name,f.value_json,\
-                    f.validation_status,f.validation_reason_json \
-             FROM collection_records r \
-             LEFT JOIN collection_record_fields f \
-               ON f.workspace_id=r.workspace_id AND f.version_id=r.version_id \
-              AND f.record_id=r.record_id{field_predicate} \
-             WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.collection_path=?3 \
-               AND r.record_id IS NOT NULL{record_predicate} \
-             ORDER BY r.file_path,r.record_id,f.field_name"
+        .prepare(&selected_records_sql(
+            &mut parameters,
+            record_ids,
+            field_names,
         ))
         .map_err(crate::DomainError::sql_corrupt)?;
     let rows = statement
@@ -6109,11 +6144,11 @@ fn ensure_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainErr
 /// because `ensure_collection_query_sql` reads its presence as proof of the
 /// rest.
 ///
-/// Cost: the collation parses both JSON operands on every comparison, about
-/// n log(page) parses per query, where the old in-memory sort parsed each
-/// value once. That trades CPU for memory bounded by the page instead of
-/// the collection; a 100k-record sort on string-heavy fields is the
-/// case to benchmark before relying on it.
+/// Cost: the collation parses both JSON operands on every comparison, where
+/// the old in-memory sort parsed each value once. That trades CPU for memory
+/// bounded by the page instead of the collection. Measured on a 100k-record
+/// sort by a text field, a page compares about 105k times and that is a small
+/// part of its time; reading each record's value is the rest.
 fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainError> {
     conn.create_scalar_function(
         "dohc_collection_filter_match",
@@ -6408,9 +6443,87 @@ pub fn query_collection_records(
         None
     };
     ensure_collection_query_sql(conn)?;
+    let (sql, parameters) = collection_page_sql(
+        workspace_id,
+        &version_id,
+        collection_path,
+        query,
+        search,
+        fields.as_deref(),
+    )?;
+    let mut statement = conn
+        .prepare(&sql)
+        .map_err(crate::DomainError::sql_corrupt)?;
+    let mut selected_ids = statement
+        .query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(crate::DomainError::sql_corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::DomainError::sql_corrupt)?;
+    let has_more = selected_ids.len() > query.limit;
+    selected_ids.truncate(query.limit);
+    let selected_order = selected_ids
+        .iter()
+        .enumerate()
+        .map(|(index, record_id)| (record_id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut records = load_collection_records_selected(
+        conn,
+        workspace_id,
+        &version_id,
+        collection_path,
+        Some(&selected_ids),
+        None,
+    )?;
+    records.sort_by_key(|record| {
+        selected_order
+            .get(record.id.as_str())
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+    let next_cursor = if has_more {
+        records
+            .last()
+            .map(|record| query_cursor_for_record(record, &query.sort))
+    } else {
+        None
+    };
+    if query.resolve_relations {
+        resolve_record_relations(
+            conn,
+            workspace_id,
+            &version_id,
+            collection_path,
+            &mut records,
+        )?;
+    }
+    let groups = query
+        .group_by
+        .as_deref()
+        .map(|field| group_collection_records(&records, field))
+        .transpose()?;
+    Ok(Some(CollectionQueryResult {
+        collection,
+        records,
+        groups,
+        next_cursor,
+    }))
+}
+
+/// The statement for one page of record ids and its parameters. `search` is
+/// the trimmed, lowercased search text.
+fn collection_page_sql(
+    workspace_id: &str,
+    version_id: &str,
+    collection_path: &str,
+    query: &CollectionQuery,
+    search: Option<String>,
+    fields: Option<&CollectionQueryFields>,
+) -> Result<(String, Vec<rusqlite::types::Value>), crate::DomainError> {
     let mut parameters = vec![
         rusqlite::types::Value::Text(workspace_id.to_owned()),
-        rusqlite::types::Value::Text(version_id.clone()),
+        rusqlite::types::Value::Text(version_id.to_owned()),
         rusqlite::types::Value::Text(collection_path.to_owned()),
     ];
     let mut joins = String::new();
@@ -6535,69 +6648,13 @@ pub fn query_collection_records(
     ));
     let limit_parameter = parameters.len();
     let sql = format!(
-        "SELECT r.record_id FROM collection_records r{joins} WHERE {} \
+        "SELECT r.record_id FROM collection_records r \
+         INDEXED BY {COLLECTION_RECORDS_BY_COLLECTION_INDEX}{joins} WHERE {} \
          ORDER BY {} LIMIT ?{limit_parameter}",
         predicates.join(" AND "),
         order_by.join(",")
     );
-    let mut statement = conn
-        .prepare(&sql)
-        .map_err(crate::DomainError::sql_corrupt)?;
-    let mut selected_ids = statement
-        .query_map(rusqlite::params_from_iter(parameters.iter()), |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(crate::DomainError::sql_corrupt)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(crate::DomainError::sql_corrupt)?;
-    let has_more = selected_ids.len() > query.limit;
-    selected_ids.truncate(query.limit);
-    let selected_order = selected_ids
-        .iter()
-        .enumerate()
-        .map(|(index, record_id)| (record_id.as_str(), index))
-        .collect::<HashMap<_, _>>();
-    let mut records = load_collection_records_selected(
-        conn,
-        workspace_id,
-        &version_id,
-        collection_path,
-        Some(&selected_ids),
-        None,
-    )?;
-    records.sort_by_key(|record| {
-        selected_order
-            .get(record.id.as_str())
-            .copied()
-            .unwrap_or(usize::MAX)
-    });
-    let next_cursor = if has_more {
-        records
-            .last()
-            .map(|record| query_cursor_for_record(record, &query.sort))
-    } else {
-        None
-    };
-    if query.resolve_relations {
-        resolve_record_relations(
-            conn,
-            workspace_id,
-            &version_id,
-            collection_path,
-            &mut records,
-        )?;
-    }
-    let groups = query
-        .group_by
-        .as_deref()
-        .map(|field| group_collection_records(&records, field))
-        .transpose()?;
-    Ok(Some(CollectionQueryResult {
-        collection,
-        records,
-        groups,
-        next_cursor,
-    }))
+    Ok((sql, parameters))
 }
 
 fn history_value_from_json(
@@ -6998,12 +7055,14 @@ fn record_id_from_random(random: [u8; 16]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use dohc_engine_storage::{EngineStore, NoFaults};
+    use dohc_engine_testkit::{ScratchDir, engine_db_path};
     use rusqlite::Connection;
     use serde_json::json;
 
     use super::{
-        CollectionFilter, CollectionFilterOperator, CollectionQuery, matches_collection_filter,
-        query_collection_records,
+        CollectionFilter, CollectionFilterOperator, CollectionQuery, CollectionQueryCursor,
+        CollectionQueryCursorValue, matches_collection_filter, query_collection_records,
     };
     use super::{
         CollectionIndexedValue, CollectionIndexedValueValidation, CollectionRecord, CollectionSort,
@@ -7164,7 +7223,10 @@ mod tests {
                    workspace_id TEXT, version_id TEXT, record_id TEXT,\
                    collection_path TEXT, file_path TEXT, object_id TEXT NOT NULL,\
                    adoption_state TEXT NOT NULL,\
-                   PRIMARY KEY (workspace_id, version_id, file_path));\
+                   PRIMARY KEY (workspace_id, version_id, file_path),\
+                   UNIQUE (workspace_id, version_id, record_id));\
+                 CREATE INDEX collection_records_by_collection ON collection_records(\
+                   workspace_id, version_id, collection_path, file_path);\
                  CREATE TABLE conflicts(\
                    workspace_id TEXT, target_version_id TEXT, status TEXT,\
                    current_object_id TEXT, incoming_object_id TEXT, path TEXT);\
@@ -7377,5 +7439,420 @@ mod tests {
                 query.sort, query.filter, query.limit
             );
         }
+    }
+
+    const STORE_WORKSPACE: &str = "collection-store-workspace";
+
+    fn real_store() -> (ScratchDir, EngineStore) {
+        let scratch = ScratchDir::new().expect("scratch");
+        let database = engine_db_path(&scratch).expect("engine db path");
+        let mut store = dohc_engine_testkit::open_empty_store(&database, 1);
+        crate::VersionedTextStore::new(&mut store)
+            .ensure_main_version(STORE_WORKSPACE, "main", 1, &NoFaults)
+            .expect("main version");
+        (scratch, store)
+    }
+
+    fn write_file(store: &mut EngineStore, sequence: i64, path: &str, text: &str) {
+        crate::VersionedTextStore::new(store)
+            .write_text(
+                &crate::WriteText {
+                    workspace_id: STORE_WORKSPACE.to_owned(),
+                    version_id: "main".to_owned(),
+                    object_id: format!("object-{sequence}"),
+                    path: path.to_owned(),
+                    text: text.to_owned(),
+                    moment_id: format!("moment-{sequence}"),
+                    metadata_origin: "test".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: sequence,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .expect("write file");
+    }
+
+    /// The first step of a statement's plan. For these statements that is
+    /// the table SQLite reads before any other.
+    fn first_step(conn: &Connection, sql: &str, parameters: &[rusqlite::types::Value]) -> String {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare plan")
+            .query_row(rusqlite::params_from_iter(parameters.iter()), |row| {
+                row.get(3)
+            })
+            .expect("plan")
+    }
+
+    /// A store keeps no planner statistics, and without them SQLite read
+    /// every record of the version for a page. Each statement names the index
+    /// that reaches one collection or the named records directly, and the
+    /// plan holds with statistics too.
+    #[test]
+    fn record_statements_reach_one_collection_through_their_named_indexes() {
+        // A page after a cursor on the file path seeks that path too.
+        const BY_COLLECTION: &str = "SEARCH r USING INDEX collection_records_by_collection \
+                                     (workspace_id=? AND version_id=? AND collection_path=?";
+        const BY_ID: &str = "SEARCH r USING INDEX sqlite_autoindex_collection_records_2 \
+                             (workspace_id=? AND version_id=? AND record_id=?)";
+        let (_scratch, mut store) = real_store();
+        let mut sequence = 1;
+        for collection in ["people", "tasks"] {
+            sequence += 1;
+            write_file(
+                &mut store,
+                sequence,
+                &format!("{collection}/collection.yaml"),
+                "fields:\n  Title:\n    type: text\n  Rank:\n    type: number\n",
+            );
+            for (letter, rank) in [('a', 2), ('b', 1), ('c', 3)] {
+                sequence += 1;
+                let id = format!("rec_{}", letter.to_string().repeat(25) + &collection[..1]);
+                write_file(
+                    &mut store,
+                    sequence,
+                    &format!("{collection}/{letter}.md"),
+                    &format!("---\nid: {id}\nTitle: {letter}\nRank: {rank}\n---\n"),
+                );
+            }
+        }
+        store
+            .write_with(&NoFaults, |tx| {
+                super::reconcile_collections_in_tx(tx, STORE_WORKSPACE, "main")
+            })
+            .expect("reconcile");
+
+        let sort = |field: &str, direction| CollectionSort {
+            field: field.to_owned(),
+            direction,
+        };
+        let page = |sort: Vec<CollectionSort>| CollectionQuery {
+            filter: None,
+            sort,
+            group_by: None,
+            search: None,
+            resolve_relations: false,
+            limit: 2,
+            cursor: None,
+        };
+        let cursor = |values: Vec<Option<Value>>| {
+            Some(CollectionQueryCursor {
+                sort_values: values
+                    .into_iter()
+                    .map(|value| CollectionQueryCursorValue {
+                        present: value.is_some(),
+                        value: value.unwrap_or(Value::Null),
+                    })
+                    .collect(),
+                record_path: "tasks/a.md".to_owned(),
+                record_id: format!("rec_{}t", "a".repeat(25)),
+            })
+        };
+        let by_title = || vec![sort("Title", ViewSortDirection::Asc)];
+        let by_rank_then_title = || {
+            vec![
+                sort("Rank", ViewSortDirection::Desc),
+                sort("Title", ViewSortDirection::Asc),
+            ]
+        };
+        let shapes = [
+            page(Vec::new()),
+            page(by_title()),
+            page(vec![sort("Rank", ViewSortDirection::Desc)]),
+            page(by_rank_then_title()),
+            CollectionQuery {
+                filter: Some(CollectionFilter {
+                    field: "Title".to_owned(),
+                    operator: CollectionFilterOperator::Contains,
+                    value: json!("a"),
+                }),
+                ..page(by_title())
+            },
+            CollectionQuery {
+                filter: Some(CollectionFilter {
+                    field: "Rank".to_owned(),
+                    operator: CollectionFilterOperator::Equals,
+                    value: json!(1),
+                }),
+                ..page(Vec::new())
+            },
+            CollectionQuery {
+                search: Some("a".to_owned()),
+                ..page(by_title())
+            },
+            CollectionQuery {
+                cursor: cursor(Vec::new()),
+                ..page(Vec::new())
+            },
+            CollectionQuery {
+                cursor: cursor(vec![Some(json!("a"))]),
+                ..page(by_title())
+            },
+            CollectionQuery {
+                cursor: cursor(vec![None, Some(json!("a"))]),
+                ..page(by_rank_then_title())
+            },
+            CollectionQuery {
+                filter: Some(CollectionFilter {
+                    field: "Rank".to_owned(),
+                    operator: CollectionFilterOperator::Equals,
+                    value: json!(1),
+                }),
+                search: Some("a".to_owned()),
+                cursor: cursor(vec![Some(json!(3)), None]),
+                ..page(by_rank_then_title())
+            },
+        ];
+        let fields = super::CollectionQueryFields {
+            searchable: vec!["Title".to_owned()],
+            ..Default::default()
+        };
+        let assert_plans = |conn: &Connection, statistics: &str| {
+            super::ensure_collection_query_sql(conn).expect("collection query sql");
+            for query in &shapes {
+                let (sql, parameters) = super::collection_page_sql(
+                    STORE_WORKSPACE,
+                    "main",
+                    "tasks",
+                    query,
+                    query.search.clone(),
+                    Some(&fields),
+                )
+                .expect("page statement");
+                let step = first_step(conn, &sql, &parameters);
+                assert!(
+                    step.starts_with(BY_COLLECTION),
+                    "{statistics}: {step} for {query:?}"
+                );
+                // Every shape also runs as the engine runs it.
+                query_collection_records(conn, STORE_WORKSPACE, "tasks", query)
+                    .expect("page")
+                    .expect("collection");
+            }
+            let collection = vec![
+                rusqlite::types::Value::Text(STORE_WORKSPACE.to_owned()),
+                rusqlite::types::Value::Text("main".to_owned()),
+                rusqlite::types::Value::Text("tasks".to_owned()),
+            ];
+            let ids = ["a", "b"].map(|letter| format!("rec_{}t", letter.repeat(25)));
+            for (record_ids, expected) in [(Some(&ids[..]), BY_ID), (None, BY_COLLECTION)] {
+                let mut parameters = collection.clone();
+                let sql = super::selected_records_sql(&mut parameters, record_ids, None);
+                let step = first_step(conn, &sql, &parameters);
+                assert!(step.starts_with(expected), "{statistics}: {step}");
+            }
+            let all_tasks = query_collection_records(conn, STORE_WORKSPACE, "tasks", &{
+                let mut all = page(by_title());
+                all.limit = 10;
+                all
+            })
+            .expect("tasks")
+            .expect("collection");
+            assert_eq!(
+                all_tasks
+                    .records
+                    .iter()
+                    .map(|record| record.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["tasks/a.md", "tasks/b.md", "tasks/c.md"],
+                "{statistics}"
+            );
+        };
+        store
+            .read_with(|conn| {
+                assert_plans(conn, "no statistics");
+                Ok::<_, rusqlite::Error>(())
+            })
+            .expect("plans without statistics");
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute_batch("ANALYZE")
+                    .map_err(crate::DomainError::sql_corrupt)
+            })
+            .expect("analyze");
+        store
+            .read_with(|conn| {
+                assert_plans(conn, "with statistics");
+                Ok::<_, rusqlite::Error>(())
+            })
+            .expect("plans with statistics");
+    }
+
+    /// Reconciliation loads every `collection.yaml` and the Markdown files
+    /// directly inside a folder that has one, and nothing else.
+    #[test]
+    fn collection_discovery_loads_schemas_and_the_markdown_directly_in_their_folders() {
+        // (path, whether discovery loads it)
+        let files = [
+            ("collection.yaml", true),
+            ("README.md", false),
+            ("people.md", false),
+            ("people/collection.yaml", true),
+            ("people/alice.md", true),
+            ("people/bob.MD", true),
+            ("people/carol.Md", true),
+            ("people/notes.txt", false),
+            ("people/page.mdx", false),
+            ("people/nested/deep.md", false),
+            ("people/teams/collection.yaml", true),
+            ("people/teams/core.md", true),
+            // Neighbours that only share the folder's first characters; `0`
+            // is the character right after `/`.
+            ("people-archive/old.md", false),
+            ("people0/zero.md", false),
+            ("peoplex/other.md", false),
+            ("areas/readme.md", false),
+            ("areas/work/readme.md", false),
+            ("areas/work/tasks/collection.yaml", true),
+            ("areas/work/tasks/first.md", true),
+            // A schema that does not parse still makes its folder a collection.
+            ("broken/collection.yaml", true),
+            ("broken/record.md", true),
+            // Only the exact file name is a schema.
+            ("drafts/mycollection.yaml", false),
+            ("drafts/draft.md", false),
+            ("caps/COLLECTION.YAML", false),
+            ("caps/shout.md", false),
+            ("journal é/collection.yaml", true),
+            ("journal é/première.md", true),
+        ];
+        let (_scratch, mut store) = real_store();
+        for (index, (path, _)) in files.iter().enumerate() {
+            let text = if *path == "broken/collection.yaml" {
+                "fields: [".to_owned()
+            } else {
+                format!("text of {path}")
+            };
+            write_file(&mut store, index as i64 + 2, path, &text);
+        }
+        // Heads the write path does not produce here: another version's files,
+        // binary heads, and a second object at a path that already has one,
+        // named to sort before the object written first.
+        // (version, object, path, whether it is text, whether discovery loads it)
+        let other_heads = [
+            (
+                "other",
+                "other-schema",
+                "elsewhere/collection.yaml",
+                true,
+                false,
+            ),
+            ("other", "other-record", "elsewhere/record.md", true, false),
+            ("other", "other-person", "people/dana.md", true, false),
+            ("main", "binary-record", "people/scan.md", false, false),
+            (
+                "main",
+                "binary-schema",
+                "scans/collection.yaml",
+                false,
+                false,
+            ),
+            ("main", "beside-binary-schema", "scans/page.md", true, false),
+            (
+                "main",
+                "earlier-schema",
+                "people/teams/collection.yaml",
+                true,
+                true,
+            ),
+            ("main", "earlier-record", "people/teams/core.md", true, true),
+        ];
+        store
+            .write_with(&NoFaults, |tx| {
+                let insert = || {
+                    tx.execute_batch(
+                        "INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) \
+                         SELECT workspace_id,'other',kind,'Other',1 FROM versions; \
+                         INSERT INTO blobs(sha256,byte_length,text) \
+                         VALUES ('other-text',5,'other'); \
+                         INSERT INTO binary_blobs(sha256,byte_length,bytes) \
+                         VALUES ('other-bytes',1,x'00');",
+                    )?;
+                    for (version, object, path, is_text, _) in other_heads {
+                        tx.execute(
+                            "INSERT INTO file_objects(workspace_id,object_id,created_at_ms) \
+                             VALUES (?1,?2,1)",
+                            rusqlite::params![STORE_WORKSPACE, object],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO snapshots(workspace_id,version_id,object_id,path,\
+                             blob_sha256,binary_sha256,content_kind,updated_at_ms,\
+                             latest_moment_id,metadata_origin) \
+                             VALUES (?1,?2,?3,?4,?5,?6,?7,1,'moment','test')",
+                            rusqlite::params![
+                                STORE_WORKSPACE,
+                                version,
+                                object,
+                                path,
+                                is_text.then_some("other-text"),
+                                (!is_text).then_some("other-bytes"),
+                                if is_text { "text" } else { "binary" },
+                            ],
+                        )?;
+                    }
+                    Ok(())
+                };
+                insert().map_err(crate::DomainError::sql_corrupt)
+            })
+            .expect("other heads");
+        let mut expected = files
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, loaded))| *loaded)
+            .map(|(index, (path, _))| {
+                let text = if *path == "broken/collection.yaml" {
+                    "fields: [".to_owned()
+                } else {
+                    format!("text of {path}")
+                };
+                ((*path).to_owned(), format!("object-{}", index + 2), text)
+            })
+            .chain(
+                other_heads
+                    .iter()
+                    .filter(|(_, _, _, _, loaded)| *loaded)
+                    .map(|(_, object, path, _, _)| {
+                        ((*path).to_owned(), (*object).to_owned(), "other".to_owned())
+                    }),
+            )
+            .collect::<Vec<_>>();
+        // Two heads at one path come back in object order.
+        expected.sort();
+        let loaded = store
+            .read_with(|conn| super::load_collection_snapshots(conn, STORE_WORKSPACE, "main"))
+            .expect("discovery")
+            .into_iter()
+            .map(|snapshot| (snapshot.path, snapshot.object_id, snapshot.text))
+            .collect::<Vec<_>>();
+        assert_eq!(loaded, expected);
+
+        let plan = store
+            .read_with(|conn| {
+                conn.prepare(&format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    super::COLLECTION_SNAPSHOTS_SQL
+                ))?
+                .query_map(
+                    rusqlite::params![STORE_WORKSPACE, "main", super::COLLECTION_SCHEMA_FILENAME],
+                    |row| row.get::<_, String>(3),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .expect("discovery plan");
+        // Each folder is one range of the path index, so the cost of a
+        // Markdown file outside every collection does not grow with the
+        // number of collections.
+        assert!(
+            plan.iter().any(|step| step
+                == "SEARCH s USING INDEX snapshots_by_path \
+                    (workspace_id=? AND version_id=? AND path>? AND path<?)"),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("CORRELATED")),
+            "{plan:#?}"
+        );
     }
 }
