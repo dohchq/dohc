@@ -132,6 +132,15 @@ const [apk, out] = process.argv.slice(2);
 if (!apk || !out) throw new Error("usage: android-ui.mjs <apk> <out dir>");
 mkdirSync(out, { recursive: true });
 adb("install", "-r", apk);
+// A web view builds its accessibility tree only once a reader asks, and the first reads can find it empty, while
+// Chromium can also turn the tree off again after taps and key presses. Either leaves a page's web view without the
+// words the check looks for. An emulator that is not a user build reads WebView flags from this file at app start,
+// so force the tree on for the whole run.
+console.log(`build type ${shell("getprop ro.build.type").trim()}`);
+shell(
+  "echo '_ --force-renderer-accessibility=basic --disable-features=AutoDisableAccessibility --webview-verbose-logging'" +
+    " > /data/local/tmp/webview-command-line",
+);
 const uid = shell(`pm list packages -U ${app}`).match(/uid:(\d+)/u)[1];
 let failed = 0;
 let since = now();
