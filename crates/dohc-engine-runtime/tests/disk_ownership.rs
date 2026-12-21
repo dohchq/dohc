@@ -797,6 +797,49 @@ async fn synced_file_stays_in_capture_startup_list() {
     );
 }
 
+/// Every file of a synced page with more files than it reads at once is in
+/// capture's startup list.
+#[tokio::test]
+async fn every_file_of_a_large_synced_page_stays_in_capture_startup_list() {
+    let fixture = Fixture::new().await;
+    let files: Vec<(String, String)> = (0..20)
+        .map(|index| {
+            (
+                format!("synced/{index:02}.md"),
+                format!("sync body {index}"),
+            )
+        })
+        .collect();
+    let mut page = Vec::new();
+    for (path, body) in &files {
+        let input = write("main", path, body, &path.replace(['/', '.'], "-"), "sync");
+        fixture
+            .actor
+            .versioned_text_write(input, Arc::new(NoFaults), token())
+            .await
+            .unwrap();
+        page.push(MomentMaterializationChange {
+            version_id: "main".into(),
+            path: path.clone(),
+            operation: "write",
+            content_kind: "text",
+        });
+    }
+    let root = fixture.root().into();
+    fixture
+        .actor
+        .materialize_relay_page(WS.into(), root, page, Arc::new(()), 30, token())
+        .await
+        .unwrap();
+    let seed = fixture.seeded().await;
+    for (path, body) in &files {
+        assert!(
+            seeded_with(&seed, path, body),
+            "{path} is missing from capture's startup list: {seed:?}"
+        );
+    }
+}
+
 /// When History has not taken in the file on disk, an agent write that names
 /// the disk's hash either lands, or leaves History unchanged and nothing beside
 /// the file.
