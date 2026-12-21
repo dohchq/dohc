@@ -98,6 +98,6 @@ test("@canvas-cutover-shares a recipient's agent saves a text file for review on
         await agent.close();
       }
     },
-    { textFile: true },
+    { files: [{ name: "Notes.txt", contents: "Original" }] },
   );
 });

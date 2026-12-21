@@ -71,7 +71,13 @@ export async function withReceivedCanvas(
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
-  options: { live?: boolean; handoff?: boolean; textFile?: boolean } = {},
+  // `plan`: Plan's text in place of the usual line. `files`: more files in the shared folder.
+  options: {
+    live?: boolean;
+    handoff?: boolean;
+    plan?: string;
+    files?: Array<{ name: string; contents: string }>;
+  } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -205,11 +211,17 @@ export async function withReceivedCanvas(
     };
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
-    const plan = options.handoff
-      ? "Avoid backorders. Check the draft against available stock."
-      : "Bring the float to the fair.";
+    const plan =
+      options.plan ??
+      (options.handoff
+        ? "Avoid backorders. Check the draft against available stock."
+        : "Bring the float to the fair.");
+    const files = (options.files ?? []).map((file) => ({
+      ...file,
+      path: `${folder}/${file.name}`,
+    }));
     await writeWorkspaceFiles(ownerTemp, [
-      ...(options.textFile ? [{ path: folder + "/Notes.txt", contents: "Original" }] : []),
+      ...files,
       { path: pagePath, contents: "# Plan\n\n" + plan + "\n" },
     ]);
     await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
@@ -232,7 +244,8 @@ export async function withReceivedCanvas(
       )
       .not.toBe("");
     expect((await cli<"canvasPlace">("canvas", "place", "--", reference)).status).toBe("placed");
-    await expect(canvasWidget(owner.page, "Plan")).toContainText(plan);
+    // A link in Plan shows as a pill, not its source text.
+    await expect(canvasWidget(owner.page, "Plan")).toContainText(plan.split("[[")[0]!);
 
     const shared = await owner.page.evaluate(
       async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
@@ -282,7 +295,7 @@ export async function withReceivedCanvas(
             workReferences?: Array<{ reference: string }>;
           };
           const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-          return (!options.textFile || paths.has(folder + "/Notes.txt")) &&
+          return files.every((file) => paths.has(file.path)) &&
             paths.has(pagePath) &&
             paths.has(`${folder}/canvas.dohc.json`) &&
             workReferences.some((mapping) => mapping.reference === reference) &&

@@ -21,6 +21,7 @@ import {
 } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { HeadingTarget } from "../MarkdownView";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { LazySharedCanvasList } from "../shell/lazyViews";
@@ -51,7 +52,8 @@ type Props = {
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
   allowsFor: (path: string) => PathAllows;
-  onOpenFile: (path: string) => void;
+  // `heading`: the section a link names, where the file opens.
+  onOpenFile: (path: string, heading?: HeadingTarget) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   // Where a granted list's changes report once its card has closed.
@@ -155,10 +157,10 @@ export function SharedCanvas(props: Props) {
       folders,
       report,
       notice,
-      // A link in a page opens its file in Files.
-      open: (source) => {
+      // A link in a page opens its file in Files, at the section it names.
+      open: (source, _at, _intent, _hold, heading) => {
         const first = Array.isArray(source) ? source[0] : source;
-        if (first?.kind === "file") onOpenFile(first.path);
+        if (first?.kind === "file") onOpenFile(first.path, heading);
       },
     }),
     [workspaceId, files, folders, report, notice, onOpenFile],
