@@ -6,6 +6,7 @@ import { appShareNotices, type AppShareNotice } from "./appShareNotice";
 import { bridge } from "./bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
 import { useCanvasShareLists } from "./canvas/CanvasShareLists";
+import { CanvasShareApps } from "./canvas/CanvasShareApps";
 import { EmailShareForm } from "./EmailShareForm";
 import { invitationCanBeBrowserLink, nextInvitationCopy, sharesCanvas } from "./invitationCopy";
 import { notSentWords } from "./notSentWords";
@@ -275,6 +276,7 @@ export function RelayShareDialog(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
+  const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
   const [removedHere, setRemovedHere] = useState<GrantsOfScope>({ scope, grantIds: [] });
@@ -434,6 +436,8 @@ export function RelayShareDialog(props: {
                   return (
                     <InvitedPersonRow
                       key={person.grantId}
+                      appsOpen={appsGrantId === person.grantId}
+                      setAppsOpen={(open) => setAppsGrantId(open ? person.grantId : null)}
                       workspaceId={props.workspaceId}
                       target={props.target}
                       person={person}
@@ -510,6 +514,8 @@ function ShareTitle(props: { target: RelayShareTarget }) {
 }
 
 function InvitedPersonRow(props: {
+  appsOpen: boolean;
+  setAppsOpen: (open: boolean) => void;
   workspaceId: string;
   target: RelayShareTarget;
   person: ListedPerson;
@@ -522,6 +528,8 @@ function InvitedPersonRow(props: {
   onRestored: () => void;
 }) {
   const { person, workspaceId, shareRemovals } = props;
+  const appCanvas = props.target.kind === "paths" && props.target.canvas;
+  const { appsOpen, setAppsOpen } = props;
   const canvas = props.target.kind === "paths" && sharesCanvas(props.target.paths);
   const second: InvitationPart = canvas ? "browser" : "code";
   const invitation = useInvitation(person, canvas, props.onEnded, props.onCodeOnly);
@@ -594,6 +602,15 @@ function InvitedPersonRow(props: {
       }
       busy={removing}
       actions={[
+        ...(appCanvas
+          ? [
+              {
+                id: "apps",
+                label: appsOpen ? "Hide apps" : "Manage apps…",
+                onSelect: () => setAppsOpen(!appsOpen),
+              },
+            ]
+          : []),
         {
           id: "copy-invitation",
           label: "Copy invitation",
@@ -629,6 +646,15 @@ function InvitedPersonRow(props: {
       ]}
       onAccessChanged={props.onAccessChanged}
     >
+      {appCanvas && appsOpen && !removing ? (
+        <CanvasShareApps
+          key={`${workspaceId}:${appCanvas.id}:${person.grantId}:${person.generation}`}
+          workspaceId={workspaceId}
+          canvasId={appCanvas.id}
+          person={person}
+          close={() => setAppsOpen(false)}
+        />
+      ) : null}
       {removeError ? (
         <PersonRemovalError grantId={person.grantId} busy={removing} onRetry={() => void remove()}>
           {removeError}

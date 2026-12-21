@@ -311,7 +311,9 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
         : "appRoot" in request.args.request && typeof request.args.request.appRoot === "string"
           ? "anywhere"
           : "owner",
-    ownerOnly: (request) => OWNER_ONLY_APP.has(request.args.request.action),
+    ownerOnly: ({ args: { request } }) =>
+      OWNER_ONLY_APP.has(request.action) ||
+      (request.action === "list" && request.canvasGrantId !== undefined),
     roomBuild: (request) => ROOM_BUILD_ACTIONS.has(request.args.request.action),
   },
   stopSync: ownerOnly,

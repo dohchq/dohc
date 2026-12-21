@@ -228,6 +228,127 @@ function harness() {
   };
 }
 
+const canvas = { reference: "A".repeat(43), generation: 7, expectedCurrentPublicationId: null };
+
+it("refuses files outside the app folder before preparing a canvas review", async () => {
+  const h = harness();
+  h.source.set(
+    "app/app.publish.json",
+    Buffer.from(
+      JSON.stringify({
+        entryPath: "../other.js",
+        inputs: ["../other.js"],
+        packageMap: {},
+      }),
+    ),
+  );
+  h.source.set("other.js", Buffer.from("document.title = 'other';"));
+  await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow("inside its folder");
+  expect(h.compile).not.toHaveBeenCalled();
+});
+
+it.each([
+  [404, "That share is no longer available."],
+  [409, "conflict"],
+] as const)("explains a missing canvas app or stale list on %s", async (status, words) => {
+  const h = harness();
+  const preview = await h.invoke({ ...prepareInput, canvas });
+  if (preview.kind !== "canvasPrepared") throw Error("Expected a canvas review");
+  h.relay
+    .mockResolvedValueOnce({ missing: [] })
+    .mockRejectedValueOnce(Object.assign(Error(words), { status }));
+  await expect(
+    h.invoke({
+      action: "approve",
+      workspaceId: "w",
+      approvalId: preview.approvalId,
+      candidateDigest: preview.candidateDigest,
+    }),
+  ).rejects.toThrow("Check that the app has synced");
+});
+
+it("asks for a server update when the relay rejects the canvas inventory query", async () => {
+  const h = harness();
+  h.relayOrUnavailable.mockRejectedValueOnce(
+    Object.assign(Error("Invalid publication list query."), { status: 400 }),
+  );
+  await expect(h.invoke({ action: "list", workspaceId: "w", canvasGrantId: "g" })).rejects.toThrow(
+    "Update the sharing server",
+  );
+});
+
+it("publishes the reviewed Main build for one named canvas grant without making a link", async () => {
+  const h = harness();
+  h.relay.mockResolvedValueOnce({ generation: 7, apps: [] });
+  expect(await h.invoke({ action: "list", workspaceId: "w", canvasGrantId: "g" })).toEqual({
+    kind: "canvasApps",
+    generation: 7,
+    apps: [],
+  });
+  expect(h.relay.mock.calls[0]?.[1]).toBe("/sync/w/app-publications?canvasGrantId=g");
+  const prepared = await h.invoke({ ...prepareInput, canvas });
+  if (prepared.kind !== "canvasPrepared") throw Error("Expected a canvas review");
+  expect(prepared).toMatchObject({ shareId: "s", grantId: "g", canvas, externalNetwork: false });
+  expect(h.upload).not.toHaveBeenCalled();
+  h.source.set("app/index.js", Buffer.from("document.body.textContent='draft';"));
+  const approval = {
+    action: "approve",
+    workspaceId: "w",
+    approvalId: prepared.approvalId,
+    candidateDigest: prepared.candidateDigest,
+  };
+  await expect(h.invoke(approval, 2)).rejects.toThrow(/expired/);
+  const publicationId = "f".repeat(64);
+  h.relay
+    .mockResolvedValueOnce({ missing: [] })
+    .mockResolvedValueOnce({ publicationId, authorityRevision: 1 });
+  expect(await h.invoke(approval)).toEqual({
+    kind: "published",
+    publicationId,
+    authorityRevision: 1,
+  });
+  const [, path, init] = h.relay.mock.calls.at(-1)!;
+  expect(path).toBe("/sync/w/app-publications");
+  expect(JSON.parse(String(init?.body))).toMatchObject({
+    audience: "canvas",
+    shareId: "s",
+    grantId: "g",
+    reference: canvas.reference,
+    expectedGrantGeneration: 7,
+    expectedCurrentPublicationId: null,
+    candidate: { appRoot: "app", versionId: "main", sourceRevision: prepared.sourceRevision },
+  });
+  expect(h.relay.mock.calls.some(([, url]) => url.includes("/shares/links"))).toBe(false);
+  await expect(h.invoke(approval)).rejects.toThrow(/expired/);
+});
+
+it("pins the recipient and previous publication through a CLI update", async () => {
+  const h = harness();
+  const expectedCurrentPublicationId = "e".repeat(64);
+  const preview = await h.cli("w", {
+    ...prepareInput,
+    canvas: { ...canvas, expectedCurrentPublicationId },
+  });
+  if (preview.kind !== "canvasPrepared") throw Error("Expected a canvas review");
+  const approval = {
+    action: "approve",
+    workspaceId: "w",
+    approvalId: preview.approvalId,
+    candidateDigest: preview.candidateDigest,
+  };
+  await expect(h.cli("w", { ...approval, linkReads: [] })).rejects.toThrow();
+  expect(h.upload).not.toHaveBeenCalled();
+  h.relay.mockResolvedValueOnce({ missing: [] }).mockRejectedValueOnce(Error("This app changed."));
+  await expect(h.cli("w", approval)).rejects.toThrow("This app changed.");
+  expect(JSON.parse(String(h.relay.mock.calls.at(-1)![2]?.body))).toMatchObject({
+    expectedCurrentPublicationId,
+    shareId: "s",
+    grantId: "g",
+    expectedGrantGeneration: 7,
+    reference: canvas.reference,
+  });
+});
+
 const collection = {
   kind: "collection-create",
   collectionPath: "app/responses",
@@ -480,6 +601,13 @@ describe("owner app publication", () => {
         }),
       ),
     );
+    await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow(
+      /without sign-in, outside services/,
+    );
+    await expect(h.cli("w", { ...prepareInput, canvas })).rejects.toThrow(
+      /without sign-in, outside services/,
+    );
+    expect(h.upload).not.toHaveBeenCalled();
     await expect(h.cli("w", prepareInput)).rejects.toThrow(
       "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
     );

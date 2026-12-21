@@ -2497,21 +2497,19 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: ["The URL works on this computer while dohc is open. It is not a share link."],
   },
   list: {
-    summary: "List shared app publications (share links and workspace-audience apps).",
+    summary: "List apps on links, in a workspace or for one canvas recipient.",
     notes: [
+      "Pass canvasGrantId alone for the grant generation and included apps with their reference, publicationId and authorityRevision.",
       "Pass optional appRoot to filter to one app folder.",
       "listUnavailable means the server does not publish apps for this workspace.",
       "Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.",
     ],
   },
   prepare: {
-    summary: "Prepare an app for a share link or for the workspace's members.",
-    take: [
-      { field: "shareId", from: "createLink", path: "shareId" },
-      { field: "grantId", from: "createLink", path: "grantId" },
-    ],
+    summary: "Prepare an app for a link, a canvas recipient or workspace members.",
     notes: [
-      "shareId and grantId name the share and its link grant. Review the result, then approve.",
+      "For a link, shareId and grantId come from createLink. Review the result, then approve.",
+      "For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.",
       'For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.',
     ],
   },

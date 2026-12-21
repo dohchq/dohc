@@ -281,6 +281,7 @@ function invitedRow(
 }
 
 const bridgeMock = {
+  publishOwnerApp: vi.fn(),
   automationShareImpact: vi.fn(),
   createRelayShare: vi.fn(),
   createRelayShareLink: vi.fn(),
@@ -1226,6 +1227,34 @@ describe("people and links on one surface", () => {
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(browser));
     await choosePersonOption(user, fileRow, "Copy share code");
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(code));
+  });
+
+  it("keeps only the current person's app review open", async () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const paths: [string] = [`canvas-${id}`];
+    const selector = { paths, versionId: null };
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([
+        invitedRow("ana", "ana@dohc.test", { selector }),
+        invitedRow("ben", "ben@dohc.test", { selector }),
+      ]),
+    );
+    bridgeMock.publishOwnerApp.mockResolvedValue({ kind: "canvasApps", generation: 1, apps: [] });
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths, canvas: { id } }}
+        onClose={() => {}}
+      />,
+    );
+    const ana = await screen.findByTestId("share-invited-ana");
+    const ben = await screen.findByTestId("share-invited-ben");
+    await choosePersonOption(user, ana, "Manage apps…");
+    expect(within(ana).getByRole("region", { name: /^Apps for / })).toBeTruthy();
+    await choosePersonOption(user, ben, "Manage apps…");
+    expect(within(ben).getByRole("region", { name: /^Apps for / })).toBeTruthy();
+    expect(within(ana).queryByRole("region", { name: /^Apps for / })).toBeNull();
   });
 
   it("removes a person's access from their menu, and hands Undo to the shell", async () => {

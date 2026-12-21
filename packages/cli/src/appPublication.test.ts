@@ -144,6 +144,40 @@ it("preserves the operator record in owner listings and rejects caller-selected 
   ).toBe(false);
 });
 
+it("keeps the canvas recipient and current approval in the app command", () => {
+  const canvas = {
+    reference: "A".repeat(43),
+    generation: 2,
+    expectedCurrentPublicationId: "f".repeat(64),
+  };
+  const input = { workspaceId: "home", shareId: "share", grantId: "ben", appRoot: "Tally", canvas };
+  expect(parseCliArguments(["app", "prepare", JSON.stringify(input), "--json"], {})).toMatchObject({
+    verb: "appPublication",
+    request: { action: "prepare", ...input },
+  });
+  expect(
+    OwnerAppPublicationRequest.safeParse({ ...input, action: "prepare", grantId: undefined })
+      .success,
+  ).toBe(false);
+  expect(
+    OwnerAppPublicationRequest.safeParse({
+      ...input,
+      action: "prepare",
+      audience: "workspace",
+      shareId: undefined,
+      grantId: undefined,
+    }).success,
+  ).toBe(false);
+  expect(
+    OwnerAppPublicationRequest.safeParse({
+      workspaceId: "home",
+      action: "list",
+      canvasGrantId: "ben",
+      appRoot: "Tally",
+    }).success,
+  ).toBe(false);
+});
+
 describe("verifyFrontend app publication contract", () => {
   const hash = "a".repeat(64);
 
