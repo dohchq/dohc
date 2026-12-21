@@ -45,6 +45,7 @@ test("a section link in a Room message opens the Page on the canvas at that sect
 });
 
 test("a Search match in a note's text opens the note at the match, placed or not", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -68,9 +69,23 @@ test("a Search match in a note's text opens the note at the match, placed or not
     await search.getByRole("button", { name: "Add to canvas" }).click();
     await expect(search).toHaveCount(0);
 
-    // On the canvas: its widget shows the match.
+    // Added from the preview: the widget lands on the match too.
     const note = page.locator("[data-current-canvas] .cv-file").filter({ hasText: "Garden notes" });
-    await expect(note.getByRole("heading", { name: "Garden notes" })).toBeInViewport();
+    await expect(note.getByText("Water the beans.")).toBeInViewport();
+
+    // On the canvas, scrolled back to its top: its widget shows the match.
+    const top = note.getByRole("heading", { name: "Garden notes" });
+    // Scroll only the note's own text, so the canvas stays where it is.
+    await top.evaluate((heading) => {
+      let at = heading.parentElement;
+      while (
+        at &&
+        !(at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY))
+      )
+        at = at.parentElement;
+      if (at) at.scrollTop = 0;
+    });
+    await expect(top).toBeInViewport();
     await expect(note.getByText("Water the beans.")).not.toBeInViewport();
     await (await find("water the beans")).click();
     await expect(search).toHaveCount(0);

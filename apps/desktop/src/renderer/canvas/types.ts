@@ -43,6 +43,8 @@ export interface CanvasContext {
     // The section of a Page to land on, from a section link: MarkdownView's HeadingTarget, written
     // out so code outside the renderer that reads canvas types doesn't load the editor.
     heading?: { anchor: string; occurrence?: number; nonce: number },
+    // The line of a Search match to land on: MarkdownView's ScrollTarget, written out likewise.
+    match?: { path: string; line: number; nonce: number },
   ) => void;
   report: Report;
   notice: (message: string, undo?: () => void) => void;

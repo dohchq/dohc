@@ -1646,10 +1646,11 @@ function Desk({
       intent?: "reference" | "edit" | "background" | "openApp",
       hold?: TypeAheadHold,
       heading?: HeadingTarget,
+      scrollTarget?: ScrollTarget,
     ) => {
       // A new note that ends up with no editor to wait for lets go of typing.
       try {
-        await place(input, at, intent, hold, heading);
+        await place(input, at, intent, hold, heading, scrollTarget);
       } finally {
         if (focusHold.current !== hold) takeTypeAhead(hold);
       }
@@ -1660,6 +1661,7 @@ function Desk({
       intent: "reference" | "edit" | "background" | "openApp" | undefined,
       hold: TypeAheadHold | undefined,
       heading?: HeadingTarget,
+      scrollTarget?: ScrollTarget,
     ) => {
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
@@ -1746,7 +1748,15 @@ function Desk({
             focusHold.current = hold;
           }
           if (focus.reference === "room") setFocusRoom(canvas);
-          setLanding(heading ? { card: focus.id, heading } : null);
+          setLanding(
+            heading || scrollTarget
+              ? {
+                  card: focus.id,
+                  ...(heading ? { heading } : {}),
+                  ...(scrollTarget ? { match: scrollTarget } : {}),
+                }
+              : null,
+          );
           setExpanded(null);
           const existing = placed.layout === now;
           if (intent === "openApp" && focus.reference === items[0]?.reference) {

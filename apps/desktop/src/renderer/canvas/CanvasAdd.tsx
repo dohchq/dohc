@@ -455,10 +455,11 @@ export function CanvasAdd({
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
-  // Where Search's match is in the file being previewed.
-  const [match, setMatch] = useState<ScrollTarget>();
+  // Where Search's match is in the file being previewed. Once the preview has landed on it, the
+  // preview is its own again, and Add to canvas still lands the widget there.
+  const [match, setMatch] = useState<ScrollTarget & { landed?: boolean }>();
   const matchLanded = useCallback(
-    (nonce: number) => setMatch((now) => (now?.nonce === nonce ? undefined : now)),
+    (nonce: number) => setMatch((now) => (now?.nonce === nonce ? { ...now, landed: true } : now)),
     [],
   );
   const info = typeof selection === "object" ? selection : undefined;
@@ -850,14 +851,20 @@ export function CanvasAdd({
     if (!creating) search.current?.focus();
   }, [section, folder, selected, creating, choosing, drafted]);
 
-  function add(source: Source) {
+  function add(source: Source, line?: number) {
     if (!spotlight && source.kind === "table" && source.view && !source.view.field) {
       choose({ source, query: filter });
       setFilter("");
       setLimit(60);
       return;
     }
-    ctx.open(source);
+    if (line && source.kind === "file")
+      ctx.open(source, undefined, undefined, undefined, undefined, {
+        path: source.path,
+        line,
+        nonce: nextLinkNavigation(),
+      });
+    else ctx.open(source);
     close();
   }
   const refusal = readCollectionsRefusal(tables.error);
@@ -990,8 +997,10 @@ export function CanvasAdd({
                 else if (choosing) {
                   choose(undefined);
                   setFilter(choosing.query);
-                } else if (selected) select(undefined);
-                else if (browsing && folder) navigate("Files", dirnameOf(folder));
+                } else if (selected) {
+                  select(undefined);
+                  setMatch(undefined);
+                } else if (browsing && folder) navigate("Files", dirnameOf(folder));
                 else navigate("Library");
               }}
             >
@@ -1041,8 +1050,8 @@ export function CanvasAdd({
             <div className="cv-add-preview" key={selected}>
               {preview?.(
                 selected,
-                match?.path === selected ? match : undefined,
-                match?.path === selected ? matchLanded : undefined,
+                match?.path === selected && !match.landed ? match : undefined,
+                match?.path === selected && !match.landed ? matchLanded : undefined,
               ) ?? selected}
             </div>
           )}
@@ -1050,7 +1059,12 @@ export function CanvasAdd({
             <span title={selected}>{selected}</span>
             <button
               autoFocus={!spotlight}
-              onClick={() => add(info?.source ?? { kind: "file", path: selected })}
+              onClick={() =>
+                add(
+                  info?.source ?? { kind: "file", path: selected },
+                  match?.path === selected ? match.line : undefined,
+                )
+              }
             >
               <Plus size={15} />
               Add to canvas
