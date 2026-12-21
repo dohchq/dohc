@@ -112,28 +112,93 @@ export function insertElementRevision(doc: Y.Doc, input: unknown): boolean {
   if (existing !== undefined) {
     throw new SceneCodecError("The element revision tuple already has different content.");
   }
-  // Every key that parses to this element ID is canonical, so it starts with
-  // the canonical JSON of the ID. Other keys cannot be superseded by this
-  // write, so they skip the JSON parse.
-  const prefix = `[${JSON.stringify(element.id)},`;
-  doc.transact(() => {
-    const observed: string[] = [];
-    for (const observedKey of revisions.keys()) {
-      if (observedKey.startsWith(prefix)) observed.push(observedKey);
-    }
+  // Every key that parses to this element ID is canonical, so it is filed
+  // under the canonical JSON of the ID. Other keys cannot be superseded by
+  // this write, so they skip the JSON parse.
+  const index = revisionIndex(revisions);
+  const stem = revisionKeyStem(key);
+  doc.transact((transaction) => {
+    followOpenTransaction(index, revisions, transaction);
+    const observed = [...(index.byStem.get(stem) ?? [])];
     revisions.set(key, encoded);
+    fileRevisionKey(index.byStem, key, true);
     for (const observedKey of observed) {
       try {
         const [id, version, nonce] = parseRevisionKey(observedKey);
         if (id === element.id && revisionDominates(element, version, nonce)) {
           revisions.delete(observedKey);
+          fileRevisionKey(index.byStem, observedKey, false);
         }
       } catch {
         // A malformed remote key cannot block a valid local revision.
       }
     }
+    index.filed = transactionChangedKeys(transaction, revisions)?.size ?? 0;
   });
   return true;
+}
+
+// A revision key without its version and nonce: `["id",` for a canonical
+// key, whose last two fields are digits only. A malformed key files under
+// whatever precedes its last two commas, and no write reads it from there
+// unless it also starts with that write's canonical stem.
+function revisionKeyStem(key: string): string {
+  const nonceAt = key.lastIndexOf(",");
+  const versionAt = nonceAt > 0 ? key.lastIndexOf(",", nonceAt - 1) : -1;
+  return versionAt < 0 ? key : key.slice(0, versionAt + 1);
+}
+
+function fileRevisionKey(byStem: Map<string, Set<string>>, key: string, present: boolean): void {
+  const stem = revisionKeyStem(key);
+  if (present) mapSet(byStem, stem).add(key);
+  else {
+    const filed = byStem.get(stem);
+    if (filed?.delete(key) && filed.size === 0) byStem.delete(stem);
+  }
+}
+
+interface RevisionIndex {
+  byStem: Map<string, Set<string>>;
+  // The transaction last written in, and how many of its changed keys are filed.
+  open: Y.Transaction | null;
+  filed: number;
+}
+
+// Each revision map's keys by stem, so a write reads its own element's
+// revisions and not every key in the drawing. Built on the first write to a
+// map, then kept by the map's own changes, local or remote.
+const REVISION_INDEXES = new WeakMap<Y.Map<string>, RevisionIndex>();
+
+function revisionIndex(revisions: Y.Map<string>): RevisionIndex {
+  const known = REVISION_INDEXES.get(revisions);
+  if (known) return known;
+  const index: RevisionIndex = { byStem: new Map(), open: null, filed: 0 };
+  for (const key of revisions.keys()) fileRevisionKey(index.byStem, key, true);
+  revisions.observe((event) => {
+    for (const key of event.keysChanged) fileRevisionKey(index.byStem, key, revisions.has(key));
+    if (index.open === event.transaction) index.open = null;
+  });
+  REVISION_INDEXES.set(revisions, index);
+  return index;
+}
+
+// The map's observer runs when a transaction ends. Keys another writer
+// changed earlier in the transaction still open are filed here, before this
+// write reads them.
+function followOpenTransaction(
+  index: RevisionIndex,
+  revisions: Y.Map<string>,
+  transaction: Y.Transaction,
+): void {
+  if (index.open !== transaction) {
+    index.open = transaction;
+    index.filed = 0;
+  }
+  const changed = transactionChangedKeys(transaction, revisions);
+  if ((changed?.size ?? 0) === index.filed) return;
+  for (const key of changed ?? []) {
+    if (key !== null) fileRevisionKey(index.byStem, key, revisions.has(key));
+  }
 }
 
 export function setAppStateProperty(doc: Y.Doc, key: string, value: JsonValue): void {

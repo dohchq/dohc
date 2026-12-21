@@ -89,6 +89,107 @@ describe("element revisions", () => {
       ].sort(),
     );
   });
+  it("removes dominated revisions that arrived after its first write", () => {
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    insertElementRevision(doc, element("a", 1, 5));
+    // From another writer, in its own transaction.
+    const remote = new Y.Doc();
+    insertElementRevision(remote, element("a", 1, 9));
+    insertElementRevision(remote, element("b", 1, 9));
+    merge(doc, remote);
+    expect(revisions.size).toBe(3);
+    insertElementRevision(doc, element("a", 2, 5));
+    expect([...revisions.keys()].sort()).toEqual(
+      [revisionKey("a", 2, 5), revisionKey("b", 1, 9)].sort(),
+    );
+    // In the transaction still open, before the map reports its changes.
+    doc.transact(() => {
+      insertElementRevision(doc, element("b", 2, 9));
+      revisions.set(revisionKey("b", 3, 4), stableJson(element("b", 3, 4)));
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
+      insertElementRevision(doc, element("b", 4, 9));
+      insertElementRevision(doc, element("a", 3, 5));
+    });
+    expect([...revisions.keys()].sort()).toEqual(
+      [revisionKey("a", 3, 5), revisionKey("b", 4, 9)].sort(),
+    );
+  });
+
+  it("writes what reading every key for each element wrote", () => {
+    // The write as it was before it kept its keys by element.
+    const scanning = (doc: Y.Doc, input: ReturnType<typeof element>) => {
+      const revisions = declareSceneRoots(doc).revisions;
+      const key = revisionKey(input.id, input.version, input.versionNonce);
+      if (revisions.has(key)) return;
+      const prefix = `[${JSON.stringify(input.id)},`;
+      doc.transact(() => {
+        const observed = [...revisions.keys()].filter((each) => each.startsWith(prefix));
+        revisions.set(key, stableJson(input));
+        for (const observedKey of observed) {
+          try {
+            const [id, version, nonce] = parseRevisionKey(observedKey);
+            if (
+              id === input.id &&
+              (input.version > version || (input.version === version && input.versionNonce < nonce))
+            )
+              revisions.delete(observedKey);
+          } catch {
+            // Malformed keys stay.
+          }
+        }
+      });
+    };
+    // A fixed sequence, so a failure reads the same on every run.
+    let seed = 20261221;
+    const random = (below: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % below;
+    };
+    const ids = ["a", 'a"', "ab", 'a",1', "a,1,2", "[", "é"];
+    const docs = [0, 1].map(() => {
+      const [local, remote] = [new Y.Doc(), new Y.Doc()];
+      local.clientID = 1;
+      remote.clientID = 2;
+      return { local, remote };
+    });
+    const [indexed, scanned] = docs as [(typeof docs)[0], (typeof docs)[0]];
+    const each = (run: (doc: (typeof docs)[0], write: typeof scanning) => void) => {
+      run(indexed, (doc, input) => void insertElementRevision(doc, input));
+      run(scanned, scanning);
+    };
+    for (let step = 0; step < 400; step += 1) {
+      const make = () => element(ids[random(ids.length)]!, random(6), random(4), { x: 1 });
+      const batch = Array.from({ length: 1 + random(4) }, make);
+      const kind = random(10);
+      if (kind < 5) each(({ local }, write) => batch.forEach((input) => write(local, input)));
+      else if (kind < 7)
+        each(({ local }, write) =>
+          local.transact(() => batch.forEach((input) => write(local, input))),
+        );
+      else if (kind < 9)
+        each(({ local, remote }, write) => {
+          batch.forEach((input) => write(remote, input));
+          merge(local, remote);
+        });
+      else
+        each(({ local }, write) =>
+          local.transact(() => {
+            const raw = batch[0]!;
+            const key = revisionKey(raw.id, raw.version, raw.versionNonce);
+            const revisions = declareSceneRoots(local).revisions;
+            if (!revisions.has(key)) revisions.set(key, stableJson(raw));
+            revisions.set(`[${JSON.stringify(raw.id)},${step},1,2]`, "malformed");
+            batch.slice(1).forEach((input) => write(local, input));
+          }),
+        );
+      expect([...declareSceneRoots(indexed.local).revisions.keys()]).toEqual([
+        ...declareSceneRoots(scanned.local).revisions.keys(),
+      ]);
+    }
+    expect(Y.encodeStateAsUpdate(indexed.local)).toEqual(Y.encodeStateAsUpdate(scanned.local));
+  });
+
   it("uses unambiguous tuple keys and rejects nonce collisions", () => {
     expect(parseRevisionKey(revisionKey("a,1", 2, 3))).toEqual(["a,1", 2, 3]);
     expect(() => parseRevisionKey('["a",1,2,3]')).toThrow("three-item");

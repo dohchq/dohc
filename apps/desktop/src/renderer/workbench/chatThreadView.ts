@@ -447,7 +447,16 @@ export function useChatThreadView(input: {
           (run) => run.endedAtMs === undefined && run.runId !== liveRunId,
         )
       )
-        return landed({ ...previous, dispatch, focus: null });
+        // Nothing to show changed, so the view keeps what it holds and
+        // doesn't render. A lane mark that failed tries again with a read
+        // that shows the same, so that read still lands as a new one.
+        return landed(
+          previous.focus === null &&
+            !markedLane.current?.failed &&
+            JSON.stringify(previous.dispatch) === JSON.stringify(dispatch)
+            ? previous
+            : { ...previous, dispatch, focus: null },
+        );
       const ticket = latest.current.reactions.ticket();
       const reads = await Promise.all([
         ...lane.map((each) => readThread(each.id)),
@@ -513,12 +522,32 @@ export function useChatThreadView(input: {
     };
   }, [query.retry]);
 
+  // A read asked for while one runs waits for it, then reads once more. The
+  // running read keeps what it has read, where starting over on each change
+  // read the conversation twice for one message and never landed a read
+  // slower than the changes. A forced read, or one thread's, starts at once.
+  const running = useRef<{
+    retry: () => Promise<void>;
+    done: Promise<void>;
+    again: boolean;
+  } | null>(null);
   const read = useCallback(
-    (force: boolean, thread?: string) => {
+    (force: boolean, thread?: string): Promise<void> => {
       if (!open) return Promise.resolve();
+      const current = running.current;
+      if (!force && thread === undefined && current?.retry === query.retry) {
+        current.again = true;
+        return current.done;
+      }
       if (force) wanted.current.force = true;
       wanted.current.thread = thread;
-      return query.retry();
+      const started = { retry: query.retry, done: Promise.resolve(), again: false };
+      running.current = started;
+      started.done = query.retry().then(() => {
+        if (running.current === started) running.current = null;
+        if (started.again) return read(false);
+      });
+      return started.done;
     },
     [open, query.retry],
   );
@@ -767,16 +796,19 @@ export function useChatThreadView(input: {
   // A failure stands until a read of the same owner works, and reports once
   // until then or until Try again.
   const [failedOn, setFailedOn] = useState<(() => Promise<void>) | null>(null);
+  // Whether a read is running matters only while a failure stands, so a
+  // conversation without one doesn't render for a read that starts.
+  const pending = failedOn !== null && query.pending;
   useEffect(() => {
     if (query.error !== null) setFailedOn(() => query.retry);
-    else if (!query.pending) setFailedOn(null);
-  }, [query.error, query.pending, query.retry]);
-  const failed = query.error !== null || (failedOn === query.retry && query.pending);
+    else if (!pending) setFailedOn(null);
+  }, [query.error, pending, query.retry]);
+  const failed = query.error !== null || (failedOn === query.retry && pending);
   const reported = useRef(false);
   useEffect(() => {
     const error = query.error;
     if (error === null) {
-      if (!query.pending) reported.current = false;
+      if (!pending) reported.current = false;
       return;
     }
     if (reported.current) return;
@@ -787,7 +819,7 @@ export function useChatThreadView(input: {
       reported.current = false;
       void read(true);
     });
-  }, [query.error, query.pending, query.retry, read]);
+  }, [query.error, pending, query.retry, read]);
   const [again, setAgain] = useState<(() => Promise<void>) | null>(null);
   const readAgain = useCallback(() => {
     const reader = query.retry;

@@ -180,6 +180,26 @@ const Shape = memo(function Shape({ m, hatch, hit }: { m: Mark; hatch: string; h
     </g>
   );
 });
+// The committed marks. A stroke being drawn, a marquee or a tool change
+// renders the layer around them without rendering them.
+const InkMarks = memo(function InkMarks(props: {
+  marks: readonly Mark[];
+  batch: Mark["proposal"] | undefined;
+  hatch: string;
+  hit: boolean;
+}) {
+  const { marks, batch, hatch, hit } = props;
+  return (
+    <>
+      <Hatches prefix={hatch} marks={marks} />
+      {marks
+        .filter((m) => !m.proposal || m.proposal === batch)
+        .map((m) => (
+          <Shape key={m.id} m={m} hatch={hatch} hit={hit} />
+        ))}
+    </>
+  );
+});
 const noScene = () => undefined;
 
 // The drawing reads only each widget's id, frame and whether its source opens.
@@ -286,6 +306,17 @@ export function CanvasInk(props: Props) {
   const gesture = useRef<{ id: number; points: Point[] } | null>(null);
   const surface = useRef<SVGSVGElement>(null);
   const group = useRef<SVGGElement>(null);
+  // The Pen stroke being drawn. Each move writes its path here and renders
+  // nothing: only the stroke changes until the pointer lifts.
+  const stroke = useRef<SVGPathElement>(null);
+  function drawStroke(points: Point[] | null) {
+    if (!points) stroke.current?.removeAttribute("d");
+    else
+      stroke.current?.setAttribute(
+        "d",
+        inkPathData("pen", bounds(points[0]!, points.at(-1)!), points),
+      );
+  }
   // Ink that mounts after a pan or zoom starts where the widgets already are.
   // The stage moves it from then on.
   useLayoutEffect(() => {
@@ -307,6 +338,7 @@ export function CanvasInk(props: Props) {
   }, [session, initial]);
   useLayoutEffect(() => {
     gesture.current = null;
+    drawStroke(null);
     setPreview([]);
     setSelected(undefined);
     setLabel(undefined);
@@ -375,10 +407,8 @@ export function CanvasInk(props: Props) {
       return;
     if (event.key === "Escape") {
       event.preventDefault();
-      if (gesture.current) {
-        gesture.current = null;
-        setPreview([]);
-      } else if (selected) setSelected(undefined);
+      if (gesture.current) cancel();
+      else if (selected) setSelected(undefined);
       else close();
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
       event.preventDefault();
@@ -451,14 +481,15 @@ export function CanvasInk(props: Props) {
       e.type === "pointermove"
     )
       return;
-    const points = tool === "Pen" ? [...g.points, at] : [g.points[0]!, at];
+    if (tool === "Pen") g.points.push(at);
+    else g.points = [g.points[0]!, at];
+    const { points } = g;
     if (e.type === "pointermove") {
-      g.points = points;
-      setPreview(points);
+      if (tool === "Pen") drawStroke(points);
+      else setPreview(points);
       return;
     }
-    gesture.current = null;
-    setPreview([]);
+    cancel();
     const b = bounds(points[0]!, at);
     if (tool === "Select") {
       setSelected(b);
@@ -472,6 +503,7 @@ export function CanvasInk(props: Props) {
   }
   function cancel() {
     gesture.current = null;
+    drawStroke(null);
     setPreview([]);
   }
   async function ask() {
@@ -572,24 +604,22 @@ export function CanvasInk(props: Props) {
           strokeLinecap="round"
           strokeLinejoin="round"
         >
-          <Hatches prefix={hatch} marks={marks} />
-          {marks
-            .filter((m) => !m.proposal || m.proposal === batch)
-            .map((m) => (
-              <Shape key={m.id} m={m} hatch={hatch} hit={hit} />
-            ))}
+          <InkMarks marks={marks} batch={batch} hatch={hatch} hit={hit} />
           {near &&
             placements
               .filter((p) => p.id === near.id)
               .map((p) => <rect key={p.id} {...p.bounds} rx={18} stroke="var(--cv-accent)" />)}
-          {box && tool !== "Select" && (
-            <path
-              stroke="currentColor"
-              data-ink={color}
-              color={color}
-              d={inkPathData(tool.toLowerCase(), box, preview)}
-            />
-          )}
+          {tool === "Pen"
+            ? active && <path ref={stroke} stroke="currentColor" data-ink={color} color={color} />
+            : box &&
+              tool !== "Select" && (
+                <path
+                  stroke="currentColor"
+                  data-ink={color}
+                  color={color}
+                  d={inkPathData(tool.toLowerCase(), box, preview)}
+                />
+              )}
           {chosen.map((m) => (
             <rect
               key={"chosen-" + m.id}

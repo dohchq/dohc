@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
@@ -45,6 +46,7 @@ function room(
   focusComposer?: () => void,
   shared = false,
   open: CanvasContext["open"] = vi.fn(),
+  revision = 0,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
@@ -63,7 +65,7 @@ function room(
                 type: "chat",
                 ...(shared && { fileLinks: { kind: "shared", shares: [[id]] } }),
               }),
-              revision: 0,
+              revision,
               files: [{ kind: "file", path: "Notes.md" }],
               folders: [],
               settings,
@@ -423,6 +425,55 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
   expect(screen.getByText(/A video attaches/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove clip.mp4" }));
   expect(screen.queryByText("clip.mp4")).toBeNull();
+});
+
+it("reads an arriving message once, though the Room and the desk both hear of it", async () => {
+  chat.addThread("Shop-thread", "Shop");
+  chat.post("Shop-thread", "message-1", "Opening");
+  const view = render(room("Shop"));
+  await screen.findByText("Opening");
+  const probes = () => chat.calls("chatDispatchStateForThread").length;
+  // Wait out the read that follows the Room marking the conversation read.
+  await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(1));
+  await act(async () => {});
+  const before = { probes: probes(), reads: chat.calls("listChatMessages").length };
+  chat.post("Shop-thread", "message-2", "Arrived");
+  act(() => {
+    chat.emit({ workspaceId: "home", chatChanged: true, paths: [] });
+    // The desk hears the same activity and passes the Room a new revision.
+    view.rerender(room("Shop", nova, undefined, false, vi.fn(), 1));
+  });
+  await screen.findByText("Arrived");
+  // The second ask reads after the first, and finds nothing new to read.
+  await waitFor(() => expect(probes()).toBe(before.probes + 2));
+  await act(async () => {});
+  expect(chat.calls("listChatMessages")).toHaveLength(before.reads + 1);
+});
+
+it("keeps what it shows through activity that changed nothing in the chat", async () => {
+  chat.addThread("Shop-thread", "Shop");
+  chat.post("Shop-thread", "message-1", "Opening");
+  let commits = 0;
+  render(
+    <Profiler id="room" onRender={() => (commits += 1)}>
+      {room("Shop")}
+    </Profiler>,
+  );
+  await screen.findByText("Opening");
+  const probes = () => chat.calls("chatDispatchStateForThread").length;
+  await waitFor(() => expect(chat.calls("markChatThreadRead")).toHaveLength(1));
+  await act(async () => {});
+  const before = probes();
+  commits = 0;
+  // A file saved elsewhere in the workspace still asks the chat what changed.
+  act(() => chat.emit({ workspaceId: "home", paths: ["Notes.md"] }));
+  await waitFor(() => expect(probes()).toBe(before + 1));
+  await act(async () => {});
+  expect(commits).toBe(0);
+  // A run that started shows, with no new message.
+  chat.setDispatch({ liveRunId: "run-1", liveTriggerMessageId: "message-1" });
+  act(() => chat.emit({ workspaceId: "home", chatChanged: true, paths: [] }));
+  await screen.findByRole("button", { name: "Stop agent run" });
 });
 
 it("keeps replies and the chosen agent with the room when switching", async () => {
