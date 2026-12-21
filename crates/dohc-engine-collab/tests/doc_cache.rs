@@ -336,3 +336,132 @@ fn eviction_prefers_unpinned_lru_and_holds_the_entry_cap() {
     );
     assert!(cache.contains_for_test(&keys[2]));
 }
+
+// ---- A legacy JSON item ------------------------------------------------------
+
+/// Record `update` as the next edit of the note, through the cache.
+fn append(ts: &mut TempStore, key: &DocKey, update: &[u8]) -> Result<(), CollabError> {
+    record_local_update(
+        &mut ts.store,
+        &mut ts.cache,
+        key,
+        update,
+        LocalAppend::default(),
+        &NoFaults,
+        2_000,
+        |_tx, _outcome, _update_sha| Ok(()),
+    )
+    .map(|outcome| drop(committed(outcome)))
+}
+
+/// One legacy JSON item of client 1 under its own root, then `delete_set`.
+fn legacy_json_item(delete_set: &[u8]) -> Vec<u8> {
+    let mut update = vec![1, 1, 1, 0, 0x02, 1, 6];
+    update.extend_from_slice(b"legacy");
+    update.extend_from_slice(&[0, 3]);
+    update.extend_from_slice(b"\"b\"");
+    update.extend_from_slice(delete_set);
+    update
+}
+
+#[test]
+fn an_update_holding_a_legacy_json_item_is_refused_and_nothing_is_stored() {
+    let (mut ts, key) = setup("legacy-json-item", Regime::LocalOnly);
+    append(&mut ts, &key, &independent_insert("base")).expect("base");
+    // Alone, and with a delete of a client the note has never seen.
+    for delete_set in [&[0][..], &[1, 99, 1, 0, 1]] {
+        let update = legacy_json_item(delete_set);
+        let refused = append(&mut ts, &key, &update);
+        assert!(
+            matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
+            "a legacy JSON item was answered {refused:?}"
+        );
+        assert!(Ydoc::validate_update(&update).is_err());
+        assert!(Ydoc::wire().apply(&update).is_err());
+    }
+    let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
+    assert_eq!(marker.head_update_seq, 1);
+    // The note takes its next edit.
+    append(&mut ts, &key, &independent_insert("next")).expect("the next edit");
+}
+
+#[test]
+fn a_note_that_already_holds_a_legacy_json_item_does_not_load_and_keeps_its_rows() {
+    use dohc_engine_collab::{close_session, CloseOutcome};
+    let (mut ts, key) = setup("legacy-json-stored", Regime::Replicated);
+    append(&mut ts, &key, &independent_insert("base")).expect("base");
+    // A row an earlier engine admitted: written as that engine wrote it.
+    let update = legacy_json_item(&[0]);
+    committed(
+        ts.store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                let sha = dohc_engine_storage::put_binary_blob(tx, &update)?;
+                tx.execute(
+                    "INSERT INTO ydoc_updates \
+                     (workspace_id,version_id,object_id,seq,update_blob_sha256,recorded_at_ms) \
+                     VALUES (?1,?2,?3,2,?4,2000)",
+                    rusqlite::params![key.workspace_id, key.version_id, key.object_id, sha],
+                )
+                .and_then(|_| {
+                    tx.execute(
+                        "UPDATE ydoc_docs SET head_update_seq=2 \
+                         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+                        rusqlite::params![key.workspace_id, key.version_id, key.object_id],
+                    )
+                })
+                .map_err(|error| CollabError::Corrupt {
+                    reason: error.to_string(),
+                })?;
+                Ok(())
+            })
+            .expect("a stored row"),
+    );
+    ts.cache.clear();
+    assert!(matches!(
+        load_persisted(&ts.store, &key),
+        Err(CollabError::ReplayParityViolation { .. })
+    ));
+    // A close folds a replicated note. It cannot read this one, so it folds
+    // nothing and every row stays.
+    let closed = close_session(&mut ts.store, &key, false, None, &NoFaults, 3_000);
+    assert!(
+        !matches!(
+            closed,
+            Ok(TxnOutcome::Committed(CloseOutcome::Compacted(
+                dohc_engine_collab::CompactOutcome::Compacted { .. }
+            )))
+        ),
+        "the close folded the note: {closed:?}"
+    );
+    assert_eq!(count(&ts.store, "ydoc_updates", &key), 2);
+    assert_eq!(count(&ts.store, "ydoc_snapshots", &key), 0);
+}
+
+// ---- A block past the clocks yrs orders ---------------------------------------
+
+#[test]
+fn an_update_holding_a_block_past_the_clocks_yrs_orders_is_refused_and_nothing_is_stored() {
+    let (mut ts, key) = setup("block-past-ordered-clocks", Regime::LocalOnly);
+    append(&mut ts, &key, &independent_insert("base")).expect("base");
+    // One letter of client 9 at clock 0x8000_0001, under the plain text root.
+    let mut update = vec![1, 1, 9, 0x81, 0x80, 0x80, 0x80, 0x08, 0x04, 1, 9];
+    update.extend_from_slice(b"plainText");
+    update.extend_from_slice(&[1, b'a', 0]);
+    let refused = append(&mut ts, &key, &update);
+    assert!(
+        matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
+        "a block past the bound was answered {refused:?}"
+    );
+    assert!(Ydoc::validate_update(&update).is_err());
+    let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
+    assert_eq!(marker.head_update_seq, 1);
+    // The same client's first clocks are still its to write.
+    let mut first = vec![1, 1, 9, 0, 0x04, 1, 9];
+    first.extend_from_slice(b"plainText");
+    first.extend_from_slice(&[2, b'z', b'z', 0]);
+    append(&mut ts, &key, &first).expect("the client's first clocks");
+    let note = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert_eq!(note.doc.plaintext_string(), "zzbase");
+}

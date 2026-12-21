@@ -1357,12 +1357,69 @@ pub fn maybe_compact(
     // doc (read phase). Single writer per store ⇒ the head cannot advance
     // between this reconstruct and the write below.
     let snapshot_bytes = persisted.doc.encode_full_state();
+    #[cfg(test)]
+    let snapshot_bytes = fold_snapshot_fault::apply(snapshot_bytes);
+    // The fold prunes the rows this snapshot replaces, so the snapshot is
+    // then the only copy of the note. Keep the rows unless it reads back.
+    if !snapshot_reads_back(&persisted.doc, &snapshot_bytes) {
+        eprintln!("engine: Y.Doc fold skipped; its snapshot does not read back as the note");
+        return Ok(TxnOutcome::Committed(CompactOutcome::Skipped { pending }));
+    }
     let sv_bytes = persisted.doc.encode_state_vector();
     let up_to = persisted.up_to_seq;
 
     store.write_with(faults, |tx| {
         write_head_snapshot_in_tx(tx, key, up_to, &snapshot_bytes, &sv_bytes, now_ms)
     })
+}
+
+/// Whether `snapshot`, the full state a fold is about to keep in place of
+/// `doc`'s rows, reads back as `doc`: a fresh document takes it with nothing
+/// left waiting, stands at the same clocks, and scans as the snapshot does,
+/// clock for clock. A reload may join blocks the note keeps apart, so the
+/// bytes are not compared. An unwind while reading is a snapshot that does
+/// not read back.
+fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let reread = Ydoc::wire();
+        reread.apply(snapshot)?;
+        Ok::<_, CollabError>(
+            !reread.has_missing_updates()
+                && reread.state_vector() == doc.state_vector()
+                && crate::replay_parity::IntegratedFrontier::from_full_state_bytes(snapshot)?
+                    .matches_doc(&reread)?,
+        )
+    }));
+    matches!(read, Ok(Ok(true)))
+}
+
+/// Test seam: the next folds on this thread encode a snapshot cut short.
+#[cfg(test)]
+pub(crate) mod fold_snapshot_fault {
+    thread_local! {
+        static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Run `f` with every fold on this thread encoding a snapshot that does
+    /// not read back. Disarms on return and on unwind.
+    pub(crate) fn armed<T>(f: impl FnOnce() -> T) -> T {
+        struct Disarm;
+        impl Drop for Disarm {
+            fn drop(&mut self) {
+                ARMED.with(|armed| armed.set(false));
+            }
+        }
+        ARMED.with(|armed| armed.set(true));
+        let _disarm = Disarm;
+        f()
+    }
+
+    pub(super) fn apply(mut snapshot: Vec<u8>) -> Vec<u8> {
+        if ARMED.with(std::cell::Cell::get) {
+            snapshot.truncate(snapshot.len() / 2);
+        }
+        snapshot
+    }
 }
 
 /// Write `snapshot_bytes` as the full-state snapshot at `up_to`, the marker's
@@ -4059,6 +4116,160 @@ mod append_compaction_query_tests {
             (marker.head_update_seq, marker.head_snapshot_seq),
             (i64::from(DEFAULT_COMPACTION_THRESHOLD), 0)
         );
+    }
+
+    /// A note in a fresh store, with `updates` recorded as its edits in order.
+    fn note_holding(tag: &str, updates: &[Vec<u8>]) -> (ScratchDir, EngineStore, DocKey) {
+        let scratch = ScratchDir::new_named(tag).expect("scratch");
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
+        let key = DocKey::new("ws", "main", "object").expect("key");
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                tx.execute_batch(
+                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
+                     VALUES ('ws', 'main'); \
+                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'object', 1);",
+                )
+                .map_err(map_sql)
+            })
+            .expect("seed parents");
+        ensure_marker(
+            &mut store,
+            &key,
+            ContentKind::Plaintext,
+            Regime::Replicated,
+            &NoFaults,
+            2,
+        )
+        .expect("ensure marker");
+        let mut cache = WriterDocCache::new();
+        for (index, update) in updates.iter().enumerate() {
+            record_local_update(
+                &mut store,
+                &mut cache,
+                &key,
+                update,
+                LocalAppend::default(),
+                &NoFaults,
+                3 + index as i64,
+                |_tx, _outcome, _update_sha| Ok(()),
+            )
+            .expect("an edit");
+        }
+        (scratch, store, key)
+    }
+
+    /// The note's rows and snapshots past its base, and its full state.
+    fn stored(store: &EngineStore, key: &DocKey) -> (i64, i64, Vec<u8>) {
+        let count = |table: &str, past: &str| -> i64 {
+            store
+                .read_with(|conn| {
+                    conn.query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE object_id='object' {past}"),
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sql)
+                })
+                .expect("count")
+        };
+        let note = load_persisted(store, key).expect("load").expect("a note");
+        (
+            count("ydoc_updates", ""),
+            count("ydoc_snapshots", "AND up_to_seq > 0"),
+            note.doc.encode_full_state(),
+        )
+    }
+
+    #[test]
+    fn a_fold_whose_snapshot_does_not_read_back_keeps_its_rows() {
+        let writer = Ydoc::wire();
+        let edits = vec![
+            writer.plaintext_insert(0, "kept"),
+            writer.plaintext_insert(4, " whole"),
+            writer.plaintext_delete(0, 1),
+        ];
+        let (_scratch, mut store, key) = note_holding("fold-does-not-read-back", &edits);
+        let before = stored(&store, &key);
+        assert_eq!((before.0, before.1), (3, 0));
+
+        let skipped =
+            fold_snapshot_fault::armed(|| maybe_compact(&mut store, &key, 1, &NoFaults, 9));
+        assert!(
+            matches!(
+                skipped,
+                Ok(TxnOutcome::Committed(CompactOutcome::Skipped {
+                    pending: 3
+                }))
+            ),
+            "the fold answered {skipped:?}"
+        );
+        assert_eq!(stored(&store, &key), before);
+        let marker = read_marker(&store, &key).expect("marker").expect("row");
+        assert_eq!((marker.head_update_seq, marker.head_snapshot_seq), (3, 0));
+
+        // The same note folds once its snapshot reads back.
+        let folded = maybe_compact(&mut store, &key, 1, &NoFaults, 10).expect("fold");
+        assert!(matches!(
+            folded,
+            TxnOutcome::Committed(CompactOutcome::Compacted {
+                up_to_seq: 3,
+                pruned_updates: 3,
+                ..
+            })
+        ));
+        let after = stored(&store, &key);
+        assert_eq!((after.0, after.1), (0, 1));
+        assert_eq!(after.2, before.2);
+    }
+
+    #[test]
+    fn a_note_whose_blocks_a_reload_joins_still_folds() {
+        // Client 1 writes "ab" as one block. Client 9, who saw only "a",
+        // writes after it. The note splits the block to place that text and
+        // keeps the halves apart; a reload of its full state joins them.
+        let mut whole = vec![1, 1, 1, 0, 0x04, 1, 9];
+        whole.extend_from_slice(b"plainText");
+        whole.extend_from_slice(&[2, b'a', b'b', 0]);
+        let after_a = vec![1, 1, 9, 0, 0x84, 1, 0, 1, b'y', 0];
+        let (_scratch, mut store, key) = note_holding("fold-joined-blocks", &[whole, after_a]);
+        let before = stored(&store, &key);
+        let reread = Ydoc::wire();
+        reread.apply(&before.2).expect("the full state applies");
+        assert_ne!(
+            reread.encode_full_state(),
+            before.2,
+            "a reload wrote the bytes the note wrote"
+        );
+
+        let folded = maybe_compact(&mut store, &key, 1, &NoFaults, 9).expect("fold");
+        assert!(
+            matches!(
+                folded,
+                TxnOutcome::Committed(CompactOutcome::Compacted { up_to_seq: 2, .. })
+            ),
+            "the fold answered {folded:?}"
+        );
+        let after = load_persisted(&store, &key).expect("load").expect("a note");
+        assert_eq!(after.doc.plaintext_string(), "aby");
+    }
+
+    #[test]
+    fn a_snapshot_reads_back_only_as_the_note_it_was_taken_from() {
+        let writer = Ydoc::wire();
+        writer.plaintext_insert(0, "one note");
+        let state = writer.encode_full_state();
+        assert!(snapshot_reads_back(&writer, &state));
+
+        // Another note's state, a state cut short, and one that leaves an
+        // edit waiting on a writer the snapshot does not hold.
+        let other = Ydoc::wire();
+        other.plaintext_insert(0, "another note");
+        assert!(!snapshot_reads_back(&writer, &other.encode_full_state()));
+        assert!(!snapshot_reads_back(&writer, &state[..state.len() / 2]));
+        let waiting = vec![1, 1, 9, 0, 0x84, 3, 0, 1, b'y', 0];
+        assert!(!snapshot_reads_back(&Ydoc::wire(), &waiting));
     }
 
     #[test]

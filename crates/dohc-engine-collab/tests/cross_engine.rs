@@ -427,8 +427,8 @@ fn redefine_string_clock_as(base: &[u8], content_ref: u8, content_payload: &[u8]
 fn cross_type_redefinition_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
     let deleted = vec![0x01u8]; // ContentDeleted: read_len = 1 (one tombstone clock)
     let json = {
-        // ContentJSON decodes `read_len + 1` strings; read_len=0 → one JSON
-        // string → one clock (colliding with the base's clock 0).
+        // A legacy JSON item. The scan refuses one wherever it sits, so this
+        // case is refused before the clock it names is compared.
         let mut p = vec![0x00u8];
         p.extend_from_slice(&lib0_string("\"b\""));
         p

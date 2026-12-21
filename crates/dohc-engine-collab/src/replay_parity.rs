@@ -83,7 +83,7 @@ pub use update_inspection::{inspect_update, StructuralHold, UpdateInspection};
 
 /// The structural identity of one live non-string clock. String units are
 /// stored directly in [`IdentitySpan::StringRun`]. The kind tag plus canonical
-/// payload fingerprint covers JSON, binary, embed, format, type, doc, and any.
+/// payload fingerprint covers binary, embed, format, type, doc, and any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ClockIdentity {
     kind: u8,
@@ -451,7 +451,7 @@ struct WireStructure {
     deletion_boundaries: Vec<ID>,
     claimed_clocks: BTreeMap<ClientID, u32>,
     /// The structural identity every payload-bearing block in this wire claims, by
-    /// `(client, clock)`. Covers all live content kinds (string, JSON, binary,
+    /// `(client, clock)`. Covers all live content kinds (string, binary,
     /// embed, format, type, doc, any) — the content-parity check compares these
     /// across wires at overlapping clocks so a candidate cannot redefine an
     /// already-known clock's kind or payload. `ContentDeleted` tombstones are
@@ -839,7 +839,6 @@ impl IntegratedFrontier {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn matches_doc(&self, doc: &Ydoc) -> Result<bool, CollabError> {
         let fresh = scan_v1(&doc.encode_full_state())?;
         Ok(self.identities.semantically_equal(&fresh.identities)
@@ -2211,6 +2210,11 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             clock = clock
                 .checked_add(scanned.len)
                 .ok_or_else(parity_clock_overflow)?;
+            if clock > MAX_BLOCK_END_CLOCK {
+                return Err(CollabError::ReplayParityViolation {
+                    reason: "the update holds a block past the clocks yrs orders".to_owned(),
+                });
+            }
         }
         structure.claimed_clocks.insert(client, clock);
     }
@@ -2265,6 +2269,14 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
     }
     Ok(structure)
 }
+
+/// The last clock a block may end at. yrs places an arriving block against
+/// its client's stored blocks through a signed 32-bit difference. Past this
+/// bound the difference turns over: yrs stores the block as though that
+/// client's earlier clocks were all in place, and discards them when they
+/// arrive. Yjs keeps such a block waiting instead. No writer reaches the
+/// bound, which is two billion of one client's edits.
+const MAX_BLOCK_END_CLOCK: u32 = i32::MAX as u32;
 
 /// Compare the canonical wire structure that the replay-parity gate consumes.
 #[cfg(test)]
@@ -2402,26 +2414,15 @@ fn scan_content(
             Ok(len)
         }
         BLOCK_ITEM_JSON_REF_NUMBER => {
-            // `ContentJson` decodes `read_len() + 1` pre-serialized JSON strings
-            // (yrs loops `while remaining >= 0`), one clock each; the item
-            // length is that string count. The stored string IS the canonical
-            // form (yjs stores ContentJSON serialized).
-            let count = decoder.read_len().map_err(parity_decode_error)?;
-            let strings = count.checked_add(1).ok_or_else(parity_clock_overflow)?;
-            for i in 0..strings {
-                let text = safe_read_string(decoder)?;
-                let clock = id.clock.checked_add(i).ok_or_else(parity_clock_overflow)?;
-                record_identity(
-                    structure,
-                    id.client,
-                    clock,
-                    ClockIdentity {
-                        kind: content_ref,
-                        payload: crate::hex_sha256(text.as_bytes()),
-                    },
-                );
-            }
-            Ok(strings)
+            // Yjs reads this item as `len` strings. yrs reads `len + 1` and
+            // writes `len`, so the two take the same bytes for different
+            // items, and yrs cannot read back the state it writes for one.
+            // No writer makes the item: Yjs keeps it only to read documents
+            // older than its plain values, and builds one nowhere else.
+            Err(CollabError::ReplayParityViolation {
+                reason: "the update holds a legacy JSON item, which Yjs and yrs read differently"
+                    .to_owned(),
+            })
         }
         BLOCK_ITEM_BINARY_REF_NUMBER => {
             let bytes = decoder.read_buf().map_err(parity_decode_error)?;
@@ -2564,6 +2565,30 @@ fn parity_clock_overflow() -> CollabError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_may_end_at_the_last_clock_yrs_orders_and_no_later() {
+        // One letter of client 9 under the plain text root, at `clock`.
+        let letter_at = |clock: [u8; 5]| {
+            let mut update = vec![1, 1, 9];
+            update.extend_from_slice(&clock);
+            update.extend_from_slice(&[0x04, 1, 9]);
+            update.extend_from_slice(b"plainText");
+            update.extend_from_slice(&[1, b'a', 0]);
+            update
+        };
+        // Clock 0x7FFF_FFFE: the letter ends at 0x7FFF_FFFF.
+        let last = scan_v1(&letter_at([0xFE, 0xFF, 0xFF, 0xFF, 0x07])).expect("inside the bound");
+        assert_eq!(
+            last.claimed_clocks.values().copied().max(),
+            Some(i32::MAX as u32)
+        );
+        // Clock 0x7FFF_FFFF: the letter ends one clock later.
+        assert!(matches!(
+            scan_v1(&letter_at([0xFF, 0xFF, 0xFF, 0xFF, 0x07])),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
+    }
 
     fn doc_from_update(bytes: &[u8]) -> Ydoc {
         let doc = Ydoc::wire();
@@ -2815,34 +2840,41 @@ mod tests {
         assert_v1_blind_to_document_v2_difference(&pending_subset, &pending_full);
     }
 
-    /// A `ContentDeleted` block legitimately spans up to `u32::MAX` tombstone
+    /// A `ContentDeleted` block spans up to [`MAX_BLOCK_END_CLOCK`] tombstone
     /// clocks in a handful of wire bytes (yrs stores the whole item as a single
     /// count, O(1)). The pre-validator must record it as one range, not one
-    /// identity per clock: a hostile peer could otherwise set the length to
-    /// `u32::MAX` in ~10 bytes and drive `scan_v1` into ~4.29 billion `BTreeMap`
+    /// identity per clock: a hostile peer could otherwise set the length that
+    /// high in ~10 bytes and drive `scan_v1` into billions of `BTreeMap`
     /// inserts — a multi-gigabyte out-of-memory blow-up on the untrusted decode
-    /// path (the regression this hotfix closes). This scan must complete
-    /// near-instantly, accept the structurally-valid block, and record exactly
-    /// one tombstone range.
+    /// path. This scan must complete near-instantly, accept the longest block
+    /// the bound allows, and record exactly one tombstone range. A longer one
+    /// is refused, as quickly.
     #[test]
     fn deleted_content_with_huge_len_scans_in_constant_memory() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x01, // info: BLOCK_ITEM_DELETED_REF_NUMBER, no origins
-            0x01, // parent_info: named root follows
-            0x01, b'r', // root name "r"
-            0xff, 0xff, 0xff, 0xff, 0x0f, // ContentDeleted len = u32::MAX (varint)
-            0x00, // empty delete set
-        ];
-        let structure =
-            scan_v1(&bytes).expect("a huge ContentDeleted length must scan, not exhaust memory");
+        let deleted_of_len = |len: [u8; 5]| {
+            let mut bytes: Vec<u8> = vec![
+                0x01, // clients_len
+                0x01, // blocks_len
+                0x09, // client
+                0x00, // clock
+                0x01, // info: BLOCK_ITEM_DELETED_REF_NUMBER, no origins
+                0x01, // parent_info: named root follows
+                0x01, b'r', // root name "r"
+            ];
+            bytes.extend_from_slice(&len); // ContentDeleted len (varint)
+            bytes.push(0x00); // empty delete set
+            bytes
+        };
+        let structure = scan_v1(&deleted_of_len([0xff, 0xff, 0xff, 0xff, 0x07]))
+            .expect("a huge ContentDeleted length must scan, not exhaust memory");
         let ranges = &structure.tombstone_ranges[&ClientID::new(9)];
-        assert_eq!(ranges, &vec![(0u32, u32::MAX)]);
+        assert_eq!(ranges, &vec![(0u32, MAX_BLOCK_END_CLOCK)]);
         // Recorded as a single range, never materialized per clock.
         assert!(structure.identities.is_empty());
+        assert!(matches!(
+            scan_v1(&deleted_of_len([0xff, 0xff, 0xff, 0xff, 0x0f])),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
     }
 
     /// A `ContentAny` block (content-ref 8) whose `Any` payload is a chain of
