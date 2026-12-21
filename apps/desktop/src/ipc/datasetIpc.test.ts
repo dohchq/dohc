@@ -434,15 +434,6 @@ it("allows owner sql and trace while refusing both on shared views", async () =>
     })
     .catch((error) => error);
   expect(isDatasetOwnerOnly(traceRefusal)).toBe(true);
-  const historyRefusal = await f
-    .handler("window", {
-      action: "history",
-      workspaceId: "workspace",
-      datasetPath: "data/dataset.json",
-      limit: 10,
-    })
-    .catch((error) => error);
-  expect(isDatasetOwnerOnly(historyRefusal)).toBe(true);
 });
 
 it("names a list by its id only in a received share, where the share's own data answers", async () => {
@@ -480,6 +471,17 @@ it("names a list by its id only in a received share, where the share's own data 
   expect(named.describe).toHaveBeenCalledWith(datasetId);
   expect(named.invoke).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
   expect(f.host.invoke).not.toHaveBeenCalled();
+
+  // The same share can use the list but cannot read its owner’s History.
+  const historyRefusal = await f
+    .handler("window", {
+      action: "history",
+      workspaceId: "workspace",
+      datasetPath: "data/dataset.json",
+      limit: 10,
+    })
+    .catch((error) => error);
+  expect(isDatasetOwnerOnly(historyRefusal)).toBe(true);
 });
 
 it("checks the connected apps on every page of a Collection's access, not just the first", async () => {
