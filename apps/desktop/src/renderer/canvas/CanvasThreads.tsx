@@ -21,7 +21,13 @@ type LinkInput = Parameters<ReturnType<typeof bridge>["linkCanvasThread"]>[0];
 type NewSource = Extract<LinkInput["source"], { kind: "new" }>;
 
 export function CanvasThreadPicker(
-  props: Scope & { create: boolean; bounds: Bounds; placed: (link: CanvasThreadLink) => void },
+  props: Scope & {
+    busy: boolean;
+    setBusy: (busy: boolean) => void;
+    create: boolean;
+    bounds: Bounds;
+    placed: (link: CanvasThreadLink) => void;
+  },
 ) {
   const { create, workspaceId, canvasId, bounds } = props;
   const searchId = useId();
@@ -32,7 +38,8 @@ export function CanvasThreadPicker(
   const [effort, setEffort] = useState<NewSource["effort"]>();
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busy, setBusy } = props;
+  useEffect(() => () => setBusy(false), [setBusy]);
   const [error, setError] = useState("");
   const requests = useRequestSequence([useWorkspaceSession(), canvasId]);
   const last = useRef<{ key: string; id: string } | null>(null);
@@ -152,9 +159,21 @@ export function CanvasThreadPicker(
   );
 }
 
-function Reconnect() {
+function Reconnect({ retry }: { retry: () => Promise<void> }) {
   const access = useT3CodeAccess();
-  return <T3CodeAllowAgain access={access} />;
+  if (!access.state?.canKeep) return null;
+  return (
+    <T3CodeAllowAgain
+      access={{
+        ...access,
+        allow: async (mode) => {
+          const allowed = await access.allow(mode);
+          if (allowed) void retry();
+          return allowed;
+        },
+      }}
+    />
+  );
 }
 
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
@@ -168,8 +187,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     key: JSON.stringify(target),
     load: () => bridge().readCanvasThread(target),
   });
-  const { retry, pending, value: view } = read;
-  const failed = read.error !== null;
+  const { retry, pending, value } = read;
+  const view = value && "messages" in value ? value : undefined;
+  const accessProblem = value && "accessProblem" in value ? value.accessProblem : undefined;
+  const failed = read.error !== null || !!accessProblem;
   const [guest, share] = useState(false);
   const [question, answer] = useState<string>();
   const [error, setError] = useState("");
@@ -299,8 +320,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {failed && (
         <div className="cv-thread-notice" role="alert">
-          {withErrorWords("Could not refresh this thread.", read.error)}
-          <Reconnect />
+          {accessProblem ?? withErrorWords("Could not refresh this thread.", read.error)}
+          {accessProblem ? (
+            <Reconnect retry={retry} />
+          ) : (
+            <button className="cv-btn" onClick={() => void retry()}>
+              Retry
+            </button>
+          )}
         </div>
       )}
       {!view && !failed && <div className="cv-empty">Reading thread…</div>}

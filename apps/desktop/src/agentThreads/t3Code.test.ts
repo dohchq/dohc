@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  t3CodeThreadLink,
   type T3CodeSignIn,
   openT3CodeSession,
   readT3CodeAddress,
@@ -163,4 +164,20 @@ describe("keeping the sign-in to T3 Code", () => {
       code: "ENOENT",
     });
   });
+});
+
+it("opens a delegated child with its literal percent escapes intact as one T3 Code path segment", async () => {
+  const link = (threadId: string) =>
+    t3CodeThreadLink({
+      origin: "http://127.0.0.1:3773",
+      threadId,
+      fetch: async () => Response.json({ environmentId: "home" }),
+    });
+  const id = "thread:delegated-task:command%3Amcp%3Aid%3Adelegate-task%3Aworker";
+  const url = new URL(await link(id));
+  expect(url.protocol).toBe("t3code:");
+  expect(url.host).toBe("threads");
+  expect(url.pathname.split("/").map(decodeURIComponent)).toEqual(["", "home", id]);
+  for (const bad of [".", "..", "x/y", "x?send=1", "x#fragment"])
+    await expect(link(bad)).rejects.toThrow("cannot write");
 });

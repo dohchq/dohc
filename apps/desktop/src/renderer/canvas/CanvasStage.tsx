@@ -899,7 +899,7 @@ export function CanvasStage(props: Props) {
         <InkOverlay
           ink={props.ink}
           boundsRef={drawingBounds}
-          placements={placements}
+          placements={placements.filter((p) => !p.privateThread)}
           subscribeDraft={subscribeCardDraft}
           getDraft={getCardDraft}
         />

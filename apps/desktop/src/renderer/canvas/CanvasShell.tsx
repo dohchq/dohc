@@ -235,6 +235,7 @@ function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
 }
 const LIMIT = "A canvas browser keeps http and https addresses up to 2048 characters.";
 function Panel({
+  busy,
   title,
   close,
   children,
@@ -245,6 +246,7 @@ function Panel({
   close: () => void;
   children: ReactNode;
   wide?: boolean;
+  busy?: boolean;
   back?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -252,7 +254,7 @@ function Panel({
   return (
     <Overlay
       panelRef={panel}
-      onClose={close}
+      onClose={busy ? undefined : close}
       panelProps={{ ...dialogPanel(title), className: "cv-panel" + (wide ? " cv-wide" : "") }}
     >
       <header>
@@ -268,7 +270,7 @@ function Panel({
           </button>
         )}
         <h2>{title}</h2>
-        <button className="cv-icon" aria-label="Close" onClick={close}>
+        <button className="cv-icon" aria-label="Close" disabled={busy} onClick={close}>
           <X size={17} />
         </button>
       </header>
@@ -699,6 +701,7 @@ function Desk({
     manual: !id,
     load: () => bridge().listCanvasThreads({ workspaceId, canvasId: id! }),
   });
+  const [placingThread, setPlacingThread] = useState(false);
   const threadDrafts = useRef<ThreadDrafts>(new Map());
   const localThreads = threads.value;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
@@ -715,16 +718,19 @@ function Desk({
     void bridge()
       .unlinkCanvasThread({ ...scope, linkId })
       .then(
-        () => {
+        ({ undoUntil }) => {
           if (!live.current || selected.current !== canvasId) return;
           void threads.retry();
-          notice("Removed from canvas. The thread stays in T3 Code.", () => {
-            void bridge()
-              .linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } })
-              .then(threads.retry, (cause) => {
-                if (live.current && selected.current === canvasId)
-                  report("Could not restore the thread.", cause);
-              });
+          runtime.notices.showSuccess("Removed from canvas. The thread stays in T3 Code.", {
+            until: undoUntil,
+            run: () => {
+              void bridge()
+                .linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } })
+                .then(threads.retry, (cause) => {
+                  if (live.current && selected.current === canvasId)
+                    report("Could not restore the thread.", cause);
+                });
+            },
           });
         },
         (cause) => {
@@ -2683,7 +2689,12 @@ function Desk({
                 );
               }}
             />
-            {!placements.length && drawing !== canvas && (
+            {visible && threads.error !== null && (
+              <button className="cv-btn cv-thread-retry" onClick={() => void threads.retry()}>
+                Retry loading private threads
+              </button>
+            )}
+            {!placements.length && !threads.pending && drawing !== canvas && (
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
@@ -3002,12 +3013,15 @@ function Desk({
           )}
           {current && id && (sheet === "new-thread" || sheet === "link-thread") && (
             <Panel
+              busy={placingThread}
               title={sheet === "new-thread" ? "New T3 Code thread" : "Link T3 Code thread"}
               close={close}
             >
               <CanvasThreadPicker
                 key={id + sheet}
                 create={sheet === "new-thread"}
+                busy={placingThread}
+                setBusy={setPlacingThread}
                 workspaceId={workspaceId}
                 canvasId={id}
                 bounds={threadBounds(current.layout)}

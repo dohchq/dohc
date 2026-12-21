@@ -68,7 +68,14 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
       child.status = "idle";
       return { status: "answered" };
     };
-    t3.tools.t3_thread_launch = () => ({ threadId: "design" });
+    let launch!: () => void;
+    const release = new Promise<void>((resolve) => {
+      launch = resolve;
+    });
+    t3.tools.t3_thread_launch = async () => {
+      await release;
+      return { threadId: "design" };
+    };
     t3.tools.t3_thread_read = ({ threadId, view }) => ({
       thread: threadId === "design" ? thread : child,
       recentRuns: [],
@@ -118,6 +125,15 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     await page.getByLabel("First message").fill("Review the shop");
     if (shots) await page.screenshot({ path: join(shots, "start.png") });
     await page.getByRole("button", { name: "Start thread" }).click();
+    try {
+      await expect(page.getByRole("button", { name: "Connecting…" })).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(
+        page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }),
+      ).toBeDisabled();
+    } finally {
+      launch();
+    }
     await expect(page.getByText("The shop is ready for review.")).toBeVisible();
     expect(t3.calls.find((c) => c.tool === "t3_thread_launch")?.args).toMatchObject({
       message: "Review the shop",

@@ -1650,6 +1650,8 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
+  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json")))
+    cachedAgentThreads?.canvasLinksChanged();
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -1972,6 +1974,17 @@ function canvasThreads() {
     file: join(stateDir(), "canvas-threads.json"),
     connection: t3Code(),
     owns: localPersonOwns,
+    async canvasExists({ workspaceId, canvasId }) {
+      const workspace = findWorkspace(workspaceId);
+      if (!workspace || workspace.shareView) return false;
+      try {
+        const record = await readCanvasLayout(workspace.rootPath, "canvas-" + canvasId);
+        return !!record && !record.layout.deleted;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      }
+    },
     open: (url) => shell.openExternal(url),
     changed: () => agentThreads().canvasLinksChanged(),
   }));
@@ -3179,6 +3192,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     // Every removal comes through here, a forgotten workspace and a join that
     // was undone alike. Forwarding lets the workspace go and files nothing after.
     cachedAgentThreads?.unwatch(workspaceId);
+    cachedAgentThreads?.canvasLinksChanged();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
   },
@@ -14428,7 +14442,7 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
   const t3CodeConnectionState = async () => ({
-    available: !!(await readT3CodeAddress(join(homedir(), ".t3"))),
+    available: !!(await readT3CodeAddress(join(homedir(), ".t3")).catch(() => null)),
     canKeep: t3Code().canKeep(),
     signedInUntilMs: await t3Code().signedInUntil(),
     access: await t3Code().access(),

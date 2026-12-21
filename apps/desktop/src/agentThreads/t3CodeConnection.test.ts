@@ -261,9 +261,10 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   t3.tools.t3_pending_request = () => ({ requestIds: ["q"] });
   const owns = vi.fn(async () => true);
   const file = join(home, "links.json");
+  const canvasExists = vi.fn(async () => true);
   const start = () =>
-    createCanvasThreads({ file, connection, owns, open: vi.fn(), changed: vi.fn() });
-  const { handlers } = start();
+    createCanvasThreads({ file, connection, owns, canvasExists, open: vi.fn(), changed: vi.fn() });
+  const { handlers, hasLinks } = start();
   const ctx = {
     operation: { assertCurrent: vi.fn(), signal: new AbortController().signal },
     event: null,
@@ -299,9 +300,26 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   expect(t3.calls.filter((c) => c.args.action === "respond").map((c) => c.args)).toEqual([
     { action: "respond", threadId: "worker", requestId: "q", answers: { delivery: "Yes" } },
   ]);
+  t3.tools.t3_thread_read = ({ view }) => ({
+    thread: { ...parent, status: "running", activeRunId: "run" },
+    recentRuns: [],
+    items: view === "activity" ? [{ type: "secret_request", runId: "run", status: "waiting" }] : [],
+  });
+  expect(await handlers.readCanvasThread(target, ctx)).toMatchObject({
+    waiting: true,
+    questionId: null,
+  });
+  canvasExists.mockResolvedValueOnce(false);
+  expect(await hasLinks()).toBe(false);
   await handlers.unlinkCanvasThread(target, ctx);
+  expect(await hasLinks()).toBe(true);
   expect(await start().hasLinks()).toBe(false);
   await expect(
     handlers.sendCanvasThread({ ...target, message: "hello", requestId: crypto.randomUUID() }, ctx),
   ).rejects.toThrow("no longer linked");
+  await handlers.linkCanvasThread(
+    { ...scope, source: { kind: "undo", linkId: link.id }, bounds },
+    ctx,
+  );
+  expect(await start().hasLinks()).toBe(true);
 });

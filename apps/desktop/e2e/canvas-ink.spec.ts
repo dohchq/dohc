@@ -105,7 +105,13 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     ).toHaveCount(2);
     await expect(tools).toBeHidden();
     const drawing = (await readdir(dir)).find((p) => p.endsWith(".excalidraw"))!;
-    await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain("Sketch");
+    // A save can replace the drawing between listing it and reading it on Windows.
+    const readDrawing = () =>
+      readFile(join(dir, drawing), "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
+    await expect.poll(readDrawing).toContain("Sketch");
     await button("Workspace menu").click();
     await page.getByRole("menuitem", { name: "New canvas" }).click();
     await expect(marks).toHaveCount(0);
@@ -134,7 +140,7 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect(resumed.locator("[data-current-canvas] [data-mark]")).toHaveCount(5);
     await toolbar.getByRole("button", { name: "Select", exact: true }).click();
     await expect(toolbar.getByRole("button", { name: "Ask in Room" })).toHaveCount(0);
-    await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain('"ellipse"');
+    await expect.poll(readDrawing).toContain('"ellipse"');
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

@@ -1,13 +1,4 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -187,23 +178,6 @@ const agentChoice = (agent: Agent) =>
         agent.launch && "tool" in agent.launch ? agent.launch.tool : null,
       ]);
 
-const activeAgentChoices = new Map<string, Set<() => void>>();
-function saveAgentChoice(key: string, value: string, report: Report) {
-  save(key, value, report);
-  for (const listener of activeAgentChoices.get(key) ?? []) listener();
-}
-
-function subscribeAgentChoice(key: string | null, listener: () => void) {
-  if (!key) return () => {};
-  const listeners = activeAgentChoices.get(key) ?? new Set();
-  listeners.add(listener);
-  activeAgentChoices.set(key, listeners);
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size) activeAgentChoices.delete(key);
-  };
-}
-
 function resolveChoiceAgentId(
   choice: string,
   settings: CanvasContext["settings"],
@@ -225,11 +199,9 @@ export function useRoomAgentId(
   settings: CanvasContext["settings"] | undefined,
 ): string | undefined {
   const key = channel && !agentOff(channel) ? roomScope(workspaceId, channel) + ":agent" : null;
-  const choice = useSyncExternalStore(
-    useCallback((listener) => subscribeAgentChoice(key, listener), [key]),
-    () => (key ? read(key) : ""),
-    () => "",
-  );
+  // Earlier releases saved this app preference along with Room routing.
+  // A one-message request in Room must never change future app requests.
+  const choice = key ? read(key) : "";
   return useMemo(() => resolveChoiceAgentId(choice, settings ?? null), [choice, settings]);
 }
 
@@ -450,11 +422,7 @@ const Room = memo(function Room({
                   label: `Ask ${agent.name} in Room`,
                   icon: <AgentSymbol agent={agent} />,
                   description: "This message only. Can work across your workspace.",
-                  onSelect: () => {
-                    const next = agentChoice(agent);
-                    setChoice(next);
-                    saveAgentChoice(scope + ":agent", next, report);
-                  },
+                  onSelect: () => setChoice(agentChoice(agent)),
                 })),
             title: ctx.title,
             canvasTitles: ctx.canvasTitles,

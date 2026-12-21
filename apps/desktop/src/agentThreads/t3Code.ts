@@ -812,7 +812,10 @@ export async function sendToT3CodeThread(
 
 const Environment = z.object({ environmentId: z.string() });
 // What an id may hold where dohc writes it into a link the system opens.
-const LINK_PART = /^[A-Za-z0-9._:~-]{1,512}$/u;
+// Delegated ids contain literal percent escapes. T3 Code decodes one URL
+// segment before matching the original id, including its percent signs.
+const linkPart = (value: string) =>
+  /^[A-Za-z0-9%._:~-]{1,512}$/u.test(value) && value !== "." && value !== "..";
 
 /**
  * The link that opens a thread in T3 Code's own window. T3 Code names this
@@ -832,9 +835,9 @@ export async function t3CodeThreadLink(input: {
   if (!response.ok)
     await refuse(response, new T3CodeError("refused", `T3 Code answered ${response.status}.`));
   const { environmentId } = shaped(Environment, await jsonOf(response));
-  if (!LINK_PART.test(environmentId) || !LINK_PART.test(input.threadId))
+  if (!linkPart(environmentId) || !linkPart(input.threadId))
     throw new T3CodeError("unexpected", "dohc cannot write a link to this thread.");
-  return `t3code://threads/${environmentId}/${input.threadId}`;
+  return `t3code://threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
 export interface T3CodeThreadState {
@@ -1159,6 +1162,7 @@ const CanvasMessages = z.object({
     settled: z.boolean(),
     parentThreadId: z.string().nullish(),
     relationshipToParent: z.string().nullish(),
+    activeRunId: z.string().nullish(),
     pendingRequestCount: z.number(),
     waitingForInput: z.boolean().nullish(),
   }),

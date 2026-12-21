@@ -8619,6 +8619,7 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:unlink-canvas-thread",
+    result: z.strictObject({ undoUntil: z.number() }),
     payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid() }),
 
     guard: "active-workspace",
@@ -8629,7 +8630,7 @@ export const canvasThreadOperations = {
     scope: "workspace",
     channel: "desktop:read-canvas-thread",
     payload: z.strictObject(CanvasThreadTarget),
-    result: CanvasThreadView,
+    result: z.union([CanvasThreadView, z.strictObject({ accessProblem: z.string() })]),
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
   },

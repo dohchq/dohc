@@ -169,6 +169,19 @@ it("never routes a normal post through an automatically selected or legacy agent
   expect(started()[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("leaves the app agent alone after choosing, cancelling or sending a one-message request", async () => {
+  const key = 'dohc:room:["home","Shop"]:agent';
+  localStorage.setItem(key, "another-agent");
+  render(room("Shop"));
+  await askNova();
+  fireEvent.click(screen.getByRole("button", { name: "Remove Nova from this message" }));
+  expect(localStorage.getItem(key)).toBe("another-agent");
+  await askNova();
+  write("Take stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(localStorage.getItem(key)).toBe("another-agent");
+});
 it("names a mentioned agent before sending only where agents can reply", async () => {
   const view = render(room("Shop"));
   await screen.findByText("Send a message to the Room");
