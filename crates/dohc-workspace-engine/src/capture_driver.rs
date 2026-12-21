@@ -4741,7 +4741,7 @@ mod lease_release_hint_tests {
 
         // Acquire and release lease on `notes/doc.md`.
         let object_id = derive_capture_object_id(workspace_id, "main", "notes/doc.md");
-        let key = DocKey::new(workspace_id, "main", &object_id).expect("doc key");
+        let key = DocKey::new(workspace_id, "main", object_id).expect("doc key");
         let lease = leases.acquire(&key).expect("lease");
         let mut wake_seen = leases.release_generation(workspace_id);
         let offer_seen = std::sync::atomic::AtomicU64::new(wake_seen);
@@ -4783,7 +4783,7 @@ mod lease_release_hint_tests {
         // Overflow (>64 releases) falls back cleanly to full manifest seed and advances cursors.
         for idx in 0..70 {
             let overflow_key =
-                DocKey::new(workspace_id, "main", &format!("overflow-{idx}")).expect("key");
+                DocKey::new(workspace_id, "main", format!("overflow-{idx}")).expect("key");
             let lease = leases.acquire(&overflow_key).expect("lease");
             drop(lease);
         }

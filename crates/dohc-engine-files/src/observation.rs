@@ -1684,7 +1684,7 @@ mod tests {
         let alias = f.root.path().join("notes/b.md.tmp");
         std::fs::hard_link(f.root.path().join("notes/a.md"), &alias).unwrap();
         std::fs::write(&alias, "a3-via-vanished-alias").unwrap();
-        std::fs::remove_file(&alias).unwrap();
+        std::fs::remove_file(alias).unwrap();
         f.write("notes/b.md", "b2-changed");
         assert!(
             f.scanner

@@ -1168,8 +1168,7 @@ mod scoped {
             && prior_entry.mtime_ms == stat_mtime_ms
             && prior_entry.size == stat_size
         {
-            let abs = root.join(rel);
-            let Ok(md) = std::fs::symlink_metadata(&abs) else {
+            let Ok(md) = std::fs::symlink_metadata(root.join(rel)) else {
                 return ProbeOne::Escalate;
             };
             if !md.is_file()

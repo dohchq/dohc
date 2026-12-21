@@ -325,7 +325,7 @@ impl Debounce {
 
     fn flush(&mut self) -> Option<WatchBurst> {
         if self.burst.take().is_some() {
-            self.pending.take().or(Some(WatchBurst::Full))
+            Some(self.pending.take().unwrap_or(WatchBurst::Full))
         } else {
             self.pending.take()
         }

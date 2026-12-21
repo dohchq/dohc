@@ -446,7 +446,9 @@ mod windows {
             if found != full {
                 return RelativeProbe::Error;
             }
-            let leaf = segments[segments.len() - 1];
+            let Some(&leaf) = segments.last() else {
+                return RelativeProbe::Error;
+            };
             let Ok(stored_leaf) = dohc_windows_files::stored_leaf_name(&found) else {
                 return RelativeProbe::Error;
             };
