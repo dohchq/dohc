@@ -14,7 +14,11 @@ import {
   type PersonWriter,
   type ChatWriteStore,
 } from "./chatWrites";
-import { answerDecision, answerWithReply } from "@dohc/workspace-operations/chat-writes";
+import {
+  answerDecision,
+  answerDecisions,
+  answerWithReply,
+} from "@dohc/workspace-operations/chat-writes";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
@@ -229,14 +233,14 @@ function fixture() {
     agentIdsToWake: async (
       body: string,
       dmAgentId: string | null,
-      answeredAgentId: string | null,
+      answeredAgentIds: readonly string[],
     ) => [
       ...new Set([
         ...(dmAgentId !== null && dmAgentId !== "terminal" ? [dmAgentId] : []),
         ...Object.entries({ default: "@nova", codex: "@codex" }).flatMap(([id, handle]) =>
           body.toLowerCase().includes(handle) ? [id] : [],
         ),
-        ...(answeredAgentId === "default" || answeredAgentId === "codex" ? [answeredAgentId] : []),
+        ...answeredAgentIds.filter((id) => id === "default" || id === "codex"),
       ]),
     ],
     localInstallationId: () => "local-id",
@@ -1115,6 +1119,69 @@ describe("chat writes", () => {
     sharedRow(test, [groupGrant(["Trip"])]);
     await expect(ask("codex")).rejects.toThrow("canvas is shared");
     expect(test.store.startChannelThread).not.toHaveBeenCalled();
+  });
+
+  it("answers open polls once for their local agent only while the Room is private", async () => {
+    const test = fixture();
+    inRoom(test);
+    sharedRow(test, []);
+    const host = test.writes.host(test.place, {
+      writer: PERSON,
+      resolveAttachments: test.attachments,
+    });
+    const polls = ["one", "two"].map((messageId) => ({
+      workspaceId: "workspace",
+      threadId: "thread",
+      messageId,
+      state: "open" as const,
+      atMs: 1,
+      options: ["@Nova", "Tuesday"],
+    }));
+    test.store.listThreadDecisions.mockResolvedValue(polls);
+    const question: ChatMessage = {
+      workspaceId: "workspace",
+      threadId: "thread",
+      id: "one",
+      body: "Which day?",
+      author: { kind: "agent", displayName: "Codex" },
+      authorAgentId: "codex",
+      authorActorKey: "local",
+      createdAtMs: 1,
+      attachments: [],
+    };
+    test.store.getMessage.mockImplementation(async ({ messageId }) => ({
+      ...question,
+      id: messageId,
+    }));
+    const answer = () =>
+      answerDecisions(host, {
+        threadId: "thread",
+        body: "@Nova",
+        resolves: [{ messageId: "one", chosenOption: "@Nova" }, { messageId: "two" }],
+      });
+    await answer();
+    sharedRow(test, [groupGrant([roomFolder])]);
+    await answer();
+    delete test.row.shareRoster;
+    await answer();
+    sharedRow(test, []);
+    delete question.authorActorKey;
+    await answer();
+    question.authorActorKey = "local";
+    test.store.getMessage.mockRejectedValueOnce(Error("gone")).mockRejectedValueOnce(Error("gone"));
+    await answer();
+    test.store.listThreadDecisions.mockResolvedValue(
+      polls.map((poll) => ({ ...poll, state: "resolved" })),
+    );
+    await answer();
+    expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([
+      ["codex"],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it("posts without waking any agent in a Room that anyone else may read", async () => {

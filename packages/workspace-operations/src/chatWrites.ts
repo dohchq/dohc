@@ -83,8 +83,16 @@ export interface BatchAnswerOutcome {
 // An answer's read of its question. The host runs it once it has admitted
 // the caller and before any row, so a refused caller reads nothing. Returns
 // any validated preset choices so the host can keep them literal when
-// scanning user-written text for mentions or file links.
-export type TargetCheck = () => Promise<readonly string[] | void>;
+// scanning user-written text for mentions or file links. Only open polls
+// can name a recipient for an answer posted beside its questions.
+export type TargetCheck = () => Promise<{
+  presetChoices: readonly string[];
+  openPollIds: readonly string[];
+}>;
+
+function openPollIds(questions: readonly ChatDecision[]) {
+  return questions.flatMap((q) => (q.state === "open" && q.options?.length ? [q.messageId] : []));
+}
 
 // Both stages run under the one admission the host made for the answer.
 export interface AnswerStages {
@@ -341,26 +349,30 @@ export async function answerDecision(
     ) {
       throw new OperationError(`no such question in this thread: ${input.resolves.messageId}`);
     }
-    return checkedChoice(question.options ?? [], input.resolves.chosenOption);
+    return {
+      question,
+      chosenOption: checkedChoice(question.options ?? [], input.resolves.chosenOption),
+    };
   };
-  let chosenOption = input.question ? choose(input.question) : undefined;
+  let checked = input.question ? choose(input.question) : undefined;
   await checkInThread(host, input.parentMessageId, input.threadId);
   // The question must be checked before the reply, so a host that never
   // ran the check can't write a reply to a question it didn't read.
-  let checked = Boolean(input.question);
-  const checkTargets = async (): Promise<readonly string[]> => {
-    if (!input.question) {
-      chosenOption = choose(
-        (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
-          (decision) => decision.messageId === input.resolves.messageId,
-        ),
-      );
-      checked = true;
-    }
-    return chosenOption !== undefined ? [chosenOption] : [];
+  const checkTargets: TargetCheck = async () => {
+    checked ??= choose(
+      (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).find(
+        (decision) => decision.messageId === input.resolves.messageId,
+      ),
+    );
+    const { question, chosenOption } = checked;
+    return {
+      presetChoices: chosenOption !== undefined ? [chosenOption] : [],
+      openPollIds: openPollIds([question]),
+    };
   };
   return await host.answer(command, checkTargets, async ({ reply, resolve }) => {
     if (!checked) throw new Error("The question wasn't checked before the reply.");
+    const { chosenOption } = checked;
     const message = await reply();
     try {
       return answerOutcome(
@@ -401,19 +413,21 @@ export async function answerDecisions(
     chosenOption?: string;
     idempotencyKey?: string;
   }> = [];
-  const checkTargets = async (): Promise<readonly string[]> => {
+  const checkTargets: TargetCheck = async () => {
     const byId = new Map(
       (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).map((decision) => [
         decision.messageId,
         decision,
       ]),
     );
+    const questions: ChatDecision[] = [];
     validated = input.resolves.map((target) => {
       const question = byId.get(target.messageId);
       if (!question || question.threadId !== input.threadId) {
         throw new OperationError(`no such question in this thread: ${target.messageId}`);
       }
       const chosenOption = checkedChoice(question.options ?? [], target.chosenOption);
+      questions.push(question);
       return {
         messageId: target.messageId,
         ...(chosenOption !== undefined ? { chosenOption } : {}),
@@ -421,9 +435,10 @@ export async function answerDecisions(
       };
     });
     checked = true;
-    return validated.flatMap((entry) =>
+    const presetChoices = validated.flatMap((entry) =>
       entry.chosenOption !== undefined ? [entry.chosenOption] : [],
     );
+    return { presetChoices, openPollIds: openPollIds(questions) };
   };
   return await host.answerMany(command, checkTargets, async ({ reply, resolve }) => {
     if (!checked) throw new Error("The questions weren't checked before the reply.");

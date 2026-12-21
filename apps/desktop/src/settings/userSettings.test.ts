@@ -153,6 +153,10 @@ describe("desktop user settings model", () => {
     expect(agentIdsToWake(settings, "@Nova", "terminal")).toEqual(["default"]);
     expect(agentIdsToWake(settings, "Friday", null, "codex")).toEqual(["codex"]);
     expect(agentIdsToWake(settings, "@Codex, Friday", null, "codex")).toEqual(["codex"]);
+    expect(agentIdsToWake(settings, "@Codex", null, "default", "codex", "terminal")).toEqual([
+      "codex",
+      "default",
+    ]);
     expect(agentIdsToWake(settings, "Friday", null, "terminal")).toEqual([]);
     expect(agentIdsToWake(settings, "Friday", null, "elsewhere")).toEqual([]);
   });

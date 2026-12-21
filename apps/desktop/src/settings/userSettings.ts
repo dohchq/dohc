@@ -316,7 +316,7 @@ export function agentIdsToWake(
   settings: Pick<DesktopUserSettings, "agents">,
   body: string,
   dmAgentId: string | null,
-  answeredAgentId?: string | null,
+  ...answeredAgentIds: string[]
 ): string[] {
   const agents = listAgents(settings);
   const named = new Set(chatMentionTokens(body).map(({ handle }) => normalizeHandle(handle)));
@@ -332,12 +332,9 @@ export function agentIdsToWake(
       return agent.launch && handle && named.has(normalizeHandle(handle));
     })
     .map(({ id }) => id);
-  const answered =
-    answeredAgentId !== undefined &&
-    answeredAgentId !== null &&
-    agents.some((agent) => agent.id === answeredAgentId && agent.launch)
-      ? [answeredAgentId]
-      : [];
+  const answered = answeredAgentIds.filter((id) =>
+    agents.some((agent) => agent.id === id && agent.launch),
+  );
   return [...new Set([...dmAgent, ...namedAgents, ...answered])];
 }
 
