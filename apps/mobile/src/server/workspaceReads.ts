@@ -19,8 +19,16 @@ export interface Read<T> {
  * joined, a mark of what it reaches, which the server answers `replace` for once that changes.
  */
 const CURSOR = /^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})(\.[0-9a-f]{16})?$/;
-export const isCursor = (value: unknown): value is string =>
-  typeof value === "string" && CURSOR.test(value);
+export const isCursor = (value: unknown): value is string => {
+  if (typeof value !== "string") return false;
+  const match = CURSOR.exec(value);
+  if (!match) return false;
+  return (
+    Number.isSafeInteger(Number(match[1])) &&
+    Number.isSafeInteger(Number(match[2])) &&
+    Number.isSafeInteger(Number(match[3]))
+  );
+};
 
 export function operation<T>(
   client: ServerClient,
@@ -657,6 +665,16 @@ export function laterCursor(a: string, b: string): string {
 
 /** The mark of what the account reached when the server wrote the cursor, or "" for the owner's. */
 export const reachOf = (cursor: string) => parts(cursor)[3];
+
+/** The restore floor the server wrote in the cursor. */
+export const floorOf = (cursor: string) => parts(cursor)[0];
+
+/** Whether `a` is at or past `b` on both log and journal within the same restore floor and reach. */
+export function cursorCovers(a: string, b: string): boolean {
+  const [floorA, logA, journalA, reachA] = parts(a);
+  const [floorB, logB, journalB, reachB] = parts(b);
+  return floorA === floorB && reachA === reachB && logA >= logB && journalA >= journalB;
+}
 
 function pick(a: string, b: string, choose: (x: number, y: number) => number): string {
   const [floorA, logA, journalA, reachA] = parts(a);
