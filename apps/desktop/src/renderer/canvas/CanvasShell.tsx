@@ -956,6 +956,7 @@ function Desk({
     const source = card && sourceFor(card);
     if (
       !canAskFor(current) ||
+      appAccessRoot === openingApp.root ||
       source?.kind !== "app" ||
       source.path !== openingApp.root ||
       !running.some((v) => v.key === openingApp.key) ||
@@ -1594,8 +1595,8 @@ function Desk({
     if (source.kind === "file") return fileDisplayName(source.path);
     const paused =
       (source.kind === "app" || source.kind === "browser") && !running.some((v) => v.key === key);
-    // A paused app may never have mounted to report a title. Its folder identifies it before Open.
-    if (paused && source.kind === "app") return names[key] || sourceName(source);
+    // Relinking keeps the card ID, so its last reported title can belong to another app.
+    if (paused && source.kind === "app") return sourceName(source);
     return widgetHeading(source, paused ? undefined : names[key]);
   }
   // Compare the links already in the layouts. Opening Connections shouldn't
@@ -1660,7 +1661,8 @@ function Desk({
       heading?: HeadingTarget,
     ) => {
       const fullUrls: string[] = [];
-      const visit = openRequest.current;
+      const visit = intent === "openApp" ? ++openRequest.current : undefined;
+      if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
@@ -1683,7 +1685,7 @@ function Desk({
         const results = await Promise.allSettled(
           batch.map((source) => referenceFor(workspaceId, source)),
         );
-        if (!live.current) return;
+        if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
         for (const [j, result] of results.entries()) {
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
@@ -1787,13 +1789,7 @@ function Desk({
         }
         return placed.layout;
       });
-      if (
-        appCard &&
-        (placedAll || alreadyPlaced) &&
-        visit === openRequest.current &&
-        !Array.isArray(input) &&
-        input.kind === "app"
-      )
+      if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
         openApp(canvas, appCard, input, canAskFor(record));
       // A web page someone just placed opens right away.
       if (placedAll && limit > 0)

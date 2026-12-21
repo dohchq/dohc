@@ -136,6 +136,9 @@ function harness(active: string | null = null) {
     return result;
   };
   return {
+    switchVersion: (version: string | null) => {
+      active = version;
+    },
     compile,
     controller,
     operation,
@@ -173,6 +176,20 @@ describe("local app versions", () => {
   });
 });
 describe("local app publication review", () => {
+  it("allows an explicit inspection while a widget is checking that same app", async () => {
+    const h = harness();
+    const inspect = () =>
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app", opening: "inspect" },
+        "caller",
+        h.operation,
+        null,
+        true,
+      );
+    const results = await Promise.all([inspect(), inspect()]);
+    expect(results.map((r) => r?.kind)).toEqual(["openingAccess", "openingAccess"]);
+    expect(h.activate).not.toHaveBeenCalled();
+  });
   it("only opens the exact standalone page from the owning window on Main", async () => {
     const h = harness();
     const page = {
@@ -212,15 +229,18 @@ describe("local app publication review", () => {
     await expect(h.handler(direct, "caller", operation)).rejects.toThrow("owning home");
     const app = await prepare();
     if (app?.kind !== "prepared") throw Error("Expected direct preparation");
-    const approve = (approvalId: string) =>
+    const approve = (approvalId: string, candidateDigest = direct.opening.direct) =>
       h.handler(
-        { action: "approve", workspaceId: "w", approvalId, candidateDigest: direct.opening.direct },
+        { action: "approve", workspaceId: "w", approvalId, candidateDigest },
         "caller",
         operation,
         null,
         true,
       );
     await expect(approve(app.approvalId)).resolves.toMatchObject({ kind: "published" });
+    expect(h.handler.isDirect(operation.signal, hash, 1)).toBe(true);
+    expect(h.handler.isDirect(operation.signal, hash, 2)).toBe(false);
+    expect(h.handler.isDirect(new AbortController().signal, hash, 1)).toBe(false);
     expect(h.activate).toHaveBeenCalledWith(
       expect.objectContaining({ candidate: page }),
       operation.signal,
@@ -258,6 +278,19 @@ describe("local app publication review", () => {
       ],
     } as never);
     await expect(approve(staged.approvalId)).rejects.toThrow("App access");
+    for (const change of ["version", "digest"]) {
+      const result = await prepare();
+      if (result?.kind !== "prepared") throw Error("Expected direct preparation");
+      if (change === "version") h.switchVersion("draft");
+      await expect(
+        approve(result.approvalId, change === "version" ? undefined : hash),
+      ).rejects.toThrow(change === "version" ? "Switch to Main" : "changed");
+      h.switchVersion(null);
+      await expect(approve(result.approvalId)).resolves.toBeNull();
+    }
+    h.switchVersion("draft");
+    await expect(prepare()).rejects.toThrow("Switch to Main");
+    h.switchVersion(null);
     await expect(prepare(await inspect({ ...page, capabilities: [capability] }))).rejects.toThrow(
       "App access",
     );

@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { readHistoryMoments } from "./helpers/history";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import {
   sharedDatasetViewerOrigin,
@@ -239,11 +240,50 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
 
     desktop = await launchDesktopApp({ workspace: temp });
     const { page, app: electronApp } = desktop;
-    await openWorkspaceFromFirstRun(page, temp);
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
     await createCanvas(page);
 
-    // A folder with only index.html is an app in the Library, and opens with no workspace data.
+    // Stop just before the real approval so a later edit is available to live reload on launch.
+    type Waiting = { resumeApproval?: () => void };
+    await electronApp.evaluate(({ ipcMain }) => {
+      const handlers = (
+        ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> }
+      )._invokeHandlers;
+      const channel = "desktop:publish-owner-app";
+      const handler = handlers.get(channel)!;
+      handlers.set(channel, async (...args: unknown[]) => {
+        if ((args[1] as { action: string }).action === "approve") {
+          handlers.set(channel, handler);
+          await new Promise<void>((resolve) => {
+            (globalThis as Waiting).resumeApproval = resolve;
+          });
+        }
+        return handler(...args);
+      });
+    });
     const widget = await placeCanvasApp(page, "demo");
+    await expect
+      .poll(() => electronApp.evaluate(() => !!(globalThis as Waiting).resumeApproval))
+      .toBe(true);
+    const entry = "demo/index.html";
+    const contents = "<!doctype html><title>Launch app</title><main>Replacement</main>";
+    await writeWorkspaceFiles(temp, [{ path: entry, contents }]);
+    await expect
+      .poll(async () => {
+        const moments = await readHistoryMoments(page, workspaceId, entry);
+        const latest = moments?.sort((a, b) => b.momentOrder - a.momentOrder)[0];
+        if (!latest) return null;
+        const detail = await page.evaluate(
+          (input) =>
+            (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.readEngineMoment(
+              input,
+            ),
+          { workspaceId, momentId: latest.id },
+        );
+        return detail.moment?.afterText;
+      })
+      .toBe(contents);
+    await electronApp.evaluate(() => (globalThis as Waiting).resumeApproval!());
     const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
     const guestId = await view.evaluate((element) =>
@@ -261,6 +301,7 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
         }, guestId),
       )
       .toBe(sentinel);
+    await expect(widget.getByRole("button", { name: "Update app", exact: true })).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
