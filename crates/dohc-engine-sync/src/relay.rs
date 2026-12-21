@@ -5335,7 +5335,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         &op.origin_id,
                         *local_seq,
                         &op.op_kind,
-                        SHARE_CHAT_REFUSED,
                         faults,
                     )?;
                     sent.set_aside += 1;
@@ -7703,7 +7702,9 @@ struct SharedBatchSent {
 
 /// Sets aside every post in `scope` not yet sent, sending none, and moves the
 /// push past them. A set-aside op takes no relay sequence, as in
-/// `send_shared_batch`, so the posts after it stay dense.
+/// `send_shared_batch`, so the posts after it stay dense. Each page's
+/// refusals and the push state commit together, so a crash never leaves a
+/// post that Notices calls unsent for a later push to send.
 fn set_unsent_shared_chat_aside(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -7729,6 +7730,9 @@ fn set_unsent_shared_chat_aside(
             state.scanned_seq,
         )?,
     };
+    if !(-1..=crate::MAX_WIRE_INTEGER).contains(&dense_seq) {
+        return Err(RelayError::InvalidResponse);
+    }
     let mut last_scanned = state.scanned_seq;
     let mut set_aside = 0_usize;
     loop {
@@ -7743,23 +7747,51 @@ fn set_unsent_shared_chat_aside(
         let Some(page_last) = page.last().map(|op| op.origin_seq) else {
             break;
         };
+        if !(-1..=crate::MAX_WIRE_INTEGER).contains(&page_last) {
+            return Err(RelayError::InvalidResponse);
+        }
+        let mut unsent = Vec::new();
         for op in page {
             if shared_chat_op_allowed(store, workspace_id, scope, &op)? {
-                set_shared_op_aside(
-                    store,
-                    workspace_id,
-                    &identity.origin_id,
-                    op.origin_seq,
-                    &op.op_kind,
-                    reason,
-                    faults,
-                )?;
-                set_aside += 1;
+                unsent.push((op.origin_seq, op.op_kind));
             }
         }
+        let outcome = store
+            .write_with(faults, |tx| {
+                for (origin_seq, op_kind) in &unsent {
+                    tx.execute(
+                        "INSERT INTO replication_pending_refusals \
+                         (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
+                         VALUES (?1,?2,?3,?4,'invalid-input',?5) \
+                         ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
+                        params![
+                            workspace_id,
+                            identity.origin_id,
+                            origin_seq,
+                            op_kind,
+                            reason
+                        ],
+                    )
+                    .map_err(SyncError::persist)?;
+                }
+                tx.execute(
+                    "INSERT INTO shared_channel_push_state \
+                     (workspace_id,share_id,pushed_seq,dense_seq) VALUES (?1,?2,?3,?4) \
+                     ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
+                     pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq",
+                    params![workspace_id, share_id, page_last, dense_seq],
+                )
+                .map_err(SyncError::persist)?;
+                Ok::<(), SyncError>(())
+            })
+            .map_err(local)?;
+        if matches!(outcome, TxnOutcome::Crashed { .. }) {
+            return Err(RelayError::Local("injected-crash".to_owned()));
+        }
+        set_aside += unsent.len();
         last_scanned = page_last;
     }
-    if last_scanned != state.scanned_seq || state.dense_seq.is_none() {
+    if state.dense_seq.is_none() && last_scanned == state.scanned_seq {
         write_shared_push_state(
             store,
             workspace_id,
@@ -7783,7 +7815,6 @@ fn set_shared_op_aside(
     origin_id: &str,
     origin_seq: i64,
     op_kind: &str,
-    reason: &str,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
     let outcome = store
@@ -7793,7 +7824,13 @@ fn set_shared_op_aside(
                  (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
                  VALUES (?1,?2,?3,?4,'invalid-input',?5) \
                  ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                params![workspace_id, origin_id, origin_seq, op_kind, reason],
+                params![
+                    workspace_id,
+                    origin_id,
+                    origin_seq,
+                    op_kind,
+                    SHARE_CHAT_REFUSED
+                ],
             )
             .map_err(SyncError::persist)?;
             Ok::<(), SyncError>(())

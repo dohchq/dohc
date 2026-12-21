@@ -980,8 +980,16 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     assert!(create.get("linkedObjectId").is_none() && create.get("linkedPathHint").is_none());
     drop(pushes);
 
-    // The owner lowers the share to View just as this view comments again.
-    for (index, message) in ["m-late", "m-later"].into_iter().enumerate() {
+    // The owner lowers the share to View just as this view comments again,
+    // beside a Room post, which a path share never sends or sets aside.
+    for (index, (thread, message)) in [
+        ("t-plan", "m-late"),
+        ("t-room", "m-room-late"),
+        ("t-plan", "m-later"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         journal_local_replication_op(
             &mut engine,
             "ws",
@@ -989,11 +997,11 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
             "epoch-1",
             "stream-1",
             "chat.message.append",
-            &json!({"threadId": "t-plan", "messageId": message}),
+            &json!({"threadId": thread, "messageId": message}),
             2_000 + i64::try_from(index).expect("index"),
             &NoFaults,
         )
-        .expect("journal a late comment");
+        .expect("journal a late post");
     }
     let lowered = push(&mut engine, &grant(ShareAccess::View, None))
         .expect("View sets the unsent comments aside");
@@ -1032,11 +1040,41 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         0,
         "each comment is set aside once"
     );
-    // Back at Comment, the set-aside comments stay set aside.
+    // Back at Comment, the set-aside comments stay set aside, and the next
+    // comment takes the relay sequence after the last one sent.
     assert_eq!(
         push(&mut engine, &grant(ShareAccess::Comment, None))
             .expect("Comment again")
             .pushed,
         0
     );
+    journal_local_replication_op(
+        &mut engine,
+        "ws",
+        "local",
+        "epoch-1",
+        "stream-1",
+        "chat.message.append",
+        &json!({"threadId": "t-plan", "messageId": "m-after"}),
+        3_000,
+        &NoFaults,
+    )
+    .expect("journal a comment at Comment again");
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::Comment, None))
+            .expect("Comment sends the new comment")
+            .pushed,
+        1
+    );
+    let pushes = client
+        .transport()
+        .shared_pushes
+        .lock()
+        .expect("shared push calls");
+    let after: Vec<_> = pushes[1..]
+        .iter()
+        .flat_map(|push| push.ops.iter())
+        .map(|op| (op.origin_seq, op.payload.get("messageId").cloned()))
+        .collect();
+    assert_eq!(after, [(3, Some(json!("m-after")))]);
 }
