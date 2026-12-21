@@ -5,6 +5,7 @@ import {
 } from "@dohc/security-contract/chat-wire-ids";
 import type { ChatMessage, LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import type { SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
 import { isCanvasFolder } from "../canvasFolder";
 import { relayRequest } from "./relayRequest";
 import type { ShareViewIdentity } from "./registryStore";
@@ -117,18 +118,42 @@ export interface LinkedRoomMessage {
 
 type RoomStore = Pick<LinkedChatStore, "listChannels" | "getThread" | "getMessage">;
 
+const grantOf = (room: LinkedRoom) =>
+  JSON.stringify([
+    room.roomShareId,
+    room.channelWireId,
+    room.access,
+    room.recipientUserId,
+    room.grant.grantId,
+    room.grant.generation,
+  ]);
+
+// Brings the Room's channel into the view's copy under the Room's own share.
+// It only pulls: a read sends none of this view's posts. Returns once every
+// page is in.
+export async function pullLinkedRoom(
+  client: Pick<EngineRelayWorkspaceClient, "pullSharedChannel">,
+  room: LinkedRoom,
+): Promise<{ applied: number }> {
+  const { applied } = await client.pullSharedChannel({
+    shareId: room.roomShareId,
+    channelWireId: room.channelWireId,
+  });
+  return { applied };
+}
+
 /**
  * Reads one message of a received canvas's Room for someone's own agent. Each
- * read resolves the Room again, pulls its channel into the view's copy under
- * the Room's grant, then reads that copy. Null when any step fails or stops,
- * when a regrant overtakes the pull, or when the message isn't a chat in that
+ * read resolves the Room, pulls its channel into the view's copy, resolves it
+ * again, then reads that copy. It answers with the Room as that read confirmed
+ * it, so a caller can hold on to that grant. Null when any step fails or stops,
+ * when a regrant overtakes the read, or when the message isn't a chat in that
  * Room the relay has accepted.
  */
 export function createLinkedRoomReader(dependencies: {
   resolve(viewWorkspaceId: string, signal?: AbortSignal): Promise<LinkedRoom | null>;
-  // Sends this view's posts at read-write, then pulls the Room. Throws unless
-  // the pull is complete.
-  sync(viewWorkspaceId: string, room: LinkedRoom, signal?: AbortSignal): Promise<void>;
+  // Throws unless the pull is complete. It never sends this view's posts.
+  pull(viewWorkspaceId: string, room: LinkedRoom, signal?: AbortSignal): Promise<unknown>;
   store(viewWorkspaceId: string): Promise<RoomStore>;
 }) {
   // The Room grant each view last resolved. A read under an older one stops.
@@ -140,15 +165,18 @@ export function createLinkedRoomReader(dependencies: {
     threadId: string,
     messageId: string,
     signal?: AbortSignal,
-  ): Promise<LinkedRoomMessage | null> {
+  ): Promise<{ room: LinkedRoom; message: LinkedRoomMessage } | null> {
     try {
       const room = await dependencies.resolve(viewWorkspaceId, signal);
       if (!room || signal?.aborted) return null;
       const key = JSON.stringify([viewWorkspaceId, room.roomShareId]);
-      const grant = `${room.grant.grantId}:${room.grant.generation}`;
+      const grant = grantOf(room);
       latestGrant.set(key, grant);
-      await dependencies.sync(viewWorkspaceId, room, signal);
+      await dependencies.pull(viewWorkspaceId, room, signal);
       if (signal?.aborted || latestGrant.get(key) !== grant) return null;
+      // The rows the pull brought in count only if the grant held throughout.
+      const after = await dependencies.resolve(viewWorkspaceId, signal);
+      if (!after || grantOf(after) !== grant) return null;
       const store = await dependencies.store(viewWorkspaceId);
       const channel = (await store.listChannels({ workspaceId: viewWorkspaceId })).find(
         (each) => each.wireId === room.channelWireId,
@@ -164,18 +192,21 @@ export function createLinkedRoomReader(dependencies: {
         thread.lane !== "chat" ||
         message.threadId !== threadId ||
         message.deletedAtMs !== undefined ||
-        // At View this view's posts aren't sent, so its own row may be one
-        // the relay never accepted.
-        (room.access !== "read-write" && message.authorUserId === room.recipientUserId)
+        // The copy can't tell this person's sent posts from unsent ones, so
+        // none of their own rows is read.
+        message.authorUserId === room.recipientUserId
       )
         return null;
       return {
-        messageId,
-        threadId,
-        body: message.body,
-        authorUserId: message.authorUserId ?? null,
-        authorKind: message.author.kind,
-        createdAtMs: message.createdAtMs,
+        room,
+        message: {
+          messageId,
+          threadId,
+          body: message.body,
+          authorUserId: message.authorUserId ?? null,
+          authorKind: message.author.kind,
+          createdAtMs: message.createdAtMs,
+        },
       };
     } catch {
       return null;

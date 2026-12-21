@@ -4,7 +4,12 @@ import {
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
-import { createLinkedRoomReader, resolveLinkedRoom, type LinkedRoom } from "./linkedRoom";
+import {
+  createLinkedRoomReader,
+  pullLinkedRoom,
+  resolveLinkedRoom,
+  type LinkedRoom,
+} from "./linkedRoom";
 import type { ShareViewIdentity } from "./registryStore";
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
@@ -236,12 +241,12 @@ describe("the linked Room reader", () => {
       channel?: Record<string, unknown>;
       thread?: Record<string, unknown>;
       message?: ChatMessage;
-      sync?: () => Promise<void>;
+      pull?: () => Promise<void>;
     } = {},
   ) {
     const rooms = [...(patch.rooms ?? [ROOM])];
     const resolve = vi.fn(async () => (rooms.length > 1 ? rooms.shift()! : rooms[0]!));
-    const sync = vi.fn(patch.sync ?? (async () => undefined));
+    const pull = vi.fn(patch.pull ?? (async () => undefined));
     const store = {
       listChannels: vi.fn(async () => [
         { id: "room", wireId: "room-wire", kind: "channel", type: "chat", ...patch.channel },
@@ -254,12 +259,12 @@ describe("the linked Room reader", () => {
     };
     const read = createLinkedRoomReader({
       resolve,
-      sync,
+      pull,
       store: async () => store as never,
     });
-    return { read, resolve, sync, store };
+    return { read, resolve, pull, store };
   }
-  const READ = {
+  const MESSAGE = {
     messageId: "m1",
     threadId: "t1",
     body: "Do we have more blue mugs?",
@@ -267,25 +272,27 @@ describe("the linked Room reader", () => {
     authorKind: "human",
     createdAtMs: 7,
   };
+  // The Room as the read confirmed it, so a caller can hold on to that grant.
+  const READ = { room: ROOM, message: MESSAGE };
 
   it("pulls the Room under its grant, then reads the message with its relay-stamped author", async () => {
     const test = reader();
     const signal = new AbortController().signal;
     await expect(test.read("view", "t1", "m1", signal)).resolves.toEqual(READ);
     expect(test.resolve).toHaveBeenCalledWith("view", signal);
-    expect(test.sync).toHaveBeenCalledWith("view", ROOM, signal);
-    expect(test.sync.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(test.pull).toHaveBeenCalledWith("view", ROOM, signal);
+    expect(test.pull.mock.invocationCallOrder[0]).toBeLessThan(
       test.store.getMessage.mock.invocationCallOrder[0]!,
     );
   });
 
   it("reads nothing when the Room can't be confirmed, the pull fails, or the caller stops", async () => {
     await expect(reader({ rooms: [null] }).read("view", "t1", "m1")).resolves.toBeNull();
-    const failed = reader({ sync: async () => Promise.reject(new Error("pull stopped")) });
+    const failed = reader({ pull: async () => Promise.reject(new Error("pull stopped")) });
     await expect(failed.read("view", "t1", "m1")).resolves.toBeNull();
     expect(failed.store.getMessage).not.toHaveBeenCalled();
     const controller = new AbortController();
-    const stopped = reader({ sync: async () => controller.abort() });
+    const stopped = reader({ pull: async () => controller.abort() });
     await expect(stopped.read("view", "t1", "m1", controller.signal)).resolves.toBeNull();
     expect(stopped.store.getMessage).not.toHaveBeenCalled();
   });
@@ -295,9 +302,9 @@ describe("the linked Room reader", () => {
     const held = new Promise<void>((resolve) => (release = resolve));
     const regranted = { ...ROOM, grant: { grantId: "g3", generation: 1 } };
     const test = reader({ rooms: [ROOM, regranted] });
-    test.sync.mockImplementationOnce(async () => held);
+    test.pull.mockImplementationOnce(async () => held);
     const first = test.read("view", "t1", "m1");
-    await expect(test.read("view", "t1", "m1")).resolves.toEqual(READ);
+    await expect(test.read("view", "t1", "m1")).resolves.toEqual({ ...READ, room: regranted });
     release();
     await expect(first).resolves.toBeNull();
   });
@@ -306,14 +313,14 @@ describe("the linked Room reader", () => {
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const regranted = { ...ROOM, grant: { grantId: "g3", generation: 1 } };
-    const test = reader({ rooms: [ROOM, regranted] });
+    const test = reader({ rooms: [ROOM, ROOM, regranted] });
     test.store.getMessage.mockImplementationOnce(async () => {
       await held;
       return message();
     });
     const first = test.read("view", "t1", "m1");
     await vi.waitFor(() => expect(test.store.getMessage).toHaveBeenCalledOnce());
-    await expect(test.read("view", "t1", "m1")).resolves.toEqual(READ);
+    await expect(test.read("view", "t1", "m1")).resolves.toEqual({ ...READ, room: regranted });
     release();
     await expect(first).resolves.toBeNull();
   });
@@ -331,9 +338,47 @@ describe("the linked Room reader", () => {
     await expect(reader(patch).read("view", "t1", "m1")).resolves.toBeNull();
   });
 
-  it("reads this person's own post once the pull before it sent their posts", async () => {
+  it.each([
+    ["a new generation", { grantId: "g2", generation: 3 }],
+    ["a new grant", { grantId: "g3", generation: 2 }],
+  ])(
+    "reads nothing when the Room's grant moved to %s while the one read pulled",
+    async (_why, grant) => {
+      const test = reader({ rooms: [ROOM, { ...ROOM, grant }] });
+      await expect(test.read("view", "t1", "m1")).resolves.toBeNull();
+      expect(test.resolve).toHaveBeenCalledTimes(2);
+      expect(test.store.getMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reads nothing of this person's own at Comment or Edit, since a read sends nothing", async () => {
     const own = message({ authorUserId: "ben" });
     const test = reader({ rooms: [{ ...ROOM, access: "read-write" }], message: own });
-    await expect(test.read("view", "t1", "m1")).resolves.toMatchObject({ authorUserId: "ben" });
+    await expect(test.read("view", "t1", "m1")).resolves.toBeNull();
+  });
+});
+
+describe("pullLinkedRoom", () => {
+  it("pulls the Room's channel under its own share and sends nothing", async () => {
+    const client = {
+      pullSharedChannel: vi.fn(async () => ({ fetched: 1, applied: 1, skipped: 0, nextCursor: 4 })),
+      pushSharedChannel: vi.fn(async () => ({ pushed: 0 })),
+    };
+    const room = {
+      roomShareId: "room-share",
+      fileShareId: "canvas-share",
+      ownerWorkspaceId: SOURCE,
+      channelWireId: "room-wire",
+      granterUserId: "owner",
+      recipientUserId: "ben",
+      access: "read-write",
+      grant: { grantId: "g2", generation: 2 },
+    } satisfies LinkedRoom;
+    await expect(pullLinkedRoom(client, room)).resolves.toEqual({ applied: 1 });
+    expect(client.pullSharedChannel).toHaveBeenCalledWith({
+      shareId: "room-share",
+      channelWireId: "room-wire",
+    });
+    expect(client.pushSharedChannel).not.toHaveBeenCalled();
   });
 });
