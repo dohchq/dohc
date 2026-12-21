@@ -87,7 +87,8 @@ export const AUTOMATION_NOTICE_KINDS: ReadonlySet<string> = new Set([
 export const opensControls = (notice: NoticeRow) =>
   notice.target !== null && isAutomationControlsTarget(notice.target);
 
-// The places a sent notice can open, which an agent's list carries too.
+// The places a sent notice can open. An agent's list carries all but a
+// settings page.
 export type SentNoticeTarget = Extract<
   NoticeTarget,
   {
