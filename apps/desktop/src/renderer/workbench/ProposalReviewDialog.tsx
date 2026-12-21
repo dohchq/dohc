@@ -12,6 +12,7 @@ import { PendingState } from "../ui/PendingState";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { Overlay } from "../Overlay";
 import { ipcErrorMessage } from "../ipcError";
+import { proposalLiveFiles, type ProposalLiveFile } from "../../ipc/errorWords";
 import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
 
 // The name the granter reads. A submitter whose email the relay could not
@@ -206,6 +207,28 @@ type LoadState =
   | { status: "error"; message: string }
   | { status: "ready"; changes: ReadShareProposalChangesResult };
 
+// The files named in a sentence: "a.md", "a.md and b.md", "a.md, b.md and 2 more".
+function fileList(paths: readonly string[]): string {
+  const shown = paths.slice(0, 3);
+  const more = paths.length - shown.length;
+  if (more > 0) return `${shown.join(", ")} and ${more} more`;
+  return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
+}
+
+function liveRefusalWords(paths: readonly string[]): string {
+  const names = fileList(paths);
+  return paths.length === 1
+    ? `dohc could not accept these changes because ${names} is being edited live. Stopping live editing ends it for everyone editing ${names}. Stop it, then accept them.`
+    : `dohc could not accept these changes because ${names} are being edited live. Stopping live editing ends it for everyone editing them. Stop it, then accept them.`;
+}
+
+function liveStoppedWords(paths: readonly string[], kept: readonly string[]): string {
+  const one = paths.length === 1;
+  const stopped = `Live editing stopped for ${fileList(paths)}. Accept the changes again. Others can't edit ${one ? "it" : "them"} live until you resume ${one ? "it" : "them"} with dohc document resume.`;
+  if (kept.length === 0) return stopped;
+  return `${stopped} Your kept edits for ${fileList(kept)} are not in the ${kept.length === 1 ? "file" : "files"} yet. See Notices.`;
+}
+
 export function ProposalReviewDialog(props: {
   workspaceId: string;
   proposalId: string;
@@ -217,6 +240,11 @@ export function ProposalReviewDialog(props: {
   const { workspaceId, proposalId } = props;
   const [settling, setSettling] = useState<"accept" | "decline" | null>(null);
   const [settleError, setSettleError] = useState<string | null>(null);
+  // Accept was refused because these files are edited live: the owner can
+  // stop live editing for them here, then accept again.
+  const [liveRefusal, setLiveRefusal] = useState<readonly ProposalLiveFile[] | null>(null);
+  const [stoppingLive, setStoppingLive] = useState(false);
+  const [liveStopped, setLiveStopped] = useState<{ paths: string[]; kept: string[] } | null>(null);
   const liveToken = useRequestSequence([workspaceId, proposalId]);
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, proposalId]),
@@ -224,6 +252,8 @@ export function ProposalReviewDialog(props: {
   });
   useEffect(() => {
     setSettleError(null);
+    setLiveRefusal(null);
+    setLiveStopped(null);
   }, [workspaceId, proposalId]);
   const load: LoadState =
     read.error !== null
@@ -282,6 +312,8 @@ export function ProposalReviewDialog(props: {
       const token = liveToken.current();
       setSettling(decision);
       setSettleError(null);
+      setLiveRefusal(null);
+      setLiveStopped(null);
       try {
         const result = await bridge().settleShareProposal({
           workspaceId,
@@ -302,7 +334,9 @@ export function ProposalReviewDialog(props: {
         props.onClose();
       } catch (error) {
         if (!liveToken.isCurrent(token)) return;
-        setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
+        const live = decision === "accept" ? proposalLiveFiles(error) : [];
+        if (live.length > 0) setLiveRefusal(live);
+        else setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
         setSettling(null);
         if (decision === "accept" && !allSelected) {
           void read.retry();
@@ -320,7 +354,41 @@ export function ProposalReviewDialog(props: {
     ],
   );
 
-  const busy = settling !== null || read.pending;
+  // Stops live editing for each refused file, as `dohc document stop` does.
+  // A file stopped before one fails leaves the refusal naming only the rest.
+  const stopLive = useCallback(async () => {
+    if (!liveRefusal || liveRefusal.length === 0) return;
+    const token = liveToken.current();
+    setStoppingLive(true);
+    setSettleError(null);
+    const stopped: string[] = [];
+    const kept: string[] = [];
+    for (const file of liveRefusal) {
+      try {
+        const result = await bridge().stopOwnerLiveDocument({
+          workspaceId,
+          path: file.path,
+          objectId: file.objectId,
+        });
+        if (!liveToken.isCurrent(token)) return;
+        stopped.push(file.path);
+        if (result.keptEdits === "kept") kept.push(file.path);
+      } catch (error) {
+        if (!liveToken.isCurrent(token)) return;
+        setLiveRefusal(liveRefusal.filter((other) => !stopped.includes(other.path)));
+        setSettleError(
+          ipcErrorMessage(error, `dohc could not stop live editing for ${file.path}.`),
+        );
+        setStoppingLive(false);
+        return;
+      }
+    }
+    setLiveRefusal(null);
+    setLiveStopped({ paths: stopped, kept });
+    setStoppingLive(false);
+  }, [liveRefusal, liveToken, workspaceId]);
+
+  const busy = settling !== null || read.pending || stoppingLive;
 
   return (
     <Overlay onClose={() => (busy ? undefined : props.onClose())}>
@@ -378,6 +446,35 @@ export function ProposalReviewDialog(props: {
                 />
               ))}
             </div>
+          ) : null}
+          {liveRefusal && liveRefusal.length > 0 ? (
+            <div
+              data-testid="proposal-review-live"
+              role="alert"
+              className="mt-3 flex items-start gap-3 text-xs leading-5 text-danger"
+            >
+              <p className="m-0 min-w-0 flex-1">
+                {liveRefusalWords(liveRefusal.map((file) => file.path))}
+              </p>
+              <SecondaryButton
+                data-testid="proposal-review-stop-live"
+                disabled={busy}
+                aria-busy={stoppingLive || undefined}
+                onClick={() => void stopLive()}
+                className="shrink-0"
+              >
+                {stoppingLive ? "Stopping…" : "Stop live editing"}
+              </SecondaryButton>
+            </div>
+          ) : null}
+          {liveStopped ? (
+            <p
+              data-testid="proposal-review-live-stopped"
+              role="status"
+              className="m-0 mt-3 text-xs leading-5 text-ink"
+            >
+              {liveStoppedWords(liveStopped.paths, liveStopped.kept)}
+            </p>
           ) : null}
           {settleError ? (
             <p

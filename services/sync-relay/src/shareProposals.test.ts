@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { type SyncRelayHandler } from "./server";
 // The CONTRACT's shape, not a copy of it. A local re-declaration drifts, and a
@@ -512,6 +512,48 @@ describe("the recipient's blob route", () => {
 });
 
 describe("partial file acceptance (accept-selected)", () => {
+  it("refuses to accept changes to a file edited live, naming each such file", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const granter = new Granter(h);
+    const headA = await granter.write("object-a", "docs/a.md", "a1");
+    const headB = await granter.write("object-b", "docs/b.md", "b1");
+    const shareId = await createShare(h, "edit");
+    await uploadShareBlob(h, shareId, "a2");
+    await uploadShareBlob(h, shareId, "b2");
+    const sent = await submit(h, shareId, [
+      change({
+        basedOnPath: "docs/a.md",
+        basedOnBlobSha256: headA.blobSha256,
+        afterPath: "docs/a.md",
+        afterBlobSha256: sha256("a2"),
+        afterByteLength: 2,
+      }),
+      change({
+        basedOnPath: "docs/b.md",
+        basedOnBlobSha256: headB.blobSha256,
+        afterPath: "docs/b.md",
+        afterBlobSha256: sha256("b2"),
+        afterByteLength: 2,
+      }),
+    ]);
+    const proposalId = (await json(sent)).proposalId as string;
+    vi.spyOn(storage, "isHostedForLiveEditing").mockImplementation(
+      (workspaceId, objectId) => workspaceId === WORKSPACE && objectId === "object-b",
+    );
+
+    const refused = await settle(h, proposalId, "accept");
+    expect(refused.status).toBe(409);
+    expect(await json(refused)).toEqual({
+      ok: false,
+      code: "proposal-file-live",
+      error:
+        "dohc could not accept these changes because docs/b.md is being edited live. Stop live editing for it with dohc document stop, or ask your agent to, then accept them.",
+      files: [{ objectId: "object-b", path: "docs/b.md" }],
+    });
+  });
+
   it("accepts chosen files atomically, keeps the rest open, and tracks accepted/open counts cleanly", async () => {
     const storage = await testStorage();
     const h = handler(storage);
