@@ -312,7 +312,7 @@ export function registerChatsIpcHandlers<
   } = dependencies;
   const { requireChatScope, chatFileObjectId, resolveChatFileReferences } = dependencies.chatScope;
   const { materializeChatBookmark } = desktopChatBookmarks;
-  // In a joined workspace every other person shows their account name, so the
+  // In a share every other person shows their account name, so the
   // viewer's own messages say "You", whatever name this computer wrote them under.
   // A rebuilt copy pulls them back without the key this computer wrote, so the
   // account that opened the copy also marks them, and gives them this person's colour.
