@@ -1500,19 +1500,15 @@ impl ActorHandle {
                             )
                         };
                         // Push handles enrollment resets above. ApplyPull maintains
-                        // the writer cache directly on a clean Complete pass
+                        // the writer cache directly only on a clean Complete pass
                         // (clearing on non-skipped moments, conflict/version/secret
                         // routes, active drains, and enrollment backfill); PullRetry,
-                        // CrashedAfterApply, and any non-pending error still clear.
+                        // CrashedAfterApply, and any error still clear.
                         let pull_preserved_cache = matches!(
                             &outcome,
                             Ok(RelayOperationOutcome::Sync(
                                 SyncPassOutcome::Complete { .. }
                             ))
-                        ) || matches!(
-                            &outcome,
-                            Err(RuntimeError::Relay(RelayError::Local(reason)))
-                                if reason == RELAY_IO_PENDING
                         );
                         let unchanged_commit = matches!(
                             &outcome,

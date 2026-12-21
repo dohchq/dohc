@@ -2090,9 +2090,11 @@ mod saturation_tests {
             })
             .expect("explain query plan");
         assert!(
-            plan.iter()
-                .any(|detail| detail.contains("markdown_write_obligations_pending")),
-            "expected covering index markdown_write_obligations_pending in plan: {plan:?}"
+            plan.iter().any(|detail| {
+                detail.contains("SEARCH")
+                    && detail.contains("COVERING INDEX markdown_write_obligations_pending")
+            }),
+            "expected covering-index SEARCH over markdown_write_obligations_pending in plan: {plan:?}"
         );
     }
 
@@ -2136,7 +2138,7 @@ mod saturation_tests {
         // First mutating command completes the pre-existing obligation (1 -> 0):
         // must still wake once so recovery can clear reported holds.
         actor
-            .complete_markdown_obligation(owed, 21)
+            .complete_markdown_obligation(owed.clone(), 21)
             .await
             .expect("complete obligation");
         assert!(
@@ -2174,6 +2176,69 @@ mod saturation_tests {
                 .await
                 .is_err(),
             "unrelated write with zero pending obligations must not wake recovery"
+        );
+
+        // Post-startup 0 -> 1 -> 0 transition: recording a new obligation wakes
+        // recovery, completing it wakes recovery one last time, and a later
+        // unrelated write is quiet again.
+        let owed2 = Obligation {
+            operation_id: "op-2".to_owned(),
+            ..owed
+        };
+        let owed2_insert = owed2.clone();
+        actor
+            .run(move |store, _| {
+                store
+                    .write_with(&NoFaults, |tx| {
+                        obligations::record_in(tx, &owed2_insert, 23)
+                    })
+                    .map(|_| ())
+                    .map_err(RuntimeError::from)
+            })
+            .await
+            .expect("record second obligation");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), wake.notified())
+                .await
+                .is_ok(),
+            "0 -> 1 obligation insert must wake recovery"
+        );
+        actor
+            .complete_markdown_obligation(owed2, 24)
+            .await
+            .expect("complete second obligation");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), wake.notified())
+                .await
+                .is_ok(),
+            "post-startup 1 -> 0 completion must wake recovery once"
+        );
+        actor
+            .versioned_text_write(
+                WriteText {
+                    workspace_id: "ws-wake".to_owned(),
+                    version_id: "main".to_owned(),
+                    object_id: "obj-3".to_owned(),
+                    path: "quiet.md".to_owned(),
+                    text: "quiet\n".to_owned(),
+                    moment_id: "m-quiet".to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 25,
+                    request_id: None,
+                },
+                Arc::new(NoFaults),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .expect("quiet write");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), wake.notified())
+                .await
+                .is_err(),
+            "post-completion 0 -> 0 write must not wake recovery"
         );
         supervisor.close(&db).expect("close supervisor");
     }

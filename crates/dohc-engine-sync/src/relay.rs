@@ -3296,9 +3296,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 // network I/O released the writer could delete or insert a blob;
                 // re-probe the page's refs before continuing downloads.
                 if store_mutation_stamp(store)? != state.stamp {
-                    state.pending = collect_missing_blobs(store, &state.blob_refs)?;
+                    let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
+                    state.pending = pending;
                     state.next_blob_index = 0;
-                    state.stamp = store_mutation_stamp(store)?;
+                    state.stamp = stamp;
                 }
                 state
             }
@@ -3371,8 +3372,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     BaseRepairPhase::Fetch(&mut repairs),
                 )?;
                 let blob_refs = blob_refs_to_apply(store, &ops)?;
-                let pending = collect_missing_blobs(store, &blob_refs)?;
-                let stamp = store_mutation_stamp(store)?;
+                let (pending, stamp) = build_missing_blob_inventory(store, &blob_refs)?;
                 PreparedPullHydration {
                     workspace_id: workspace_id.to_owned(),
                     identity: identity.clone(),
@@ -6525,11 +6525,32 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
         while state.next_blob_index < state.pending.len() {
+            if store_mutation_stamp(store)? != state.stamp {
+                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
+                state.pending = pending;
+                state.next_blob_index = 0;
+                state.stamp = stamp;
+                continue;
+            }
             let end = (state.next_blob_index + MAX_BLOB_DOWNLOAD_BATCH).min(state.pending.len());
             let chunk = &state.pending[state.next_blob_index..end];
             self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, faults)?;
-            state.next_blob_index = end;
-            state.stamp = store_mutation_stamp(store)?;
+            let after_chunk = store_mutation_stamp(store)?;
+            // Our own chunk writes only advance `total_changes`; a changed
+            // `opening` or `PRAGMA data_version` means another connection wrote
+            // during the chunk (possibly deleting an already-inventoried blob).
+            // Re-probe from a fresh baseline instead of absorbing `data_version`.
+            if after_chunk.opening != state.stamp.opening
+                || after_chunk.data_version != state.stamp.data_version
+            {
+                let (pending, stamp) = build_missing_blob_inventory(store, &state.blob_refs)?;
+                state.pending = pending;
+                state.next_blob_index = 0;
+                state.stamp = stamp;
+            } else {
+                state.next_blob_index = end;
+                state.stamp.total_changes = after_chunk.total_changes;
+            }
         }
         Ok(())
     }
@@ -6601,6 +6622,26 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         Ok(())
     }
+}
+
+fn build_missing_blob_inventory(
+    store: &EngineStore,
+    blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+) -> Result<(Vec<MissingBlob>, StoreMutationStamp), RelayError> {
+    // Capture the mutation stamp BEFORE scanning `binary_blobs` and confirm it
+    // stayed stable across the scan so a concurrent cross-connection deletion
+    // cannot be silently absorbed into the baseline.
+    for _ in 0..4 {
+        let before = store_mutation_stamp(store)?;
+        let pending = collect_missing_blobs(store, blob_refs)?;
+        let after = store_mutation_stamp(store)?;
+        if after == before {
+            return Ok((pending, before));
+        }
+    }
+    let before = store_mutation_stamp(store)?;
+    let pending = collect_missing_blobs(store, blob_refs)?;
+    Ok((pending, before))
 }
 
 fn collect_missing_blobs(
@@ -11010,6 +11051,8 @@ mod wave2_relay_tests {
         download_calls: AtomicUsize,
         pending: AtomicBool,
         yield_once_per_download: bool,
+        cross_conn_delete_during_first_chunk:
+            std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
     }
 
     impl RelayTransport for SteppingHydrationTransport {
@@ -11060,6 +11103,25 @@ mod wave2_relay_tests {
             }
             self.pending.store(false, Ordering::SeqCst);
             self.download_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some((db_path, sha_to_delete)) = self
+                .cross_conn_delete_during_first_chunk
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                // Delete a previously present blob from a separate SQLite
+                // connection WHILE this chunk is executing to prove
+                // `PRAGMA data_version` triggers a re-probe instead of being
+                // absorbed into the post-chunk baseline.
+                let mut other_conn = EngineStore::open(&db_path, 1).expect("second connection");
+                other_conn
+                    .write_with(&NoFaults, |tx| {
+                        tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&sha_to_delete])
+                            .map_err(StorageError::persist_public)?;
+                        Ok::<_, StorageError>(())
+                    })
+                    .expect("cross-connection delete");
+            }
             let results = req
                 .blobs
                 .into_iter()
@@ -11120,7 +11182,8 @@ mod wave2_relay_tests {
     #[test]
     fn ordinary_pull_hydration_resumes_and_reprobes_on_external_blob_deletion() {
         let scratch = ScratchDir::new().unwrap();
-        let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
+        let db_path = engine_db_path(&scratch).unwrap();
+        let mut store = EngineStore::open(&db_path, 1).unwrap();
         crate::adopt_join_identity(
             &mut store,
             "ws-hydr",
@@ -11132,9 +11195,12 @@ mod wave2_relay_tests {
         )
         .unwrap();
 
-        // 10 binary blobs -> 2 download batches (8 + 2). Pre-seed blob 0 locally
-        // so the initial inventory skips it, then delete blob 0 between turns
-        // to prove StoreMutationStamp forces a re-probe and downloads it.
+        // 10 binary blobs -> 2 download batches (8 + 2). Pre-seed blob 0 and
+        // blob 1 locally so initial inventory skips both:
+        // - blob 0 is deleted on a SECOND SQLite connection DURING chunk 1
+        //   (proving `PRAGMA data_version` is never absorbed into post-chunk stamp);
+        // - blob 1 is deleted on a SECOND SQLite connection BETWEEN turns
+        //   (proving cross-connection detection on resume).
         let mut ops = Vec::new();
         let mut blobs = HashMap::new();
         let mut shas = Vec::new();
@@ -11158,6 +11224,9 @@ mod wave2_relay_tests {
         store
             .put_binary_blob(&blobs[&shas[0]])
             .expect("pre-seed blob 0");
+        store
+            .put_binary_blob(&blobs[&shas[1]])
+            .expect("pre-seed blob 1");
 
         let continuation = PullContinuation::default();
         let transport = SteppingHydrationTransport {
@@ -11167,10 +11236,14 @@ mod wave2_relay_tests {
             download_calls: AtomicUsize::new(0),
             pending: AtomicBool::new(false),
             yield_once_per_download: true,
+            cross_conn_delete_during_first_chunk: std::sync::Mutex::new(Some((
+                db_path.clone(),
+                shas[0].clone(),
+            ))),
         };
         let client = RelaySyncClient::resuming(transport, continuation.clone());
 
-        // Turn 1: fetches pull page, finds 9 missing blobs (1..10), yields on batch 1.
+        // Turn 1: fetches pull page, finds 8 missing blobs (2..10), yields on batch 1.
         let err = client
             .fetch_pull(&mut store, "ws-hydr", &NoFaults)
             .unwrap_err();
@@ -11181,7 +11254,10 @@ mod wave2_relay_tests {
         );
         assert_eq!(client.transport().pull_calls.load(Ordering::SeqCst), 1);
 
-        // Turn 2: completes batch 1 (8 blobs), then yields on batch 2 (1 blob).
+        // Turn 2: completes batch 1 (8 blobs) while a second connection deletes
+        // blob 0 mid-chunk! Post-chunk `data_version` check must immediately
+        // re-probe, discover blob 0 missing, and yield on the re-probed chunk
+        // rather than finishing without blob 0.
         let err = client
             .fetch_pull(&mut store, "ws-hydr", &NoFaults)
             .unwrap_err();
@@ -11193,17 +11269,20 @@ mod wave2_relay_tests {
         );
         assert_eq!(client.transport().download_calls.load(Ordering::SeqCst), 1);
 
-        // Interleave an external deletion of pre-seeded blob 0 while writer was free.
-        store
+        // Interleave a cross-connection deletion of pre-seeded blob 1 while the
+        // writer is yielded between turns.
+        let mut external_conn = EngineStore::open(&db_path, 1).expect("external connection");
+        external_conn
             .write_with(&NoFaults, |tx| {
-                tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&shas[0]])
+                tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&shas[1]])
                     .map_err(StorageError::persist_public)?;
                 Ok::<_, StorageError>(())
             })
             .unwrap();
+        drop(external_conn);
 
-        // Turn 3+: StoreMutationStamp detects the external delete, re-probes,
-        // and downloads both the deleted blob 0 and remaining blob 9.
+        // Turn 3+: StoreMutationStamp detects the cross-connection delete of
+        // blob 1, re-probes, and downloads both blob 0 and blob 1.
         let mut prepared = None;
         for _ in 0..4 {
             match client.fetch_pull(&mut store, "ws-hydr", &NoFaults) {
@@ -11226,7 +11305,7 @@ mod wave2_relay_tests {
                 local_blob_length(&store, sha, BlobKind::Binary, true)
                     .unwrap()
                     .is_some(),
-                "every referenced blob including externally deleted {sha} must be present"
+                "every referenced blob including cross-connection deleted {sha} must be present"
             );
         }
     }
