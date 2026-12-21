@@ -159,7 +159,7 @@ type PickerProps = {
   ctx: CanvasContext;
   close: () => void;
   search?: boolean;
-  initialSection?: Section | "New list";
+  initialSection?: Section | "New list" | { address: string };
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
   // `match`: where a Search match in the widget's file lands.
@@ -445,7 +445,13 @@ export function CanvasAdd({
   noRoom,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
-    filePath ? "Files" : initialSection === "New list" ? "Table" : (initialSection ?? "Library"),
+    filePath
+      ? "Files"
+      : initialSection === "New list"
+        ? "Table"
+        : typeof initialSection === "object"
+          ? "Library"
+          : (initialSection ?? "Library"),
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
@@ -462,10 +468,16 @@ export function CanvasAdd({
     source: Extract<Source, { kind: "table" }>;
     query: string;
   }>();
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(
+    typeof initialSection === "object" ? initialSection.address : "",
+  );
   const [creating, setCreating] = useState(false);
   const [drafted, setDraft] = useState<ListKind | "browser" | undefined>(
-    initialSection === "New list" ? "table" : undefined,
+    initialSection === "New list"
+      ? "table"
+      : typeof initialSection === "object"
+        ? "browser"
+        : undefined,
   );
   const [savingList, setSavingList] = useState(false);
   const [limit, setLimit] = useState(60);

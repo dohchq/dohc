@@ -4,7 +4,7 @@ import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
-import { fitCamera, world } from "./stageGeometry";
+import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Placement } from "./types";
 
 afterEach(() => {
@@ -29,6 +29,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const move = vi.fn();
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
+  const onNewNote = vi.fn();
+  const onPaste = vi.fn();
   const onFocus = vi.fn();
   function Surface() {
     const [activeId, focus] = useState("room");
@@ -58,6 +60,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
           }}
           onExpand={(id) => expand(expandedId === id ? null : id)}
           onDropFiles={onDropFiles}
+          onNewNote={onNewNote}
+          onPaste={onPaste}
           dropLabel="Copy into Fair"
           onRemove={vi.fn()}
           renderTitle={(p) => p.id}
@@ -93,6 +97,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     move,
     onCamera,
     onDropFiles,
+    onNewNote,
+    onPaste,
     onFocus,
     rendered,
     stageCommits,
@@ -104,6 +110,74 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
 
 const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
 const next = { ...press, clientX: 180, clientY: 164 };
+
+it("makes a note at the double-click and leaves widget clicks and panning alone", () => {
+  const { stage, input, onNewNote } = setup();
+  fireEvent.doubleClick(input, press);
+  expect(onNewNote).not.toHaveBeenCalled();
+  fireEvent.doubleClick(stage, press);
+  expect(onNewNote).toHaveBeenCalledWith(world(initial, { x: 90, y: 180 }));
+  fireEvent.pointerDown(stage, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  fireEvent.doubleClick(stage, next);
+  expect(onNewNote).toHaveBeenCalledOnce();
+});
+
+it("pastes when the canvas has no focused control, except under a modal or on a hidden canvas", () => {
+  const { stage, onPaste } = setup();
+  const clipboardData = { files: [], getData: () => "Pick up prints" };
+  fireEvent.paste(document.body, { clipboardData });
+  expect(onPaste).toHaveBeenCalledWith("Pick up prints", []);
+  stage.hidden = true;
+  fireEvent.paste(document.body, { clipboardData });
+  stage.hidden = false;
+  const modal = document.createElement("div");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("role", "dialog");
+  document.body.append(modal);
+  try {
+    fireEvent.paste(document.body, { clipboardData });
+  } finally {
+    modal.remove();
+  }
+  expect(onPaste).toHaveBeenCalledOnce();
+});
+
+it("pans only far enough to show a newly placed note", () => {
+  const { stage, ref, onCamera } = setup();
+  const { width } = viewport(stage.getBoundingClientRect());
+  const bounds = { x: width / 2 - 250, y: 0, width: 300, height: 200 };
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
+  act(() => ref.current!.reveal(bounds, "nearest"));
+  expect(ref.current!.center()).toEqual({ x: 50, y: 0 });
+  onCamera.mockClear();
+  act(() => ref.current!.reveal(bounds, "nearest"));
+  expect(onCamera).not.toHaveBeenCalled();
+});
+
+it("shows the whole new note in a small window at maximum zoom", () => {
+  const { stage, ref, onCamera } = setup();
+  stage.getBoundingClientRect = () => new DOMRect(0, 0, 720, 620);
+  const bounds = { x: 0, y: 0, width: 280, height: 200 };
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 3 }));
+  act(() => ref.current!.reveal(bounds, "nearest"));
+  expect(onCamera.mock.lastCall?.[0]).toEqual(
+    fitCamera(stage.getBoundingClientRect(), [{ bounds }], 3),
+  );
+});
+
+it("pastes only on the paper, leaving the Room and gestures alone", () => {
+  const { stage, input, onPaste } = setup();
+  const clipboardData = { files: [], getData: () => "Shopping list" };
+  expect(fireEvent.paste(input, { clipboardData })).toBe(true);
+  expect(onPaste).not.toHaveBeenCalled();
+  expect(fireEvent.paste(stage, { clipboardData })).toBe(false);
+  expect(onPaste).toHaveBeenCalledWith("Shopping list", []);
+  fireEvent.pointerDown(stage, press);
+  expect(fireEvent.paste(stage, { clipboardData })).toBe(true);
+  expect(onPaste).toHaveBeenCalledOnce();
+});
 
 // A real double-click lands after two stationary presses on the same spot.
 function doubleClick(grip: HTMLElement, stage: HTMLElement) {

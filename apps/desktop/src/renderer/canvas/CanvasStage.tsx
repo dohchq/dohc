@@ -36,9 +36,9 @@ export type CanvasPosition = { center: Point; zoom: number };
 export interface CanvasStageHandle {
   restore(position: CanvasPosition | null): void;
   centerOn(bounds: Bounds): void;
-  // Leaves the view alone while `bounds` is fully in it. Otherwise centres on `frame`, or on
-  // `bounds`, at the current zoom.
-  reveal(bounds: Bounds, frame?: Bounds): void;
+  // Leave visible widgets in place. For a clipped widget, centre the frame or
+  // pan just far enough to show the widget when placing it near other work.
+  reveal(bounds: Bounds, frame?: Bounds | "nearest"): void;
   zoomBy(factor: number): void;
   reset(): void;
   fit(): void;
@@ -69,6 +69,8 @@ interface Props {
   onExpand(id: string): void;
   onRemove?(id: string): void;
   onDropFiles?(files: File[], at: Point): void;
+  onNewNote?(at: Point): void;
+  onPaste?(text: string, files: File[]): void;
   dropLabel?: string;
   renderBody(placement: Placement): ReactNode;
   renderTitle(placement: Placement): ReactNode;
@@ -290,17 +292,22 @@ export function CanvasStage(props: Props) {
     centerOn,
     reveal(bounds, frame = bounds) {
       const { center: middle, width, height } = viewport(rect());
-      const { zoom } = live.current;
-      const mid = world(live.current, middle);
+      const c = live.current;
+      const { zoom } = c;
+      const mid = world(c, middle);
       const halfW = width / (2 * zoom),
         halfH = height / (2 * zoom);
-      if (
-        bounds.x < mid.x - halfW ||
-        bounds.x + bounds.width > mid.x + halfW ||
-        bounds.y < mid.y - halfH ||
-        bounds.y + bounds.height > mid.y + halfH
-      )
-        centerOn(frame);
+      if (bounds.width * zoom > width || bounds.height * zoom > height)
+        return centerOn(frame === "nearest" ? bounds : frame);
+      const dx =
+        Math.max(0, mid.x - halfW - bounds.x) -
+        Math.max(0, bounds.x + bounds.width - (mid.x + halfW));
+      const dy =
+        Math.max(0, mid.y - halfH - bounds.y) -
+        Math.max(0, bounds.y + bounds.height - (mid.y + halfH));
+      if (!dx && !dy) return;
+      if (frame !== "nearest") return centerOn(frame);
+      change({ ...c, x: c.x + dx * zoom, y: c.y + dy * zoom });
     },
     zoomBy,
     reset,
@@ -514,6 +521,28 @@ export function CanvasStage(props: Props) {
     setDrop(null);
   });
 
+  const onPaper = (target: EventTarget | null) =>
+    (target === stage.current ||
+      target === plane.current ||
+      target === document.body ||
+      target === document.documentElement ||
+      target === window) &&
+    !expandedId &&
+    !gesture.current &&
+    !hand &&
+    !props.ink?.active &&
+    active();
+
+  const paste = useEffectEvent((event: ClipboardEvent) => {
+    if (!props.onPaste || !event.clipboardData || event.defaultPrevented || !onPaper(event.target))
+      return;
+    const files = Array.from(event.clipboardData.files);
+    const text = event.clipboardData.getData("text/plain");
+    if (!files.length && !text.trim()) return;
+    event.preventDefault();
+    props.onPaste(text, files);
+  });
+
   const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
     if (event.type === "keyup") {
       if (event.code === "Space") setHand(false);
@@ -552,6 +581,7 @@ export function CanvasStage(props: Props) {
     const root = stage.current!;
     window.addEventListener("keydown", shortcut);
     window.addEventListener("keyup", shortcut);
+    window.addEventListener("paste", paste);
     root.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", cancel);
     const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
@@ -559,6 +589,7 @@ export function CanvasStage(props: Props) {
     return () => {
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
+      window.removeEventListener("paste", paste);
       root.removeEventListener("wheel", wheel);
       window.removeEventListener("blur", cancel);
       unsubscribe?.();
@@ -679,6 +710,16 @@ export function CanvasStage(props: Props) {
       onPointerCancel={track}
       onLostPointerCapture={track}
       onKeyDown={key}
+      onDoubleClick={(event) => {
+        if (
+          event.button !== 0 ||
+          event.defaultPrevented ||
+          travel.current > 4 ||
+          !onPaper(event.target)
+        )
+          return;
+        props.onNewNote?.(world(live.current, local(client(event))));
+      }}
       onDragOver={files}
       onDrop={files}
       onDragLeave={(event) => {

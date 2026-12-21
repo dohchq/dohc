@@ -1,4 +1,5 @@
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
+import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
 import { importSkipLines } from "../shell/importSkips";
 import { importStopSentence, namedPaths } from "../shell/importStop";
@@ -17,12 +18,41 @@ export async function importCanvasFiles(
   }
   const problems: string[] = [];
   const droppedPaths: string[] = [];
+  const images: File[] = [];
   if (files) {
     for (const file of files) {
       const [path] = bridge().getDroppedFilePaths([file]);
       if (path) droppedPaths.push(path);
+      else if (/^image\/(png|jpeg|webp|gif|svg\+xml|avif|bmp)$/i.test(file.type)) images.push(file);
       else
         problems.push(`Save ${file.name || "this file"} to your device before dropping it here.`);
+    }
+    // Screenshots on the clipboard have bytes but no file on disk.
+    const saved: string[] = [];
+    for (const image of images) {
+      if (image.size > WRITE_ASSET_MAX_BYTES) {
+        problems.push(
+          `${image.name || "This image"} is ${image.size} bytes. Images can be up to ${WRITE_ASSET_MAX_BYTES} bytes.`,
+        );
+        continue;
+      }
+      try {
+        const { generateAssetFilename } = await import("../editor/imagePaste");
+        const bytes = new Uint8Array(await image.arrayBuffer());
+        const relativePath =
+          ctx.folder + "/" + generateAssetFilename(image.name, image.type, bytes);
+        await bridge().writeWorkspaceAsset({ workspaceId: ctx.workspaceId, relativePath, bytes });
+        saved.push(relativePath);
+      } catch (cause) {
+        ctx.report(`Couldn’t add ${image.name || "this image"} to ${ctx.title}.`, cause);
+      }
+    }
+    if (saved.length) {
+      ctx.refresh();
+      ctx.open(
+        saved.map((path) => ({ kind: "file", path })),
+        at,
+      );
     }
     if (!droppedPaths.length) {
       if (problems.length) ctx.report(problems.join(" "));

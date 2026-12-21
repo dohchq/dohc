@@ -116,7 +116,19 @@ export async function createMarkdown(
 }
 
 // A page's words show as written, never as links, images, lists or HTML.
-const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@-]/g, "\\$&");
+const literal = (text: string) => text.replace(/[\\`*_{}[\]()<>#+!|~&.:@$-]/g, "\\$&");
+
+export function pasteOnCanvas(ctx: CanvasContext, text: string, files: File[]) {
+  if (files.length) return importCanvasFiles(ctx, files);
+  // Protect indented lines from code blocks and keep blank lines as hard breaks.
+  const initialText = literal(text.replace(/\r\n?/g, "\n"))
+    .replace(/=/g, "\\=")
+    .replace(/^[ \t]/gm, (first) => (first === " " ? "&#32;" : "&#9;"))
+    .replace(/\n+/g, (breaks, offset, source) =>
+      offset + breaks.length === source.length ? breaks : "\\\n".repeat(breaks.length),
+    );
+  return createMarkdown(ctx, { initialText });
+}
 
 /** A note beside a web page with its title, address and what was selected on it. */
 export function clipBrowserToNote(

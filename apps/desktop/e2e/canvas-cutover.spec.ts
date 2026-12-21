@@ -206,6 +206,7 @@ test("@canvas-cutover an app added as soon as its folder appears lands, and clea
 type Bridge = Pick<
   DohcDesktopBridge,
   | "createRelayShare"
+  | "listChatChannels"
   | "listShareProposals"
   | "listRelayShares"
   | "openSharedView"
@@ -1311,7 +1312,7 @@ function pdfWith(pages: number) {
   );
 }
 
-test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a save made outside dohc", async () => {
+test("@canvas-cutover @canvas-synced-save a synced home shows external saves and asks before pasting after sharing", async () => {
   test.setTimeout(300_000);
   const temp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;
@@ -1360,7 +1361,7 @@ test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a
         { timeout: 60_000 },
       )
       .toBe(true);
-    await createCanvas(page);
+    const title = await createCanvas(page);
     for (const name of [/^Preview Notes\.txt/, /^Preview Flyer\.pdf/]) {
       await page.getByRole("button", { name: "Add", exact: true }).click();
       const library = page.getByRole("dialog", { name: "Add to canvas" });
@@ -1388,8 +1389,52 @@ test("@canvas-cutover @canvas-synced-save a placed file in a synced home shows a
       await rename(join(temp.rootPath, ".Notes.txt.tmp"), join(temp.rootPath, "Notes.txt"));
       await expect(notes).toContainText(`Tote bag ${n}`, { timeout: 10_000 });
     }
+    const canvas = page.locator("[data-current-canvas]");
+    const paste = () =>
+      canvas.locator(".cv-stage").evaluate((stage) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "Label $a_b$");
+        stage.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+      });
+    await paste();
+    await expect(page.getByTestId("markdown-editor")).toContainText("Label $a_b$");
+
+    // Sharing the open canvas changes who can see a paste without changing the layout.
+    const folder = "canvas-" + (await canvas.getAttribute("data-current-canvas"));
+    await waitForCliEndpoint(temp.homeDir);
+    await runDohcCli(temp, [
+      "--json",
+      "share",
+      "canvas",
+      title,
+      "--to",
+      "e2e-synced-reader@dohc.test",
+    ]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async ({ workspaceId, folder }) => {
+            const { channels } = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.listChatChannels({
+              workspaceId,
+              localOnly: true,
+              omitFileThreads: true,
+            });
+            return channels.find((channel) => channel.folderPath === folder)?.fileLinks?.kind;
+          },
+          { workspaceId: WS, folder },
+        ),
+      )
+      .toBe("shared");
+    await paste();
+    const confirm = page.getByRole("dialog", { name: /Paste into/ });
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByTestId("markdown-editor")).toHaveCount(1);
   } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
     await relay?.stop();
+    await cleanupDesktopWorkspace(desktop, temp);
   }
 });
