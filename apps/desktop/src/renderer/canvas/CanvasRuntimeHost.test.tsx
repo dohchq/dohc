@@ -2160,6 +2160,98 @@ describe("CanvasRuntimeHost", () => {
     expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
   });
 
+  it("drops another step's click on the same page while the first step runs", async () => {
+    const row: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-1",
+      recovery: "not-written",
+    };
+    let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
+    let wrote: () => void = () => undefined;
+    const stopOwnerLiveDocument = vi.fn(
+      () => new Promise((resolve) => (wrote = () => resolve({ keptEdits: "ended" }))),
+    );
+    const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
+      copyPath: "notes (kept edits).md",
+      packagePath: ".dohc/local/kept/notes.dohc-kept",
+      notInNote: 0,
+      storedOn: "this-computer" as const,
+      keptEdits: "ended" as const,
+    }));
+    const { emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      stopOwnerLiveDocument,
+      saveOwnerLiveRecoveryCopy,
+    });
+    renderHost(vi.fn());
+    const action = () => screen.getByTestId("owner-live-unwritten-edits-toast-action");
+    await waitFor(() => expect(action().textContent).toBe("Try again"));
+
+    // Try again writes the kept edits; Save a copy of the same edits waits.
+    fireEvent.click(action());
+    expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: "Save a copy" }));
+    expect(saveOwnerLiveRecoveryCopy).not.toHaveBeenCalled();
+
+    // The write ends the kept edits, and the next status no longer lists them.
+    status = SYNCED;
+    act(() => wrote());
+    await waitFor(() =>
+      expect(screen.queryByTestId("owner-live-unwritten-edits-toast-action")).toBeNull(),
+    );
+    act(() => emitActivity([]));
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    expect(saveOwnerLiveRecoveryCopy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/could not save a copy/)).toBeNull();
+  });
+
+  it("runs a step on another page while the first step runs", async () => {
+    // Stop can reach only the page whose edits this computer keeps.
+    const kept: OwnerLiveQuarantine = {
+      objectId: "object-2",
+      path: "plan.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-2",
+      recovery: "paused",
+    };
+    const copied: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "server",
+      incident: "release:object-1",
+      recovery: "copied",
+    };
+    const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
+    const stopOwnerLiveDocument = vi.fn(() => new Promise(() => undefined));
+    let runtime: CanvasRuntimeHandle | undefined;
+    setupBridge({
+      ...agentChangeBridge(),
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, ownerLiveQuarantines: [kept, copied] })),
+      retryOwnerLiveQuarantine,
+      stopOwnerLiveDocument,
+    });
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("owner-live-refused-edits-toast-action");
+
+    // Stop for plan.md runs; notes.md's own Try again still runs.
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop live editing" }));
+    expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
+    act(() => runtime!.openHomeFile("notes.md"));
+    const tryAgain = await screen.findByTestId("markdown-save-state-action");
+    expect(tryAgain.textContent).toBe("Try again");
+    fireEvent.click(tryAgain);
+    expect(retryOwnerLiveQuarantine).toHaveBeenCalledWith(
+      expect.objectContaining({ objectId: "object-1" }),
+    );
+  });
+
   it("drops a step's click until a status read started after the step is answered", async () => {
     const row: OwnerLiveQuarantine = {
       objectId: "object-1",
