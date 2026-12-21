@@ -12,7 +12,7 @@ type Home = CloudSyncedHomesResult["homes"][number] & { code: string };
 export function SyncedHomesList(props: {
   account: string;
   selected?: string;
-  onPick: (code: string) => void;
+  onPick: (home: Home) => void;
   disabled?: boolean;
 }) {
   const [homes, setHomes] = useState<Home[] | "loading" | "failed">("loading");
@@ -75,12 +75,15 @@ export function SyncedHomesList(props: {
             data-testid="synced-home"
             aria-pressed={selected}
             disabled={props.disabled}
-            onClick={() => props.onPick(home.code)}
+            onClick={() => props.onPick(home)}
             className="flex w-full items-center gap-2 text-left aria-pressed:border-ink aria-pressed:bg-selected aria-pressed:text-ink"
           >
             <Cloud size={14} aria-hidden className="shrink-0" />
             <span className="min-w-0 flex-1 break-words">
               {name}
+              {home.pendingRoot ? (
+                <span className="block text-xs text-muted">Finish download</span>
+              ) : null}
               {(counts.get(name) ?? 0) > 1 ? (
                 <span className="block break-all text-xs text-muted">{home.workspaceId}</span>
               ) : null}

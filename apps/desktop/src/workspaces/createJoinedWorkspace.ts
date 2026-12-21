@@ -16,6 +16,7 @@ export function createJoinedWorkspaceRunner(dependencies: {
     rootPath: string;
     workspaceId: string;
     kind: "personal";
+    newFolderOnly?: true;
   }): Promise<CreatedWorkspace>;
   register(reservation: WorkspaceAuthorityReservation, workspace: RegistryEntry): Binding;
   remove(binding: Binding, cleanup: () => Promise<void>): Promise<void>;
@@ -28,6 +29,7 @@ export function createJoinedWorkspaceRunner(dependencies: {
   return async function createJoinedWorkspace(input: {
     workspaceId: string;
     rootPath: string;
+    newFolderOnly?: true;
     prepare?(workspace: CreatedWorkspace): Promise<RegistryEntry>;
     populate(workspace: CreatedWorkspace, binding: Binding): Promise<void>;
     rollbackLabel: string;
@@ -42,6 +44,7 @@ export function createJoinedWorkspaceRunner(dependencies: {
         rootPath,
         workspaceId: input.workspaceId,
         kind: "personal",
+        ...(input.newFolderOnly ? { newFolderOnly: true } : {}),
       });
       const registered = input.prepare ? await input.prepare(workspace) : workspace;
       binding = dependencies.register(reservation, registered);

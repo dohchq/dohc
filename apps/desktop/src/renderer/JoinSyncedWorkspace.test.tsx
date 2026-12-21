@@ -219,14 +219,110 @@ describe("JoinSyncedWorkspace", () => {
     await waitFor(() => expect(onReady).toHaveBeenCalledWith(JOINED));
   });
 
-  it("prompts for the protected-file passphrase and requires a new folder only if files were already written", async () => {
+  it("offers to finish a paused download without entering the incomplete workspace", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.cloudJoinWorkspace.mockResolvedValueOnce({ pendingRoot: JOINED.rootPath });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Download paused");
+    expect(screen.queryByTestId("join-choose-folder")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Finish download" }));
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-joined:http://localhost:1788",
+      resume: true,
+    });
+    expect(bridgeMock.pickWorkspaceRoot).toHaveBeenCalledOnce();
+    expect(onReady).toHaveBeenCalledWith(JOINED);
+  });
+
+  it("drops the used folder and passphrase when editing a paused transfer's code", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.cloudJoinWorkspace
+      .mockRejectedValueOnce(new Error("Passphrase required to unlock synced secrets."))
+      .mockResolvedValueOnce({ pendingRoot: JOINED.rootPath });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    await user.type(await screen.findByTestId("join-sync-passphrase"), "original{Enter}");
+    expect(screen.getByRole("alert").textContent).toContain("Download paused");
+    expect(onReady).not.toHaveBeenCalled();
+    const code = screen.getByTestId("join-sync-code");
+    await user.clear(code);
+    await user.type(code, "dohc-sync:ws-other:http://localhost:1788{Enter}");
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-other:http://localhost:1788",
+    });
+    expect(screen.queryByTitle(JOINED.rootPath)).toBeNull();
+    expect(screen.queryByTestId("join-sync-passphrase")).toBeNull();
+  });
+
+  it("finishes a verified pending download in its original folder", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue({
+      homes: [
+        {
+          workspaceId: "ws-home",
+          name: "Studio",
+          relayUrl: "https://relay.example.test",
+          pendingRoot: JOINED.rootPath,
+        },
+      ],
+    });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: /Studio.*Finish download/ }));
+    expect(screen.getByText(/Continue in/).textContent).toContain(JOINED.rootPath);
+    expect(screen.queryByTestId("join-choose-folder")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Finish download" }));
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-home:https://relay.example.test",
+      resume: true,
+    });
+    expect(onReady).toHaveBeenCalledWith(JOINED);
+  });
+
+  it("reports the partial folder and retries in a fresh default without opening the picker", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue({
+      homes: [{ workspaceId: "ws-home", name: "Studio", relayUrl: "https://relay.example.test" }],
+    });
+    bridgeMock.cloudJoinWorkspace.mockRejectedValueOnce(
+      new Error(
+        "dohc could not download the workspace. Files stay in /home/sam/dohc/Studio. Check your connection, then try again.",
+      ),
+    );
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await user.click(await screen.findByRole("button", { name: "Studio" }));
+    await user.click(screen.getByTestId("join-workspace-start"));
+    expect((await screen.findByTestId("join-error")).textContent).toContain(
+      "/home/sam/dohc/Studio",
+    );
+    await user.click(screen.getByTestId("join-workspace-start"));
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-home:https://relay.example.test",
+      preferredName: "Studio",
+    });
+    expect(bridgeMock.pickWorkspaceRoot).not.toHaveBeenCalled();
+    expect(onReady).toHaveBeenCalledWith(JOINED);
+  });
+
+  it("keeps the passphrase prompt and uses a fresh automatic folder if files were already written", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();
     bridgeMock.cloudJoinWorkspace
       .mockRejectedValueOnce(
         new Error(
           "Error invoking remote method 'desktop:cloud-join-workspace': Error: " +
-            "Passphrase required to unlock synced secrets. Files stay in /home/sam/dohc/notes. Choose another empty folder to try again.",
+            "Passphrase required to unlock synced secrets. Files stay in /home/sam/dohc/notes. dohc will use a new folder when you try again.",
         ),
       )
       .mockResolvedValueOnce({ workspace: JOINED });
@@ -243,29 +339,20 @@ describe("JoinSyncedWorkspace", () => {
       "Enter the protected-file passphrase.",
     );
     expect(screen.queryByTestId("join-error")).toBeNull();
-    expect(screen.getByTestId("join-used-folder").textContent).toBe(
-      "Files from the last attempt stay in /home/sam/dohc/notes.",
+    expect(screen.getByTestId("join-used-folder").textContent).toContain(
+      "Files stay in /home/sam/dohc/notes.",
     );
-    expect(screen.getByTestId("join-choose-folder").textContent).toContain(
-      "Choose another empty folder",
-    );
+    expect(screen.getByTestId("join-choose-folder").textContent).toContain("New folder in dohc");
 
     await user.type(passphrase, "shared protected-files passphrase");
     expect(passphrase.getAttribute("aria-invalid")).toBeNull();
     await user.type(passphrase, "{Enter}");
-    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledTimes(1);
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenCalledTimes(2);
     expect(bridgeMock.pickWorkspaceRoot).toHaveBeenCalledTimes(1);
-    const chip = screen.getByTestId("join-choose-folder");
-    expectFieldError(chip, "join-choose-folder-error", "Choose an empty folder.");
-    expect(document.activeElement).toBe(chip);
-    bridgeMock.pickWorkspaceRoot.mockResolvedValue("/home/sam/dohc/retry");
-    await user.click(screen.getByTestId("join-choose-folder"));
-    await user.click(screen.getByTestId("join-workspace-start"));
     await waitFor(() =>
       expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
         sessionKey: "account-a",
         syncCode: "dohc-sync:ws-joined:http://localhost:1788",
-        rootPath: "/home/sam/dohc/retry",
         passphrase: "shared protected-files passphrase",
       }),
     );

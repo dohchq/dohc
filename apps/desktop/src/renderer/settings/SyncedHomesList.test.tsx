@@ -33,7 +33,9 @@ describe("SyncedHomesList", () => {
     const homes = await screen.findAllByTestId("synced-home");
     expect(homes.map((home) => home.textContent)).toEqual(["Studio", "home-b"]);
     fireEvent.click(homes[0]!);
-    expect(onPick).toHaveBeenCalledWith(buildSyncCode({ workspaceId: "home-a", relayUrl: RELAY }));
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ code: buildSyncCode({ workspaceId: "home-a", relayUrl: RELAY }) }),
+    );
   });
 
   it("distinguishes loading, failure and an empty list, and retries in place", async () => {
@@ -58,7 +60,9 @@ describe("SyncedHomesList", () => {
     const onPick = vi.fn();
     render(<SyncedHomesList account="a" onPick={onPick} />);
     fireEvent.click(await screen.findByRole("button", { name: /Studio.*home-b/ }));
-    expect(onPick).toHaveBeenCalledWith(buildSyncCode({ workspaceId: "home-b", relayUrl: RELAY }));
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ code: buildSyncCode({ workspaceId: "home-b", relayUrl: RELAY }) }),
+    );
   });
 
   it("clears one account's homes at once when another signs in, and lists the new account's", async () => {

@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { workspaceFolderNameOperations } from "./bridgeContract";
-import { registerWorkspaceFolderNameIpc } from "./workspaceFolderNameIpc";
+import { firstFreeFolderName, registerWorkspaceFolderNameIpc } from "./workspaceFolderNameIpc";
 
 let location: string;
 let handle!: (trusted: boolean, payload: unknown) => Promise<unknown>;
@@ -40,4 +40,17 @@ it("refuses a location dohc never offered", async () => {
   await expect(handle(true, { rootPath: location, name: "Personal" })).rejects.toThrow(
     "chosen through dohc",
   );
+});
+
+it("skips existing folders and lost races without reserving or confirming either twice", async () => {
+  await mkdir(join(location, "Studio"));
+  const reserve = vi.fn(async (path: string) => path.endsWith("Studio 3"));
+  expect(await firstFreeFolderName(location, "Studio", usableRoot, reserve)).toBe("Studio 3");
+  expect(reserve.mock.calls).toEqual([[`${location}/Studio 2`], [`${location}/Studio 3`]]);
+});
+
+it("refuses automatic join if every candidate was taken during confirmation", async () => {
+  const reserve = vi.fn(async () => false);
+  await expect(firstFreeFolderName(location, "Shop", usableRoot, reserve)).rejects.toThrow(/99/);
+  expect(reserve).toHaveBeenCalledTimes(99);
 });

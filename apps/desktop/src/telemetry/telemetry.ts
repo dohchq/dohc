@@ -203,7 +203,10 @@ const USAGE_EVENTS: Readonly<
 > = {
   [CHANNELS.createLocalWorkspace]: () => ({ name: "workspace_added", method: "create_local" }),
   [CHANNELS.attachWorkspaceFolder]: () => ({ name: "workspace_added", method: "attach_folder" }),
-  [CHANNELS.cloudJoinWorkspace]: () => ({ name: "workspace_added", method: "join_cloud" }),
+  [CHANNELS.cloudJoinWorkspace]: (result) =>
+    result && typeof result === "object" && "workspace" in result
+      ? { name: "workspace_added", method: "join_cloud" }
+      : null,
   [sharedViewAccessOperations.openSharedView.channel]: () => ({
     name: "workspace_added",
     method: "open_shared_view",

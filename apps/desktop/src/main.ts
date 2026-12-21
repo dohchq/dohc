@@ -68,7 +68,7 @@ import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocume
 import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
 import { createDesktopAutomationControls } from "./workspaces/desktopAutomationControls";
-import { parseDohcSiteConfig } from "@dohc/workspace-core";
+import { defaultWorkspaceRoot, parseDohcSiteConfig } from "@dohc/workspace-core";
 import {
   ownerShareLabels,
   refreshOwnerShareLabels,
@@ -466,7 +466,7 @@ import {
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
 import { readCloudAccountUsage } from "./workspaces/cloudAccountUsage";
-import { listCloudSyncedHomes } from "./workspaces/cloudSyncedHomes";
+import { listCloudSyncedHomes, pendingJoinFor } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -599,6 +599,7 @@ import {
   canonicalWorkspaceRoot,
   createWorkspaceFolder,
   createWorkspaceFolderWithFreshness,
+  joinFolderIdentity,
   type CreatedWorkspace,
 } from "./workspaces/createWorkspaceFolder";
 import { createFolder } from "./workspaces/workspaceFiles";
@@ -3433,7 +3434,9 @@ function engineForWorkspace(
   capture: WorkspaceEngineCapture | null,
   engineOptions: { joinBootstrap?: boolean } = {},
 ) {
-  const remote = findWorkspace(workspace.workspaceId)?.remote;
+  const entry = findWorkspace(workspace.workspaceId);
+  if (entry?.joinBootstrapPending && !engineOptions.joinBootstrap) return null;
+  const remote = entry?.remote;
   const credentials = cachedCredentials;
   if (!remote || !credentials) return null;
   if (!capture || !credentials.relayUrl) return null;
@@ -3766,6 +3769,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     // Only the owner names the workspace, from a session on its server.
     if (
       !registered?.remote ||
+      registered.joinedCopy ||
+      registered.joinBootstrapPending ||
       registered.shareView ||
       !credentials ||
       !workspaceRemoteMatchesCredentials(registered.remote, credentials)
@@ -10758,9 +10763,21 @@ function registerIpcHandlers(): AgentDoors {
       const session = await relayAccountSession();
       if (!session) return [];
       try {
+        const workspaces = listWorkspaces();
+        const sessionKey = chatShareSessionKey(session.credentials)!;
         return await listCloudSyncedHomes({
           relay: session.relay,
-          localWorkspaceIds: new Set(listWorkspaces().map((workspace) => workspace.workspaceId)),
+          localWorkspaceIds: new Set(workspaces.map((workspace) => workspace.workspaceId)),
+          pendingRoots: new Map(
+            workspaces
+              .filter(
+                (entry) =>
+                  pendingJoinFor(entry, sessionKey) &&
+                  (!entry.remote ||
+                    workspaceRemoteMatchesCredentials(entry.remote, session.credentials)),
+              )
+              .map((entry) => [entry.workspaceId, entry.rootPath]),
+          ),
         });
       } catch (error) {
         if (error instanceof RelayUnauthorizedError) await session.unauthorized();
@@ -11357,6 +11374,15 @@ function registerIpcHandlers(): AgentDoors {
       void chatWakes.runnersChanged();
     },
     usableRoot,
+    listWorkspaces,
+    joinFolderIdentity,
+    closeInterruptedJoin: (workspace) =>
+      closeDispatchRunActivity(workspace, { notifyRenderer: false }),
+    defaultJoinRoot: () => {
+      const base = defaultWorkspaceRoot(effectiveHome());
+      workspaceRootApproval.approveRoot(base);
+      return base;
+    },
     confirmAccountSwitch: async (credentials, event) => {
       const nextOwnerKey = datasetCopyOwnerKey(credentials);
       const pendingKeys =

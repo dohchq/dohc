@@ -326,6 +326,7 @@ export const ShareUnconfirmedChangesSchema = z.object({
 
 export const WorkspaceSummary = z.object({
   workspaceId: WORKSPACE_ID,
+  joinBootstrapPending: z.literal(true).optional(),
   rootPath: PATH_STRING,
   kind: KIND_ENUM,
   mode: MODE_ENUM,
@@ -4606,7 +4607,12 @@ export type CloudLoginPollResult = z.infer<typeof CloudLoginPollResult>;
 // Homes this account owns on its server that this computer hasn't opened.
 export const CloudSyncedHomesResult = z.object({
   homes: z.array(
-    z.object({ workspaceId: z.string().min(1), name: z.string().nullable(), relayUrl: z.string() }),
+    z.object({
+      workspaceId: z.string().min(1),
+      name: z.string().nullable(),
+      relayUrl: z.string(),
+      pendingRoot: PATH_STRING.optional(),
+    }),
   ),
 });
 export type CloudSyncedHomesResult = z.infer<typeof CloudSyncedHomesResult>;
@@ -4771,14 +4777,17 @@ export const workspaceSyncOperations = {
 export const CloudJoinWorkspacePayload = z.object({
   sessionKey: z.string().min(1),
   syncCode: z.string().min(1).max(4096),
-  rootPath: z.string().min(1).max(4096),
+  rootPath: z.string().min(1).max(4096).optional(),
+  preferredName: z.string().max(4096).optional(),
+  resume: z.literal(true).optional(),
   passphrase: z.string().max(4096).optional(),
 });
 export type CloudJoinWorkspacePayload = z.infer<typeof CloudJoinWorkspacePayload>;
 
-export const CloudJoinWorkspaceResult = z.object({
-  workspace: WorkspaceSummary,
-});
+export const CloudJoinWorkspaceResult = z.union([
+  z.object({ workspace: WorkspaceSummary }),
+  z.object({ pendingRoot: PATH_STRING }),
+]);
 export type CloudJoinWorkspaceResult = z.infer<typeof CloudJoinWorkspaceResult>;
 
 export const RelayShareSelector = z.object({

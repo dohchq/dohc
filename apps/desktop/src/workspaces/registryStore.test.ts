@@ -14,6 +14,8 @@ import { createRegistryStore, mergeShareSkippedOps } from "./registryStore";
 import { createTestScratch } from "./testTemp";
 import { caseFoldDisk } from "../testing/caseFoldDisk";
 import { folderIdentitySync } from "./workspaceRootIdentity";
+import { pendingJoinFor } from "./cloudSyncedHomes";
+import { workspaceSummaryFor } from "./workspaceSummaryProjection";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -50,6 +52,36 @@ beforeEach(async () => {
   const dir = await createTestScratch("dohc-registry-");
   registryPath = join(dir, "workspaces.json");
   store = createRegistryStore(registryPath);
+});
+
+it("persists an unfinished join across restarts without exposing recovery details in the workspace list", () => {
+  const recovery = {
+    sessionKey: "https://account.test#https://relay.test#owner",
+    folder: "1:2",
+    identity: { replicationEpoch: "epoch", streamIdentity: "stream" },
+  };
+  store.register({
+    ...personal,
+    joinedCopy: true,
+    joinBootstrapPending: true,
+    joinRecovery: recovery,
+  });
+  const restarted = createRegistryStore(registryPath);
+  const unfinished = restarted.find(personal.workspaceId)!;
+  expect(pendingJoinFor(unfinished, recovery.sessionKey)).toEqual(recovery);
+  expect(
+    pendingJoinFor(unfinished, "https://account.test#https://elsewhere.test#owner"),
+  ).toBeUndefined();
+  expect(
+    pendingJoinFor(unfinished, "https://account.test#https://relay.test#other"),
+  ).toBeUndefined();
+  expect(workspaceSummaryFor(unfinished)).toEqual({ ...personal, joinBootstrapPending: true });
+  restarted.completeJoinBootstrap(personal.workspaceId);
+  const complete = createRegistryStore(registryPath).find(personal.workspaceId)!;
+  expect(complete.joinedCopy).toBe(true);
+  expect(complete).not.toHaveProperty("joinBootstrapPending");
+  expect(complete).not.toHaveProperty("joinRecovery");
+  expect(workspaceSummaryFor(complete)).toEqual(personal);
 });
 
 describe("received share reconciliation", () => {

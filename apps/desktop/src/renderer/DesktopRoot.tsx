@@ -16,6 +16,7 @@ import {
 import { bridge } from "./bridge";
 import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { ServerLinkDialog } from "./CloudLogin";
+import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
 import { Overlay, dialogPanel } from "./Overlay";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { Titlebar, workspaceName } from "./Titlebar";
@@ -136,6 +137,34 @@ function UnsupportedMode(props: { workspace: Workspace }) {
       workspace={props.workspace}
       onManageWorkspaces={useOpenWorkspaceManager()}
     />
+  );
+}
+
+function UnfinishedDownload(props: { onWorkspaceReady: (workspace: Workspace) => void }) {
+  const manage = useOpenWorkspaceManager();
+  const notices = useConnectionNoticeOwner();
+  const [joining, setJoining] = useState(false);
+  return (
+    <div className="relative flex h-screen flex-col items-center overflow-y-auto bg-bg px-4 py-12">
+      <RegistryErrorTitlebar />
+      <p className="mb-3 max-w-md text-sm text-ink">
+        The download stopped before this home was ready. Sign in with the same account and choose
+        the unfinished home.
+      </p>
+      <JoinSyncedWorkspace
+        onBack={manage}
+        onWorkspaceReady={props.onWorkspaceReady}
+        onJoiningChange={setJoining}
+        onConnectionError={notices.reporter()}
+      />
+      <p className="mt-4 max-w-md text-xs leading-relaxed text-muted">
+        If you can’t continue, choose Remove from list in Manage workspaces and join again. The
+        existing files stay in their folder.
+      </p>
+      <SecondaryButton className="mt-2" disabled={joining} onClick={manage}>
+        Manage workspaces
+      </SecondaryButton>
+    </div>
   );
 }
 
@@ -751,6 +780,10 @@ export function DesktopRoot() {
               />
               {linksOverlay}
             </Suspense>
+          ) : workspace.joinBootstrapPending ? (
+            <StandaloneNotices>
+              <UnfinishedDownload onWorkspaceReady={openWorkspace} />
+            </StandaloneNotices>
           ) : workspace.mode !== "local-first" ? (
             <StandaloneNotices>
               <div className="relative">

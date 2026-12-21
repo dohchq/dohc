@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkspaceManifest } from "@dohc/workspace-core";
@@ -38,7 +38,7 @@ afterEach(() => {
 
 const linkType = process.platform === "win32" ? "junction" : "dir";
 
-async function create(rootPath: string, newFolderOnly?: boolean) {
+async function create(rootPath: string, newFolderOnly?: boolean, workspaceId?: string) {
   const homeDir = await createTestScratch("dohc-fresh-home-");
   const stateDir = await createTestScratch("dohc-fresh-state-");
   return createWorkspaceFolderWithFreshness({
@@ -48,6 +48,7 @@ async function create(rootPath: string, newFolderOnly?: boolean) {
     kind: "personal",
     computer: { installId: "install-here", label: "This Mac" },
     newFolderOnly,
+    workspaceId,
   });
 }
 
@@ -86,6 +87,31 @@ describe("New workspace's claim that it made a folder from nothing", () => {
     await mkdir(empty);
     expect((await create(empty, true)).fresh).not.toBeNull();
     expect((await create(join(base, "New"), true)).fresh).not.toBeNull();
+  });
+
+  it("does not join into a folder where a file arrived during creation", async () => {
+    const root = join(await createTestScratch("dohc-fresh-"), "Trip");
+    meanwhile = (rootPath) => writeFile(join(rootPath, "draft.txt"), "Local work");
+    await expect(create(root, true, "synced-trip")).rejects.toMatchObject({
+      message: existingFolderRefusal("Trip"),
+    });
+    expect(await readFile(join(root, "draft.txt"), "utf8")).toBe("Local work");
+    expect(existsSync(join(root, ".dohc", "manifest.json"))).toBe(false);
+  });
+
+  it("never adopts a manifest that arrived while creating the joined copy", async () => {
+    const root = join(await createTestScratch("dohc-fresh-"), "Trip");
+    const manifest = createWorkspaceManifest({ workspaceId: "existing-trip", kind: "personal" });
+    meanwhile = async (rootPath) => {
+      await mkdir(join(rootPath, ".dohc"));
+      await writeFile(join(rootPath, ".dohc", "manifest.json"), JSON.stringify(manifest));
+    };
+    await expect(create(root, true, "synced-trip")).rejects.toMatchObject({
+      message: existingFolderRefusal("Trip"),
+    });
+    expect(await readFile(join(root, ".dohc", "manifest.json"), "utf8")).toBe(
+      JSON.stringify(manifest),
+    );
   });
 
   it("names no folder that a file arrived in between the check and the manifest", async () => {

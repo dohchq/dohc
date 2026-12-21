@@ -5,8 +5,13 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
+import { hardKillPid } from "./helpers/daemonKill";
+import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { createWorkspaceEngineCapture } from "../src/workspaces/workspaceEngineCapture";
 import { waitForPathMoments } from "../src/workspaces/waitForPathMoments";
+import { enrollWorkspaceKeyEnvelope } from "../src/workspaces/workspaceKeyEnvelopeEnrollment";
+import { readWorkspaceDataKeyForEnrollment } from "../src/workspaces/workspaceSecretEnrollmentState";
+import { installWorkspaceDataKey } from "../src/workspaces/workspaceDataKey";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { readHistoryMoments } from "./helpers/history";
 import { withEngineDb } from "./helpers/engineDb";
@@ -19,48 +24,35 @@ import {
   closeHomeFile,
   createTempWorkspace,
   openHomeFile,
+  openHomeHistory,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
   chooseJoinFolder,
+  type WorkspaceFileWrite,
 } from "./helpers/workspace";
 
 type Desktop = Awaited<ReturnType<typeof launchDesktopApp>>;
 type Workspace = Awaited<ReturnType<typeof createTempWorkspace>>;
 type Relay = Awaited<ReturnType<typeof spawnSyncRelay>>;
+const testPassphrase = "illustrated winter travel notebook";
 
 async function seedSharedWorkspace(
   workspaceId: string,
   first: Workspace,
   second: Workspace,
+  files: WorkspaceFileWrite[] = [],
 ): Promise<Relay> {
   const relay = await spawnSyncRelay({ dbPath: join(first.baseDir, "relay", "relay.sqlite") });
   try {
     const seedRoot = join(first.baseDir, "seed");
     await mkdir(seedRoot);
-    const source = await openLiveDaemonWorkspace({ workspaceId, rootPath: seedRoot });
-    const capture = createWorkspaceEngineCapture({
-      ...source.workspace,
-      rustEngineSessions: source.sessions,
-    });
-    try {
-      const remote = source.relay.bind({
-        ...source.workspace,
-        relay: { baseUrl: relay.baseUrl, token: "test:e2e-user" },
-      });
-      await remote.claim();
-      await writeFile(join(seedRoot, "shared.md"), "# Shared\n\nStarting together.\n");
-      await waitForPathMoments(capture, "shared.md", 1);
-      expect((await remote.push()).pushed).toBeGreaterThan(0);
-    } finally {
-      try {
-        await capture.stop();
-      } finally {
-        await source.close();
-      }
-    }
+    await pushSourceFiles(workspaceId, seedRoot, relay, [
+      ...files,
+      { path: "shared.md", contents: "# Shared\n\nStarting together.\n" },
+    ]);
     for (const workspace of [first, second])
       await seedCloudCredentials(workspace, {
         serverUrl: relay.baseUrl,
@@ -72,6 +64,44 @@ async function seedSharedWorkspace(
   } catch (error) {
     await relay.stop();
     throw error;
+  }
+}
+
+async function pushSourceFiles(
+  workspaceId: string,
+  seedRoot: string,
+  relay: Relay,
+  files: WorkspaceFileWrite[],
+) {
+  const source = await openLiveDaemonWorkspace({ workspaceId, rootPath: seedRoot });
+  const capture = createWorkspaceEngineCapture({
+    ...source.workspace,
+    rustEngineSessions: source.sessions,
+  });
+  try {
+    const remote = source.relay.bind({
+      ...source.workspace,
+      relay: { baseUrl: relay.baseUrl, token: "test:e2e-user" },
+    });
+    await remote.claim();
+    await writeWorkspaceFiles({ rootPath: seedRoot }, files);
+    for (const file of files) await waitForPathMoments(capture, file.path, 1);
+    if (files.some((file) => file.path === ".env")) {
+      await enrollWorkspaceKeyEnvelope({
+        workspaceId,
+        dataKey: await readWorkspaceDataKeyForEnrollment(source.workspace, source.sessions),
+        passphrase: testPassphrase,
+        transport: remote,
+        installDataKey: (key) => installWorkspaceDataKey(seedRoot, key),
+      });
+    }
+    expect((await remote.push()).pushed).toBeGreaterThan(0);
+  } finally {
+    try {
+      await capture.stop();
+    } finally {
+      await source.close();
+    }
   }
 }
 
@@ -176,13 +206,35 @@ test("@second-desktop finds an owned home after reconnect with the first compute
   let relay: Relay | null = null;
   try {
     // The source daemon closes after its push. Only the relay has to be online.
-    relay = await seedSharedWorkspace(workspaceId, first, second);
+    relay = await seedSharedWorkspace(workspaceId, first, second, [
+      { path: "order.txt", contents: "Print 24 copies.\n" },
+      {
+        path: "tasks/collection.yaml",
+        contents: [
+          "name: tasks",
+          "fields:",
+          "  Name: { type: text }",
+          "  Status: { type: select, options: [Todo, Done] }",
+          "views:",
+          "  - { name: Board, kind: board, groupBy: Status }",
+          "",
+        ].join("\n"),
+      },
+      {
+        path: "tasks/posters.md",
+        contents:
+          "---\nid: rec_apolloe2e234567abcdefgh234\nName: Print posters\nStatus: Todo\n---\n",
+      },
+    ]);
     const { dbPath, port, baseUrl } = relay;
     const named = await request.put(`${baseUrl}/sync/workspaces/${workspaceId}/name`, {
       headers: { authorization: "Bearer test:e2e-user" },
       data: { name: "Studio" },
     });
     expect(named.ok()).toBe(true);
+    const original = join(second.baseDir, "dohc", "Studio");
+    await mkdir(original, { recursive: true });
+    await writeFile(join(original, "draft.txt"), "Local work");
     await relay.stop();
     relay = null;
     desktop = await launchDesktopApp({ workspace: second });
@@ -207,19 +259,47 @@ test("@second-desktop finds an owned home after reconnect with the first compute
       }),
       contentType: "image/png",
     });
-    await chooseJoinFolder(page);
+    await expect(panel.getByTestId("join-choose-folder")).toContainText("New folder in dohc");
     await panel.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);
     await waitForWorkspaceFile(page, workspaceId, "shared.md");
-    expect(await readFile(join(second.rootPath, "shared.md"), "utf8")).toContain(
+    expect(await readFile(join(second.baseDir, "dohc", "Studio 2", "shared.md"), "utf8")).toContain(
       "Starting together.",
     );
+    expect(await readdir(original)).toEqual(["draft.txt"]);
+    expect(await readFile(join(original, "draft.txt"), "utf8")).toBe("Local work");
+    await openLiveDocument(page);
+    await expect(page.getByTestId("markdown-editor")).toContainText("Starting together.");
+    await closeHomeFile(page);
+    await openHomeFile(page, "order.txt");
+    await expect(page.getByTestId("view-text-editor")).toContainText("Print 24 copies.");
+    await closeHomeFile(page);
+    await openHomeFile(page, "tasks/collection.yaml");
+    await expect(
+      page.locator('section[aria-label="Todo"] [role="listitem"][aria-label="Print posters"]'),
+    ).toBeVisible();
+    await closeHomeFile(page);
+    const history = await openHomeHistory(page);
+    await history.getByTestId("engine-history-search").fill("shared.md");
+    const change = history
+      .locator('[data-testid="engine-moment-open"][data-moment-path="shared.md"]')
+      .first();
+    const group = history.getByTestId("engine-moment-group-toggle");
+    await expect(change.or(group).first()).toBeVisible();
+    if (await group.isVisible()) await group.click();
+    await change.click();
+    await expect(history.getByTestId("engine-diff-lines")).toContainText("Starting together.");
+    await history.getByRole("button", { name: "Close", exact: true }).click();
     await desktop.close();
     desktop = null;
     desktop = await launchDesktopApp({ workspace: second });
     await waitForWorkspaceReady(desktop.page);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
+    const listing = await request.get(`${baseUrl}/sync/account/workspaces`, {
+      headers: { authorization: "Bearer test:e2e-user" },
+    });
+    expect(await listing.json()).toMatchObject({ workspaces: [{ workspaceId, name: "Studio" }] });
   } finally {
     await cleanupDesktopWorkspace(desktop, second);
     try {
@@ -229,6 +309,152 @@ test("@second-desktop finds an owned home after reconnect with the first compute
     }
   }
 });
+
+for (const interruption of [
+  "lost connection",
+  "process crash",
+  "pause before files were protected",
+] as const) {
+  test(`@second-desktop finishes a download in place after a ${interruption}`, async () => {
+    test.setTimeout(150_000);
+    const first = await createTempWorkspace();
+    const second = await createTempWorkspace();
+    const workspaceId = "unfinished-home";
+    const logRequests: string[] = [];
+    const proxy = await startServerProxy(undefined, {
+      refuse(method, path) {
+        if (path.split("?")[0] === `/sync/${workspaceId}/log`) logRequests.push(method);
+        return false;
+      },
+    });
+    const signIn = (userId: string) =>
+      seedCloudCredentials(second, {
+        userId,
+        email: `${userId}@example.test`,
+        token: `test:${userId}`,
+        serverUrl: proxy.origin,
+        relayUrl: proxy.origin,
+      });
+    const registry = async () =>
+      JSON.parse(await readFile(join(second.homeDir, "dohc-workspaces.json"), "utf8")) as {
+        workspaces: {
+          workspaceId: string;
+          rootPath: string;
+          joinBootstrapPending?: true;
+          joinRecovery?: unknown;
+        }[];
+      };
+    let desktop: Desktop | null = null;
+    let relay: Relay | null = null;
+    try {
+      const protectedCopy = interruption !== "lost connection";
+      const protectedFile = { path: ".env", contents: "PAPER_SIZE=A4\n" };
+      relay = await seedSharedWorkspace(
+        workspaceId,
+        first,
+        second,
+        interruption === "process crash" ? [protectedFile] : [],
+      );
+      proxy.routeRelayTo(relay.baseUrl);
+      await signIn("e2e-user");
+      const pull = proxy.holdNextLogResponse(workspaceId, "workspace");
+      desktop = await launchDesktopApp({ workspace: second });
+      await desktop.page.getByTestId("first-run-join-synced").click();
+      await desktop.page.getByTestId("synced-home").click();
+      await desktop.page.getByTestId("join-workspace-start").click();
+      if (interruption === "process crash") {
+        const passphrase = desktop.page.getByTestId("join-sync-passphrase");
+        await passphrase.fill("a different notebook passphrase");
+        await desktop.page.getByTestId("join-workspace-start").click();
+        await expect(desktop.page.getByText(/did not unlock/)).toBeVisible();
+        await expect(readdir(join(second.baseDir, "dohc"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        await passphrase.fill(testPassphrase);
+        await desktop.page.getByTestId("join-workspace-start").click();
+      }
+      expect((await pull.captured).status).toBe(200);
+      const pending = (await registry()).workspaces;
+      expect(pending).toMatchObject([
+        { workspaceId, joinBootstrapPending: true, joinRecovery: expect.anything() },
+      ]);
+      await expect(desktop.page.getByTestId("workspace-shell")).toHaveCount(0);
+      if (interruption !== "process crash") {
+        await desktop.page.keyboard.press("Escape");
+        await expect(desktop.page.getByTestId("join-workspace-start")).toBeDisabled();
+        proxy.pause();
+        await expect(desktop.page.getByText(/Download paused/)).toBeVisible({ timeout: 30_000 });
+        if (protectedCopy) {
+          await pushSourceFiles(workspaceId, join(first.baseDir, "seed"), relay, [protectedFile]);
+        }
+        proxy.resume();
+      } else {
+        const exited = desktop.app.waitForEvent("close");
+        await hardKillPid(await desktop.app.evaluate(() => process.pid));
+        await exited;
+        // Flush the launcher's logs. Its normal teardown rejects a forced exit.
+        await desktop.close().catch((error: unknown) => {
+          if (
+            !(
+              error instanceof Error &&
+              /^Electron exited with (?:status 1|status 137|signal SIGKILL)\.$/u.test(error.message)
+            )
+          )
+            throw error;
+        });
+        desktop = null;
+        pull.destroy();
+        await signIn("another-user");
+        desktop = await launchDesktopApp({ workspace: second });
+        await expect(desktop.page.getByText(/No other synced homes/)).toBeVisible();
+        await expect(desktop.page.getByTestId("workspace-shell")).toHaveCount(0);
+        await expect(desktop.page.getByTestId("synced-home")).toHaveCount(0);
+        await desktop.close();
+        desktop = null;
+        await signIn("e2e-user");
+        desktop = await launchDesktopApp({ workspace: second });
+        await desktop.page
+          .getByTestId("synced-home")
+          .filter({ hasText: "Finish download" })
+          .click();
+        await test.info().attach("Recover an interrupted home", {
+          body: await desktop.page.getByTestId("synced-homes").screenshot(),
+          contentType: "image/png",
+        });
+      }
+      expect((await registry()).workspaces).toMatchObject(pending);
+      expect(logRequests).toEqual(["GET"]);
+      const finish = desktop.page.getByTestId("join-workspace-start");
+      await expect(finish).toHaveText("Finish download");
+      await finish.click();
+      if (protectedCopy) {
+        await desktop.page.getByTestId("join-sync-passphrase").fill(testPassphrase);
+        await finish.click();
+      }
+      await waitForWorkspaceReady(desktop.page);
+      await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
+      expect(logRequests[1]).toBe("GET");
+      const completed = (await registry()).workspaces;
+      expect(completed).toMatchObject([{ workspaceId, rootPath: pending[0]!.rootPath }]);
+      expect(completed[0]).not.toHaveProperty("joinBootstrapPending");
+      expect(completed[0]).not.toHaveProperty("joinRecovery");
+      if (protectedCopy) {
+        expect(await readFile(join(pending[0]!.rootPath, ".env"), "utf8")).toBe(
+          protectedFile.contents,
+        );
+      }
+      expect(await readdir(join(second.baseDir, "dohc"))).toHaveLength(1);
+      expect(await readFile(join(pending[0]!.rootPath, "shared.md"), "utf8")).toContain(
+        "Starting together.",
+      );
+    } finally {
+      await cleanupDesktopWorkspace(desktop, second);
+      await proxy.close();
+      await relay?.stop();
+      await first.cleanup();
+    }
+  });
+}
 
 test("@two-client two desktops resolve conflicting offline edits and keep the chosen text after restart", async () => {
   test.setTimeout(240_000);
