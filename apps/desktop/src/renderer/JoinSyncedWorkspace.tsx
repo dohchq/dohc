@@ -231,6 +231,7 @@ export function JoinSyncedWorkspace(
       });
       if (!actionRequests.isCurrent(actionRequest)) return;
       if ("pendingRoot" in result) {
+        setFolder(null);
         setHome({ name: home?.name ?? null, pendingRoot: result.pendingRoot });
         setListVersion((version) => version + 1);
         setError(

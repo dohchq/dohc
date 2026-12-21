@@ -239,6 +239,29 @@ describe("JoinSyncedWorkspace", () => {
     expect(onReady).toHaveBeenCalledWith(JOINED);
   });
 
+  it("drops the used folder and passphrase when editing a paused transfer's code", async () => {
+    const user = userEvent.setup();
+    const onReady = vi.fn();
+    bridgeMock.cloudJoinWorkspace
+      .mockRejectedValueOnce(new Error("Passphrase required to unlock synced secrets."))
+      .mockResolvedValueOnce({ pendingRoot: JOINED.rootPath });
+    render(<JoinSyncedWorkspace onWorkspaceReady={onReady} onBack={vi.fn()} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    await user.type(await screen.findByTestId("join-sync-passphrase"), "original{Enter}");
+    expect(screen.getByRole("alert").textContent).toContain("Download paused");
+    expect(onReady).not.toHaveBeenCalled();
+    const code = screen.getByTestId("join-sync-code");
+    await user.clear(code);
+    await user.type(code, "dohc-sync:ws-other:http://localhost:1788{Enter}");
+    expect(bridgeMock.cloudJoinWorkspace).toHaveBeenLastCalledWith({
+      sessionKey: "account-a",
+      syncCode: "dohc-sync:ws-other:http://localhost:1788",
+    });
+    expect(screen.queryByTitle(JOINED.rootPath)).toBeNull();
+    expect(screen.queryByTestId("join-sync-passphrase")).toBeNull();
+  });
+
   it("finishes a verified pending download in its original folder", async () => {
     const user = userEvent.setup();
     const onReady = vi.fn();
