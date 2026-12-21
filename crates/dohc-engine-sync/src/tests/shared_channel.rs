@@ -1093,3 +1093,372 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         .collect();
     assert_eq!(after, [(3, Some(json!("m-after")))]);
 }
+
+/// A received canvas with a Comment thread on each of its two files, and a
+/// relay that numbers its share log as the real one does.
+fn received_canvas_with_a_file() -> (
+    ScratchDir,
+    std::path::PathBuf,
+    EngineStore,
+    RelaySyncClient<PagedShareRelay>,
+) {
+    received_canvas_on(PagedShareRelay::new([], []))
+}
+
+fn received_canvas_on(
+    relay: PagedShareRelay,
+) -> (
+    ScratchDir,
+    std::path::PathBuf,
+    EngineStore,
+    RelaySyncClient<PagedShareRelay>,
+) {
+    let (scratch, path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(
+                "INSERT OR IGNORE INTO versioned_workspaces (workspace_id,main_version_id) \
+                 VALUES ('ws','main'); \
+                 INSERT OR IGNORE INTO versions (workspace_id,version_id,kind,name,created_at_ms) \
+                 VALUES ('ws','main','main','Main',1); \
+                 INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
+                 VALUES ('ws','object-plan',1),('ws','object-spec',1); \
+                 INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
+                 VALUES ('ws','main','canvas-1/Plan.md','object-plan'), \
+                 ('ws','main','canvas-1/Spec.md','object-spec'); \
+                 INSERT INTO chat_threads \
+                 (workspace_id,thread_id,title,created_at_ms,updated_at_ms,linked_object_id,linked_at_ms) \
+                 VALUES ('ws','t-plan','',1,1,'object-plan',1),('ws','t-spec','',1,1,'object-spec',1);",
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("received canvas fixture");
+    (scratch, path, engine, RelaySyncClient::new(relay))
+}
+
+fn canvas_grant(access: ShareAccess) -> ShareGrant {
+    ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Paths(vec!["canvas-1".to_owned()]),
+        version_id: None,
+        access,
+    }
+}
+
+fn comment_on_plan(engine: &mut EngineStore, message: &str, at: i64) {
+    comment_on(engine, "t-plan", message, at);
+}
+
+fn comment_on(engine: &mut EngineStore, thread: &str, message: &str, at: i64) {
+    journal_local_replication_op(
+        engine,
+        "ws",
+        "local",
+        "epoch-1",
+        "stream-1",
+        "chat.message.append",
+        &json!({"threadId": thread, "messageId": message}),
+        at,
+        &NoFaults,
+    )
+    .expect("journal a comment");
+}
+
+/// The batch this view's push records as sent without an answer, if any.
+fn unanswered_record(engine: &EngineStore) -> Option<(i64, i64, i64)> {
+    engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT unanswered_after,unanswered_through,unanswered_dense \
+                 FROM shared_channel_push_state WHERE workspace_id='ws' AND share_id='share'",
+                [],
+                |row| {
+                    Ok(match (row.get(0)?, row.get(1)?, row.get(2)?) {
+                        (Some(after), Some(through), Some(dense)) => Some((after, through, dense)),
+                        _ => None,
+                    })
+                },
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(SyncError::corrupt)
+        })
+        .expect("read the push state")
+}
+
+fn push_at(
+    engine: &mut EngineStore,
+    client: &RelaySyncClient<PagedShareRelay>,
+    grant: &ShareGrant,
+) -> Result<SharedChannelPushOutcome, RelayError> {
+    client.push_share_view_groups(engine, "ws", "share", grant, &NoFaults)
+}
+
+fn fail_next_push(client: &RelaySyncClient<PagedShareRelay>, error: RelayError) {
+    *client.transport().fail_next_push.lock().expect("next push") = Some(error);
+}
+
+/// The messages of the comments this view set aside as unsent.
+fn set_aside_messages(engine: &EngineStore) -> Vec<String> {
+    engine
+        .read_with(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT json_extract(r.payload_json,'$.messageId') \
+                     FROM replication_pending_refusals p JOIN replication_log r \
+                     ON r.workspace_id=p.workspace_id AND r.origin_id=p.origin_id \
+                     AND r.origin_seq=p.origin_seq \
+                     WHERE p.workspace_id='ws' ORDER BY p.origin_seq",
+                )
+                .map_err(SyncError::corrupt)?;
+            let rows = statement
+                .query_map([], |row| row.get(0))
+                .map_err(SyncError::corrupt)?
+                .collect::<Result<Vec<String>, _>>()
+                .map_err(SyncError::corrupt)?;
+            Ok::<_, SyncError>(rows)
+        })
+        .expect("read the set-aside comments")
+}
+
+/// The messages the relay holds from this view, in its sequence.
+fn held_messages(client: &RelaySyncClient<PagedShareRelay>) -> Vec<(i64, String)> {
+    client
+        .transport()
+        .share_log("share", "local")
+        .into_iter()
+        .map(|op| {
+            (
+                op.origin_seq,
+                op.payload["messageId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The relay takes a comment but its answer is lost. Then the owner lowers
+/// the share to View, and this view hears of it from its pin or from the
+/// relay's read-only refusal. Returns what that push set aside.
+fn comment_taken_unanswered_then_lowered(
+    engine: &mut EngineStore,
+    client: &RelaySyncClient<PagedShareRelay>,
+    lowered_by_relay: bool,
+) -> SharedChannelPushOutcome {
+    let push = |engine: &mut EngineStore, access| {
+        client.push_share_view_groups(engine, "ws", "share", &canvas_grant(access), &NoFaults)
+    };
+    comment_on_plan(engine, "m-taken", 2_000);
+    client
+        .transport()
+        .lose_next_answer
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        push(engine, ShareAccess::Comment).map(|outcome| outcome.pushed),
+        Err(RelayError::Partitioned),
+        "the relay took the comment and its answer was lost"
+    );
+    assert_eq!(held_messages(client), [(0, "m-taken".to_owned())]);
+    comment_on_plan(engine, "m-never-sent", 2_100);
+    if lowered_by_relay {
+        client
+            .transport()
+            .read_only
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let level = if lowered_by_relay {
+        ShareAccess::Comment
+    } else {
+        ShareAccess::View
+    };
+    let lowered = push(engine, level).expect("at View the push sets comments aside");
+    client
+        .transport()
+        .read_only
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    lowered
+}
+
+/// A comment the relay took, whose answer was lost, reached the owner. When
+/// the share then drops to View, this view never calls it unsent, whether its
+/// pin or the relay's read-only refusal tells it of View. A comment it never
+/// sent is still set aside, and Notices says so.
+#[test]
+fn a_comment_the_relay_took_unanswered_is_never_called_unsent() {
+    for lowered_by_relay in [false, true] {
+        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+        let lowered = comment_taken_unanswered_then_lowered(&mut engine, &client, lowered_by_relay);
+        assert_eq!(
+            set_aside_messages(&engine),
+            ["m-never-sent"],
+            "only the comment the relay never took is set aside \
+             (lowered by the relay: {lowered_by_relay})"
+        );
+        assert_eq!((lowered.pushed, lowered.set_aside), (0, 1));
+    }
+}
+
+/// After a comment the relay took unanswered and a spell at View, the share is
+/// back at Comment. The next comment reaches the owner, and the one the relay
+/// took is not delivered twice.
+#[test]
+fn a_comment_after_one_the_relay_took_unanswered_still_reaches_the_owner() {
+    for lowered_by_relay in [false, true] {
+        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+        comment_taken_unanswered_then_lowered(&mut engine, &client, lowered_by_relay);
+        comment_on_plan(&mut engine, "m-after", 3_000);
+        client
+            .push_share_view_groups(
+                &mut engine,
+                "ws",
+                "share",
+                &canvas_grant(ShareAccess::Comment),
+                &NoFaults,
+            )
+            .unwrap_or_else(|error| {
+                panic!(
+                    "back at Comment the next comment goes (lowered by the relay: \
+                     {lowered_by_relay}): {error:?}"
+                )
+            });
+        assert_eq!(
+            held_messages(&client),
+            [(0, "m-taken".to_owned()), (1, "m-after".to_owned())],
+            "each comment reaches the owner once (lowered by the relay: {lowered_by_relay})"
+        );
+    }
+}
+
+/// A comment whose send got no answer may have reached the owner, so a share
+/// lowered to View leaves it quiet, never called unsent. Back at Comment it
+/// goes first, once, and a comment set aside at View stays unsent.
+#[test]
+fn a_comment_sent_without_an_answer_waits_quietly_at_view_and_goes_once_at_comment() {
+    let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+    comment_on_plan(&mut engine, "m-offline", 2_000);
+    fail_next_push(&client, RelayError::Partitioned);
+    assert_eq!(
+        push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
+            .map(|outcome| outcome.pushed),
+        Err(RelayError::Partitioned)
+    );
+    assert!(held_messages(&client).is_empty(), "the relay never got it");
+    assert!(unanswered_record(&engine).is_some());
+
+    comment_on_plan(&mut engine, "m-at-view", 2_100);
+    let at_view =
+        push_at(&mut engine, &client, &canvas_grant(ShareAccess::View)).expect("push at View");
+    assert_eq!((at_view.pushed, at_view.set_aside), (0, 1));
+    assert_eq!(set_aside_messages(&engine), ["m-at-view"]);
+
+    let back = push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
+        .expect("push back at Comment");
+    assert_eq!((back.pushed, back.set_aside), (1, 0));
+    assert_eq!(held_messages(&client), [(0, "m-offline".to_owned())]);
+    assert_eq!(set_aside_messages(&engine), ["m-at-view"]);
+    assert_eq!(unanswered_record(&engine), None);
+
+    comment_on_plan(&mut engine, "m-after", 3_000);
+    push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment)).expect("next push");
+    assert_eq!(
+        held_messages(&client),
+        [(0, "m-offline".to_owned()), (1, "m-after".to_owned())]
+    );
+}
+
+/// Any answer from the relay means it stored nothing, so a comment it answered
+/// is set aside as unsent when the share drops to View. With no answer, or a
+/// server error a gateway may send after the relay stored it, the comment
+/// stays quiet instead.
+#[test]
+fn only_a_send_with_no_answer_keeps_a_comment_from_being_set_aside() {
+    let cases = [
+        (RelayError::Unauthorized, true),
+        (RelayError::Forbidden, true),
+        (RelayError::Conflict, true),
+        (RelayError::ShareUnavailable, true),
+        (RelayError::ShareAccessRateLimited, true),
+        (RelayError::ServerBusy, true),
+        (RelayError::QuotaExceeded, true),
+        (RelayError::PayloadTooLarge, true),
+        (RelayError::HttpStatus(429), true),
+        (RelayError::UnknownServerCode("new_code".to_owned()), true),
+        (RelayError::Partitioned, false),
+        (RelayError::ServerInternal, false),
+        (RelayError::HttpStatus(502), false),
+        (RelayError::InvalidResponse, false),
+    ];
+    for (error, answered) in cases {
+        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+        comment_on_plan(&mut engine, "m-first", 2_000);
+        fail_next_push(&client, error.clone());
+        assert_eq!(
+            push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
+                .map(|outcome| outcome.pushed),
+            Err(error.clone())
+        );
+        assert_eq!(
+            unanswered_record(&engine).is_none(),
+            answered,
+            "{error:?} records the comment as unanswered: {}",
+            !answered
+        );
+        push_at(&mut engine, &client, &canvas_grant(ShareAccess::View)).expect("push at View");
+        let expected: &[&str] = if answered { &["m-first"] } else { &[] };
+        assert_eq!(set_aside_messages(&engine), expected, "after {error:?}");
+    }
+}
+
+/// A comment sent without an answer, which the relay now refuses, is set
+/// aside as refused when it goes again, and the comments after it still go.
+#[test]
+fn a_refused_resend_of_an_unanswered_comment_sets_it_aside_and_later_ones_go() {
+    let mut relay = PagedShareRelay::new([], []);
+    relay.refused_threads.insert("t-spec".to_owned());
+    let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
+    comment_on(&mut engine, "t-spec", "m-spec", 2_000);
+    fail_next_push(&client, RelayError::Partitioned);
+    assert!(push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment)).is_err());
+    comment_on_plan(&mut engine, "m-plan", 2_100);
+    let next = push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
+        .expect("the resend and the next comment");
+    assert_eq!((next.pushed, next.set_aside), (1, 1));
+    assert_eq!(set_aside_messages(&engine), ["m-spec"]);
+    assert_eq!(held_messages(&client), [(0, "m-plan".to_owned())]);
+    assert_eq!(unanswered_record(&engine), None);
+}
+
+/// A whole-workspace view keeps the push it had: a send without an answer
+/// records nothing, and the next push sends the same comment again under the
+/// same number, which the relay skips.
+#[test]
+fn a_membership_push_without_an_answer_records_nothing_and_resends() {
+    let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+    let workspace = ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Workspace,
+        version_id: None,
+        access: ShareAccess::Comment,
+    };
+    comment_on_plan(&mut engine, "m-member", 2_000);
+    client
+        .transport()
+        .lose_next_answer
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        push_at(&mut engine, &client, &workspace).map(|outcome| outcome.pushed),
+        Err(RelayError::Partitioned)
+    );
+    assert_eq!(unanswered_record(&engine), None);
+    let again = push_at(&mut engine, &client, &workspace).expect("the next push");
+    assert_eq!(
+        (again.pushed, again.set_aside),
+        (0, 0),
+        "the relay skips its copy"
+    );
+    assert_eq!(held_messages(&client), [(0, "m-member".to_owned())]);
+}
