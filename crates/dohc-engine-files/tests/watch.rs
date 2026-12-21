@@ -38,7 +38,7 @@ async fn apply_and_ack(
     run: ReconcileRun,
 ) -> dohc_engine_files::ReconcilePlan {
     let plan = match run {
-        ReconcileRun::Completed(plan) => plan,
+        ReconcileRun::Completed(plan) => *plan,
         other => panic!("expected completed reconcile, got {other:?}"),
     };
     let result = apply_reconcile_plan(&plan, &mut AcceptAll, &NoFaults);

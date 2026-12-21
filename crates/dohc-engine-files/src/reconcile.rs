@@ -329,7 +329,7 @@ impl ReconcilePlan {
 pub enum ReconcileRun {
     /// The scan completed and produced a prepared plan. No generation or
     /// manifest state advances until capture applies and acknowledges it.
-    Completed(ReconcilePlan),
+    Completed(Box<ReconcilePlan>),
     /// The scan was cancelled mid-way. Nothing was committed: the generation
     /// and manifest are unchanged and the dirty flag is preserved, so the next
     /// reconcile completes the work. No partial capture.
@@ -1130,7 +1130,7 @@ impl ReconcileController {
         );
         plan.removed_sha256 = removed_sha256;
         self.outstanding = true;
-        Ok(ReconcileRun::Completed(plan))
+        Ok(ReconcileRun::Completed(Box::new(plan)))
     }
 
     /// Reconcile only if a rescan is pending. Returns [`ReconcileRun::Converged`]
@@ -1776,7 +1776,7 @@ mod file_identity_tests {
         else {
             panic!("expected a plan");
         };
-        plan
+        *plan
     }
 
     /// The receipt of a sink that captured exactly what the plan ingests.

@@ -238,6 +238,28 @@ mod tests {
         FileIdentity::of_file(&std::fs::File::open(path).unwrap())
     }
 
+    /// Wait until a file made in `folder` now is born after `born`, so a file
+    /// made again at a freed inode has another birth time.
+    fn wait_for_a_later_birth(folder: &std::path::Path, born: Option<std::time::SystemTime>) {
+        let Some(born) = born else { return };
+        let probe = folder.join("birth-probe");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            std::fs::write(&probe, b"").unwrap();
+            let later = std::fs::metadata(&probe)
+                .and_then(|meta| meta.created())
+                .is_ok_and(|probe_born| probe_born > born);
+            std::fs::remove_file(&probe).unwrap();
+            if later {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no file was born after the old one"
+            );
+        }
+    }
+
     /// The system this test runs on gives every regular file an identity.
     /// Linux needs a file system with birth times, as the test hosts have.
     #[test]
@@ -260,11 +282,11 @@ mod tests {
         std::fs::copy(&moved, &copy).unwrap();
         assert_ne!(identity(&copy), Some(before), "a copy");
 
+        let born = std::fs::metadata(&moved).and_then(|meta| meta.created());
         std::fs::remove_file(&moved).unwrap();
         // Linux may give the new file the freed inode. Before 6.13 its birth
-        // time comes from a clock that ticks every few milliseconds, so wait
-        // out a tick for the birth time to differ.
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // time comes from a clock that ticks every few milliseconds.
+        wait_for_a_later_birth(root, born.ok());
         std::fs::write(&moved, b"note").unwrap();
         assert_ne!(identity(&moved), Some(before), "a file made again");
     }

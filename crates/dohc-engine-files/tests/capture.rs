@@ -110,7 +110,7 @@ impl CaptureSink for ReportingBatchSink {
 
 fn completed(run: ReconcileRun) -> dohc_engine_files::ReconcilePlan {
     match run {
-        ReconcileRun::Completed(plan) => plan,
+        ReconcileRun::Completed(plan) => *plan,
         other => panic!("expected completed plan, got {other:?}"),
     }
 }

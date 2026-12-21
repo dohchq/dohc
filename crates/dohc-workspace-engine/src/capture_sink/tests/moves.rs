@@ -12,7 +12,33 @@ fn pair(root: &Path, from: &str, to: &str, seen: &[u8]) -> MovePair {
         sha256: hex_sha256(seen),
         media_type: "text/markdown".to_owned(),
         file_identity: FileIdentity::of_file(&file).expect("an identity"),
-        mtime_ms: dohc_engine_files::hash::mtime_ms(&metadata),
+        mtime_ms: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_millis() as i64),
+    }
+}
+
+/// Wait until a file made in `folder` now is born after `born`, so a file
+/// made again at a freed inode has another birth time.
+fn wait_for_a_later_birth(folder: &Path, born: Option<std::time::SystemTime>) {
+    let Some(born) = born else { return };
+    let probe = folder.join("birth-probe");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        std::fs::write(&probe, b"").expect("probe");
+        let later = std::fs::metadata(&probe)
+            .and_then(|meta| meta.created())
+            .is_ok_and(|probe_born| probe_born > born);
+        std::fs::remove_file(&probe).expect("remove the probe");
+        if later {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no file was born after the old one"
+        );
     }
 }
 
@@ -146,10 +172,11 @@ fn a_new_file_with_the_same_bytes_is_not_a_move() {
     let mtime = std::fs::metadata(&moved)
         .and_then(|meta| meta.modified())
         .expect("mtime");
+    let born = std::fs::metadata(&moved).and_then(|meta| meta.created());
     std::fs::remove_file(&moved).expect("delete");
     // Linux may give the new file the freed inode, born in the same tick
     // of an older kernel's clock unless this waits one out.
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    wait_for_a_later_birth(&scratch.path().join("archive"), born.ok());
     write_file(scratch.path(), "archive/a.md", b"alpha");
     std::fs::File::options()
         .write(true)

@@ -141,20 +141,31 @@ fn folded_spellings(
     spellings
 }
 
-/// The folders holding an access marker among `paths`.
-fn ruled_folders<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
+/// The folders holding an access marker among `paths`, by folded spelling.
+/// Sharing applies a folder's rules to every spelling of it.
+fn ruled_folders<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
     paths
         .filter(|path| is_access_marker(path))
-        .map(|path| path.rsplit_once('/').map_or("", |(folder, _)| folder))
+        .map(|path| folded_folder(path.rsplit_once('/').map_or("", |(folder, _)| folder)))
         .collect()
 }
 
-/// The folders above `path` that hold an access marker, nearest last.
-fn rules_above<'a>(path: &'a str, ruled: &BTreeSet<&str>) -> Vec<&'a str> {
+/// The folders above `path` that hold an access marker, nearest last, by
+/// folded spelling.
+fn rules_above(path: &str, ruled: &BTreeSet<String>) -> Vec<String> {
     std::iter::once("")
         .chain(path.match_indices('/').map(|(at, _)| &path[..at]))
+        .map(folded_folder)
         .filter(|folder| ruled.contains(folder))
         .collect()
+}
+
+fn folded_folder(folder: &str) -> String {
+    if folder.is_empty() {
+        String::new()
+    } else {
+        path_collision_key(folder)
+    }
 }
 
 #[cfg(test)]
@@ -378,6 +389,21 @@ mod tests {
             kind: std::io::ErrorKind::PermissionDenied,
         });
         assert_eq!(unread.pairs(), [], "rules capture could not read");
+        let out_of_twin = Scan::new()
+            .kept("Notes/.dohc-access", 9)
+            .gone("notes/a.md", 1)
+            .came("archive/a.md", 1);
+        assert_eq!(
+            out_of_twin.pairs(),
+            [],
+            "out of another spelling of a folder with rules"
+        );
+        let into_twin = Scan::moved().kept("Archive/.dohc-access", 9);
+        assert_eq!(
+            into_twin.pairs(),
+            [],
+            "into another spelling of a folder with rules"
+        );
     }
 
     #[test]

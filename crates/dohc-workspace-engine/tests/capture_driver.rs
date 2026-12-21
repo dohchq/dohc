@@ -1644,3 +1644,98 @@ async fn a_folder_moved_while_dohc_was_closed_keeps_each_files_history() {
     );
     close_workspace(&transport, handle, 1_000).await;
 }
+
+/// A save that renames the old file aside, writes the new one in its place
+/// and then deletes the old one edits the same file, even when a scan sees
+/// it between the steps: capture takes a second look before it records a
+/// move, and by then the file is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_that_renames_the_old_file_aside_edits_the_same_file() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "plan.md", b"Plan v1\n");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    settle(&transport, &handle, 100).await;
+    let plan = object_at(&transport, &handle, 200, "plan.md").await;
+
+    probe.pause_next_apply();
+    std::fs::rename(
+        scratch.path().join("plan.md"),
+        scratch.path().join("plan-saving.md"),
+    )
+    .expect("rename the old file aside");
+    tokio::time::timeout(WAIT, probe.wait_until_paused())
+        .await
+        .expect("a scan sees the file renamed aside");
+    probe.release();
+    std::fs::write(scratch.path().join("plan.md"), b"Plan v2\n").expect("write the new file");
+    std::fs::remove_file(scratch.path().join("plan-saving.md")).expect("delete the old file");
+    wait_for_text(&transport, &handle, "plan.md", Some("Plan v2\n")).await;
+    settle(&transport, &handle, 300).await;
+
+    assert_eq!(probe.second_look_count(), 1, "the scan paired the rename");
+    assert_eq!(object_at(&transport, &handle, 400, "plan.md").await, plan);
+    assert_eq!(
+        read_text(&transport, &handle, 401, "plan-saving.md").await,
+        None
+    );
+    close_workspace(&transport, handle, 500).await;
+}
+
+/// A rename made in dohc is already in History, so capture takes no second
+/// look at it, and the file keeps its History at the new path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rename_made_in_dohc_takes_no_second_look() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "notes/plan.md", b"Plan v1\n");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    settle(&transport, &handle, 100).await;
+    let plan = object_at(&transport, &handle, 200, "notes/plan.md").await;
+
+    let hold = call(&transport, &handle, 300, "capture.hold", json!({})).await["holdId"].clone();
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("notes/plan.md"),
+        scratch.path().join("archive/plan.md"),
+    )
+    .expect("move the file");
+    call_keyed(
+        &transport,
+        &handle,
+        301,
+        "versionedText.rename",
+        "rename-in-dohc",
+        json!({
+            "versionId": "main", "origin": "api", "fromPath": "notes/plan.md",
+            "toPath": "archive/plan.md", "captureHoldId": hold,
+        }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        302,
+        "capture.release",
+        json!({ "holdId": hold }),
+    )
+    .await;
+    settle(&transport, &handle, 400).await;
+
+    assert_eq!(probe.second_look_count(), 0);
+    assert_eq!(
+        object_at(&transport, &handle, 500, "archive/plan.md").await,
+        plan
+    );
+    close_workspace(&transport, handle, 600).await;
+}

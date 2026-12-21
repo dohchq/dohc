@@ -48,7 +48,7 @@ async fn overflow_between_prepare_and_ack_is_not_cleared_by_the_older_receipt() 
         .await
         .expect("prepare");
     let plan = match run {
-        ReconcileRun::Completed(plan) => plan,
+        ReconcileRun::Completed(plan) => *plan,
         other => panic!("expected plan, got {other:?}"),
     };
     let result = apply_reconcile_plan(&plan, &mut AcceptAll, &NoFaults);
@@ -84,7 +84,7 @@ async fn ack_rejects_an_applied_ingest_without_captured_identity() {
     // would recreate the rapid-write lost-capture bug.
     result.captured.clear();
     let err = handle
-        .acknowledge_capture(plan, result)
+        .acknowledge_capture(*plan, result)
         .await
         .expect_err("malformed receipt must be refused");
     assert!(matches!(err, FilesError::InvalidCaptureReceipt { .. }));

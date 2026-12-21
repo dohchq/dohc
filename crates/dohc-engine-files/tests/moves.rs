@@ -4,7 +4,8 @@ use common::Scratch;
 use dohc_engine_files::{
     BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome,
     IngestReason, MoveOutcome, MovePair, ReconcileController, ReconcilePlan, ReconcileRun,
-    RetireOutcome, ScanBounds, Scanner, apply_then_ack, move_apart,
+    RespelledRetire, Respelling, RetireOutcome, ScanBounds, Scanner, apply_reconcile_plan,
+    apply_then_ack, move_apart,
 };
 use dohc_engine_storage::NoFaults;
 use std::time::{Duration, SystemTime};
@@ -45,7 +46,7 @@ impl Workspace {
             )
             .expect("reconcile")
         {
-            ReconcileRun::Completed(plan) => plan,
+            ReconcileRun::Completed(plan) => *plan,
             other => panic!("expected a plan, got {other:?}"),
         }
     }
@@ -63,6 +64,7 @@ struct Sink {
     calls: Vec<String>,
     records_moves: bool,
     batches: bool,
+    respellings_wait: bool,
 }
 
 impl CaptureSink for Sink {
@@ -84,6 +86,19 @@ impl CaptureSink for Sink {
     fn retire(&mut self, path: &str) -> Result<RetireOutcome, CaptureError> {
         self.calls.push(format!("retire {path}"));
         Ok(RetireOutcome::Retired)
+    }
+
+    fn retire_respelled(
+        &mut self,
+        path: &str,
+        _to: &Respelling,
+    ) -> Result<RespelledRetire, CaptureError> {
+        self.calls.push(format!("retire respelled {path}"));
+        if self.respellings_wait {
+            Ok(RespelledRetire::Waits)
+        } else {
+            Ok(RespelledRetire::Retired)
+        }
     }
 
     fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
@@ -211,6 +226,40 @@ fn a_move_whose_old_path_sorts_first_runs_at_its_new_path() {
     workspace.apply(&plan, &mut sink);
     assert_eq!(sink.calls, ["batch b.md, c.md", "move a.md to z.md"]);
     assert!(workspace.plan().ops.is_empty(), "every path settled");
+}
+
+/// A move whose new path waits for another spelling of it to retire waits
+/// whole: its old path is not retired alone. Pairing never plans this, as it
+/// pairs no path with another spelling, so the plan is put together by hand.
+#[test]
+fn a_move_behind_a_waiting_respelling_waits_whole() {
+    let mut workspace = Workspace::new(&["a.md"]);
+    workspace.scratch.rename("a.md", "z.md");
+    let mut plan = workspace.plan();
+    assert_eq!(moves(&plan), [("z.md", "a.md")]);
+    plan.ops.insert(
+        0,
+        CaptureOp::Retire {
+            path: "Z.md".to_owned(),
+        },
+    );
+    plan.respelled_retires.insert(
+        "Z.md".to_owned(),
+        Respelling {
+            path: "z.md".to_owned(),
+            sha256: "seen".to_owned(),
+        },
+    );
+    let mut sink = Sink {
+        records_moves: true,
+        respellings_wait: true,
+        ..Sink::default()
+    };
+    let result = apply_reconcile_plan(&plan, &mut sink, &NoFaults);
+    assert_eq!(sink.calls, ["retire respelled Z.md"]);
+    let mut failed = result.failed_applies.clone();
+    failed.sort();
+    assert_eq!(failed, ["Z.md", "a.md", "z.md"]);
 }
 
 /// A sink that cannot record the move adds the new path and then deletes
