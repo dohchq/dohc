@@ -814,7 +814,8 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
 /// Comments on the files it holds, naming each new Comment's file by its path
 /// here, and never a post in a channel: the canvas's Room has its own share.
 /// A version share sends nothing. At View it sends nothing and sets aside the
-/// Comments it has not sent, so Notices tells of each.
+/// Comments it has not sent, so Notices tells of each. So does a push the
+/// relay refuses as read-only because the share went to View first.
 #[test]
 fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     let (_scratch, _path, mut engine) = open_store();
@@ -982,30 +983,44 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
 
     // The owner lowers the share to View just as this view comments again,
     // beside a Room post, which a path share never sends or sets aside.
-    for (index, (thread, message)) in [
-        ("t-plan", "m-late"),
-        ("t-room", "m-room-late"),
-        ("t-plan", "m-later"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        journal_local_replication_op(
-            &mut engine,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
-            "chat.message.append",
-            &json!({"threadId": thread, "messageId": message}),
-            2_000 + i64::try_from(index).expect("index"),
-            &NoFaults,
-        )
-        .expect("journal a late post");
-    }
+    let journal_late = |engine: &mut EngineStore, posts: &[(&str, &str)], at: i64| {
+        for (index, (thread, message)) in posts.iter().enumerate() {
+            journal_local_replication_op(
+                engine,
+                "ws",
+                "local",
+                "epoch-1",
+                "stream-1",
+                "chat.message.append",
+                &json!({"threadId": thread, "messageId": message}),
+                at + i64::try_from(index).expect("index"),
+                &NoFaults,
+            )
+            .expect("journal a late post");
+        }
+    };
+    journal_late(
+        &mut engine,
+        &[("t-plan", "m-late"), ("t-room", "m-room-late")],
+        2_000,
+    );
     let lowered = push(&mut engine, &grant(ShareAccess::View, None))
         .expect("View sets the unsent comments aside");
-    assert_eq!((lowered.pushed, lowered.set_aside), (0, 2));
+    assert_eq!((lowered.pushed, lowered.set_aside), (0, 1));
+    // The relay hears of View before this view does: it refuses the push as
+    // read-only, and the comment is set aside the same way.
+    journal_late(&mut engine, &[("t-plan", "m-later")], 2_100);
+    client
+        .transport()
+        .read_only
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = push(&mut engine, &grant(ShareAccess::Comment, None))
+        .expect("a read-only refusal sets the unsent comment aside");
+    assert_eq!((refused.pushed, refused.set_aside), (0, 1));
+    client
+        .transport()
+        .read_only
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         client
             .transport()

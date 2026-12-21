@@ -250,15 +250,16 @@ test("an Edit recipient starts a comment on a shared canvas page and the owner s
 test("a comment posted as the owner lowers the share to View stays with Kai, who learns it was not sent", async () => {
   test.setTimeout(300_000);
   await withSharedComment("comment", async ({ owner, page, ownerComments, refocus, shared }) => {
-    await owner.evaluate(
-      (input) => (window as unknown as ApiWindow).dohcDesktop.retuneRelayShareGrant(input),
-      { workspaceId: OWNER_WS, shareId: shared.shareId, grantId: shared.grantId, access: "view" },
-    );
-    // Kai's window has not heard yet, so it still offers a new comment.
     const late = "Posted as the level dropped.";
     await page.getByTestId("file-comment-new").click();
     const draft = page.getByTestId("file-comment-draft-composer");
     await draft.fill(late);
+    await owner.evaluate(
+      (input) => (window as unknown as ApiWindow).dohcDesktop.retuneRelayShareGrant(input),
+      { workspaceId: OWNER_WS, shareId: shared.shareId, grantId: shared.grantId, access: "view" },
+    );
+    // Kai's window has not heard yet, so the comment goes to a relay that
+    // no longer takes it.
     await draft.press("Enter");
     const notSent = async () => {
       await refocus();

@@ -5107,7 +5107,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// A live path share lowered to View sends nothing: the relay would refuse
     /// the whole push and leave its Comments queued, unsent and unexplained.
     /// Each one not yet sent is set aside instead, without the network, and
-    /// Notices tells of it.
+    /// Notices tells of it. So is each one the relay refuses because the share
+    /// went to View before this view heard of it.
     pub fn push_share_view_groups(
         &self,
         store: &mut EngineStore,
@@ -5152,7 +5153,20 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 faults,
             );
         }
-        self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults)
+        match self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults) {
+            Err(RelayError::ShareReadOnly) if matches!(scope, SharedPushScope::FileComments) => {
+                set_unsent_shared_chat_aside(
+                    store,
+                    workspace_id,
+                    share_id,
+                    &identity,
+                    scope,
+                    SHARE_COMMENT_LEVEL_LOWERED,
+                    faults,
+                )
+            }
+            pushed => pushed,
+        }
     }
 
     fn push_shared_chat(

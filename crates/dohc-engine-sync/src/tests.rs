@@ -693,6 +693,9 @@ struct PagedShareRelay {
     /// Threads the share log refuses. As the relay does, it refuses a whole
     /// batch that holds an op on one of them and stores nothing of it.
     refused_threads: std::collections::BTreeSet<String>,
+    /// The share took no appends any more, as at View: the relay refuses every
+    /// push whole as read-only.
+    read_only: std::sync::atomic::AtomicBool,
 }
 
 impl PagedShareRelay {
@@ -720,6 +723,7 @@ impl PagedShareRelay {
             collection_write_answers: Mutex::new(std::collections::VecDeque::new()),
             blob_upload_errors: Mutex::new(std::collections::VecDeque::new()),
             refused_threads: std::collections::BTreeSet::new(),
+            read_only: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -813,6 +817,9 @@ impl RelayTransport for PagedShareRelay {
     }
 
     fn share_log_push(&self, req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
+        if self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RelayError::ShareReadOnly);
+        }
         if req.ops.iter().any(|op| {
             op.payload["threadId"]
                 .as_str()
