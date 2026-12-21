@@ -780,10 +780,7 @@ const DATASET_REQUEST_OPTIONS = [
   }),
   DATASET_RULE_OPTIONS.migrationPreviewPage,
   DATASET_RULE_OPTIONS.prepareSchemaChange,
-  datasetAction({
-    ...DATASET_RULE_OPTIONS.approveMigration.shape,
-    onlyIfUnused: z.literal(true).optional(),
-  }),
+  DATASET_RULE_OPTIONS.approveMigration,
   DATASET_RULE_OPTIONS.discardMigration,
   DATASET_RULE_OPTIONS.invoke,
   datasetAction({ ...workspace, action: z.literal("cancelInvoke"), invocationId: identity }),
@@ -828,9 +825,27 @@ export function isReceivedListRequest(
 export const DesktopDatasetRequest = z.union([
   z.discriminatedUnion("action", [
     datasetAction({ ...uploadFields, bytes: rawBytes }),
+    // Only a window can account for its unsaved editors before asking for the shortcut.
+    datasetAction({
+      ...DATASET_RULE_OPTIONS.prepareSchemaChange.shape,
+      checkUnused: z.literal(true).optional(),
+    }),
+    datasetAction({
+      ...DATASET_RULE_OPTIONS.approveMigration.shape,
+      onlyIfUnused: z.literal(true).optional(),
+    }),
     ...DATASET_REQUEST_OPTIONS.filter(
-      (option): option is Exclude<(typeof DATASET_REQUEST_OPTIONS)[number], typeof uploadRequest> =>
-        option !== uploadRequest,
+      (
+        option,
+      ): option is Exclude<
+        (typeof DATASET_REQUEST_OPTIONS)[number],
+        | typeof uploadRequest
+        | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
+        | typeof DATASET_RULE_OPTIONS.approveMigration
+      > =>
+        option !== uploadRequest &&
+        option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
+        option !== DATASET_RULE_OPTIONS.approveMigration,
     ),
   ]),
   ReceivedListRequest,

@@ -88,6 +88,7 @@ type SourceAdapter = Pick<
   VersionedLiveAdapter,
   | "captureSourceMetadata"
   | "getActiveVersion"
+  | "listVersions"
   | "hydrateCapturedSources"
   | "listTextFileMetadata"
   | "resolveFiles"
@@ -328,6 +329,7 @@ export function createDatasetHandler<
               work({
                 workspace: adapter.workspace,
                 getActiveVersion: adapter.getActiveVersion.bind(adapter),
+                listVersions: (input) => adapter.listVersions(input),
                 listTextFileMetadata: adapter.listTextFileMetadata.bind(adapter),
                 resolveFiles: adapter.resolveFiles.bind(adapter),
                 hydrateCapturedSources: adapter.hydrateCapturedSources.bind(adapter),
@@ -1021,12 +1023,18 @@ export function createDatasetHandler<
             await flushSourceCapture();
             if (sourceCapture.heldFiles.length || sourceCapture.deferredWrites.length) return false;
             invalidateDatasetAddresses({ workspaceId });
-            const same = await withSourceAdapter(
-              async (adapter) =>
+            const same = await withSourceAdapter(async (adapter) => {
+              // Only Main's files are on disk. Other versions can still refer to
+              // this list, including archived versions and their preview apps.
+              const versions = await adapter.listVersions({ workspaceId, includeArchived: true });
+              return (
+                versions.length === 1 &&
+                versions[0]?.id === "main" &&
                 (await adapter.getActiveVersion({ workspaceId }))?.id === "main" &&
                 (await resolveDatasetAddress(adapter, workspaceId, field.datasetPath, signal)) ===
-                  field.datasetId,
-            );
+                  field.datasetId
+              );
+            });
             if (
               !same ||
               !(await noSavedFieldUses(rootPath, field, signal)) ||
@@ -1144,14 +1152,15 @@ export function createDatasetHandler<
                       if (!privateHome() || !host.privateList(field.datasetId))
                         throw reviewRequired();
                     };
-                    if (
-                      !(await unusedHere(
-                        field,
-                        host,
-                        AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]),
-                      ))
-                    )
-                      throw reviewRequired();
+                    const unused = await unusedHere(
+                      field,
+                      host,
+                      AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]),
+                    ).catch(() => {
+                      migrationAuthority.assertCurrent();
+                      return false;
+                    });
+                    if (!unused) throw reviewRequired();
                     return approveLocalDatasetMigration(
                       {
                         ...migrationAuthority,
@@ -1759,6 +1768,7 @@ export function createDatasetHandler<
               input.action === "prepareSchemaChange" &&
               input.change.kind === "removeField" &&
               request.action === "prepareSchemaChange" &&
+              request.checkUnused &&
               privateHome() &&
               hasGeneratedDatasetSources(
                 approved.revision,

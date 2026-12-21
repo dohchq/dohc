@@ -4127,10 +4127,6 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$",
                   "description": "The changeSha256 of the change you were asked to apply. The host refuses the approval if the prepared change differs."
-                },
-                "onlyIfUnused": {
-                  "type": "boolean",
-                  "const": true
                 }
               },
               "required": [
