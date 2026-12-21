@@ -481,13 +481,16 @@ describe("asking again", () => {
       PENDING,
       SAVED("thread-1", "message-r"),
     );
-    const { outbox, stop } = launch(disk, server);
+    const { outbox, stop, wait } = launch(disk, server);
     await ready(outbox);
     const queued = await outbox.enqueue({ workspaceId: "ws-1", write: reply("Hi") });
-    await vi.waitFor(() => {
+    // Each answer but the last leaves the sender waiting to ask again. Wake it
+    // once it waits, so each step has its own wait and none lands mid-request.
+    for (let answered = 1; answered < 6; answered += 1) {
+      await vi.waitFor(() => expect(wait.pending).toHaveLength(answered));
       outbox.wake();
-      expect(record(outbox, 1)?.stage).toBe("saved");
-    });
+    }
+    await vi.waitFor(() => expect(record(outbox, 1)?.stage).toBe("saved"));
     const sent = requests(server, "reply");
     expect(sent).toHaveLength(6);
     for (const body of sent)
