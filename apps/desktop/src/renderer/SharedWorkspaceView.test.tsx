@@ -1252,7 +1252,12 @@ it("flushes this share's draft before proposing, leaving drafts in other homes a
     });
     render(show(withShare({ access: "edit" })));
     await screen.findByRole("button", { name: "Notes.md" });
-    fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Send changes",
+        description: /all pending files.*review/i,
+      }),
+    );
     expect(save).toHaveBeenCalledOnce();
     expect(called("submitShareChanges")).toHaveLength(0);
     write.resolve();

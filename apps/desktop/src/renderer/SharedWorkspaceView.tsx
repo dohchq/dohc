@@ -537,7 +537,7 @@ function View(props: SharedWorkspaceViewProps) {
             ? `${result.skippedOutsideShare} files were not sent because they are outside this share.`
             : null;
       const moreText = result.morePending
-        ? "More changes are waiting. Send all changes again to propose the rest."
+        ? "More changes are waiting. Choose Send changes again to propose all pending files."
         : null;
       const message = [skippedText, moreText].filter(Boolean).join(" ");
       setShareChangesSkipped(
@@ -958,7 +958,7 @@ function View(props: SharedWorkspaceViewProps) {
                   {LEVEL_WORDS[access]}
                 </span>
               ) : null}
-              <span className="min-w-40 flex-1" title={status}>
+              <span id="share-delivery" className="min-w-40 flex-1" title={status}>
                 {status}
               </span>
               {excluded.length > 0 ? (
@@ -1021,10 +1021,11 @@ function View(props: SharedWorkspaceViewProps) {
               {canSendChanges ? (
                 <SecondaryButton
                   data-testid="shared-view-send-changes"
+                  aria-describedby="share-delivery"
                   disabled={!ready || shareChangesSubmitting}
                   onClick={() => void sendShareChanges()}
                 >
-                  {shareChangesSubmitting ? "Sending…" : "Send all changes"}
+                  {shareChangesSubmitting ? "Sending…" : "Send changes"}
                 </SecondaryButton>
               ) : null}
               {!ended && !damaged ? (

@@ -880,7 +880,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       await reopenedText.click();
       await reopenedEdit.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
       await reopenedEdit.keyboard.type(" Last detail.");
-      await reopenedEdit.getByRole("button", { name: "Send all changes" }).click();
+      await reopenedEdit.getByRole("button", { name: "Send changes", exact: true }).click();
       await expect
         .poll(() => readFile(join(editShareRoot, "notes/plan.txt"), "utf8"))
         .toContain("Last detail.");
