@@ -1928,7 +1928,8 @@ impl EngineService {
     /// records the count with a decision and compares it for equality later:
     /// an unchanged count proves no one else's change arrived in between.
     /// Restoring a backup can lower it. Only an explicit `unrelatedSince`
-    /// proves that a changed count missed all the requested build paths.
+    /// proves the interval is safe for the requested build paths. With
+    /// paths but no start, check for changes already counted and queued.
     /// It needs no relay configuration and no finished initial capture.
     pub(super) async fn sync_remote_changes(
         &self,

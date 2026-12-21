@@ -1639,9 +1639,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return result.applied;
   }
 
-  /** Only a matching unrelatedSince proves all intervening changes missed these inputs. */
-  async remoteChangesForPaths(since: number, paths: readonly string[]) {
-    return this.workspaceRequest(WORKSPACE_METHOD.syncRemoteChanges, { since, paths: [...paths] });
+  /** Omit the start to ask whether the current count is a safe baseline. */
+  async remoteChangesForPaths(since: number | undefined, paths: readonly string[]) {
+    return this.workspaceRequest(WORKSPACE_METHOD.syncRemoteChanges, {
+      ...(since !== undefined && { since }),
+      paths: [...paths],
+    });
   }
 
   /**

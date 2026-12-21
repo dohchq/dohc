@@ -287,21 +287,39 @@ describe("checkLiveReloadSourceProvenance", () => {
       baselineRemoteChanges: undefined,
       beforeCaptureRemoteChanges: 0,
       afterCaptureRemoteChanges: 0,
+      unrelatedSince: input.afterCaptureRemoteChanges ?? 0,
       ...input,
     });
 
   it("allows local diffs on a never-synced home, approved source, and the first edit after a baseline", () => {
     expect(check({ syncedOrPaused: false })).toBe("allow");
     expect(
-      check({ matchesApproved: true, beforeCaptureRemoteChanges: 5, afterCaptureRemoteChanges: 5 }),
+      check({
+        matchesApproved: true,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+        unrelatedSince: 5,
+      }),
     ).toBe("allow");
     expect(
       check({
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
         afterCaptureRemoteChanges: 5,
+        unrelatedSince: 5,
       }),
     ).toBe("allow");
+  });
+
+  it("refuses to start between counting a remote update and writing its recovery copy", () => {
+    expect(
+      check({
+        matchesApproved: true,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+        unrelatedSince: undefined,
+      }),
+    ).toBe("needs-review-latched");
   });
 
   it("latches unreviewed diffs on a synced home, and remote changes mid-session, during capture, or unread", () => {
@@ -380,6 +398,7 @@ describe("decideLiveBuild", () => {
       baselineRemoteChanges: undefined,
       beforeCaptureRemoteChanges: 0,
       afterCaptureRemoteChanges: 0,
+      unrelatedSince: rest.afterCaptureRemoteChanges ?? 0,
       history: () => [],
       soloAllowed,
       onMain,

@@ -91,15 +91,33 @@ pub fn count_remote_paths_in_tx(
     Ok(())
 }
 
-/// None unless every count since the baseline has a known scope.
+/// These writes count when parked. A later drain can create a recovery
+/// copy at a different path without another count.
+fn remote_writes_pending_in(conn: &Connection, workspace_id: &str) -> Result<bool, StorageError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1)
+             OR EXISTS(SELECT 1 FROM owner_pending_settlements WHERE workspace_id=?1 AND applied=0)
+             OR EXISTS(SELECT 1 FROM replication_refused_ydoc_blobs WHERE workspace_id=?1
+                       AND counted=1 AND replayed=0 AND reason='ydoc-note-uses-a-newer-body-format')",
+        [workspace_id],
+        |row| row.get(0),
+    )
+    .map_err(StorageError::corrupt_public)
+}
+
+/// None unless every count since the baseline has a known scope. Refuse
+/// a new baseline between parking a change and applying it.
 pub fn remote_paths_since_in(
     conn: &Connection,
     workspace_id: &str,
     since: i64,
     applied: i64,
 ) -> Result<Option<Vec<String>>, StorageError> {
+    if since == applied && since >= 0 {
+        return Ok((!remote_writes_pending_in(conn, workspace_id)?).then(Vec::new));
+    }
     if since < 0
-        || since >= applied
+        || since > applied
         || !conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='remote_paths')",

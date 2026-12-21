@@ -1290,7 +1290,7 @@ it("keeps the first baseline through unrelated changes and latches review on a s
         baselineRemoteChanges: input.baselineRemoteChanges,
         beforeCaptureRemoteChanges: remoteChanges,
         afterCaptureRemoteChanges: remoteChanges,
-        unrelatedSince: remoteChanges === 5 ? 4 : undefined,
+        unrelatedSince: remoteChanges <= 5 ? 4 : undefined,
       });
       if (verdict !== "allow") return { kind: "needs-review", latch: true };
       if (sourceRevision === (input.after ?? "approved-rev")) {
@@ -1657,6 +1657,7 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
         baselineRemoteChanges: input.baselineRemoteChanges,
         beforeCaptureRemoteChanges: remoteChanges,
         afterCaptureRemoteChanges: remoteChanges,
+        unrelatedSince: remoteChanges,
       });
       if (verdict !== "allow") return { kind: "needs-review", latch: true };
       return {

@@ -651,6 +651,7 @@ import {
   decideLiveBuild,
   isSoloPersonalLiveReloadAllowed,
   liveBuildIntervalIsClean,
+  syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
 import {
   CollectionAutomations,
@@ -12339,9 +12340,11 @@ function registerIpcHandlers(): AgentDoors {
       if (initial.remote || initial.pausedRemote) {
         await warmCredentialCache().catch(() => undefined);
       }
-      const roster = await shareRosters.forRun(workspaceId);
+      const roster = initial.remote
+        ? await syncedLiveReloadRoster(workspaceId, shareRosters, rosterContext)
+        : await shareRosters.forRun(workspaceId);
       const latest = findWorkspace(workspaceId);
-      if (!latest || latest.rootPath !== initial.rootPath) return false;
+      if (!roster || !latest || latest.rootPath !== initial.rootPath) return false;
       const { listing, freshness } = shareRosters.observation(workspaceId);
       return isSoloPersonalLiveReloadAllowed({
         entry: latest,
@@ -12388,13 +12391,9 @@ function registerIpcHandlers(): AgentDoors {
     const current = () => operation.assertCurrent();
     const readPaths = [appRoot];
     const readRemoteChanges = (since: number | undefined, paths: readonly string[]) =>
-      withEngineAdapter(
-        workspace,
-        async (adapter): Promise<{ applied: number; unrelatedSince?: number }> =>
-          since === undefined
-            ? { applied: await adapter.remoteChangesApplied() }
-            : adapter.remoteChangesForPaths(since, paths),
-      ).catch(() => null);
+      withEngineAdapter(workspace, (adapter) => adapter.remoteChangesForPaths(since, paths)).catch(
+        () => null,
+      );
     const before = await readRemoteChanges(baselineRemoteChanges, [
       appRoot,
       ...(input.previousInputs ?? []),

@@ -236,10 +236,12 @@ describe("VersionedLiveAdapter", () => {
       unrelatedSince: 0,
     });
     expect(await adapter.remoteChangesForPaths(0, paths)).toEqual({ applied: 7 });
+    expect(await adapter.remoteChangesForPaths(undefined, paths)).toEqual({ applied: 7 });
     expect(requests.map(({ method, params }) => [method, params])).toEqual([
       ["sync.remoteChanges", {}],
       ["sync.remoteChanges", { since: 0, paths }],
       ["sync.remoteChanges", { since: 0, paths }],
+      ["sync.remoteChanges", { paths }],
     ]);
   });
 

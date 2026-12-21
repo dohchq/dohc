@@ -10,7 +10,7 @@ import {
   type ReachRoster,
 } from "@dohc/automation-executor/automation-reach";
 import type { ListedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
-import type { RosterObservation } from "../automations/shareRoster";
+import type { createShareRosters, RosterObservation } from "../automations/shareRoster";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
 
@@ -72,6 +72,23 @@ function reachesAny(scope: Scope, paths: readonly string[]): boolean {
         key.startsWith(`${path}/`),
     );
   });
+}
+
+// A pull can overlap both listings forRun tries. The share dialog already
+// knows how to wait for it and check again. Never carry the result across
+// an account switch or a new attachment of the same home.
+export async function syncedLiveReloadRoster(
+  id: string,
+  rosters: Pick<ReturnType<typeof createShareRosters>, "forRun" | "forShare" | "observation">,
+  context: (id: string) => unknown,
+): Promise<ReachRoster | null> {
+  const started = context(id);
+  let roster = await rosters.forRun(id);
+  if (context(id) !== started) return null;
+  if (roster.kind === "unknown" || rosters.observation(id).freshness !== "fresh") {
+    roster = await rosters.forShare(id);
+  }
+  return context(id) === started ? roster : null;
 }
 
 /**
@@ -147,8 +164,9 @@ type LiveBuildInterval = {
   unrelatedSince?: number | undefined;
 };
 
-/** A changed count needs proof covering all inputs back to the first capture,
- * including files a later build reads for the first time. */
+/** Even an unchanged count needs a safe start. A queued change may already
+ * count but still have a recovery file to write. Check every new input
+ * back to the first capture. */
 export function liveBuildIntervalIsClean(input: LiveBuildInterval): boolean {
   const before = input.beforeCaptureRemoteChanges;
   const after = input.afterCaptureRemoteChanges;
@@ -163,7 +181,7 @@ export function liveBuildIntervalIsClean(input: LiveBuildInterval): boolean {
     start >= 0 &&
     before >= start &&
     after >= before &&
-    (after === start || input.unrelatedSince === start)
+    input.unrelatedSince === start
   );
 }
 
