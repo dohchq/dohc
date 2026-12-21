@@ -82,7 +82,9 @@ const screenNow = () => {
 };
 
 function tap(label) {
-  const node = screenNow().split("<node ").find((part) => part.includes(label));
+  const node = screenNow()
+    .split("<node ")
+    .find((part) => part.includes(label));
   const bounds = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/u);
   if (!bounds) throw new Error(`No bounds for ${label}`);
   const [, left, top, right, bottom] = bounds.map(Number);
