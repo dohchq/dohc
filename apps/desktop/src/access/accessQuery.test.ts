@@ -3,6 +3,7 @@ import { AccessShareRow } from "@dohc/workspace-contracts/access";
 import { readStoredRoster } from "@dohc/automation-executor/roster-listing";
 import { createAccessIndex, createAccessQuery } from "./accessQuery";
 import { parseReceivedInventory } from "../workspaces/receivedShareStore";
+import { shareSubject, withoutCanvasRooms } from "../renderer/workbench/shareSubject";
 
 const grant = (id: string, patch: object = {}) => ({
   shareId: id,
@@ -181,6 +182,45 @@ it("pages the account's full received inventory but confines an object's answer 
     query.answer({ ...base, recipientUserId: "other-account", cursor: first.nextCursor! })
       .freshness,
   ).toBe("unknown");
+});
+it("lists a received canvas once, by its title, with its Room folded in", () => {
+  const folder = "canvas-11111111-2222-4333-8444-555555555555";
+  const inventory = parseReceivedInventory({
+    received: [
+      {
+        ...grant("canvas"),
+        subjectName: "Print fair",
+        selector: { paths: [folder], versionId: null },
+        access: "comment",
+        roomShareId: "room",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+      {
+        ...grant("room"),
+        subjectName: "Print fair",
+        selector: { kind: "chat", channelWireId: "room-wire" },
+        access: "read-write",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+      { ...grant("notes"), createdAtMs: 1, genericChatWritable: false },
+    ],
+    removed: [],
+  })!;
+  const rows = createAccessQuery()
+    .answer({
+      ...input(),
+      observation: { inventory, checkedAtMs: 100, freshness: "fresh" as const },
+      recipientUserId: "recipient",
+      ref: null,
+      coverage: "received-account" as const,
+    })
+    .rows.filter((row): row is AccessShareRow => row.kind === "share");
+  const shown = withoutCanvasRooms(rows);
+  expect(shown.map((row) => row.shareId)).toEqual(["canvas", "notes"]);
+  expect(shareSubject(shown[0]!)).toMatchObject({ name: "Print fair", path: folder });
+  expect(shareSubject(shown[1]!).name).toBe("Notes");
 });
 it("excludes revoked named grants, former automation writers and ended links from object matching", () => {
   const revoked = grant("former", { status: "revoked", access: "edit" });

@@ -39,6 +39,7 @@ const Base = {
   createdAtMs: Timestamp,
   genericChatWritable: z.boolean(),
   fileScope: z.enum(["served", "not-served"]).optional(),
+  roomShareId: Id.optional(),
 };
 const Row = z.union([
   z

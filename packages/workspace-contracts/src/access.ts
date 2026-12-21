@@ -42,6 +42,8 @@ export const AccessShareRow = z.object({
   generation: z.number().int().positive().nullable(),
   fileScope: z.enum(["served", "not-served"]).optional(),
   removalMessage: z.string().min(1).max(500).optional(),
+  // A received canvas's Room, which the canvas's row stands for.
+  roomShareId: Id.optional(),
 });
 export type AccessShareRow = z.infer<typeof AccessShareRow>;
 export const AccessCollectionRow = z.object({

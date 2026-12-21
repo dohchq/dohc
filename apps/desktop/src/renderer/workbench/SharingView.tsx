@@ -93,7 +93,7 @@ import { neutralPresentation } from "./actorPresentation";
 import { ChatAvatar, LinkMark } from "./ChatAvatar";
 import { EMPTY_ART } from "./EmptyArt";
 import { membershipWho } from "./membershipWords";
-import { shareSubject } from "./shareSubject";
+import { shareSubject, withoutCanvasRooms } from "./shareSubject";
 
 // The Sharing view: what this workspace shares, by what is shared, and what
 // was shared with the person's account, by who shared it. One list shows at
@@ -641,7 +641,9 @@ function listReceived(
   };
   const rows =
     view.status === "ready"
-      ? view.answer.rows.filter((row): row is AccessShareRow => row.kind === "share")
+      ? withoutCanvasRooms(
+          view.answer.rows.filter((row): row is AccessShareRow => row.kind === "share"),
+        )
       : [];
   // Only a whole listing can say the relay no longer lists a mount; a
   // partial one may on a later page.
