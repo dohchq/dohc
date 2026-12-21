@@ -462,6 +462,45 @@ describe("sharing a canvas", () => {
     expect((await phone(next)).status).toBe(404);
   });
 
+  it("reports only a lower bound on visible files, including overflow after a phone opens the canvas", async () => {
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      linkCurrentFileLimit: 2,
+    });
+    const { shareId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId;
+    const phone = (suffix = "", user = BEN) =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + user } }));
+    const add = async (...names: string[]) => {
+      await appendLog(
+        h,
+        OWNER,
+        WS,
+        names.map((name) => moment(CANVAS + "/" + name, "text")),
+      );
+    };
+    await putBlob(h, OWNER, WS, "text");
+    await add("a.txt", "b.txt", "canvas.dohc.json");
+    const files = (await json(await phone())).files as { revision: string }[];
+    expect(files).toHaveLength(2);
+    const suffix = "/files/" + files[0]!.revision;
+    await add("c.txt", "d.txt");
+    for (const path of ["", suffix]) {
+      const denied = await phone(path, "cara");
+      expect(denied.status).toBe(404);
+      expect(await json(denied)).not.toHaveProperty("previewLimit");
+      const refusal = await phone(path);
+      expect(refusal.status).toBe(413);
+      expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+      expect(await json(refusal)).toEqual({
+        ok: false,
+        code: "payload_too_large",
+        error: expect.any(String),
+        previewLimit: { unit: "files", limit: 2, atLeast: 3 },
+      });
+    }
+  });
+
   it("stops a preview at a change of phone session and refuses oversized text", async () => {
     let replaced = false;
     const { h } = await setup({
@@ -482,7 +521,15 @@ describe("sharing a canvas", () => {
       moment(CANVAS + "/b.txt", large),
     ]);
     const files = (await json(await phone())).files as { revision: string }[];
-    expect((await phone("/files/" + files[1]!.revision)).status).toBe(413);
+    const refusal = await phone("/files/" + files[1]!.revision);
+    expect(refusal.status).toBe(413);
+    expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+    expect(await json(refusal)).toEqual({
+      ok: false,
+      code: "payload_too_large",
+      error: expect.any(String),
+      previewLimit: { unit: "bytes", limit: 524288, actual: 524289 },
+    });
     const reader = (await phone("/files/" + files[0]!.revision)).body!.getReader();
     expect((await reader.read()).done).toBe(false);
     replaced = true;

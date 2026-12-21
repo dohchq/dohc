@@ -61,17 +61,29 @@ export async function readReceivedFile(
       "GET",
       receivedPath + "/" + segment(canvas.shareId) + "/files/" + segment(file.revision),
       undefined,
-      { signal, maxBytes: mime ? MAX_PHOTO_BYTES : MAX_TEXT_PREVIEW_BYTES },
+      {
+        signal,
+        maxBytes: mime ? MAX_PHOTO_BYTES : MAX_TEXT_PREVIEW_BYTES,
+        explains413: true,
+      },
     );
   } catch (error) {
-    if (error instanceof ServerError && error.status === 413)
+    if (error instanceof ServerError && error.status === 413) {
+      const detail = error.previewLimit;
+      // The index may have grown since open. Retry the canvas without pinning this revision.
+      if (detail?.unit === "files") throw error;
+      if (detail?.unit === "bytes")
+        return unavailable(sharingWords.previewSize(detail.actual, detail.limit, "bytes"));
       return unavailable(mime ? sharingWords.filePreviewLimit : workspaceWords.fileTextTooLarge);
+    }
     throw error;
   }
   if (mime) {
     const count = pixels(bytes, mime);
     if (!count) return unavailable(workspaceWords.filePreviewUnavailable);
-    if (count > MAX_PIXELS) return unavailable(sharingWords.filePreviewLimit);
+    if (!Number.isSafeInteger(count)) return unavailable(sharingWords.filePreviewLimit);
+    if (count > MAX_PIXELS)
+      return unavailable(sharingWords.previewSize(count, MAX_PIXELS, "pixels"));
     return { kind: "picture", uri: `data:${mime};base64,${encodeBase64(bytes)}` };
   }
   const preview = classifyFilePreview(file.path, bytes);

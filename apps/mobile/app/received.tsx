@@ -13,6 +13,7 @@ import { ServerError, shownProblem } from "../src/server/client";
 import { serverName } from "../src/server/origin";
 import {
   openReceivedCanvas,
+  previewLimitMessage,
   receivedCanvases,
   type OpenedCanvas,
   type ReceivedCanvas,
@@ -103,8 +104,8 @@ function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
                 ? words.canvasUnavailable
                 : words.receivedUnavailable,
           );
-        else if (error instanceof ServerError && error.status === 413)
-          setResult(words.tooManyFiles);
+        else if (shareId && error instanceof ServerError && error.status === 413)
+          setResult(previewLimitMessage(error));
         else
           setResult(
             problem === "offline"

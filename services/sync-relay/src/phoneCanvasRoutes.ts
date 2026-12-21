@@ -22,6 +22,17 @@ const PAGE = 50;
 const answer = (value: object) =>
   jsonResponse({ ok: true, ...value }, 200, { "cache-control": "private, no-store" });
 
+function previewRefusal(
+  error: string,
+  previewLimit:
+    | { unit: "files"; limit: number; atLeast: number }
+    | { unit: "bytes"; limit: number; actual: number },
+) {
+  return jsonResponse({ ok: false, code: "payload_too_large", error, previewLimit }, 413, {
+    "cache-control": "private, no-store",
+  });
+}
+
 /** A canvas invitation cannot be inferred from a path, workspace membership, or a Room. */
 function received(storage: SyncRelayStorage, userId: string, shareId: string) {
   if (storage.canvasShareRecipient(shareId)?.userId !== userId) return null;
@@ -95,9 +106,9 @@ export function createPhoneCanvasRoutes(
         !storage.movedLayout(canvas.share.workspaceId, "main", path, blobSha256),
     });
     if (snapshot.tooMany)
-      throw relayError(
-        "payload_too_large",
+      return previewRefusal(
         `A phone can list ${options.maxFiles} files. This canvas has at least ${options.maxFiles + 1}.`,
+        { unit: "files", limit: options.maxFiles, atLeast: options.maxFiles + 1 },
       );
     return snapshot;
   }
@@ -112,7 +123,9 @@ export function createPhoneCanvasRoutes(
     return storage.readShareTx(() => {
       const canvas = received(storage, userId, shareId);
       if (!canvas) throw notFound();
-      const { files, epochLogFloor } = index(canvas);
+      const snapshot = index(canvas);
+      if (snapshot instanceof Response) return snapshot;
+      const { files, epochLogFloor } = snapshot;
       const file = files.find((f) => reference(canvas, f.path, f.blobSha256) === revision);
       if (!file) throw notFound();
       const { path, blobSha256 } = file;
@@ -128,9 +141,9 @@ export function createPhoneCanvasRoutes(
       if (size === null || !Number.isSafeInteger(size) || size < 0) throw notFound();
       const limit = /\.(png|jpe?g)$/i.test(path) ? 5 * 1024 * 1024 : 512 * 1024;
       if (size > limit)
-        throw relayError(
-          "payload_too_large",
+        return previewRefusal(
           `A preview can be up to ${limit} bytes. This file is ${size} bytes.`,
+          { unit: "bytes", limit, actual: size },
         );
       const release = options.admitLinkBlobBytes(grantId, size);
       if (!release) throw relayError("server_busy");
@@ -243,6 +256,7 @@ export function createPhoneCanvasRoutes(
       const canvas = current[0];
       const { root, summary } = canvas;
       const snapshot = index(canvas);
+      if (snapshot instanceof Response) return snapshot;
       return answer({
         ...summary,
         files: snapshot.files.map((file) => ({

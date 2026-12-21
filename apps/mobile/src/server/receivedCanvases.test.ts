@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { createServerClient } from "./client";
-import { openReceivedCanvas, receivedCanvases } from "./receivedCanvases";
+import { sharingWords } from "@dohc/interface-words/sharing";
+import { createServerClient, ServerError } from "./client";
+import { openReceivedCanvas, previewLimitMessage, receivedCanvases } from "./receivedCanvases";
 import { testServer } from "./testServer";
 
 const root = "/sync/account/received-canvases";
@@ -19,6 +20,39 @@ function fixture() {
 }
 
 describe("received canvases on a signed-in phone", () => {
+  it("shows only a validated lower bound on visible files, never server prose or owner quota", async () => {
+    const { server, open } = fixture();
+    const refusal = {
+      ok: false,
+      code: "payload_too_large",
+      error: "private",
+      limit: { scope: "account", unit: "bytes", actual: 999, limit: 123 },
+    };
+    const count = { unit: "files", limit: 1, atLeast: 2 };
+    const message = async (body: object) => {
+      server.on("GET", root + "/share-1", { status: 413, body });
+      const error = await open().catch((error: unknown) => error);
+      if (!(error instanceof ServerError)) throw new Error("Expected a refusal");
+      expect(JSON.stringify(error)).not.toContain("private");
+      return previewLimitMessage(error);
+    };
+    expect(await message({ ...refusal, previewLimit: count })).toBe(
+      "This canvas has at least 2 files. A phone can show up to 1 file.",
+    );
+    for (const previewLimit of [
+      undefined,
+      { ...count, atLeast: 3 },
+      { ...count, actual: 2 },
+      { ...count, scope: "account" },
+      { ...count, limit: 0, atLeast: 1 },
+      { unit: "bytes", actual: 2, limit: 1 },
+    ])
+      expect(await message({ ...refusal, previewLimit })).toBe(sharingWords.tooManyFiles);
+    expect(await message({ ...refusal, code: "quota", previewLimit: count })).toBe(
+      sharingWords.tooManyFiles,
+    );
+  });
+
   it("continues past an empty page and rejects a repeated cursor", async () => {
     const { server, list } = fixture();
     const more = { status: 200, body: { ok: true, canvases: [], nextCursor: "next+" } };

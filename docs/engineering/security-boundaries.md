@@ -703,6 +703,8 @@ generation, path, workspace epoch and saved content before each chunk. A grant
 change also stops registered downloads. The phone previews plain text up to
 512 KiB and JPEG or PNG photos up to 5 MiB and 16 megapixels in memory.
 It does not open web content, resolve links, or write to the owner's files.
+An authorized recipient can see the preview limit and the saved file's byte
+count or a lower bound on visible files. Neither reports the owner's quota.
 
 ## A Member reads a joined workspace on their phone
 

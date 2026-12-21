@@ -77,6 +77,10 @@ export const sharingWords = {
   receivedUnavailable: "This server can’t show shared canvases on a phone.",
   checkAccess: "Connect to the server to check your access and see shared work.",
   tooManyFiles: "This canvas has too many files to show on a phone.",
+  canvasFileLimit: (atLeast: number, limit: number) =>
+    `This canvas has at least ${atLeast.toLocaleString("en-US")} files. A phone can show up to ${limit.toLocaleString("en-US")} ${limit === 1 ? "file" : "files"}.`,
+  previewSize: (actual: number, limit: number, unit: "bytes" | "pixels") =>
+    `This file has ${actual.toLocaleString("en-US")} ${unit}. The preview limit is ${limit.toLocaleString("en-US")} ${unit}.`,
   noCanvasFiles: "No files in this canvas.",
   canvasFiles: "Files in this canvas",
   filePreviewLimit: "Shared photos can be previewed up to 5 MiB and 16 megapixels.",

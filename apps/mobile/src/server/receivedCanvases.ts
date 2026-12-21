@@ -1,3 +1,4 @@
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { z } from "zod";
 import { parse, segment } from "./api";
 import { ServerError, type ServerClient } from "./client";
@@ -33,6 +34,13 @@ const opened = summary.extend({
 
 export type ReceivedCanvas = z.infer<typeof summary>;
 export type OpenedCanvas = z.infer<typeof opened>;
+
+export function previewLimitMessage(error: ServerError) {
+  const detail = error.previewLimit;
+  return detail?.unit === "files"
+    ? sharingWords.canvasFileLimit(detail.atLeast, detail.limit)
+    : sharingWords.tooManyFiles;
+}
 
 export async function receivedCanvases(client: ServerClient, signal: AbortSignal) {
   const canvases: ReceivedCanvas[] = [];

@@ -1,4 +1,5 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { z } from "zod";
 
 // Requests to the person's dohc server. Every request names the server's origin and carries the sign-in's Bearer
 // token, never a cookie, because the server refuses account requests that carry one. A request belongs to one
@@ -24,12 +25,27 @@ export type ServerProblem =
   | "invalid"
   | "cancelled";
 
+const quantity = z.int().positive();
+const previewRefusal = z.object({
+  ok: z.literal(false),
+  code: z.literal("payload_too_large"),
+  previewLimit: z.union([
+    z
+      .strictObject({ unit: z.literal("files"), limit: quantity, atLeast: quantity })
+      .refine(({ atLeast, limit }) => atLeast === limit + 1),
+    z
+      .strictObject({ unit: z.literal("bytes"), limit: quantity, actual: quantity })
+      .refine(({ actual, limit }) => actual > limit),
+  ]),
+});
+
 export class ServerError extends Error {
   /** `code` is the error code a refusal's answer named, such as `conflict`. */
   constructor(
     readonly problem: ServerProblem,
     readonly status: number | null = null,
     readonly code: string | null = null,
+    readonly previewLimit?: z.infer<typeof previewRefusal>["previewLimit"],
   ) {
     super(status === null ? problem : `${problem} (${status})`);
     this.name = "ServerError";
@@ -326,6 +342,8 @@ export interface SendOptions {
 
 export interface BytesOptions extends SendOptions {
   readonly maxBytes?: number;
+  /** Waits for a 413's body, for the limit it measured. Without this, a refusal counts at once and has no details. */
+  readonly explains413?: boolean;
   readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
 }
 
@@ -422,6 +440,11 @@ export interface ServerClient {
 function refusalCode(body: unknown): string | null {
   if (typeof body !== "object" || body === null || !("code" in body)) return null;
   return typeof body.code === "string" && body.code.length <= 64 ? body.code : null;
+}
+
+function refused(problem: ServerProblem, status: number, body: unknown) {
+  const detail = status === 413 ? previewRefusal.safeParse(body).data?.previewLimit : undefined;
+  return new ServerError(problem, status, refusalCode(body), detail);
 }
 
 async function withScopedSignals<T>(
@@ -523,7 +546,7 @@ export function createServerClient(options: {
       if (answer.status < 200 || answer.status > 299) {
         const problem = statusProblem(answer.status);
         if (problem === "signed-out") options.onSignedOut?.();
-        throw new ServerError(problem, answer.status, refusalCode(answer.body));
+        throw refused(problem, answer.status, answer.body);
       }
       const value = read(answer.body);
       if (value === null) throw new ServerError("invalid", answer.status);
@@ -624,11 +647,17 @@ export function createServerClient(options: {
             return { notModified: true, etag: etag ?? request.ifNoneMatch };
           }
           if (response.status < 200 || response.status > 299) {
-            // What was kept may have to go, so this neither waits for the body nor yields to a screen that has closed.
-            void response.body?.cancel().catch(() => undefined);
+            let refusal: unknown;
+            if (response.status === 413 && request?.explains413) {
+              refusal = await response.json().catch(() => undefined);
+              if (signal.aborted) throw new ServerError("cancelled");
+            } else {
+              // What was kept may have to go, so this neither waits for the body nor yields to a screen that has closed.
+              void response.body?.cancel().catch(() => undefined);
+            }
             const problem = statusProblem(response.status);
             if (problem === "signed-out") options.onSignedOut?.();
-            throw new ServerError(problem, response.status);
+            throw refused(problem, response.status, refusal);
           }
           const limit = request?.maxBytes;
           const rawLen = response.headers?.get("content-length") ?? null;
