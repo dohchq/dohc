@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -6,7 +8,7 @@ import { expect, it, vi } from "vitest";
 import { isDatasetOwnerOnly, readError } from "./errorWords";
 import { createDatasetHandler } from "./datasetIpc";
 import { type LocalDatasetHost } from "../workspaces/localDatasetHost";
-import { type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
@@ -470,3 +472,102 @@ it("names a list by its id only in a received share, where the share's own data 
   expect(named.invoke).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
   expect(f.host.invoke).not.toHaveBeenCalled();
 });
+
+it("checks the connected apps on every page of a Collection's access, not just the first", async () => {
+  const revision = fixture().revision;
+  const binding = (principal: string) => ({
+    kind: "app" as const,
+    principal,
+    current: true,
+    metadata: {
+      kind: "dataset" as const,
+      datasetId,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: ["00000000-0000-4000-8000-000000000005"],
+    },
+  });
+  const first = "a".repeat(64);
+  const second = "b".repeat(64);
+  const permissions = vi.fn(async (input: { after?: string }) =>
+    input.after === undefined
+      ? { permissions: [binding(first)], nextCursor: "page-2" }
+      : { permissions: [binding(second)], nextCursor: null },
+  );
+  const capability = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: ["00000000-0000-4000-8000-000000000005"],
+    },
+    revision,
+  );
+  const readShareLinkPublication = vi.fn(async (_workspace: unknown, publicationId: string) => ({
+    publicationId,
+    active: true,
+    linkCurrent: true,
+    authorityRevision: 1,
+    shareId: "share-1",
+    grantId: "grant-1",
+    candidate: appCandidate(publicationId === first ? "apps/first" : "apps/second", [capability]),
+  }));
+  const f = fixture(
+    {
+      permissions,
+      approvedArtifacts: vi.fn(async () => ({
+        active: true,
+        revision,
+        schemaSql: "SCHEMA",
+        operationSource: "OPERATIONS",
+      })),
+    } as unknown as OwnerDatasetData,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { readShareLinkPublication },
+  );
+  const read = (after?: string) =>
+    f.handler("window", {
+      action: "permissions",
+      workspaceId: "workspace",
+      datasetPath: "data/dataset.json",
+      limit: 1,
+      ...(after ? { after } : {}),
+    });
+  await expect(read()).resolves.toMatchObject({
+    boundApps: [{ publicationId: first, appRoot: "apps/first", status: "compatible" }],
+  });
+  await expect(read("page-2")).resolves.toMatchObject({
+    boundApps: [{ publicationId: second, appRoot: "apps/second", status: "compatible" }],
+  });
+});
+
+function appCandidate(appRoot: string, capabilities: AppDatasetCapability[]) {
+  const digest = (seed: string) => createHash("sha256").update(seed).digest("hex");
+  return {
+    appRoot,
+    versionId: "main",
+    sourceRevision: digest(`src:${appRoot}`),
+    sourceDigest: digest(`sd:${appRoot}`),
+    dependencyLockDigest: digest(`lock:${appRoot}`),
+    bundleDigest: digest(`bundle:${appRoot}`),
+    buildDigest: digest(`build:${appRoot}`),
+    entryPath: `${appRoot}/index.html`,
+    inputs: [{ path: `${appRoot}/index.html`, sha256: digest(`in:${appRoot}`), byteLength: 10 }],
+    packageMap: {},
+    dependencies: [`${appRoot}/index.html`],
+    compilerIdentity: { recipe: "test", version: "1", binarySha256: digest("compiler") },
+    files: [
+      {
+        path: "bundle.js",
+        sha256: digest(`out:${appRoot}`),
+        byteLength: 10,
+        contentType: "text/javascript; charset=utf-8",
+      },
+    ],
+    capabilities,
+  };
+}

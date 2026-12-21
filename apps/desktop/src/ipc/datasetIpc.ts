@@ -1374,14 +1374,12 @@ export function createDatasetHandler<
               operation.signal,
             );
             current();
-            const bound =
-              input.after === undefined
-                ? await discoverBoundApps(
-                    input.datasetId,
-                    async () => (await data.approvedArtifacts(input.datasetId)).revision,
-                    { initialPermissionsPage: result },
-                  )
-                : {};
+            // Each page names the apps on it.
+            const bound = await discoverBoundApps(
+              input.datasetId,
+              async () => (await data.approvedArtifacts(input.datasetId)).revision,
+              { initialPermissionsPage: result },
+            );
             return {
               kind: "permissions" as const,
               ...result,

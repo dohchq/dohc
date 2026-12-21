@@ -234,9 +234,9 @@ function Permissions({
           !!permissions.defaults &&
             permissions.defaults.revisionSha256 !== permissions.rules?.revisionSha256,
         );
-        setBoundApps(permissions.boundApps ?? []);
-        setBoundAppsIncomplete(Boolean(permissions.boundAppsIncomplete));
       }
+      setBoundApps(permissions.boundApps ?? []);
+      setBoundAppsIncomplete(Boolean(permissions.boundAppsIncomplete));
     } catch (cause) {
       if (alive.current && token === request.current)
         onError("dohc could not load Collection access.", cause, () => {
