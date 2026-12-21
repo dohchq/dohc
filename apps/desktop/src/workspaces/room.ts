@@ -147,10 +147,42 @@ export function agentMayTakePart(workspace: RoomWorkspace | null, room: Room): b
   return roomSharing(workspace, room) === "private" && !pulled;
 }
 
-// What an agent is told when it would write in a Room it takes no part in.
-export const agentOutOfSharedRoom = (name: string) => `${name} doesn't take part in shared Rooms.`;
+// Whether listing a synced home's shares again may let an agent into a Room
+// it is kept out of: after a pull, or while the listing isn't fresh.
+export function roomListingMaySettle(workspace: RoomWorkspace | null): boolean {
+  if (!workspace || workspace.shareView !== undefined) return false;
+  if (!workspace.remote && !workspace.pausedRemote) return false;
+  return !!workspace.roster?.pulled || workspace.roster?.freshness !== "fresh";
+}
+
+// Whether an agent takes part in a Room now, and if not, whether the Room is
+// known to be shared or dohc couldn't check it since the last pull.
+export function agentRoomStanding(
+  workspace: RoomWorkspace | null,
+  room: Room,
+): "open" | "shared" | "unchecked" {
+  if (agentMayTakePart(workspace, room)) return "open";
+  if (!workspace || roomSharing(workspace, room) !== "shared") return "unchecked";
+  if (workspace.shareView !== undefined) return "shared";
+  if (joinedSharedChannelForWireId(workspace.sharedChannels, room.wireId)) return "shared";
+  return workspace.roster?.pulled ? "unchecked" : "shared";
+}
+
+const TRY_AGAIN = "because dohc couldn't check whether this Room is shared. Try again in a moment.";
+
+// What an agent is told when it would write in a Room it takes no part in now.
+export function agentOutOfRoom(name: string, standing: "shared" | "unchecked"): string {
+  return standing === "shared"
+    ? `${name} doesn't take part in shared Rooms.`
+    : `${name} can't take part in this Room now, ${TRY_AGAIN}`;
+}
+
 // What an agent is told when it would delete another's message there.
-export const AGENT_DELETES_OWN = "An agent can delete only its own messages in a shared Room.";
+export function agentDeletesOwn(standing: "shared" | "unchecked"): string {
+  return standing === "shared"
+    ? "An agent can delete only its own messages in a shared Room."
+    : `An agent can delete only its own messages in this Room now, ${TRY_AGAIN}`;
+}
 
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {

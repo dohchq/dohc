@@ -795,6 +795,7 @@ async function openForCaller(
     run,
     slot,
     personId: options.localPersonId(),
+    liveRun: callerSlot !== null,
   });
   // While a Room's run works in any home on this computer, every Room in every
   // home reads as a Room's run may read it, for every caller, including agents

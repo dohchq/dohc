@@ -136,20 +136,25 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
       const agents = (await serving(row.workspaceId))?.agents ?? [];
       if (!agents.some((agent) => agent.id === row.agentId && agent.threadId === row.toolThreadId))
         return null;
-      const home = rooms(row.workspaceId);
-      const room = await home.roomOf(row.chatThreadId);
       const { thread } = await dependencies.chats.getThread({
         workspaceId: row.workspaceId,
         threadId: row.chatThreadId,
       });
-      // No reminder of work in a Room the agent takes no part in now.
-      if (!home.open(room)) return null;
-      return reminderText({
-        cli: dependencies.cli,
-        workspace: { id: row.workspaceId },
-        agentId: row.agentId,
-        thread: { id: cliThreadId(row.chatThreadId), title: thread.title },
-      });
+      const home = rooms(row.workspaceId);
+      const room = await home.roomOf(row.chatThreadId, thread);
+      // No reminder of work in a Room known to be shared. While dohc can't
+      // check the Room, the reminder waits.
+      const stillGoes = () => home.open(room);
+      if (!stillGoes()) return home.standing(room) === "shared" ? null : "later";
+      return {
+        text: reminderText({
+          cli: dependencies.cli,
+          workspace: { id: row.workspaceId },
+          agentId: row.agentId,
+          thread: { id: cliThreadId(row.chatThreadId), title: thread.title },
+        }),
+        stillGoes,
+      };
     },
     onChange: (workspaceId) => {
       dependencies.onLines(workspaceId);

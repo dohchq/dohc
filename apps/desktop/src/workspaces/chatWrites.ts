@@ -38,8 +38,8 @@ import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import {
-  agentMayTakePart,
-  agentOutOfSharedRoom,
+  agentOutOfRoom,
+  agentRoomStanding,
   assertPrivateRoom,
   ROOM_UNCHECKED,
   roomChannel,
@@ -142,9 +142,8 @@ type ChatWorkspace = Pick<
 interface Admission {
   target: ChatRelayIdentityTarget;
   room?: Room;
-  // The Room an agent writes in, whether its shares were listed for the
-  // write, and the agent's name.
-  agentRoom?: { room: Room; listed: boolean; name: string };
+  // The Room an agent writes in, and the agent's name.
+  agentRoom?: { room: Room; name: string };
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -573,11 +572,10 @@ export function createChatWrites(dependencies: {
     signal?.throwIfAborted();
     if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
     const agent = admission.agentRoom;
-    if (
-      agent &&
-      !(agent.listed && agentMayTakePart(dependencies.roomHome(place.workspaceId), agent.room))
-    )
-      throw new Error(agentOutOfSharedRoom(agent.name));
+    if (agent) {
+      const standing = agentRoomStanding(dependencies.roomHome(place.workspaceId), agent.room);
+      if (standing !== "open") throw new Error(agentOutOfRoom(agent.name, standing));
+    }
     return write();
   }
 
@@ -675,7 +673,8 @@ export function createChatWrites(dependencies: {
     if (writer.via !== "cli" || writer.actor !== "agent") return undefined;
     const room = await roomAt(place, admission, target, input);
     if (!room || writer.ownRoom?.wireId === room.wireId) return undefined;
-    return { room, listed: await roomChecked(place.workspaceId, input.signal) };
+    await roomChecked(place.workspaceId, input.signal);
+    return { room };
   }
 
   // Lists the home's shares for a Room post, within one budget. False when
@@ -1323,6 +1322,7 @@ export function createChatWrites(dependencies: {
     assertMayPost,
     mayComment,
     host,
+    roomChecked,
   };
 }
 

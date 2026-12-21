@@ -651,7 +651,7 @@ import {
 } from "@dohc/workspace-contracts/workspace-sync";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { syncPauseFor } from "./workspaces/syncPauseFor";
-import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
+import { createShareRosters, createHistoryLabels, roomWiring } from "./automations/shareRoster";
 import {
   listRosterGrants,
   lookupHistoryAccounts,
@@ -2665,6 +2665,7 @@ function rosterContext(workspaceId: string): unknown {
   return context;
 }
 
+const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // Each open workspace's copy of the grants its owner gave, for the automation
 // reach check.
 const shareRosters = createShareRosters({
@@ -2719,7 +2720,7 @@ const shareRosters = createShareRosters({
     roomSharingChanged(workspaceId);
   },
   // Agents' watches and threads read again what a Room held back.
-  onRoomListed: (workspaceId) => signalChatWrite(workspaceId),
+  onRoomListed: roomRosters.onRoomListed,
   // A Room run stops only if the listing it asks for next gets no answer either.
   onUnanswered: (workspaceId) => {
     notifyRenderer({ workspaceId });
@@ -3670,16 +3671,12 @@ function engineForWorkspace(
     // touching the file watcher. Project immediately after the pull commits;
     // the periodic worker remains only a crash/retry backstop.
     afterSuccessfulPull: ({ recovered, applied }) => {
-      // Waits rerun their inbox query, so only a pull that brought ops wakes them.
-      if (applied) {
-        signalChatWrite(workspace.workspaceId);
-        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
-      }
+      void roomRosters.pulled(workspace.workspaceId, recovered, applied);
+      if (applied) notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
       backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
-      void shareRosters.pulled(workspace.workspaceId, recovered, applied);
       if (recovered) receivedShareAcquisition.relayAnswered();
       if (recovered) void resumeShareMoves(workspace);
       refreshShareLabels();
@@ -5124,7 +5121,7 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
 }
 
 function relistRoom(workspaceId: string): void {
-  shareRosters.checkRoom(workspaceId);
+  roomRosters.relistRoom(workspaceId);
 }
 
 function roomSharingChanged(workspaceId: string): void {

@@ -728,12 +728,16 @@ agents that give no name and runs started from another chat. The Room's own run 
 and works in its own Room. An agent's watch, inbox, unread requests and threads, mentions of its
 handle, notices, forwarding to its thread and reminders leave the Room out. A post, reply or
 reaction an agent makes in the Room is refused when the write commits, and it deletes only
-messages it wrote there. Posts in the canvas's Group outside the Room's chat work as before.
+messages it wrote there. The refusal says whether the Room is shared or dohc couldn't check it.
+Posts in the canvas's Group outside the Room's chat work as before.
 
 dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
-tell, a request waits until dohc lists who can read the canvas again. That check runs without the
-usual pacing, one at a time per home, and its answer wakes the waiting agents. An agent's write
-lists first. After a share ends, what was asked while it lasted doesn't arrive as new work. Reads
+tell, a request waits until dohc lists who can read the canvas again. While agents wait, that check
+lists one at a time per home, at most once every 2 seconds, and only a listing no pull overlapped
+wakes them. A listing that can't be used falls back to the usual one-minute pacing. With listings
+of 300 ms and 1 s and a pull every 1.5 s, a waiting request arrived within 2.2 and 6.2 seconds.
+An agent's write lists first, and a message forwarded to an agent's thread or a delete checks the
+Room again just before it goes. After a share ends, what was asked while it lasted doesn't arrive as new work. Reads
 it asks for by id or by thread still answer. Your own CLI commands work in the Room as before.
 Like owner-only commands, the rule sits within this computer's account, so it doesn't stop another
 process running as the same OS user from calling the CLI. See the

@@ -16,10 +16,14 @@ import {
 } from "@dohc/automation-executor/roster-listing";
 import {
   createShareRosters,
+  roomWiring,
   createHistoryLabels,
   reachRosterFor,
+  ROOM_CHECK_GAP_MS,
   SHARE_ROSTER_FRESH_MS,
 } from "./shareRoster";
+
+const UNUSABLE_LISTING: RosterListing = { grants: null, problem: { kind: "unusable-listing" } };
 
 const WORKSPACE = "ws-trip";
 
@@ -341,29 +345,101 @@ describe("keeping the roster current", () => {
     expect(await runs()).toMatchObject({ allowed: false });
   });
 
-  it("checks a Room again without pacing, one check at a time, and says when a listing answers", async () => {
-    seed();
-    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
-    let release = () => {};
-    const list = vi.fn(
-      () =>
-        new Promise<RosterAnswer>((resolve) => {
-          release = () => resolve({ kind: "answered", listing });
-        }),
-    );
+  // A home's roster as agents waiting on its Rooms check it. `onRoomListed`
+  // is how they are woken.
+  function roomRosters(
+    listRoster: () => Promise<RosterAnswer>,
+    save = store.setShareRoster,
+    markRosterPulled = store.markShareRosterPulled,
+  ) {
+    const list = vi.fn(listRoster);
     const onRoomListed = vi.fn();
     const r = createShareRosters({
       findWorkspace: store.find,
-      saveRoster: store.setShareRoster,
-      markRosterPulled: store.markShareRosterPulled,
+      saveRoster: save,
+      markRosterPulled,
       listRoster: list,
       localUserId: async () => null,
       localPersonId: async () => null,
       syncHistory: async () => "never-synced",
       logError: vi.fn(),
-      onRoomListed,
-      nowMs: () => now,
+      onRoomListed: (workspaceId) => onRoomListed(workspaceId),
+      nowMs: () => Date.now(),
     });
+    return { r, list, onRoomListed };
+  }
+  const usable = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+
+  // main's wiring: `wake` stands in for the agents' wait, `woken` for what each wake does.
+  function wiredRooms(woken: () => void = () => {}) {
+    const wake = vi.fn((_workspaceId: string) => woken());
+    let r: ReturnType<typeof createShareRosters> | undefined;
+    const wiring = roomWiring(() => r!, wake);
+    const made = roomRosters(async () => ({ kind: "answered", listing: usable }));
+    made.onRoomListed.mockImplementation(wiring.onRoomListed);
+    r = made.r;
+    return { ...made, wiring, wake };
+  }
+
+  it("starts no second Room check while one waits for a pull to end", async () => {
+    seed();
+    const { r, list } = roomRosters(async () => ({ kind: "answered", listing: usable }));
+    await r.forRun(WORKSPACE);
+    const pullEnds = r.pullStarting(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    pullEnds();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("checks a Room a caller asks to, and wakes the agents waiting once the listing lets it in", async () => {
+    seed();
+    const { r, list, wiring, wake } = wiredRooms();
+    await r.forRun(WORKSPACE);
+    r.pullStarting(WORKSPACE)();
+    wiring.relistRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(WORKSPACE);
+  });
+
+  it("lists once for a pull that brought changes, though each agent it wakes asks for its Room's check at once", async () => {
+    seed();
+    let wiring: ReturnType<typeof roomWiring> | undefined;
+    // Each woken agent asks again, a bounded number of times.
+    let asks = 0;
+    const made = wiredRooms(() => {
+      if (++asks < 50) wiring!.relistRoom(WORKSPACE);
+    });
+    ({ wiring } = made);
+    await made.r.forRun(WORKSPACE);
+    made.r.pullStarting(WORKSPACE)();
+    await wiring.pulled(WORKSPACE, false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made.list).toHaveBeenCalledTimes(2);
+    expect(made.r.observation(WORKSPACE).pulled).toBeUndefined();
+    // A pull that brought nothing wakes no one.
+    made.wake.mockClear();
+    await wiring.pulled(WORKSPACE, false, false);
+    expect(made.wake).not.toHaveBeenCalled();
+  });
+
+  it("checks a Room again without pacing, one check at a time and each 2 s after the last, and wakes on a usable listing", async () => {
+    seed();
+    const releases: Array<() => void> = [];
+    const { r, list, onRoomListed } = roomRosters(
+      () =>
+        new Promise<RosterAnswer>((resolve) => {
+          releases.push(() => resolve({ kind: "answered", listing: usable }));
+        }),
+    );
+    const release = () => releases.shift()?.();
     const first = r.forRun(WORKSPACE);
     release();
     await first;
@@ -384,23 +460,120 @@ describe("keeping the roster current", () => {
     release();
     await later;
     expect(onRoomListed).toHaveBeenCalledOnce();
-    // A pull overlaps a check's listing: the check waits for it and lists
-    // once more, however many reads asked.
+    // Asked again at once, the next check waits out the gap.
+    r.pullStarting(WORKSPACE)();
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS - 1);
+    expect(list).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(4);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRoomListed).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["answers with nothing usable", () => ({ kind: "answered", listing: UNUSABLE_LISTING })],
+    [
+      "fails",
+      () => {
+        throw new Error("offline");
+      },
+    ],
+    ["can't be saved", () => ({ kind: "answered", listing: usable })],
+  ] as const)(
+    "leaves a Room to the paced listing when its listing %s, and wakes no one",
+    async (name, answer) => {
+      seed();
+      const unsaved = name === "can't be saved";
+      const refuse = () => {
+        throw new Error("disk full");
+      };
+      const { r, list, onRoomListed } = roomRosters(
+        async () => answer() as RosterAnswer,
+        unsaved ? refuse : store.setShareRoster,
+        unsaved ? refuse : store.markShareRosterPulled,
+      );
+      try {
+        r.pullStarting(WORKSPACE)();
+      } catch {
+        // The mark couldn't be saved, so the roster is unknown.
+      }
+      // A held watch and a held forwarded request each ask every 100 ms.
+      for (let elapsed = 0; elapsed < SHARE_ROSTER_FRESH_MS; elapsed += 100) {
+        r.checkRoom(WORKSPACE);
+        r.checkRoom(WORKSPACE);
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      // One check, then the paced listing a minute after it.
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(onRoomListed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["answers with nothing usable", () => ({ kind: "answered", listing: UNUSABLE_LISTING })],
+    ["is followed by a pull each time", () => ({ kind: "answered", listing: usable })],
+    ["finds a Room that stays held", () => ({ kind: "answered", listing: usable })],
+  ] as const)(
+    "doesn't spin when a listing that answers at once %s and each wake asks again",
+    async (name, answer) => {
+      seed();
+      // The pulls stop after many listings, so a spin ends and is counted.
+      let listings = 0;
+      const { r, list, onRoomListed } = roomRosters(async () => {
+        if (name === "is followed by a pull each time" && ++listings < 1_000)
+          r.pullStarting(WORKSPACE)();
+        return answer() as RosterAnswer;
+      });
+      onRoomListed.mockImplementation(() => setTimeout(() => r.checkRoom(WORKSPACE), 0));
+      r.pullStarting(WORKSPACE)();
+      r.checkRoom(WORKSPACE);
+      await vi.advanceTimersByTimeAsync(10_000);
+      // At most two listings and one wake per check, each check 2 s apart.
+      const checks = 10_000 / ROOM_CHECK_GAP_MS + 1;
+      expect(list.mock.calls.length).toBeLessThanOrEqual(2 * checks);
+      expect(onRoomListed.mock.calls.length).toBeLessThanOrEqual(checks);
+    },
+  );
+
+  it("wakes agents once pulls that overlapped two listings in a row stop", async () => {
+    seed();
+    let overlaps = 2;
+    const { r, list, onRoomListed } = roomRosters(async () => {
+      if (overlaps-- > 0) r.pullStarting(WORKSPACE)();
+      return { kind: "answered", listing: usable };
+    });
     r.pullStarting(WORKSPACE)();
     r.checkRoom(WORKSPACE);
     await vi.advanceTimersByTimeAsync(0);
-    const endPull = r.pullStarting(WORKSPACE);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(r.observation(WORKSPACE).pulled).toBe(true);
+    expect(onRoomListed).not.toHaveBeenCalled();
+    // Nobody asks again: the check goes on by itself, after the gap.
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(onRoomListed).toHaveBeenCalledOnce();
+  });
+
+  it("wakes an agent that asks as the check's last listing ends", async () => {
+    seed();
+    let release = () => {};
+    const { r, list, onRoomListed } = roomRosters(
+      () =>
+        new Promise<RosterAnswer>((resolve) => {
+          release = () => resolve({ kind: "answered", listing: usable });
+        }),
+    );
+    r.pullStarting(WORKSPACE)();
+    // This agent read the Room before the listing ended, and asks once it has.
+    onRoomListed.mockImplementationOnce(() => r.checkRoom(WORKSPACE));
     r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
     release();
     await vi.advanceTimersByTimeAsync(0);
-    r.checkRoom(WORKSPACE);
-    endPull();
-    await vi.advanceTimersByTimeAsync(0);
-    release();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(list).toHaveBeenCalledTimes(5);
-    expect(r.observation(WORKSPACE).pulled).toBeUndefined();
-    expect(onRoomListed).toHaveBeenCalledTimes(3);
+    expect(onRoomListed).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledOnce();
   });
 
   it("lists again for a share's check, even when fresh, and knows no one when that listing gets no answer or a pull overlaps it", async () => {

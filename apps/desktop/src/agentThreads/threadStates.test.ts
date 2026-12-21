@@ -100,7 +100,7 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
         };
       },
     },
-    reminder: async () => "REMINDER",
+    reminder: async () => ({ text: "REMINDER" }),
     onChange: (workspaceId) => void changes.push(workspaceId),
     onError: (error) => void errors.push(error),
     nowMs: () => now,

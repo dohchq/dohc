@@ -140,7 +140,7 @@ describe("executeCli", () => {
     });
     await executeCli({
       ...common,
-      argv: ["chat", "react", "msg_post", "+1", "--as-agent"],
+      argv: ["chat", "react", "msg_post", "+1", "--as-agent", "--agent", "Helper"],
     });
     await executeCli({
       ...common,
@@ -169,6 +169,7 @@ describe("executeCli", () => {
           runId: "run_env",
           message: "msg_post",
           emoji: "+1",
+          agent: "Helper",
         },
       },
       {

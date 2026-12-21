@@ -248,6 +248,7 @@ interface DesktopCliServerDependencies<State> {
   workspaceMembers?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
     request: import("@dohc/cli/members").MembersRequest,
+    options?: { beforeSend?(): void },
   ): Promise<import("@dohc/cli/members").MembersResult>;
   /** Workspace apps and Member apps (memberAppsActions.ts). */
   memberApps?: Pick<
@@ -858,8 +859,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         : {}),
       ...(dependencies.workspaceMembers
         ? {
-            members: (request: import("@dohc/cli/members").AgentMembersRequest) =>
-              withAttachment((operation) => dependencies.workspaceMembers!(operation, request)),
+            members: (
+              request: import("@dohc/cli/members").AgentMembersRequest,
+              options?: { beforeSend?(): void },
+            ) =>
+              withAttachment((operation) =>
+                dependencies.workspaceMembers!(operation, request, options),
+              ),
           }
         : {}),
       ...(dependencies.memberApps

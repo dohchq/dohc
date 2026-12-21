@@ -1558,7 +1558,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       // The same state again changes nothing.
       annotations: { ...CHANGE_SERVER, idempotentHint: true },
     },
-    async (args) => text(await reactToChat(ctx, args)),
+    async (args) => text(await reactToChat(ctx, args, agentName())),
   );
 
   register(

@@ -161,9 +161,12 @@ export function createWorkspaceMembersActions<Workspace extends MembersWorkspace
     if (place === "joined-unknown") throw new Error(NO_PLACE);
   };
 
+  // `beforeSend` runs just before a message's delete goes to the relay, and
+  // refuses it by throwing.
   return function workspaceMembers(
     operation: MembersOperation<Workspace>,
     request: MembersRequest,
+    options?: { beforeSend?(): void },
   ): Promise<MembersResult> {
     return relayOperation(
       operation,
@@ -358,6 +361,7 @@ export function createWorkspaceMembersActions<Workspace extends MembersWorkspace
           case "deleteMessage": {
             // The copy shows the deleted line when it pulls the delete, which
             // the relay wakes it for.
+            options?.beforeSend?.();
             const { status } = await call(
               route(WORKSPACE_MEMBER_ROUTES.messageDelete, workspaceId).replace(
                 ":messageId",

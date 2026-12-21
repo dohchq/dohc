@@ -56,11 +56,11 @@ function setup(
       order.push(`read ${input.upTo.messageId}`);
       readUpTo.set(JSON.stringify(input.reader), input.upTo.messageId);
     },
-    getThread: async () => ({
+    getThread: vi.fn(async () => ({
       thread: { id: "thread-a", title: "Hello", lane: "chat", channelId: "c" },
       channel: { kind: "agent", agentId: "chief" },
       messageCount: 4,
-    }),
+    })),
     listMessagesPage: async () => ({ messages: replies, nextAfterMessageOrder: null }),
     listChannels: async () => channels,
     getChannelWireId: async () => null,
@@ -101,7 +101,7 @@ function setup(
     },
   };
   const lineChanges: string[] = [];
-  const forward = vi.fn(async (input: Sent): Promise<{ runId: string | null } | void> => {
+  const forward = vi.fn(async (input: Sent): Promise<{ runId: string | null } | "held" | void> => {
     order.push(
       `sent ${input.forwardId.startsWith("dohc-intro-") ? "intro" : input.forwardId.startsWith("dohc-workspace-") ? "workspace" : input.forwardId.startsWith("remind-") ? "reminder" : "message"}`,
     );
@@ -173,12 +173,14 @@ function setup(
       };
     },
     rows: () => saved,
+    getThread: chats.getThread as unknown as ReturnType<typeof vi.fn>,
     save: (next: Record<string, unknown>) => {
       settings = AgentsSettings.parse(next);
     },
     // The requests' chat is a canvas's Room, in a synced home this computer
-    // has listed with `grants`, or not yet listed.
-    inRoom: (grants: unknown[] | null) => {
+    // has listed with `grants`, or not yet listed. `pulled` when a pull has
+    // overlapped that listing.
+    inRoom: (grants: unknown[] | null, pulled = false) => {
       channels = [
         {
           id: "c",
@@ -198,6 +200,7 @@ function setup(
                 listing: { grants, links: [], formerGrants: [], endedGrants: [] },
                 checkedAtMs: 1,
                 freshness: "fresh",
+                ...(pulled && { pulled: true }),
               },
       } as RoomWorkspace;
     },
@@ -317,6 +320,75 @@ describe("agent threads", () => {
     expect(sent.filter(isMessage).map((input) => input.message)).toEqual([
       expect.stringContaining("body of m2"),
     ]);
+  });
+
+  it("waits to remind a thread of work in a Room after a pull, and reminds it once a listing finds the Room private", async () => {
+    const { agentThreads, order, tool, inRoom, rows } = started(setup({ chief }));
+    inRoom([]);
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent message"));
+    tool.state = {
+      ...tool.state,
+      working: false,
+      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
+    };
+    inRoom([], true);
+    agentThreads.look(WORKSPACE);
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(order).not.toContain("sent reminder");
+    expect(rows()).toHaveLength(1);
+
+    inRoom([]);
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent reminder"));
+    agentThreads.look(WORKSPACE);
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(order.filter((entry) => entry === "sent reminder")).toHaveLength(1);
+  });
+
+  it("keeps a reminder that a pull stops as its thread's session opens, and sends it once later", async () => {
+    const { agentThreads, order, tool, inRoom, rows, forward } = started(setup({ chief }));
+    inRoom([]);
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent message"));
+    tool.state = {
+      ...tool.state,
+      working: false,
+      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
+    };
+    // The pull starts while the thread's session opens, after the reminder was written.
+    forward.mockImplementationOnce(async (input) => {
+      inRoom([], true);
+      return input.stillGoes && !input.stillGoes() ? "held" : { runId: "run-x" };
+    });
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() => expect(forward).toHaveBeenCalledTimes(2));
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(order).not.toContain("sent reminder");
+    expect(rows()).toEqual([expect.objectContaining({ reminder: { state: "none" } })]);
+
+    inRoom([]);
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent reminder"));
+    agentThreads.look(WORKSPACE);
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(order.filter((entry) => entry === "sent reminder")).toHaveLength(1);
+  });
+
+  it("reads a Room thread once for its reminder", async () => {
+    const { agentThreads, order, tool, inRoom, getThread } = started(setup({ chief }));
+    inRoom([]);
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent message"));
+    getThread.mockClear();
+    tool.state = {
+      ...tool.state,
+      working: false,
+      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
+    };
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent reminder"));
+    expect(getThread).toHaveBeenCalledOnce();
   });
 
   it("reminds no thread of work from a canvas's Room once the canvas is shared", async () => {

@@ -323,7 +323,7 @@ describe("desktop CLI proxy", () => {
       const { ctx, requests } = recordingContext({ ...base, runId: "run_1" });
 
       await expect(
-        reactToChat(ctx, { messageId: message.id, emoji: "✅", state: "added" }),
+        reactToChat(ctx, { messageId: message.id, emoji: "✅", state: "added" }, "Helper"),
       ).resolves.toEqual({
         ok: true,
         threadId: "thread-1",
@@ -342,6 +342,7 @@ describe("desktop CLI proxy", () => {
             message: message.id,
             emoji: "✅",
             state: "added",
+            agent: "Helper",
           },
         ],
       ]);

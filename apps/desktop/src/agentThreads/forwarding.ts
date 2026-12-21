@@ -21,14 +21,17 @@ export interface AgentThreadTool {
    * Gives the thread one message, and settles once the tool took it. "line"
    * puts it behind the thread's work, and "steer" hands it over during that
    * work. `forwardId` names the message for its whole life, so the tool can
-   * refuse to take it twice.
+   * refuse to take it twice. `stillGoes` is asked once the tool is ready,
+   * just before the message goes. When it says no, nothing goes and forward
+   * settles with "held".
    */
   forward(input: {
     threadId: string;
     message: string;
     how: "line" | "steer";
     forwardId: string;
-  }): Promise<{ runId: string | null } | void>;
+    stillGoes?(): boolean;
+  }): Promise<{ runId: string | null } | "held" | void>;
 }
 
 /** A message the tool took, for what follows it: the line in chat and the reminder. */
@@ -62,9 +65,10 @@ export interface ForwardingDependencies {
   chats: Pick<LinkedChatStore, "listAgentRequestsPage" | "markThreadReadByAgent" | "getThread">;
   /**
    * A workspace's Rooms for one pass. A request in a Room the agent takes no
-   * part in stays unread, and nothing goes.
+   * part in stays unread, and nothing goes. While dohc can't check the Room,
+   * later requests in its thread wait for the next pass too.
    */
-  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open">;
+  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open" | "standing">;
   tool: AgentThreadTool;
   /**
    * What stopped an agent's messages in a workspace, and null once they reach
@@ -170,9 +174,11 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     agent: ServedAgent,
     request: Request,
     live: () => boolean,
-    rooms: Pick<AgentRooms, "roomOf" | "open"> | undefined,
+    rooms: Pick<AgentRooms, "roomOf" | "open" | "standing"> | undefined,
+    held: Set<string>,
   ): Promise<boolean> {
     if (!live()) return false;
+    if (held.has(request.threadId)) return true;
     const key = [workspace.id, agent.id, request.messageId].join("\n");
     if (taken.has(key)) {
       await markRead(workspace.id, agent, request);
@@ -188,12 +194,17 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       threadId: request.threadId,
     });
     const { channel } = request;
-    const room = await rooms?.roomOf(request.threadId);
+    const room = await rooms?.roomOf(request.threadId, thread);
     // The pass ended while it read the thread: nothing new goes out.
     if (!live()) return false;
-    // Sharing is read as the message would go.
-    if (rooms && !rooms.open(room, request.createdAtMs)) return true;
+    // Sharing is read again as the message goes.
+    const goes = () => !rooms || rooms.open(room, request.createdAtMs);
+    if (!goes()) {
+      if (rooms!.standing(room) !== "open") held.add(request.threadId);
+      return true;
+    }
     const started = await dependencies.tool.forward({
+      ...(rooms && { stillGoes: goes }),
       threadId: agent.threadId,
       how:
         // A mention in another agent's chat is not this agent's own chat.
@@ -218,6 +229,10 @@ export function createForwarding(dependencies: ForwardingDependencies) {
         note: agent.note,
       }),
     });
+    if (started === "held") {
+      held.add(request.threadId);
+      return true;
+    }
     try {
       dependencies.onForwarded?.({
         workspaceId: workspace.id,
@@ -266,8 +281,9 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     const rooms = dependencies.rooms?.(workspaceId);
     for (const agent of workspace.agents) {
       try {
+        const held = new Set<string>();
         const walked = await eachUnread(workspaceId, agent, (request) =>
-          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live, rooms),
+          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live, rooms, held),
         );
         if (!walked) return reached;
         say(agent.id, null);

@@ -7,10 +7,11 @@
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import {
   agentMayTakePart,
+  agentRoomStanding,
   roomChannel,
   roomOf as roomOfChannel,
+  roomListingMaySettle,
   roomSessionKey,
-  roomSharing,
   type Room,
   type RoomWorkspace,
 } from "./room";
@@ -29,13 +30,18 @@ export interface AgentRooms {
   /**
    * The Room a thread is in, or null when it is in none. Undefined when dohc
    * can't place it, as when its Group isn't among the home's, which no agent
-   * takes part in.
+   * takes part in. `thread` is the thread as the caller already read it.
    */
-  roomOf(threadId: string): Promise<Room | null | undefined>;
+  roomOf(
+    threadId: string,
+    thread?: { lane?: string | null; channelId?: string | null },
+  ): Promise<Room | null | undefined>;
   /** Whether an agent may take part in `room` now, for a message sent at `at`. */
   open(room: Room | null | undefined, at?: number): boolean;
   /** As `open`, for a thread `roomOf` placed. False for any other thread. */
   openAt(threadId: string, at?: number): boolean;
+  /** Whether an agent takes part in `room` now, or else whether it is known shared. */
+  standing(room: Room | null | undefined): "open" | "shared" | "unchecked";
 }
 
 export function agentRooms(
@@ -76,21 +82,21 @@ export function agentRooms(
     if (options.own?.wireId === room.wireId) return true;
     const workspace = home();
     if (!agentMayTakePart(workspace, room)) {
-      // When doubt stands in the way, a new listing may settle it.
-      if (workspace?.roster?.pulled || roomSharing(workspace, room) === "unknown")
-        options.relist?.();
+      if (roomListingMaySettle(workspace)) options.relist?.();
       return false;
     }
     const { sharedUntilMs } = roomSessionKey(workspace, room);
     return sharedUntilMs === null || at > sharedUntilMs;
   };
   return {
-    async roomOf(threadId) {
+    async roomOf(threadId, known) {
       let channel = channels.get(threadId);
       if (!channel) {
-        channel = lookup
-          .getThread({ workspaceId, threadId })
-          .then(({ thread }) => (thread.lane === "chat" ? (thread.channelId ?? null) : null));
+        const inChat = (thread: { lane?: string | null; channelId?: string | null }) =>
+          thread.lane === "chat" ? (thread.channelId ?? null) : null;
+        channel = known
+          ? Promise.resolve(inChat(known))
+          : lookup.getThread({ workspaceId, threadId }).then(({ thread }) => inChat(thread));
         channels.set(threadId, channel);
         channel.catch(() => channels.delete(threadId));
       }
@@ -109,6 +115,10 @@ export function agentRooms(
     },
     open,
     openAt: (threadId, at) => placed.has(threadId) && open(placed.get(threadId), at),
+    standing(room) {
+      if (room === null || (room && options.own?.wireId === room.wireId)) return "open";
+      return room ? agentRoomStanding(home(), room) : "unchecked";
+    },
   };
 }
 
