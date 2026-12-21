@@ -283,8 +283,15 @@ export function SharedCanvas(props: Props) {
         if (linked)
           return (
             <SharedRoomPanel
-              key={linked.roomShareId}
+              key={JSON.stringify([
+                workspaceId,
+                canvasId,
+                linked.recipientUserId,
+                linked.roomShareId,
+                linked.channelWireId,
+              ])}
               viewWorkspaceId={workspaceId}
+              folder={canvasFolder(canvasId)}
               room={linked}
               {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
               onError={report}
@@ -337,7 +344,7 @@ export function SharedCanvas(props: Props) {
       linked,
       room.pending,
       roomUnchecked,
-      accessEnded,
+      canvasId,
     ],
   );
 

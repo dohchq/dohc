@@ -468,10 +468,12 @@ describe("pullLinkedRoom", () => {
       access: "read-write",
       grant: { grantId: "g2", generation: 2 },
     } satisfies LinkedRoom;
-    await expect(pullLinkedRoom(client, room)).resolves.toEqual({ applied: 1 });
+    const signal = new AbortController().signal;
+    await expect(pullLinkedRoom(client, room, signal)).resolves.toEqual({ applied: 1 });
     expect(client.pullSharedChannel).toHaveBeenCalledWith({
       shareId: "room-share",
       channelWireId: "room-wire",
+      signal,
     });
     expect(client.pushSharedChannel).not.toHaveBeenCalled();
   });

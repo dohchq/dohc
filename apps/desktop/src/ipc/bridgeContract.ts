@@ -7340,6 +7340,7 @@ const PrivateAskSource = z.strictObject({
 });
 export type PrivateAskSource = z.infer<typeof PrivateAskSource>;
 const PrivateAskDraft = z.strictObject({
+  writableRoomShareId: OPAQUE_ID.optional(),
   draftKey: z.string().min(1),
   preview: z.string(),
   evidence: z.string(),

@@ -7,7 +7,7 @@ import { ChatLane } from "../workbench/ChatLane";
 import { createTextDraft, type TextDraft } from "../workbench/textDraft";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { roomDraft } from "./CanvasRoom";
+import { roomDraft, useRoomQuestion } from "./CanvasRoom";
 
 export type { SharedRoom };
 
@@ -37,16 +37,17 @@ export function useSharedRoomDraft(viewWorkspaceId: string, room: SharedRoom): T
 /**
  * The Room a received canvas came with, read and posted to under the Room's
  * own chat grant. The view's workspace id only scopes this device's copy and
- * drafts. No agent runs here. Each check of the Room hands it a new `room`.
+ * drafts. Only a private question starts this person's agent. Each check of the Room hands it a new `room`.
  */
 export function SharedRoomPanel(props: {
   viewWorkspaceId: string;
   room: SharedRoom;
+  folder: string;
   // Why the Room couldn't be checked just now, shown in place of the composer.
   unchecked?: ReactNode;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
 }) {
-  const { viewWorkspaceId, room, unchecked, onError } = props;
+  const { viewWorkspaceId, room, folder, unchecked, onError } = props;
   const session = useWorkspaceSession();
   const channel = useWorkspaceQuery(session, {
     key: `shared-room:${room.roomShareId}:${room.channelWireId}`,
@@ -125,6 +126,24 @@ export function SharedRoomPanel(props: {
       ) : null,
     [sendAgain, sending, writable],
   );
+  const panel = useRef<HTMLDivElement>(null);
+  const reveal = useCallback(() => panel.current?.scrollIntoView({ block: "nearest" }), []);
+  const question = useRoomQuestion({
+    workspaceId: viewWorkspaceId,
+    folder,
+    draft,
+    roomShareId: room.roomShareId,
+  });
+  const { onAskAgent } = question;
+  // Ask from a thread returns to the Room, then brings the Room into view.
+  const askAgent = useCallback(
+    (message: ChatMessageRecord, closeThread: () => void) =>
+      onAskAgent(message, () => {
+        closeThread();
+        reveal();
+      }),
+    [onAskAgent, reveal],
+  );
   if (!channel.value)
     return channel.error || channel.value === null ? (
       <div className="cv-empty">
@@ -138,7 +157,7 @@ export function SharedRoomPanel(props: {
       </p>
     );
   return (
-    <div className="cv-room" data-shared-room>
+    <div className="cv-room" data-shared-room ref={panel}>
       <ChatLane
         workspaceId={viewWorkspaceId}
         channel={channel.value}
@@ -147,6 +166,9 @@ export function SharedRoomPanel(props: {
         draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
+        onAskAgent={askAgent}
+        canAskAgent={(message) => message.authorUserId !== room.recipientUserId}
+        asking={!!question.panel}
         room={{
           title: "Room",
           picker: null,
@@ -156,6 +178,7 @@ export function SharedRoomPanel(props: {
         }}
         onError={onError}
       />
+      {question.panel}
     </div>
   );
 }

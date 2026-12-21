@@ -43,7 +43,7 @@ function panel(room: SharedRoom, extra: Partial<Parameters<typeof SharedRoomPane
     <WorkspaceSessionProvider workspaceId={VIEW}>
       <ReactionStoreProvider workspaceId={VIEW}>
         <PendingSendsProvider workspaceId={VIEW}>
-          <SharedRoomPanel viewWorkspaceId={VIEW} room={room} onError={onError} {...extra} />
+          <SharedRoomPanel folder="canvas-fair" viewWorkspaceId={VIEW} room={room} onError={onError} {...extra} />
         </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
@@ -263,6 +263,69 @@ it("reports a failure in the Room with the Try again that came with it", async (
   fireEvent.click(await screen.findByTestId("change-card"));
   expect(onError).toHaveBeenCalledWith("dohc could not apply this change.", null, changeRetry);
 });
+
+it.each([atView, atComment])(
+  "offers Ask only on other people's messages at $access",
+  async (room) => {
+    chat.post("earlier", "m2", "Checking stock.").authorUserId = room.recipientUserId;
+    const reply = chat.post("earlier", "m3", "My reply.");
+    reply.authorUserId = room.recipientUserId;
+    reply.parentMessageId = "m1";
+    render(panel(room));
+    await screen.findByText("Checking stock.");
+    const offersAsk = (id: string) =>
+      document.querySelector(`[data-message-id="${id}"] [aria-label="Ask my agent"]`);
+    expect(offersAsk("m1")).toBeTruthy();
+    expect(offersAsk("m2")).toBeNull();
+    fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
+    await screen.findByText("My reply.");
+    expect(offersAsk("m3")).toBeNull();
+  },
+);
+
+it.each([atView, atComment])(
+  "asks privately in a $access Room and inserts only at Comment",
+  async (room) => {
+    const preparePrivateAsk = vi.fn().mockResolvedValue({
+      preview: "Stock is low on prints",
+      evidence: "> Stock is low on prints",
+      revision: "v1",
+      draftKey: "q",
+      work: [],
+      canEdit: false,
+      writableRoomShareId: room.access === "read-write" ? room.roomShareId : undefined,
+      agents: [{ id: "nova", name: "Nova" }],
+    });
+    vi.stubGlobal("dohcDesktop", {
+      ...bridgeMock,
+      ...chat.port,
+      preparePrivateAsk,
+      askPrivately: vi.fn().mockResolvedValue({ answer: "Check @Nova." }),
+    });
+    render(panel(room));
+    await screen.findByText("Stock is low on prints");
+    if (composer()) fireEvent.change(composer()!, { target: { value: "Checking." } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+    const question = await screen.findByRole("textbox", { name: "Question" });
+    expect(composer()).toBeNull();
+    expect(preparePrivateAsk).toHaveBeenCalledWith({
+      workspaceId: VIEW,
+      canvasFolder: "canvas-fair",
+      origin: { kind: "message", threadId: "earlier", messageId: "m1" },
+    });
+    fireEvent.change(question, { target: { value: "How many?" } });
+    fireEvent.click(screen.getByText("Ask Nova"));
+    await screen.findByText("Check @Nova.");
+    if (room.access === "read-write") {
+      fireEvent.click(screen.getByText("Add to Room draft"));
+      await waitFor(() => expect(composer()?.value).toBe("Checking.\n\n> Check @\u2060Nova."));
+    } else {
+      expect(screen.queryByText("Add to Room draft")).toBeNull();
+      expect(screen.getByRole("button", { name: "Copy answer" })).toBeTruthy();
+    }
+    expect(chat.calls("sendChatMessage")).toEqual([]);
+  },
+);
 
 it("keeps no draft at View, and one draft per account, view and Room", () => {
   expect(renderHook(() => useSharedRoomDraft(VIEW, atView)).result.current).toBeNull();

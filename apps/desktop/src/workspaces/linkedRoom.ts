@@ -160,10 +160,12 @@ export const grantOf = (room: LinkedRoom) =>
 export async function pullLinkedRoom(
   client: Pick<EngineRelayWorkspaceClient, "pullSharedChannel">,
   room: LinkedRoom,
+  signal?: AbortSignal,
 ): Promise<{ applied: number }> {
   const { applied } = await client.pullSharedChannel({
     shareId: room.roomShareId,
     channelWireId: room.channelWireId,
+    signal,
   });
   return { applied };
 }

@@ -7,6 +7,7 @@ import type { MomentAuthor } from "@dohc/workspace-contracts/engine";
 import { Layout, marker, workReferences } from "../canvasLayout";
 import type { PrivateAskSource } from "../ipc/bridgeContract";
 import type { ChatScope } from "../ipc/chatScope";
+import type { createLinkedRoomReader } from "../workspaces/linkedRoom";
 import { roomChannel, roomOf } from "../workspaces/room";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import {
@@ -51,6 +52,7 @@ export async function privateAskEvidence(
       references: string[],
       signal: AbortSignal,
     ): Promise<LinksWorkResult & { lists?: Map<string, DatasetDescription> }>;
+    readRoomMessage: ReturnType<typeof createLinkedRoomReader>;
     describe(datasetId: string): Promise<DatasetDescription>;
   },
 ): Promise<AskSelection> {
@@ -61,13 +63,32 @@ export async function privateAskEvidence(
     host.assertCurrent();
   };
   const inCanvas = (path: string) => path.startsWith(canvasFolder + "/");
-  const readMessage = async (roomId: string | null) => {
+  const readMessage = async (roomId: string | null, signal: AbortSignal) => {
     if (origin.kind !== "message") return;
     if (!roomId) unavailable();
-    // A local chat row cannot prove that the received canvas includes this Room.
-    if (received) throw Error("This shared Room message could not be verified.");
     const { store } = host.scope;
     const { threadId, messageId } = origin;
+    if (received) {
+      const result = await host.readRoomMessage(workspaceId, threadId, messageId, signal);
+      signal.throwIfAborted();
+      check();
+      if (!result) throw Error("This shared Room message could not be verified.");
+      const { room, message } = result;
+      const view = host.scope.workspace.shareView;
+      if (
+        message.threadId !== threadId ||
+        message.messageId !== messageId ||
+        !message.body.trim() ||
+        room.channelWireId !== roomId ||
+        room.fileShareId !== view?.shareId ||
+        room.ownerWorkspaceId !== view.receivedIdentity?.receivedSource ||
+        room.granterUserId !== view.granterUserId ||
+        room.recipientUserId !== view.recipientUserId ||
+        room.access !== (host.access === "view" ? "read-only" : "read-write")
+      )
+        unavailable();
+      return { ...message, kind: message.authorKind, room };
+    }
     const channel = roomChannel(await store.getThread({ workspaceId, threadId }));
     if (!channel || channel.folder !== canvasFolder) unavailable();
     const wireId = await store.getChannelWireId({ workspaceId, channelId: channel.channelId });
@@ -76,7 +97,7 @@ export async function privateAskEvidence(
     if (message.threadId !== threadId || message.deletedAtMs !== undefined || !message.body.trim())
       unavailable();
     const { authorUserId, author, createdAtMs, body } = message;
-    return { authorUserId, kind: author.kind, createdAtMs, body };
+    return { authorUserId, kind: author.kind, createdAtMs, body, room: undefined };
   };
   const current = async (signal: AbortSignal) => {
     check();
@@ -122,7 +143,7 @@ export async function privateAskEvidence(
         });
       }
     }
-    const message = await readMessage(layout.roomId);
+    const message = await readMessage(layout.roomId, signal);
     check();
     return { roomId: layout.roomId, targets, message };
   };
@@ -191,8 +212,10 @@ export async function privateAskEvidence(
     evidence = parts.join("\n\n");
   }
   check();
+  const room = initial.message?.room;
   return {
-    identity: host.identity,
+    identity: room ? JSON.stringify([host.identity, room]) : host.identity,
+    writableRoomShareId: room?.access === "read-write" ? room.roomShareId : undefined,
     preview: preview.join("\n"),
     access: received ? host.access : "owner",
     evidence,

@@ -17,6 +17,7 @@ type Props = {
   source: PrivateAskSource;
   close: () => void;
   addToDraft?: (answer: string) => void;
+  roomShareId?: string;
   setup?: () => void;
 };
 
@@ -24,7 +25,7 @@ export function PrivateAsk(props: Props) {
   return <Question key={JSON.stringify(props.source)} {...props} />;
 }
 
-function Question({ source, close, addToDraft, setup }: Props) {
+function Question({ source, close, addToDraft, roomShareId, setup }: Props) {
   const { workspaceId } = source;
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
@@ -37,6 +38,18 @@ function Question({ source, close, addToDraft, setup }: Props) {
   const [answer, setAnswer] = useState("");
   const [running, setRunning] = useState(false);
   const [failure, setFailure] = useState("");
+  const canAdd = addToDraft && roomShareId === draft.value?.writableRoomShareId;
+  const destination = useWorkspaceQuery(session, {
+    manual: true,
+    key: JSON.stringify([roomShareId, canAdd, draft.value?.revision]),
+    load: () => bridge().preparePrivateAsk(source),
+  });
+  const verified =
+    destination.value?.revision === draft.value?.revision &&
+    destination.value?.writableRoomShareId === roomShareId;
+  useLayoutEffect(() => {
+    if (roomShareId && canAdd && verified) addToDraft(answer);
+  }, [roomShareId, canAdd, verified, addToDraft, answer]);
   const active = useRef<{ requestId: string; stopping: boolean } | null>(null);
   const agents = draft.value?.agents ?? [];
   const work = draft.value?.work ?? [];
@@ -217,11 +230,20 @@ function Question({ source, close, addToDraft, setup }: Props) {
                 >
                   {answer}
                 </p>
+                {(destination.error !== null ||
+                  (destination.value && !verified && !destination.pending)) && (
+                  <p role="alert" className="text-sm text-danger">
+                    Couldn’t confirm you can still post in this Room. Your draft hasn’t changed.
+                  </p>
+                )}
                 <footer className="mt-4 flex flex-wrap justify-end gap-2">
                   <CopyButton label="Copy answer" getText={() => answer} size="button" />
-                  {addToDraft && (
-                    <PrimaryButton onClick={() => addToDraft(answer)}>
-                      Add to Room draft
+                  {canAdd && (
+                    <PrimaryButton
+                      disabled={destination.pending}
+                      onClick={roomShareId ? destination.retry : () => addToDraft(answer)}
+                    >
+                      {destination.pending ? "Checking Room access…" : "Add to Room draft"}
                     </PrimaryButton>
                   )}
                 </footer>

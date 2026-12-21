@@ -856,7 +856,12 @@ import { createExactMountOperationRunner } from "./workspaces/exactMountOperatio
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
-import { resolveLinkedRoom, type LinkedRoom } from "./workspaces/linkedRoom";
+import {
+  createLinkedRoomReader,
+  pullLinkedRoom,
+  resolveLinkedRoom,
+  type LinkedRoom,
+} from "./workspaces/linkedRoom";
 import { createLinkedRoomSync, type LinkedRoomRelay } from "./workspaces/linkedRoomPosts";
 import { createMoveAcceptedEditsGuard } from "./workspaces/moveAcceptedEditsGuard";
 import { createRelayLogWait } from "./workspaces/relayLogWait";
@@ -8228,6 +8233,18 @@ function roomOf(
   );
 }
 
+async function refreshLinkedRoom(
+  workspaceId: string,
+  client: Parameters<typeof pullLinkedRoom>[0],
+  room: LinkedRoom,
+  signal?: AbortSignal,
+) {
+  if ((await pullLinkedRoom(client, room, signal)).applied > 0) {
+    signalChatWrite(workspaceId);
+    notifyRenderer({ workspaceId, chatChanged: true });
+  }
+}
+
 async function withReceivedRelay<Result>(
   workspaceId: string,
   work: (
@@ -8260,15 +8277,23 @@ const linkedRoomSync = createLinkedRoomSync({
 });
 
 // The write gate's question, asked on each write without holding the workspace.
-async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
+async function linkedRoomFor(
+  workspaceId: string,
+  signal?: AbortSignal,
+): Promise<LinkedRoom | null> {
   await warmCredentialCache();
   const view = findWorkspace(workspaceId)?.shareView;
   const credentials = cachedCredentials;
   if (!view || !joinedByAccount(view, credentials)) return null;
-  return await roomOf(workspaceId, view, {
-    baseUrl: credentials.relayUrl,
-    token: credentials.token,
-  });
+  return await resolveLinkedRoom(
+    { workspaceId, shareView: view },
+    {
+      baseUrl: credentials.relayUrl,
+      token: credentials.token,
+      fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
+    },
+    signal,
+  );
 }
 
 const chatWrites = createChatWrites({
@@ -10812,6 +10837,22 @@ const chatScope = createChatScopeCapability({
   readOwnedWorkspaceText,
 });
 
+const readRoomMessage = createLinkedRoomReader({
+  resolve: linkedRoomFor,
+  async pull(id, room, signal) {
+    const pulled = await withReceivedRelay(id, async (workspace, relay) => {
+      signal?.throwIfAborted();
+      const view = workspace.shareView;
+      if (view?.shareId !== room.fileShareId || view.recipientUserId !== room.recipientUserId)
+        return false;
+      await refreshLinkedRoom(id, linkedRoomRelay(workspace, relay).client, room, signal);
+      return true;
+    });
+    if (!pulled) throw Error("Could not verify this Room.");
+  },
+  store: async (id) => (await chatScope.requireChatScope(id)).store,
+});
+
 const privateAsks = createPrivateAsks<DesktopRendererWorkspaceOperation>({
   draftAccount: () => chatShareSessionKey(cachedCredentials) ?? localUserId(),
   runner: {
@@ -10857,6 +10898,7 @@ const privateAsks = createPrivateAsks<DesktopRendererWorkspaceOperation>({
       scope,
       identity: initial,
       access: received?.selector.access ?? "edit",
+      readRoomMessage,
       describe: async (id) => (await agentDoors.promise).describeDataset(workspaceId, id),
       history:
         scope.kind === "workspace"

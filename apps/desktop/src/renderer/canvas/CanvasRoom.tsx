@@ -206,25 +206,35 @@ export function useRoomAgentId(
 }
 
 // Both sides of a share ask through their own window. A read-only Room has no draft.
-function useRoomQuestion({
+export function useRoomQuestion({
   workspaceId,
   folder,
   draft,
+  roomShareId,
   setup,
   focusComposer,
 }: {
   workspaceId: string;
   folder: string;
   draft: TextDraft | null;
+  roomShareId?: string;
   setup?: () => void;
   focusComposer?: () => void;
 }) {
-  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
+  const scope = JSON.stringify([workspaceId, folder, roomShareId]);
+  const [ask, setAsk] = useState<{
+    messageId: string;
+    threadId: string;
+    revealRoom: () => void;
+    draft: TextDraft | null;
+    scope: string;
+  }>();
+  if (ask && ask.scope !== scope) setAsk(undefined);
   const onAskAgent = useCallback(
     (message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
-      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom, draft, scope });
     },
-    [],
+    [draft, scope],
   );
   const close = useCallback(() => setAsk(undefined), []);
   const panel = ask && (
@@ -242,8 +252,9 @@ function useRoomQuestion({
         })
       }
       close={close}
+      roomShareId={roomShareId}
       addToDraft={
-        draft
+        draft && draft === ask.draft
           ? (answer) => {
               appendPrivateAnswer(draft, answer);
               close();
