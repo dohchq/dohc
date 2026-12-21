@@ -5,6 +5,21 @@ import { shareViewGranterEmail, shareViewIsPresent } from "./shareViewMarker";
 import { shareViewLevels, type ShareViewLevels } from "./shareViewReach";
 import { recordedShareSelector } from "./shareViewRecords";
 
+/** A local edit must not reach a connected home, even while sync is paused. */
+export function writableLocalHome(workspace: {
+  rootPath?: string;
+  remote?: unknown;
+  pausedRemote?: unknown;
+  shareView?: unknown;
+}) {
+  return (
+    !!workspace.rootPath &&
+    !workspace.remote &&
+    !workspace.pausedRemote &&
+    !shareViewIsPresent(workspace.shareView)
+  );
+}
+
 // The LOCAL-WRITE gate for a share view, as one rule in one place.
 //
 // sharedView.test.ts checks ShareViewFiles.change (writableSelector) admission,

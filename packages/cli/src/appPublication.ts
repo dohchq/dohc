@@ -879,6 +879,8 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   }),
   AppReadiness,
   PreparedApp,
+  // Only a window inspecting a local app can receive the hash of a repairable entry.
+  z.strictObject({ kind: z.literal("missingDoctype"), contentHash: hash }),
   z
     .object({
       kind: z.literal("openingAccess"),

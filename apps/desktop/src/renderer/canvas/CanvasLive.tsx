@@ -1,9 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
+import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { AppAccessSummary } from "../AppPermissionsCard";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
@@ -42,10 +44,18 @@ function OpenApp({
   details: () => void;
   opened: () => void;
 }) {
-  const { workspaceId } = ctx;
+  const { workspaceId, appEdits } = ctx;
   const requests = useRequestSequence([workspaceId, appRoot]);
-  const [busy, setBusy] = useState(false);
-  const { value, pending, error, retry } = useWorkspaceQuery(useWorkspaceSession(), {
+  const [opening, setOpening] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const busy = opening || editing;
+  const relativePath = appRoot + "/index.html";
+  const {
+    value: inspection,
+    pending,
+    error,
+    retry,
+  } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
     load: async (signal) => {
       const status = await bridge()
@@ -74,13 +84,81 @@ function OpenApp({
         versionId: "main",
         opening: "inspect",
       });
+      if (result.kind === "missingDoctype" && !signal.aborted) {
+        const read = await bridge()
+          .readWorkspaceText({ workspaceId, relativePath, expectedVersionId: "main" })
+          .catch(() => null);
+        if (!read || read.truncated || read.contentHash !== result.contentHash)
+          throw new AppInspectionError("The page changed or couldn’t be read. Check it again.");
+        return { ...result, text: read.text };
+      }
       return result.kind === "openingAccess" ? result : null;
     },
   });
+  useLayoutEffect(() => {
+    if (!appEdits) return;
+    const update = (root: string) => {
+      if (root !== appRoot) return;
+      const writing = appEdits.pending.has(root);
+      setEditing(writing);
+      if (!writing) void retry();
+    };
+    setEditing(appEdits.pending.has(appRoot));
+    appEdits.listeners.add(update);
+    return () => {
+      appEdits.listeners.delete(update);
+    };
+  }, [appEdits, appRoot, retry]);
+  const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
+  const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
+  const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+    if (!appEdits?.live.current || appEdits.pending.has(appRoot)) return;
+    if (
+      pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
+      retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
+    ) {
+      ctx.report("Save or recover your edits to " + relativePath + " first.", null);
+      return;
+    }
+    appEdits.pending.add(appRoot);
+    for (const update of appEdits.listeners) update(appRoot);
+    try {
+      const saved = await bridge().writeWorkspaceText({
+        workspaceId,
+        relativePath,
+        text,
+        expectedContentHash,
+        localMainOnly: true,
+      });
+      if (!appEdits.live.current) return;
+      if (saved.status !== "written") {
+        ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
+      } else if (undo !== undefined) {
+        ctx.notice(
+          "Added the first line to " + relativePath + ".",
+          () => void edit(undo, saved.contentHash),
+        );
+      } else {
+        ctx.notice("Removed the added line from " + relativePath + ".");
+      }
+    } catch (cause) {
+      if (appEdits.live.current) ctx.report("Couldn’t update " + relativePath + ".", cause);
+    } finally {
+      appEdits.pending.delete(appRoot);
+      if (appEdits.live.current) for (const update of appEdits.listeners) update(appRoot);
+    }
+  };
+  const addDoctype = () => {
+    if (!repair || busy) return;
+    const { text, contentHash } = repair;
+    const newline = text.match(/\r\n?|\n/)?.[0] ?? "\n";
+    const fixed = text.replace(/^\uFEFF?/, (bom) => bom + "<!doctype html>" + newline);
+    void edit(fixed, contentHash, text);
+  };
   const open = async () => {
     if (!value || busy) return;
     const mine = requests.next();
-    setBusy(true);
+    setOpening(true);
     try {
       const app = await bridge().publishOwnerApp({
         action: "prepareLocal",
@@ -112,10 +190,12 @@ function OpenApp({
         details();
       }
     } finally {
-      if (requests.isCurrent(mine)) setBusy(false);
+      if (requests.isCurrent(mine)) setOpening(false);
     }
   };
-  const problem = readAppInspectionError(error);
+  const problem = repair
+    ? `To open this page, add <!doctype html> as the first line of ${relativePath}.`
+    : readAppInspectionError(error);
   const single = value?.capabilities.length === 1 ? value.capabilities[0] : null;
   const operation =
     single?.kind === "dataset" && single.operations.length === 1
@@ -160,12 +240,23 @@ function OpenApp({
             </p>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {problem ? (
-              <PrimaryButton onClick={() => void retry()}>Try again</PrimaryButton>
+            {repair && (
+              <PrimaryButton disabled={busy} onClick={addDoctype}>
+                Add missing line
+              </PrimaryButton>
+            )}
+            {repair ? (
+              <SecondaryButton disabled={busy} onClick={() => void retry()}>
+                Try again
+              </SecondaryButton>
+            ) : problem ? (
+              <PrimaryButton disabled={busy} onClick={() => void retry()}>
+                Try again
+              </PrimaryButton>
             ) : (
               value && (
                 <PrimaryButton onClick={() => void open()} disabled={busy}>
-                  {busy ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
+                  {opening ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
                 </PrimaryButton>
               )
             )}
@@ -380,9 +471,11 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       a.visible === b.visible &&
       same([
         "workspaceId",
+        "appEdits",
         "channel",
         "settings",
         "title",
+        "notice",
         "report",
         "refresh",
         "open",

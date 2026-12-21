@@ -1,10 +1,11 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, readFile, rename } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import {
@@ -16,10 +17,12 @@ import {
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  closeSettingsIfOpen,
   createCanvas,
   createCanvasList,
   createTempWorkspace,
   manageList,
+  openHomeHistory,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasFile,
@@ -121,6 +124,70 @@ test("@apps Create form makes no app on cancel, then saves a local form response
     await expect(cell).toHaveText(["River"]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@apps undo a doctype repair after restoring another file in History", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const html = "<title>Garden</title>";
+  const entry = () => readFile(path.join(temp.rootPath, "garden/index.html"), "utf8");
+  try {
+    await writeWorkspaceFiles(temp, [
+      { path: "garden/index.html", contents: html },
+      { path: "plan.txt", contents: "April" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
+    const widget = await placeCanvasApp(page, "garden");
+    const fix = widget.getByRole("button", { name: "Add missing line", exact: true });
+    const open = widget.getByRole("button", { name: "Open app", exact: true });
+    await fix.click();
+    await expect(open).toBeVisible();
+    expect(await entry()).toBe("<!doctype html>\n" + html);
+
+    // Restoring a different file reloads the canvas while the Undo notice stays.
+    const status = await page.evaluate(
+      async (input) => {
+        const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+        const { contentHash } = await api.readWorkspaceText(input);
+        if (!contentHash) throw new Error("Could not read plan.txt for the History edit.");
+        return (
+          await api.writeWorkspaceText({ ...input, expectedContentHash: contentHash, text: "May" })
+        ).status;
+      },
+      { workspaceId, relativePath: "plan.txt" },
+    );
+    expect(status).toBe("written");
+    const originalWidget = await widget.elementHandle();
+    const history = await openHomeHistory(page);
+    await history
+      .locator('[data-testid="engine-moment-open"][data-moment-path="plan.txt"]')
+      .first()
+      .click();
+    await expect(history.getByTestId("engine-diff-lines")).toContainText("May");
+    await history.getByTestId("engine-diff-restore-file").click();
+    await expect(history.getByTestId("engine-diff-undo-restore")).toBeVisible();
+    expect(await readFile(path.join(temp.rootPath, "plan.txt"), "utf8")).toBe("April");
+    await expect.poll(() => originalWidget.evaluate((element) => element.isConnected)).toBe(false);
+    await history.getByRole("button", { name: "Close", exact: true }).click();
+    await closeSettingsIfOpen(page);
+    await expect(open).toBeVisible();
+    await page.getByTestId("notice-center-toggle").click();
+    const notices = page.getByRole("dialog", { name: "Notices", exact: true });
+    await notices
+      .locator("[data-notice-row]")
+      .filter({ hasText: "Added the first line" })
+      .getByRole("button", { name: "Undo" })
+      .click();
+    if (await notices.isVisible()) await page.keyboard.press("Escape");
+    await expect(fix).toBeVisible();
+    expect(await entry()).toBe(html);
+    await expect(widget.getByTestId("app-view-webview")).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 

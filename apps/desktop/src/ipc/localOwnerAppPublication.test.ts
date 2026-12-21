@@ -110,13 +110,14 @@ function harness(active: string | null = null) {
   const datasetForWorkspace = vi.fn(async () => local);
   const launchLocalDataset = vi.fn(async () => "http://127.0.0.1:43211/bootstrap#handoff");
   const flushCapture = vi.fn(async () => ({ deferredWrites: ["app/draft.ts"] }));
+  const compile = vi.fn();
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace,
     approvedArtifacts: vi.fn(),
     launchLocalDataset,
     flushCapture,
     withAdapter: async (_workspace, work) => work(versionAdapter(active)),
-    compile: vi.fn(),
+    compile,
   });
   vi.mocked(prepareLocalAppPublication).mockResolvedValue({
     candidate,
@@ -135,6 +136,7 @@ function harness(active: string | null = null) {
     return result;
   };
   return {
+    compile,
     controller,
     operation,
     activate,
@@ -232,6 +234,59 @@ describe("local app publication review", () => {
     await expect(inspect("b".repeat(64))).rejects.toThrow("changed");
     expect(h.activate).not.toHaveBeenCalled();
   });
+  it("offers a doctype edit only for the inspected static Main entry in a private home", async () => {
+    const entryPath = "app/index.html";
+    const message = "Add <!doctype html> at the start of app/index.html.";
+    const inspect = async (
+      text: string,
+      workspace = {},
+      manifest = false,
+      active: string | null = null,
+    ) => {
+      const h = harness(active);
+      Object.assign(h.operation.workspace, { rootPath: "/home" }, workspace);
+      vi.mocked(prepareLocalAppPublication).mockImplementationOnce(async (_, deps) => {
+        const entry = { path: entryPath, bytes: Buffer.from(text), sha256: hash };
+        await deps.compile(
+          {
+            entryPath,
+            inputs: manifest ? [entry, { ...entry, path: "app/app.publish.json" }] : [entry],
+            bounds: { maxInputFiles: 4, maxInputBytes: 4096, maxOutputBytes: 4096 },
+          },
+          deps.signal,
+        );
+        throw new Error("Unreachable");
+      });
+      h.compile.mockRejectedValueOnce(new Error(message));
+      return h.handler(
+        {
+          action: "prepareLocal",
+          workspaceId: "w",
+          appRoot: "app",
+          versionId: "main",
+          opening: "inspect",
+        },
+        "caller",
+        h.operation,
+        null,
+        true,
+      );
+    };
+    const text = "\uFEFF<title>Garden</title>\r\n";
+    await expect(inspect(text)).resolves.toEqual({ kind: "missingDoctype", contentHash: hash });
+    for (const other of [
+      "<!doctype other>" + text,
+      "<!DOCTYPE>" + text,
+      "\0" + text,
+      "<!--nothing-->",
+    ])
+      await expect(inspect(other)).rejects.toThrow(message);
+    await expect(inspect(text, {}, true)).rejects.toThrow(message);
+    await expect(inspect(text, {}, false, "draft")).rejects.toThrow(message);
+    for (const workspace of [{ remote: {} }, { pausedRemote: {} }, { shareView: {} }])
+      await expect(inspect(text, workspace)).rejects.toThrow(message);
+  });
+
   it("returns a scrubbed inspection failure without approving the app", async () => {
     const h = harness();
     vi.mocked(prepareLocalAppPublication).mockRejectedValueOnce(

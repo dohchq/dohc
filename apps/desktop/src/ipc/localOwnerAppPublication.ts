@@ -4,6 +4,9 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { createHash, randomUUID } from "node:crypto";
+import { isUtf8 } from "node:buffer";
+import { writableLocalHome } from "../workspaces/shareWriteGate";
+import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
 import type { OwnerAppPublicationRequest } from "./ownerAppPublicationContract";
 import { OwnerAppPublicationResult, type StagedAppSummary } from "@dohc/cli/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -47,6 +50,33 @@ type SourceAdapter = AppPublicationPreparationDependencies["adapter"];
 
 /** The CLI's caller key. Agents use this door, so it never counts as the dohc window. */
 export const localOwnerCliCaller = (workspaceId: string) => `local-owner-cli:${workspaceId}`;
+
+// The compiler reports quirks mode for some malformed declarations too.
+// Offer a checked edit only for a static UTF-8 entry starting with an element.
+function missingDoctypeHash(
+  request: ClosedAppBuildRequest | undefined,
+  appRoot: string,
+  error: unknown,
+) {
+  const entry = appRoot + "/index.html";
+  if (
+    request?.entryPath !== entry ||
+    !(error instanceof Error) ||
+    error.message !== "Add <!doctype html> at the start of " + entry + "." ||
+    request.inputs.some((file) => file.path === appRoot + "/app.publish.json")
+  )
+    return;
+  const file = request.inputs.find((file) => file.path === entry);
+  if (
+    !file ||
+    file.bytes.length + "<!doctype html>\r\n".length > WORKSPACE_TEXT_EDITOR_MAX_BYTES ||
+    !isUtf8(file.bytes) ||
+    file.bytes.includes(0)
+  )
+    return;
+  const text = new TextDecoder().decode(file.bytes);
+  if (/^\s*<[a-z]/i.test(text) && !/<!\s*doctype/i.test(text)) return file.sha256;
+}
 
 const SOURCE_UNREAD = "dohc could not read this app's source.";
 
@@ -694,6 +724,7 @@ export function createLocalOwnerAppPublicationHandler<
         versionId === "main" &&
         !deps.appSource &&
         !!operation.workspace.rootPath;
+      let inspected: ClosedAppBuildRequest | undefined;
       const prepared = storedHistory
         ? await rebindHistory(storedHistory)
         : await deps
@@ -705,7 +736,10 @@ export function createLocalOwnerAppPublicationHandler<
                   datasetAdapter: adapter,
                   signal: operation.signal,
                   assertCurrent: current,
-                  compile: deps.compile,
+                  compile: (request, signal) => {
+                    if (opening === "inspect") inspected = request;
+                    return deps.compile(request, signal);
+                  },
                   deferredWrites: capture!.deferredWrites,
                   ...(deps.datasetCapability
                     ? {
@@ -723,9 +757,16 @@ export function createLocalOwnerAppPublicationHandler<
                 },
               ),
             )
-            .catch((error: unknown) => {
+            .catch(async (error: unknown) => {
               current();
               if (opening === "inspect" && !newCollection && !readCollectionsRefusal(error)) {
+                const hash = missingDoctypeHash(inspected, appRoot, error);
+                if (
+                  hash &&
+                  writableLocalHome(operation.workspace) &&
+                  (await activeVersionId()) === "main"
+                )
+                  return { kind: "missingDoctype" as const, contentHash: hash };
                 const scrub = createDiagnosticScrubber(operation.workspace.rootPath ?? []);
                 throw new AppInspectionError(
                   scrub(readError(error).words ?? "") || "Couldn’t check this app.",
@@ -735,6 +776,8 @@ export function createLocalOwnerAppPublicationHandler<
               return { staged: true as const };
             });
       current();
+      if (prepared && "kind" in prepared && prepared.kind === "missingDoctype")
+        return OwnerAppPublicationResult.parse(prepared);
       if (prepared && "staged" in prepared) {
         return await handle(
           { action: "stage", workspaceId, appRoot },
