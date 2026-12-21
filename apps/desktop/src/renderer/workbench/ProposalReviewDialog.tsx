@@ -254,6 +254,7 @@ export function ProposalReviewDialog(props: {
     setSettleError(null);
     setLiveRefusal(null);
     setLiveStopped(null);
+    setStoppingLive(false);
   }, [workspaceId, proposalId]);
   const load: LoadState =
     read.error !== null
@@ -355,7 +356,8 @@ export function ProposalReviewDialog(props: {
   );
 
   // Stops live editing for each refused file, as `dohc document stop` does.
-  // A file stopped before one fails leaves the refusal naming only the rest.
+  // A file stopped before one fails is said to have stopped, and the refusal
+  // names only the rest.
   const stopLive = useCallback(async () => {
     if (!liveRefusal || liveRefusal.length === 0) return;
     const token = liveToken.current();
@@ -376,6 +378,7 @@ export function ProposalReviewDialog(props: {
       } catch (error) {
         if (!liveToken.isCurrent(token)) return;
         setLiveRefusal(liveRefusal.filter((other) => !stopped.includes(other.path)));
+        setLiveStopped(stopped.length > 0 ? { paths: stopped, kept } : null);
         setSettleError(
           ipcErrorMessage(error, `dohc could not stop live editing for ${file.path}.`),
         );

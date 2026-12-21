@@ -241,7 +241,7 @@ describe("ProposalReviewDialog", () => {
     expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps the refusal for a file whose Stop failed", async () => {
+  it("keeps the refusal for a file whose Stop failed, and says which stopped", async () => {
     const user = userEvent.setup();
     bridgeMock.settleShareProposal.mockRejectedValueOnce(
       liveRefusal([
@@ -250,7 +250,7 @@ describe("ProposalReviewDialog", () => {
       ]),
     );
     bridgeMock.stopOwnerLiveDocument
-      .mockResolvedValueOnce({ keptEdits: "none" })
+      .mockResolvedValueOnce({ keptEdits: "kept" })
       .mockRejectedValueOnce(new Error("The server is not reachable."));
     renderDialog();
 
@@ -262,7 +262,9 @@ describe("ProposalReviewDialog", () => {
     expect(screen.getByTestId("proposal-review-live").textContent).toContain(
       "because docs/notes.md is being edited live.",
     );
-    expect(screen.queryByTestId("proposal-review-live-stopped")).toBeNull();
+    expect(screen.getByTestId("proposal-review-live-stopped").textContent).toBe(
+      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
+    );
   });
 
   it("drops an answer that belongs to a replaced window", async () => {
