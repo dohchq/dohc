@@ -5,8 +5,8 @@ import { isCanonicalBlobSha } from "./blobLogRoots";
 import type { SqliteDb } from "./types";
 
 // Bound the work of one transaction. This does not change file admission.
-const PART_BYTES = 1024 * 1024;
-const MAX_PARTS = 64;
+export const PART_BYTES = 1024 * 1024;
+export const MAX_PARTS = 64;
 
 export type FileParts = {
   readonly sha256: string;
@@ -24,8 +24,7 @@ export class FilePartsError extends Error {
   }
 }
 
-function inspectParts(db: SqliteDb, workspaceId: string, input: FileParts) {
-  if (!db.isTransaction) throw new Error("File parts require a relay transaction");
+export function snapshotFileParts(workspaceId: string, input: FileParts): FileParts {
   try {
     parseWorkspaceId(workspaceId);
   } catch {
@@ -54,18 +53,24 @@ function inspectParts(db: SqliteDb, workspaceId: string, input: FileParts) {
     throw new FilePartsError("invalid", "Part count does not match file length");
 
   const ordered: string[] = [];
-  const lengths = new Map<string, number>();
   for (let i = 0; i < count; i++) {
     const id = Object.hasOwn(partSha256s, i) ? partSha256s[i] : undefined;
     if (typeof id !== "string" || !isCanonicalBlobSha(id))
       throw new FilePartsError("invalid", "Invalid part digest");
-    const length = Math.min(PART_BYTES, byteLength - i * PART_BYTES);
-    if (lengths.has(id) && lengths.get(id) !== length)
+    if (i === count - 1 && byteLength % PART_BYTES !== 0 && ordered.includes(id))
       throw new FilePartsError("invalid", "One part cannot have two lengths");
     ordered.push(id);
-    lengths.set(id, length);
   }
 
+  return Object.freeze({ sha256, byteLength, partSha256s: Object.freeze(ordered) });
+}
+
+function inspectParts(db: SqliteDb, workspaceId: string, input: FileParts) {
+  if (!db.isTransaction) throw new Error("File parts require a relay transaction");
+  const { sha256, byteLength, partSha256s: ordered } = snapshotFileParts(workspaceId, input);
+  const lengths = new Map<string, number>();
+  for (const [i, id] of ordered.entries())
+    lengths.set(id, Math.min(PART_BYTES, byteLength - i * PART_BYTES));
   // The blob table is not STRICT. Check all rows before renewing any or
   // bringing a body into memory. Repeat PUTs cannot repair an existing row.
   const metadata = db.prepare(`SELECT
