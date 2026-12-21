@@ -13,6 +13,7 @@ import {
 import {
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
+  type MyShareChangeRow,
   type RefreshSharedViewPayload,
   type WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -89,6 +90,23 @@ const LEVEL_WORDS: Record<Access, string> = { view: "View", comment: "Comment", 
 const COLLISION_ROW = "share-collision-record";
 const NOT_READY_ROW = "share-editing-not-ready";
 const SEND_ROW = "share-send-result";
+const DELIVERY = "Pages and lists send automatically. Send all pending files for review.";
+function proposalOutcome({ state, accepted, files }: MyShareChangeRow) {
+  const outcome = state === "open" ? "waiting for review" : state;
+  if (accepted && accepted < files)
+    return `${accepted} of ${files} files accepted, the rest ${outcome}`;
+  if (accepted === undefined && files > 1 && (state === "declined" || state === "withdrawn"))
+    return `remaining files ${state}`;
+  return outcome;
+}
+
+function outsideMessage(count: number) {
+  return count === 1
+    ? "1 file was not sent because it is outside this share."
+    : count > 1
+      ? `${count} files were not sent because they are outside this share.`
+      : null;
+}
 const REOPEN =
   "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
 const NOOP = () => undefined;
@@ -472,7 +490,9 @@ function View(props: SharedWorkspaceViewProps) {
   const newest = proposals?.length
     ? proposals.reduce((latest, row) => (row.createdAtMs > latest.createdAtMs ? row : latest))
     : undefined;
-  const waiting = proposals?.filter((row) => row.state === "open").length ?? 0;
+  const waiting = proposals?.filter((row) => row !== newest && row.state === "open").length ?? 0;
+  const declined =
+    proposals?.filter((row) => row !== newest && row.state === "declined").length ?? 0;
   const savedRevision = useRef(0);
   const [savedHere, setSavedHere] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -493,7 +513,6 @@ function View(props: SharedWorkspaceViewProps) {
       clearIdentity(SEND_ROW);
     }
   }, [ended, damaged, otherAccount, levelCanSend, clearIdentity]);
-  const sendShareChangesRef = useRef<() => Promise<void>>(async () => undefined);
   const sendShareChanges = useCallback(async () => {
     if (admission.superseded || submittingShareChangesRef.current) return;
     if (!canSubmit.current) {
@@ -521,21 +540,11 @@ function View(props: SharedWorkspaceViewProps) {
       setSentRevision((value) => value + 1);
       setUnconfirmed(false);
       clearIdentity(SEND_ROW);
-      if (
-        result.submitted > 0 &&
-        !result.morePending &&
-        !result.skippedOutsideShare &&
-        savedRevision.current === saved
-      ) {
+      if (!result.morePending && !result.skippedOutsideShare && savedRevision.current === saved) {
         setSavedHere(false);
         clearKind("direct-write-stale", "direct-write-refused");
       }
-      const skippedText =
-        result.skippedOutsideShare === 1
-          ? "1 file was not sent because it is outside this share."
-          : result.skippedOutsideShare > 1
-            ? `${result.skippedOutsideShare} files were not sent because they are outside this share.`
-            : null;
+      const skippedText = outsideMessage(result.skippedOutsideShare);
       const moreText = result.morePending
         ? "More changes are waiting. Choose Send changes again to propose all pending files."
         : null;
@@ -555,13 +564,6 @@ function View(props: SharedWorkspaceViewProps) {
           identity: SEND_ROW,
           repeat: true,
           message: [sentText, message].filter(Boolean).join(" "),
-          action: result.morePending
-            ? {
-                label: "Propose all changes",
-                run: () => void sendShareChangesRef.current(),
-                stays: true,
-              }
-            : undefined,
         });
       } else {
         showSuccessNotice(sentText ?? "No file changes were submitted for review.");
@@ -582,6 +584,12 @@ function View(props: SharedWorkspaceViewProps) {
       void checkShareAccess();
       if (!canSubmit.current) return;
       setUnconfirmed(true);
+      setShareChangesSkipped((previous) =>
+        previous?.outsideShare
+          ? { ...previous, message: outsideMessage(previous.outsideShare)!, morePending: false }
+          : null,
+      );
+      clearIdentity(SEND_ROW);
       setSentRevision((value) => value + 1);
       reportShellError(
         "dohc could not confirm delivery. Check your proposals before sending again.",
@@ -607,7 +615,6 @@ function View(props: SharedWorkspaceViewProps) {
     granter,
     checkShareAccess,
   ]);
-  sendShareChangesRef.current = sendShareChanges;
   useShareDirectWrites({
     workspaceId,
     sharedView: true,
@@ -717,8 +724,10 @@ function View(props: SharedWorkspaceViewProps) {
     setHeading(target ?? null);
     setShowCollectionSchema(false);
   }, []);
+  const [openRequest, openNotices] = useState(0);
   const failedSaves = useDocumentSaveNotices({
     workspaceId,
+    openRequest,
     onTextWritten: () => {
       savedRevision.current++;
       if (canSubmit.current) setSavedHere(true);
@@ -916,10 +925,10 @@ function View(props: SharedWorkspaceViewProps) {
           ? SHARE_EDITING_NOT_READY_MESSAGE
           : membership
             ? canSendChanges
-              ? "Pages and lists send automatically. Send all pending files for review."
+              ? DELIVERY
               : ""
             : writable
-              ? `Shared view from ${granter}. Pages and lists send automatically. Send all pending files for review.`
+              ? `Shared view from ${granter}. ${DELIVERY}`
               : access === "comment"
                 ? `Shared view from ${granter}. You can comment. Ask ${view.granterEmail ?? "the owner"} for changes.`
                 : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
@@ -958,7 +967,7 @@ function View(props: SharedWorkspaceViewProps) {
                   {LEVEL_WORDS[access]}
                 </span>
               ) : null}
-              <span id="share-delivery" className="min-w-40 flex-1" title={status}>
+              <span id="share-delivery" className="min-w-40 flex-1">
                 {status}
               </span>
               {excluded.length > 0 ? (
@@ -990,7 +999,11 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {canSendChanges && (failedSaves || savedHere || unconfirmed) ? (
                 <span role="status" className="text-warning">
-                  {failedSaves ? "File save failed. Check Notices." : null}
+                  {failedSaves ? (
+                    <button type="button" onClick={() => openNotices((request) => request + 1)}>
+                      File save failed. Check Notices.
+                    </button>
+                  ) : null}
                   {savedHere && !failedSaves ? " File saved on this computer." : null}
                   {unconfirmed ? " Delivery unconfirmed. Check before sending again." : null}
                 </span>
@@ -1001,10 +1014,10 @@ function View(props: SharedWorkspaceViewProps) {
                 </button>
               ) : newest ? (
                 <span role="status">
-                  Latest proposal ({formatDayClock(newest.createdAtMs)}){" "}
-                  {newest.state === "open" ? "waiting for review" : newest.state}.
-                  {waiting > 0 && newest.state !== "open"
-                    ? ` ${waiting} waiting for review.`
+                  Latest proposal ({formatDayClock(newest.createdAtMs)}) {proposalOutcome(newest)}.
+                  {waiting > 0 ? ` ${waiting} waiting for review.` : null}
+                  {declined > 0
+                    ? ` ${declined} earlier ${declined === 1 ? "proposal" : "proposals"} with declined files.`
                     : null}
                 </span>
               ) : null}
@@ -1269,6 +1282,7 @@ function View(props: SharedWorkspaceViewProps) {
               <div data-testid="shared-view-notices" className="fixed bottom-2 right-3 z-30">
                 <NoticeCenter
                   workspaceId={workspaceId}
+                  openRequest={failedSaves ? openRequest : undefined}
                   host="corner"
                   activeAgentRun={null}
                   onOpenHistory={NOOP}

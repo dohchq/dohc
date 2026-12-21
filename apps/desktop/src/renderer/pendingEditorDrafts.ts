@@ -12,6 +12,7 @@ type PendingEditorDraft = {
   flush: DraftFlush;
   capture(): void;
   target?: () => PendingEditorDraftTarget;
+  saved?: () => boolean;
   retired: boolean;
 };
 const editors = new Set<PendingEditorDraft>();
@@ -37,8 +38,9 @@ export function registerPendingEditorDraft(
   flush: DraftFlush,
   capture: () => void,
   target?: () => PendingEditorDraftTarget,
+  saved?: () => boolean,
 ): () => void {
-  const editor: PendingEditorDraft = { pending, flush, capture, target, retired: false };
+  const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
   editors.add(editor);
   return () => {
     editor.retired = true;
@@ -79,7 +81,11 @@ export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      Promise.all(drafts.map((draft) => draft.flush())).then(() => pending().length === 0),
+      // A retiring editor may leave the registry after capturing a recovery
+      // copy. Check the original documents even if none are still pending.
+      Promise.all(drafts.map((draft) => draft.flush())).then(
+        () => drafts.every((draft) => draft.saved?.() !== false) && pending().length === 0,
+      ),
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), EDITOR_WRITE_STALL_MS);
       }),

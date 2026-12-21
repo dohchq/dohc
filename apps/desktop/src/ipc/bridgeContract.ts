@@ -5980,6 +5980,7 @@ export const MyShareChangeRow = z.object({
   state: ShareProposalState,
   createdAtMs: z.number().int().nonnegative(),
   files: z.number().int().nonnegative().max(MAX_SHARE_PROPOSAL_OPS),
+  accepted: z.number().int().nonnegative().max(MAX_SHARE_PROPOSAL_OPS).optional(),
 });
 export type MyShareChangeRow = z.infer<typeof MyShareChangeRow>;
 

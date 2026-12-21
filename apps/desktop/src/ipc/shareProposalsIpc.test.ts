@@ -307,6 +307,26 @@ describe("registered share proposal handlers", () => {
     expect(h.list).not.toHaveBeenCalled();
   });
 
+  it("keeps the accepted count when the owner declined the remaining files", async () => {
+    const h = await harness();
+    h.recipient();
+    h.listMine.mockResolvedValue([
+      {
+        proposalId: "proposal",
+        state: "declined",
+        createdAtMs: 1,
+        settledAtMs: 2,
+        ops: 2,
+        acceptedOps: 1,
+      },
+    ]);
+    await expect(h.invoke(shareProposalOperations.listMyShareChanges.channel)).resolves.toEqual({
+      proposals: [
+        { proposalId: "proposal", state: "declined", createdAtMs: 1, files: 2, accepted: 1 },
+      ],
+    });
+  });
+
   it("refuses to list, send or take back changes while another account is signed in, before relay work", async () => {
     const h = await harness();
     h.recipient();

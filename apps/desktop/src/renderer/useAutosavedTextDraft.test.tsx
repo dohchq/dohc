@@ -13,6 +13,7 @@ import {
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
+import { saveShareDrafts } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
@@ -182,10 +183,12 @@ describe("useAutosavedTextDraft", () => {
         expectedContentHash: "workspace-hash",
       });
       expect(loadStoredDrafts(Date.now())).toEqual([]);
+      const sending = saveShareDrafts("workspace");
       await act(async () => {
         heldWrite.reject(new Error("disk unavailable"));
         await document.localBuffer.settled();
       });
+      expect(await sending).toBe(false);
       await waitFor(() => {
         expect(recovery.result.current).toEqual([
           expect.objectContaining({ text: "last unsaved text\n" }),

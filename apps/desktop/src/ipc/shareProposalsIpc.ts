@@ -690,6 +690,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
             state: proposal.state,
             createdAtMs: proposal.createdAtMs,
             files: proposal.ops,
+            accepted: proposal.acceptedOps,
           })),
         });
       },

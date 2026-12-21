@@ -109,13 +109,16 @@ vi.mock("./shell/lazyViews", () => ({
 }));
 vi.mock("./workbench/NoticeCenter", () => ({
   NoticeCenter: (props: {
+    openRequest?: number;
+    onDismissWorkspaceError?: (id: string) => void;
     workspaceErrors?: readonly { id: string; message: string; target?: NoticeTarget }[];
     onOpenTarget?: (target: NoticeTarget, signal: AbortSignal) => Promise<string | null>;
   }) => (
-    <ul data-testid="notices">
+    <ul data-testid="notices" data-open={props.openRequest}>
       {props.workspaceErrors?.map((error) => (
         <li key={error.id}>
           {error.message}
+          <button onClick={() => props.onDismissWorkspaceError?.(error.id)}>Dismiss row</button>
           {error.target && props.onOpenTarget ? (
             <button
               type="button"
@@ -463,6 +466,55 @@ it("surfaces skippedOutsideShare and morePending when sending share changes", as
   const noticesText = screen.getByTestId("notices").textContent ?? "";
   expect(noticesText).toContain("2 files were not sent");
   expect(noticesText).not.toContain("No pending changes to send");
+  fake("submitShareChanges").mockRejectedValue(new Error("Lost reply"));
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+  await screen.findByText(/Delivery unconfirmed/);
+  expect(skipped.textContent).toContain("2 files were not sent");
+  expect(skipped.textContent).not.toContain("More changes are waiting.");
+  expect(screen.getByTestId("notices").textContent).not.toContain("More changes are waiting.");
+});
+
+it("restores a dismissed file failure from the shared banner", async () => {
+  fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  act(() => reportTextSave(ID, "Notes.md", { retry: () => false }));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
+  expect(screen.queryByTestId("notices")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /File save failed/ }));
+  expect((await screen.findByTestId("notices")).dataset.open).toBe("1");
+  fireEvent.click(screen.getByRole("button", { name: "Open row" }));
+  await waitFor(() => expect(inspector().dataset.path).toBe("Notes.md"));
+});
+
+it("clears a local save after Send confirms no file changes are waiting", async () => {
+  fake("submitShareChanges").mockResolvedValue({
+    ok: true,
+    submitted: 0,
+    capturedLocalChanges: 0,
+    skippedOutsideShare: 0,
+    morePending: false,
+  });
+  render(show(withShare({ access: "edit" })));
+  await screen.findByRole("button", { name: "Notes.md" });
+  act(() => reportTextSave(ID, "Plan.txt", null, "Original"));
+  expect(screen.getByText(/File saved on this computer/)).toBeTruthy();
+  fireEvent.click(screen.getByTestId("shared-view-send-changes"));
+  await waitFor(() => expect(screen.queryByText(/File saved on this computer/)).toBeNull());
+});
+
+it("keeps earlier declines visible beside the latest mixed result", async () => {
+  fake("listMyShareChanges").mockResolvedValue({
+    proposals: [
+      { proposalId: "a", state: "declined", files: 1, createdAtMs: 100 },
+      { proposalId: "b", state: "declined", files: 2, accepted: 1, createdAtMs: 300 },
+    ],
+  });
+  render(show(withShare({ access: "view" })));
+  await screen.findByText(/Latest proposal .*1 of 2 files accepted.*rest declined/i);
+  expect(screen.getByTestId("shared-view-banner").textContent).toContain(
+    "1 earlier proposal with declined files",
+  );
 });
 
 it("shows Send changes for Edit workspace members and folder-rule Edit members, respecting per-path reach", async () => {

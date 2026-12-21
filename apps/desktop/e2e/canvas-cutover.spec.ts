@@ -208,6 +208,7 @@ type Bridge = Pick<
   | "createRelayShare"
   | "listChatChannels"
   | "listShareProposals"
+  | "readShareProposalChanges"
   | "readShareProposalFileContent"
   | "settleShareProposal"
   | "listRelayShares"
@@ -705,6 +706,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/shared.md", contents: "# Shared note\n\nOwner draft.\n" },
       { path: "notes/plan.txt", contents: "Initial plan line.\n" },
+      { path: "notes/supplies.txt", contents: "Paper\n" },
       {
         path: "tasks/collection.yaml",
         contents:
@@ -770,7 +772,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
           workspaceId,
           recipientEmail,
-          paths: ["notes/shared.md", "notes/plan.txt", "tasks"],
+          paths: ["notes/shared.md", "notes/plan.txt", "notes/supplies.txt", "tasks"],
           access: "edit",
         }),
       { workspaceId: OWNER_WS, recipientEmail: `${RECIPIENT}@dohc.test` },
@@ -845,6 +847,16 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       expect(editShareRoot).toBeTruthy();
       await editPage
         .getByRole("navigation", { name: "Shared files" })
+        .getByRole("button", { name: "notes/supplies.txt", exact: true })
+        .click();
+      await editPage.getByRole("textbox").first().click();
+      await editPage.keyboard.type("Blue ");
+      await editPage.keyboard.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+      await expect
+        .poll(() => readFile(join(editShareRoot, "notes/supplies.txt"), "utf8"))
+        .toContain("Blue ");
+      await editPage
+        .getByRole("navigation", { name: "Shared files" })
         .getByRole("button", { name: "notes/plan.txt", exact: true })
         .click();
       const textEditor = editPage.getByRole("textbox").first();
@@ -884,7 +896,7 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
       await expect
         .poll(() => readFile(join(editShareRoot, "notes/plan.txt"), "utf8"))
         .toContain("Last detail.");
-      await expect(reopenedEdit.getByText(/Sent 1 change to /iu).first()).toBeVisible({
+      await expect(reopenedEdit.getByText(/Sent 2 changes to /iu).first()).toBeVisible({
         timeout: 20_000,
       });
       await expect(reopenedEdit.getByTestId("shared-view-banner")).toContainText(
@@ -894,20 +906,16 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         .poll(
           () =>
             owner!.page.evaluate(async (workspaceId) => {
-              const listed = await (
-                window as unknown as { dohcDesktop: Bridge }
-              ).dohcDesktop.listShareProposals({ workspaceId });
+              const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
+              const listed = await api.listShareProposals({ workspaceId });
               const proposal = listed.proposals[0];
               if (!proposal) return null;
-              return (
-                await (
-                  window as unknown as { dohcDesktop: Bridge }
-                ).dohcDesktop.readShareProposalFileContent({
-                  workspaceId,
-                  proposalId: proposal.proposalId,
-                  opIndex: 0,
-                })
-              ).incomingText;
+              const request = { workspaceId, proposalId: proposal.proposalId };
+              const { files } = await api.readShareProposalChanges(request);
+              const plan = files.find((file) => file.path === "notes/plan.txt");
+              if (!plan) return null;
+              return (await api.readShareProposalFileContent({ ...request, opIndex: plan.opIndex }))
+                .incomingText;
             }, OWNER_WS),
           { timeout: 30_000 },
         )
@@ -920,16 +928,25 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
         const { proposals } = await api.listShareProposals({ workspaceId });
         if (proposals.length !== 1) throw Error("Expected one proposal after one Send");
-        return api.settleShareProposal({
-          workspaceId,
-          proposalId: proposals[0]!.proposalId,
-          decision: "decline",
+        const request = { workspaceId, proposalId: proposals[0]!.proposalId };
+        const { files } = await api.readShareProposalChanges(request);
+        const plan = files.find((file) => file.path === "notes/plan.txt");
+        if (!plan) throw Error("Missing plan");
+        const first = await api.settleShareProposal({
+          ...request,
+          decision: "accept",
+          opIndices: [plan.opIndex],
         });
+        if (first.state !== "open") throw Error("Expected supplies to remain open");
+        return api.settleShareProposal({ ...request, decision: "decline" });
       }, OWNER_WS);
       expect(answer.state).toBe("declined");
       editDesktop = await launchDesktopApp({ workspace: editTemp });
       const declined = editDesktop.page.getByTestId("shared-view-banner");
-      await expect(declined).toContainText(/Latest proposal .*declined/, { timeout: 60_000 });
+      await expect(declined).toContainText(
+        /Latest proposal .*1 of 2 files accepted, the rest declined/,
+        { timeout: 60_000 },
+      );
       await declined.screenshot({ path: test.info().outputPath("proposal-declined.png") });
     } finally {
       await cleanupDesktopWorkspace(editDesktop, editTemp);
