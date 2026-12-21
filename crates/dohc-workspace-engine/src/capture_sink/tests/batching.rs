@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn only_contiguous_added_text_within_budget_enters_preparation() {
+    let scratch = ScratchDir::new().unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let added = |path: &str, media_type, size| CaptureOp::Ingest {
+        path: path.to_owned(),
+        size,
+        sha256: "advisory".into(),
+        mtime_ms: 0,
+        media_type,
+        reason: IngestReason::Added,
+    };
+    let text = |path: &str| added(path, "text/markdown", 1);
+    for path in ["a.md", "b.md", "c.md"] {
+        write_file(scratch.path(), path, b"x");
+    }
+    let ops = [
+        text("a.md"),
+        text("b.md"),
+        CaptureOp::Retire {
+            path: "old.md".into(),
+        },
+    ];
+    let Some(BatchIngestResult::Committed(results)) = sink.ingest_batch(&ops) else {
+        panic!("expected prefix")
+    };
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(Result::is_ok));
+    let budget = MAX_CAPTURE_INGEST_BATCH_BYTES as u64;
+    for barrier in [
+        added("image.png", "image/png", 1),
+        added("a.md", "text/markdown", budget + 1),
+        text(".DOHC-ACCESS"),
+    ] {
+        assert!(sink.ingest_batch(&[barrier, text("c.md")]).is_none());
+    }
+    assert!(
+        sink.ingest_batch(&[text("c.md"), added("a.md", "text/markdown", budget)])
+            .is_none()
+    );
+    assert!(snapshot(&db, "c.md").is_none());
+}
+
+#[test]
 fn parallel_root_mismatch_discards_an_already_prepared_prefix() {
     use std::sync::atomic::{AtomicBool, Ordering};
 

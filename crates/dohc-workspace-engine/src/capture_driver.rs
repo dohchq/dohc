@@ -3161,6 +3161,7 @@ struct ApplyRunContext<'a> {
 }
 
 struct CaptureThreadOutcome {
+    unchanged_non_ownable: BTreeSet<String>,
     plan: ReconcilePlan,
     result: CaptureApplyResult,
     deferred_writes: DeferredWrites,
@@ -3747,6 +3748,7 @@ async fn apply_bound_run_with_handle(
                 pending_placement_paths: sink.take_pending_placement_paths(),
                 provenance: sink.provenance_mut().clone(),
                 rules: sink.files_policy().clone(),
+                unchanged_non_ownable: sink.unchanged_non_ownable,
             });
         });
     let applied: Option<CaptureThreadOutcome> = match apply_thread {
@@ -3758,6 +3760,7 @@ async fn apply_bound_run_with_handle(
         Err(_) => None,
     };
     let Some(CaptureThreadOutcome {
+        unchanged_non_ownable,
         plan,
         mut result,
         mut deferred_writes,
@@ -3978,10 +3981,18 @@ async fn apply_bound_run_with_handle(
     // retained loop above (which reports its retires via not_owned_paths).
     // Gating on applied_paths alone left the renderer permanently stale for
     // exactly those moments.
-    if !result.applied_paths.is_empty() || !result.not_owned_paths.is_empty() {
+    // An oversized file with no head to retire settles the manifest but
+    // records no moment. Keep the complete receipt for acknowledgement.
+    let mut announced = std::borrow::Cow::Borrowed(&result.not_owned_paths);
+    if !unchanged_non_ownable.is_empty() {
+        announced
+            .to_mut()
+            .retain(|path| !unchanged_non_ownable.contains(path));
+    }
+    if !result.applied_paths.is_empty() || !announced.is_empty() {
         events.emit(
             CAPTURE_MOMENT_RECORDED_EVENT,
-            moment_recorded_payload(workspace_id, &result.applied_paths, &result.not_owned_paths),
+            moment_recorded_payload(workspace_id, &result.applied_paths, &announced),
         );
     }
     let completed = result.completed();

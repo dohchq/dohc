@@ -15,6 +15,10 @@ pub const MAX_CAPTURE_TEXT_BYTES: u64 = 10 * 1024 * 1024;
 /// this cap is not engine-ownable in any representation.
 pub const MAX_CAPTURE_BINARY_BYTES: u64 = 10 * 1024 * 1024;
 
+pub(crate) fn exceeds_capture_caps(size: u64) -> bool {
+    size > MAX_CAPTURE_TEXT_BYTES.max(MAX_CAPTURE_BINARY_BYTES)
+}
+
 /// What to do when a file exceeds [`ScanBounds::max_file_bytes`]. The TS capture
 /// path is tolerant — an over-cap file is skipped from the tracked listing, not
 /// a hard failure (`workspaceEngineCapture.ts` demotes/skips over-cap content) —

@@ -177,6 +177,8 @@ fn non_ownable_ingest_spares_a_ydoc_head_but_retires_a_capture_head() {
         IngestOutcome::NotOwned
     ));
 
+    assert!(sink.unchanged_non_ownable.contains("notes/settled.md"));
+    assert!(!sink.unchanged_non_ownable.contains("notes/plain.md"));
     assert!(
         snapshot(&db, "notes/settled.md").is_some(),
         "a settled Y.Doc head must survive a not-engine-ownable ingest"

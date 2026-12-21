@@ -140,7 +140,7 @@ pub trait CaptureSink {
     }
 
     /// Try one bounded all-ingest prefix. `None` asks the capture loop to use
-    /// the ordinary per-operation contract for the whole plan. A committed
+    /// the ordinary contract for the first op, then try again. A committed
     /// result is one durability boundary; its non-empty outcomes must align
     /// with a prefix of `ops`. An uncertain result likewise consumes a
     /// non-empty prefix, but certifies no commit and therefore receives no
@@ -341,7 +341,6 @@ pub fn apply_reconcile_plan_cancellable(
     let mut waiting = ops.len();
     let mut waits_known = true;
     let mut cursor = 0;
-    let mut try_batch = true;
     while cursor < ops.len() {
         if cancel.is_cancelled() {
             receipt.fail_all(&ops[cursor..]);
@@ -369,7 +368,16 @@ pub fn apply_reconcile_plan_cancellable(
         }
         let marker_write = crate::is_access_marker(ops[cursor].path())
             && matches!(&ops[cursor], CaptureOp::Ingest { .. });
-        if try_batch && !alone && !marker_write {
+        if !alone
+            && !marker_write
+            && matches!(
+                ops[cursor],
+                CaptureOp::Ingest {
+                    reason: IngestReason::Added,
+                    ..
+                }
+            )
+        {
             match sink.ingest_batch(&ops[cursor..waiting]) {
                 Some(BatchIngestResult::Committed(outcomes)) => {
                     let count = outcomes.len();
@@ -397,7 +405,7 @@ pub fn apply_reconcile_plan_cancellable(
                     cursor += attempted;
                     continue;
                 }
-                None => try_batch = false,
+                None => {}
             }
         }
 
@@ -454,7 +462,7 @@ fn valid_batch_prefix(ops: &[CaptureOp], count: usize) -> bool {
         && count <= ops.len()
         && ops[..count]
             .iter()
-            .all(|op| matches!(op, CaptureOp::Ingest { .. }))
+            .all(|op| matches!(op, CaptureOp::Ingest { path, reason: IngestReason::Added, .. } if !crate::is_access_marker(path)))
 }
 
 enum Applied {

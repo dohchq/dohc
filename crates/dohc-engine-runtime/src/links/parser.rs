@@ -170,6 +170,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
     let mut out = Vec::new();
     // Independent scans keep a malformed Markdown label from hiding wikilinks.
     for wiki_only in [true, false] {
+        let (mut trimmed_start, mut line_end) = (0, 0);
         let mut i = 0;
         while i < b.len() {
             if (wiki_only && !b[i..].starts_with(b"[[")) || mask[i] || b[i] != b'[' || escaped(b, i)
@@ -282,14 +283,16 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                 if out.len() == MAX_OCCURRENCES {
                     return Err(());
                 }
-                let start_line = text[..i].rfind(['\n', '\r']).map_or(0, |n| n + 1);
-                let line_end = text[i..].find(['\n', '\r']).map_or(text.len(), |n| i + n);
-                let line = &text[start_line..line_end];
-                let trimmed = line.trim_start();
-                let trim_bytes = line.len() - trimmed.len();
+                // Each pass moves forward. Even a multiline label can only
+                // leave this line, never return to it.
+                if i >= line_end {
+                    let start = text[..i].rfind(['\n', '\r']).map_or(0, |n| n + 1);
+                    line_end = text[i..].find(['\n', '\r']).map_or(text.len(), |n| i + n);
+                    trimmed_start = line_end - text[start..line_end].trim_start().len();
+                }
                 let link_chars = text[i..end.min(line_end)].chars().take(161).count();
                 let context = (160 - link_chars.min(160)) / 2;
-                let before = &text[start_line + trim_bytes..i];
+                let before = &text[trimmed_start..i];
                 let window_start = if context == 0 {
                     i
                 } else {
@@ -297,16 +300,14 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                         .char_indices()
                         .rev()
                         .nth(context - 1)
-                        .map_or(start_line + trim_bytes, |(n, _)| {
-                            start_line + trim_bytes + n
-                        })
+                        .map_or(trimmed_start, |(n, _)| trimmed_start + n)
                 };
                 let window_end = text[window_start..line_end]
                     .char_indices()
                     .nth(160)
                     .map_or(line_end, |(n, _)| window_start + n);
                 let mut snippet = String::new();
-                if window_start > start_line + trim_bytes {
+                if window_start > trimmed_start {
                     snippet.push('…');
                 }
                 let highlight_start =
@@ -340,6 +341,32 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snippets_follow_each_pass_across_line_breaks_and_utf16_pairs() {
+        let text = "\u{3000}😀 [x](a) [[b]]\r\n  [[c]] [d](e)\r [f\ng](h) [[i]]";
+        let links = extract(text).unwrap();
+        let expected = [
+            (1, "😀 [x](a) [[b]]", 3, 9),
+            (1, "😀 [x](a) [[b]]", 10, 15),
+            (2, "[[c]] [d](e)", 0, 5),
+            (2, "[[c]] [d](e)", 6, 12),
+            (3, "[f", 0, 2),
+            (4, "g](h) [[i]]", 6, 11),
+        ];
+        assert_eq!(links.len(), expected.len());
+        for (link, expected) in links.iter().zip(expected) {
+            assert_eq!(
+                (
+                    link.line,
+                    link.snippet.as_str(),
+                    link.highlight_start,
+                    link.highlight_end
+                ),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn refuses_instead_of_certifying_a_truncated_document() {
         assert!(extract(&"[[a]] ".repeat(MAX_OCCURRENCES + 1)).is_err());

@@ -438,12 +438,105 @@ pub fn disk_spelling(root: &Path, relative: &str) -> std::io::Result<Option<Stri
     disk_spelling_in(&root, &root.join(relative))
 }
 
+/// Exact spelling checks for one page of writes. Only requested names are
+/// retained, regardless of how many siblings a directory contains.
+#[derive(Default)]
+pub struct PageDiskSpellings {
+    #[cfg(unix)]
+    folders: BTreeMap<PathBuf, PageFolder>,
+}
+
+impl PageDiskSpellings {
+    pub fn new(_paths: &[&String]) -> Self {
+        #[cfg(not(unix))]
+        {
+            Self::default()
+        }
+        #[cfg(unix)]
+        {
+            let mut page = Self::default();
+            for path in _paths {
+                let mut folder = PathBuf::new();
+                for component in Path::new(path).components() {
+                    let name = component.as_os_str();
+                    page.folders
+                        .entry(folder.clone())
+                        .or_default()
+                        .requested
+                        .insert(name.to_owned());
+                    folder.push(name);
+                }
+            }
+            page
+        }
+    }
+
+    /// Only an exact, current hit can bypass alias resolution. Recheck
+    /// containment and every component even when a sibling was just seen.
+    pub fn matches(&self, root: &Path, relative: &str) -> bool {
+        let Ok(root) = root.canonicalize() else {
+            return false;
+        };
+        matches!(resolve_spelling(&root, &root.join(relative), Some(self)), Ok(Some(stored)) if stored == relative)
+    }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct PageFolder {
+    requested: BTreeSet<std::ffi::OsString>,
+    listed: std::sync::OnceLock<Option<(FolderStamp, BTreeSet<std::ffi::OsString>)>>,
+}
+
+#[cfg(unix)]
+type FolderStamp = (u64, u64, i64, i64, i64, i64);
+
+#[cfg(unix)]
+impl PageFolder {
+    fn contains(&self, dir: &Path, name: &std::ffi::OsStr) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = || {
+            let m = std::fs::symlink_metadata(dir).ok()?;
+            m.is_dir().then(|| {
+                (
+                    m.dev(),
+                    m.ino(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec(),
+                )
+            })
+        };
+        let listed = self.listed.get_or_init(|| {
+            let before = stamp()?;
+            let mut names = BTreeSet::new();
+            for entry in std::fs::read_dir(dir).ok()? {
+                let entry = entry.ok()?.file_name();
+                if self.requested.contains(&entry) {
+                    names.insert(entry);
+                }
+            }
+            Some((before, names))
+        });
+        matches!(listed, Some((before, names)) if names.contains(name) && Some(*before) == stamp())
+    }
+}
+
 /// [`disk_spelling`] for an absolute `path`, below a canonical `root`. Windows
 /// names each folder as the disk stores it. macOS does only on disks that can
 /// tell it, and Linux keeps the spelling it was given, so on a folder that
 /// ignores case, such as a Windows drive under WSL, `Notes.md` reaches `notes.md`
 /// and keeps its own spelling. There each name comes from its folder.
 pub(crate) fn disk_spelling_in(root: &Path, path: &Path) -> std::io::Result<Option<String>> {
+    resolve_spelling(root, path, None)
+}
+
+fn resolve_spelling(
+    root: &Path,
+    path: &Path,
+    _page: Option<&PageDiskSpellings>,
+) -> std::io::Result<Option<String>> {
     let Ok(file) = path.canonicalize() else {
         return Ok(None);
     };
@@ -456,8 +549,9 @@ pub(crate) fn disk_spelling_in(root: &Path, path: &Path) -> std::io::Result<Opti
     for name in below.components() {
         #[cfg(unix)]
         let name = {
+            let entries = _page.and_then(|page| page.folders.get(lookup.strip_prefix(root).ok()?));
             lookup.push(name);
-            match stored_leaf_name(&lookup) {
+            match stored_leaf_name(&lookup, entries) {
                 Ok(name) => name,
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(error) => return Err(error),
@@ -511,12 +605,15 @@ pub(crate) fn may_share_entry_in(root: &Path, a: &Path, b: &Path) -> bool {
 /// searched but not listed gives an error, except on macOS, where
 /// `canonicalize` already gave the stored name.
 #[cfg(unix)]
-fn stored_leaf_name(path: &Path) -> std::io::Result<std::ffi::OsString> {
+fn stored_leaf_name(path: &Path, page: Option<&PageFolder>) -> std::io::Result<std::ffi::OsString> {
     use std::os::unix::fs::MetadataExt;
     let (Some(folder), Some(leaf)) = (path.parent(), path.file_name()) else {
         return Err(ErrorKind::InvalidInput.into());
     };
     let file = std::fs::symlink_metadata(path)?;
+    if !file.is_symlink() && page.is_some_and(|entries| entries.contains(folder, leaf)) {
+        return Ok(leaf.to_owned());
+    }
     let names = std::fs::read_dir(folder).and_then(|entries| {
         entries
             .map(|entry| entry.map(|entry| entry.file_name()))
@@ -587,6 +684,9 @@ pub struct ReconcileController {
     /// Paths whose record may exist, tracked by the manifest or not. A scan
     /// that finds an untracked one's file gone plans its retire.
     retire_candidates: BTreeSet<String>,
+    /// Acknowledged non-owned paths still too large for either capture format.
+    /// Never persisted or used as a source of content or stat hints.
+    oversized: BTreeSet<String>,
     /// Moves whenever an entry's (size, sha256, mtime) pairing may have
     /// changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
@@ -615,6 +715,7 @@ impl ReconcileController {
     pub fn new() -> Self {
         ReconcileController {
             manifest: ScanManifest::empty(),
+            oversized: BTreeSet::new(),
             generation: ScanGeneration::default(),
             dirty: true,
             dirty_epoch: 1,
@@ -657,6 +758,7 @@ impl ReconcileController {
         ReconcileController {
             manifest,
             generation,
+            oversized: BTreeSet::new(),
             dirty: true,
             dirty_epoch: 1,
             outstanding: false,
@@ -776,12 +878,22 @@ impl ReconcileController {
             return Err(FilesError::StaleReconcilePlan);
         }
         let scan_started_ms = now_ms();
-        let mut listing = match scanner.scan_with_prior(root, &self.manifest, token)? {
-            // Cancelled mid-scan: commit nothing. Dirty and generation stay put
-            // — the state is consistent and the work is resumable.
-            ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
-            ScanOutcome::Completed(listing) => listing,
-        };
+        let mut listing =
+            match scanner.scan_for_capture(root, &self.manifest, &self.oversized, token)? {
+                // Cancelled mid-scan: commit nothing. Dirty and generation stay put
+                // — the state is consistent and the work is resumable.
+                ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
+                ScanOutcome::Completed(listing) => listing,
+            };
+
+        // Forget absences, failures, evictions and size transitions. Only
+        // this scan's skipped paths plus new acknowledgements can survive.
+        self.oversized = listing
+            .skipped
+            .iter()
+            .filter(|entry| entry.reason == crate::SkipReason::Unowned)
+            .map(|entry| entry.path.clone())
+            .collect();
 
         // Clamp every observed mtime to what the manifest may pair with this
         // scan's hashes ([`recordable_mtime_ms`], the racy-write fence).
@@ -984,6 +1096,17 @@ impl ReconcileController {
             }
             if not_owned.contains(op.path()) {
                 next.remove(op.path());
+                // A failed rename may still need the destination's real hash
+                // to retry the old spelling's retire. Markers always run.
+                if let CaptureOp::Ingest { path, size, .. } = op
+                    && crate::bounds::exceeds_capture_caps(*size)
+                    && !is_access_marker(path)
+                    && !plan.degraded
+                    && result.failed_applies.is_empty()
+                    && result.deferred_retires.is_empty()
+                {
+                    self.oversized.insert(path.clone());
+                }
                 continue;
             }
             if deferred.contains(op.path()) {
@@ -1537,6 +1660,40 @@ mod stored_name_tests {
             |name| name.to_str().map(crate::floor::fold_segment).as_deref() == Some(&*folded),
             |name| same.iter().any(|same| OsStr::new(same) == name),
         )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn page_spelling_rechecks_renames_and_containment() {
+        use super::PageDiskSpellings;
+        use std::fs;
+        let scratch = dohc_test_scratch::ScratchDir::new_named("spelling").unwrap();
+        let root = scratch.path();
+        let paths = [
+            "notes/A.md",
+            "notes/a.md",
+            "notes/é.md",
+            "notes/e\u{301}.md",
+        ]
+        .map(String::from);
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::write(root.join(&paths[0]), b"a").unwrap();
+        fs::write(root.join(&paths[2]), b"b").unwrap();
+        let page = PageDiskSpellings::new(&paths.iter().collect::<Vec<_>>());
+        let check = || {
+            for path in &paths {
+                let exact =
+                    matches!(super::disk_spelling(root, path), Ok(Some(name)) if name == *path);
+                assert_eq!(page.matches(root, path), exact, "{path}");
+            }
+        };
+        check();
+        fs::rename(root.join(&paths[0]), root.join(&paths[1])).unwrap();
+        check();
+        fs::rename(root.join("notes"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("moved"), root.join("notes")).unwrap();
+        check();
+        assert!(!page.matches(root, &paths[1]));
     }
 
     #[test]

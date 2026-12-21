@@ -1586,10 +1586,11 @@ fn heads_on_disk<'a>(
 ) -> Vec<(&'a String, String)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
+    let spellings = dohc_engine_files::reconcile::PageDiskSpellings::new(paths);
     let look = || {
         let mut seen = Vec::new();
         while let Some(&path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if matches!(disk_spelling(root_dir, path), Ok(Some(stored)) if stored == *path)
+            if spellings.matches(root_dir, path)
                 && let Ok(Some(sha)) =
                     dohc_engine_files::materialize::write_precondition_sha256(root_dir, path)
             {

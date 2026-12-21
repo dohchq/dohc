@@ -363,6 +363,7 @@ pub struct StoreCaptureSink {
     /// The driver announces them after the run.
     automation_claims: std::cell::RefCell<Vec<AutomationClaim>>,
     pending_placement_paths: std::cell::RefCell<Vec<CapturePlacementPath>>,
+    pub(crate) unchanged_non_ownable: BTreeSet<String>,
     /// Lazily loaded-or-created on the first secret capture (TS parity:
     /// `loadSecretDataKey` create branch) so workspaces without secrets never
     /// mint a key file.
@@ -507,6 +508,7 @@ impl StoreCaptureSink {
             policy_held: std::cell::Cell::new(false),
             automation_claims: std::cell::RefCell::new(Vec::new()),
             pending_placement_paths: std::cell::RefCell::new(Vec::new()),
+            unchanged_non_ownable: BTreeSet::new(),
             secret_key: None,
             secret_key_failure: None,
             self_writes,
@@ -1104,6 +1106,7 @@ impl StoreCaptureSink {
         summary: Option<String>,
     ) -> Result<(), CaptureError> {
         self.retire_head_with(path, only_if_text_head, summary, true, false, None, None)
+            .map(|_| ())
     }
 
     /// Retire a head because its file is gone. The actor confirms the absence
@@ -1117,6 +1120,7 @@ impl StoreCaptureSink {
         seen_sha256: Option<&str>,
     ) -> Result<(), CaptureError> {
         self.retire_head_with(path, false, summary, true, true, seen_sha256, None)
+            .map(|_| ())
     }
 
     /// A deleted file's head waits while its document is open: the session
@@ -1220,7 +1224,7 @@ impl StoreCaptureSink {
             None,
             Some(to),
         ) {
-            Ok(()) => Ok(RespelledRetire::Retired),
+            Ok(_) => Ok(RespelledRetire::Retired),
             Err(RESPELLED_RETIRE_WAITS) => Ok(RespelledRetire::Waits),
             Err(error) => Err(error),
         }
@@ -1236,7 +1240,7 @@ impl StoreCaptureSink {
         confirm_absent: bool,
         seen_sha256: Option<&str>,
         respelled_to: Option<&Respelling>,
-    ) -> Result<(), CaptureError> {
+    ) -> Result<bool, CaptureError> {
         let root_guard = self.root_guard()?;
         let input = CaptureRetire {
             workspace_id: self.workspace_id.clone(),
@@ -1285,11 +1289,11 @@ impl StoreCaptureSink {
                             released_hold: result.released_capture_hold,
                         });
                 }
-                Ok(())
+                Ok(!result.deduped && result.retired.is_some_and(|retired| !retired.deduped))
             }
             // A name the store refuses to address can never hold a head;
             // there is nothing to retire.
-            Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => Ok(()),
+            Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => Ok(false),
             Err(RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { .. }))
                 if respelled_to.is_some() =>
             {
@@ -1554,24 +1558,6 @@ impl StoreCaptureSink {
         }
     }
 
-    fn ingest_single_added_op(&mut self, op: &CaptureOp) -> BatchIngestResult {
-        let CaptureOp::Ingest {
-            path,
-            size,
-            sha256,
-            media_type,
-            reason,
-            ..
-        } = op
-        else {
-            unreachable!("the batch path only receives Added ingests");
-        };
-        match self.ingest(path, *size, sha256, media_type, *reason) {
-            Ok(outcome) => BatchIngestResult::Committed(vec![Ok(outcome)]),
-            Err(_) => BatchIngestResult::Uncertain { attempted: 1 },
-        }
-    }
-
     fn commit_added_text_batch(&self, batch: Vec<PreparedTextCapture>) -> BatchIngestResult {
         #[cfg(feature = "harness")]
         let mut phase = dohc_engine_storage::capture_phase::Phase::new(
@@ -1664,6 +1650,7 @@ impl StoreCaptureSink {
                             Ok(IngestOutcome::Captured { size, sha256 })
                         }
                         Err(RuntimeError::CaptureFileHeld { .. }) => {
+                            self.self_writes.clear_path(&self.workspace_id, &path);
                             Ok(IngestOutcome::Held { size, sha256 })
                         }
                         Err(_) => Err(INGEST_FAILED),
@@ -1714,45 +1701,44 @@ impl StoreCaptureSink {
 
 impl CaptureSink for StoreCaptureSink {
     fn ingest_batch(&mut self, ops: &[CaptureOp]) -> Option<BatchIngestResult> {
-        if ops.len() < 2
-            || ops.iter().any(|op| {
-                !matches!(
-                    op,
-                    CaptureOp::Ingest {
-                        reason: IngestReason::Added,
-                        ..
-                    }
-                )
-            })
-        {
+        if ops.len() < 2 {
             return None;
         }
 
+        // Scan sizes bound speculation only. Preparation enforces the byte
+        // budget again on the actual content in case a file grew.
+        let mut remaining = MAX_CAPTURE_INGEST_BATCH_BYTES as u64;
         let mut candidates = Vec::with_capacity(MAX_CAPTURE_INGEST_BATCH_OPS);
         for op in ops.iter().take(MAX_CAPTURE_INGEST_BATCH_OPS) {
             let CaptureOp::Ingest {
-                path, media_type, ..
+                path,
+                media_type,
+                size,
+                reason: IngestReason::Added,
+                ..
             } = op
             else {
-                unreachable!("all operations were checked as Added ingests");
+                break;
             };
-            if !matches!(
-                classify_engine_file_path_normalized(path),
-                (PathClassification::Tracked, Some(normalized)) if normalized == path.as_str()
-            ) || !self.policy_tracks(path).unwrap_or(false)
+            if *size > remaining
+                || !is_text_media_type(media_type, path)
+                || dohc_engine_files::is_access_marker(path)
+                || !matches!(
+                    classify_engine_file_path_normalized(path),
+                    (PathClassification::Tracked, Some(normalized)) if normalized == path.as_str()
+                )
+                || !self.policy_tracks(path).unwrap_or(false)
             {
                 break;
             }
+            remaining -= size;
             candidates.push(AddedTextCandidate { path, media_type });
         }
-        if candidates.is_empty() {
-            return Some(self.ingest_single_added_op(&ops[0]));
+        if candidates.len() < 2 {
+            return None;
         }
 
-        let captured_root = match self.captured_root() {
-            Ok(root) => root,
-            Err(_) => return Some(self.ingest_single_added_op(&ops[0])),
-        };
+        let captured_root = self.captured_root().ok()?;
         #[cfg(feature = "harness")]
         let mut prepare_phase = dohc_engine_storage::capture_phase::Phase::new(
             "parallel_prepare",
@@ -1769,9 +1755,7 @@ impl CaptureSink for StoreCaptureSink {
         }
         let prepared = match prepared {
             PreparedTextPrefix::Ready(prepared) => prepared,
-            PreparedTextPrefix::FallbackFirst => {
-                return Some(self.ingest_single_added_op(&ops[0]));
-            }
+            PreparedTextPrefix::FallbackFirst => return None,
             PreparedTextPrefix::RootMismatch { attempted } => {
                 return Some(BatchIngestResult::Uncertain { attempted });
             }
@@ -1944,7 +1928,7 @@ impl CaptureSink for StoreCaptureSink {
                 // stops protecting as soon as an ordinary capture claims the
                 // head — so this layer protects a subset of what TS protects
                 // and self-heals rather than latching.
-                self.retire_head_with(
+                let retired = self.retire_head_with(
                     path,
                     false,
                     Some("Stopped tracking non-text content".to_owned()),
@@ -1953,6 +1937,9 @@ impl CaptureSink for StoreCaptureSink {
                     None,
                     None,
                 )?;
+                if !retired {
+                    self.unchanged_non_ownable.insert(path.to_owned());
+                }
                 Ok(IngestOutcome::NotOwned)
             }
             CurrentContent::Binary(bytes) => {
