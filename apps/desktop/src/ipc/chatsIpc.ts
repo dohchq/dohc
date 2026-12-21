@@ -52,7 +52,12 @@ import {
   type ChatRelayIdentityTarget,
   type ResolvedChatRelayIdentity,
 } from "../workspaces/chatRelayIdentity";
-import type { ChatSavedNotice, ChatWrites, PersonWriter } from "../workspaces/chatWrites";
+import type {
+  ChatSavedNotice,
+  ChatWrites,
+  CommentAdmission,
+  PersonWriter,
+} from "../workspaces/chatWrites";
 import {
   answerDecisions,
   answerWithReply,
@@ -428,15 +433,20 @@ export function registerChatsIpcHandlers<
       const scope = await requireChatScope(input.workspaceId);
       const { workspace, store } = scope;
       const fileObjectId = await chatFileObjectId(scope, input.path);
-      const [comments, canComment] = await Promise.all([
+      const noFile: CommentAdmission = { canComment: false };
+      const [comments, admission] = await Promise.all([
         readFileComments(store, workspace.workspaceId, fileObjectId),
-        fileObjectId !== null && chatWrites.mayComment(chatWritePlace(scope), fileObjectId),
+        fileObjectId === null ? noFile : chatWrites.mayComment(chatWritePlace(scope), fileObjectId),
       ]);
-      if (comments.length === 0) return { fileObjectId, canComment, comments: [] };
+      const commenting = {
+        canComment: admission.canComment,
+        ...(admission.blockedBy ? { commentBlockedBy: admission.blockedBy } : {}),
+      };
+      if (comments.length === 0) return { fileObjectId, ...commenting, comments: [] };
       const presentation = await presentationRequest(workspace, store, operation.assertCurrent);
       return {
         fileObjectId,
-        canComment,
+        ...commenting,
         comments: await Promise.all(
           comments.map(async ({ thread, messages, resolvedMarks }) => {
             const viewerAuthorId = await viewerAuthorIdFor(workspace, thread.id, store);

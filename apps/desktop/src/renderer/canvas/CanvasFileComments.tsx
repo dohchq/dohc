@@ -9,7 +9,12 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ChatMessageRecord, ChatThreadRecord } from "../../ipc/bridgeContract";
+import type {
+  ChatMessageRecord,
+  ChatThreadRecord,
+  CommentBlockedBy,
+} from "../../ipc/bridgeContract";
+import { joinedByAnother } from "../../ipc/joinedAccountWords";
 import { bridge } from "../bridge";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { relativeTime } from "../relativeTime";
@@ -48,11 +53,22 @@ type Comment = {
 };
 // `canComment`: main admits this viewer's comments on the file, so they may
 // start, reply and resolve. `hasId`: the file can have comments at all.
+// `blockedBy`: the share takes comments, and only the account stops them.
 type Read =
-  | { kind: "ready"; canComment: boolean; hasId: boolean; comments: Comment[] }
+  | {
+      kind: "ready";
+      canComment: boolean;
+      blockedBy?: CommentBlockedBy;
+      hasId: boolean;
+      comments: Comment[];
+    }
   | { kind: "updating" };
 
 const NO_CANDIDATES: never[] = [];
+const BLOCKED_WORDS: Record<CommentBlockedBy, string> = {
+  "signed-out": "Sign in to the account that received this share to comment.",
+  "another-account": `${joinedByAnother(null)} Sign in to that account to comment.`,
+};
 // The engine is still reading the workspace's files in; it ends ready, so ask again.
 const UPDATING_RETRY_MS = 1_000;
 
@@ -87,6 +103,7 @@ export function useFileCommentThreads(props: {
       return {
         kind: "ready",
         canComment: listed.canComment,
+        ...(listed.commentBlockedBy ? { blockedBy: listed.commentBlockedBy } : {}),
         hasId: listed.fileObjectId !== null,
         comments: comments.filter((each) => each.messages.length > 0),
       };
@@ -331,6 +348,7 @@ export function FileCommentsColumn(props: {
   }, [draft, path, posting, report, threads, workspaceId]);
 
   const canComment = threads.ready?.canComment === true;
+  const blockedBy = threads.ready?.blockedBy;
   const card = (comment: Comment) => (
     <CommentCard
       key={comment.thread.id}
@@ -418,6 +436,15 @@ export function FileCommentsColumn(props: {
             </div>
           </section>
         ) : null}
+        {blockedBy ? (
+          <p
+            role="status"
+            data-testid="file-comments-blocked"
+            className="m-0 py-2 text-[12px] leading-5 text-muted"
+          >
+            {BLOCKED_WORDS[blockedBy]}
+          </p>
+        ) : null}
         {threads.ready === null ? (
           threads.error ? (
             <div className="flex flex-col items-start gap-2 py-2 text-[12px] text-muted">
@@ -437,7 +464,7 @@ export function FileCommentsColumn(props: {
               Loading comments…
             </p>
           )
-        ) : comments.length === 0 && !draft ? (
+        ) : comments.length === 0 && !draft && !blockedBy ? (
           <p
             data-testid="file-comments-empty"
             className="m-0 py-2 text-[12px] leading-5 text-muted"

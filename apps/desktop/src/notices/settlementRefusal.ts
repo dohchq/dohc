@@ -11,3 +11,8 @@ export const SETTLEMENT_ATTRIBUTION_REFUSED =
 // or reaction a joined workspace sent that the server refused.
 export const SHARE_CHAT_REFUSED =
   "The server refused this chat message. dohc set it aside and kept sending later ones.";
+
+// Keep this message equal to relay::SHARE_COMMENT_LEVEL_LOWERED: a received
+// canvas's comment dohc set aside unsent once the share no longer took comments.
+export const SHARE_COMMENT_LEVEL_LOWERED =
+  "The share no longer takes comments. dohc kept this comment here and did not send it.";

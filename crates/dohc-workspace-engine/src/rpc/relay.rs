@@ -2456,8 +2456,9 @@ impl EngineService {
     }
 
     /// Send a share view's own posts: a membership's in its Groups and on its
-    /// files, a live path share's on its files. The engine refuses View and a
-    /// version share.
+    /// files, a live path share's on its files. The engine refuses a
+    /// membership at View and a version share, and sets a live path share's
+    /// unsent comments aside at View.
     pub(super) async fn share_view_push_chat(
         &self,
         ctx: &RequestContext,

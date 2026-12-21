@@ -529,6 +529,11 @@ pub struct SharedChannelPushOutcome {
 pub const SHARE_CHAT_REFUSED: &str =
     "The server refused this chat message. dohc set it aside and kept sending later ones.";
 
+/// Why a received canvas's comment is set aside unsent: its share no longer
+/// takes comments. Keep the desktop's `SHARE_COMMENT_LEVEL_LOWERED` equal to it.
+pub const SHARE_COMMENT_LEVEL_LOWERED: &str =
+    "The share no longer takes comments. dohc kept this comment here and did not send it.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareViewChangedPath {
     pub path: String,
@@ -5098,6 +5103,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// it holds, and a live path share's Comments on its files. Only a grant
     /// with Comment or Edit somewhere posts. A view that never posted has no
     /// identity and sends nothing.
+    ///
+    /// A live path share lowered to View sends nothing: the relay would refuse
+    /// the whole push and leave its Comments queued, unsent and unexplained.
+    /// Each one not yet sent is set aside instead, without the network, and
+    /// Notices tells of it.
     pub fn push_share_view_groups(
         &self,
         store: &mut EngineStore,
@@ -5109,11 +5119,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let comments = granted
             .highest()
             .is_some_and(crate::share::ShareAccess::takes_comments);
+        let lowered = matches!(granted.scope, crate::share::ShareScope::Paths(_))
+            && granted.version_id.is_none()
+            && !comments;
         let scope = match granted.scope {
             crate::share::ShareScope::Workspace if comments || granted.posts_in_some_group() => {
                 SharedPushScope::WorkspaceGroups
             }
-            crate::share::ShareScope::Paths(_) if comments && granted.version_id.is_none() => {
+            crate::share::ShareScope::Paths(_) if granted.version_id.is_none() => {
                 SharedPushScope::FileComments
             }
             _ => {
@@ -5128,6 +5141,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 set_aside: 0,
             });
         };
+        if lowered {
+            return set_unsent_shared_chat_aside(
+                store,
+                workspace_id,
+                share_id,
+                &identity,
+                scope,
+                SHARE_COMMENT_LEVEL_LOWERED,
+                faults,
+            );
+        }
         self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults)
     }
 
@@ -5311,6 +5335,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         &op.origin_id,
                         *local_seq,
                         &op.op_kind,
+                        SHARE_CHAT_REFUSED,
                         faults,
                     )?;
                     sent.set_aside += 1;
@@ -7676,6 +7701,80 @@ struct SharedBatchSent {
     dense_seq: i64,
 }
 
+/// Sets aside every post in `scope` not yet sent, sending none, and moves the
+/// push past them. A set-aside op takes no relay sequence, as in
+/// `send_shared_batch`, so the posts after it stay dense.
+fn set_unsent_shared_chat_aside(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    identity: &crate::journal::SyncIdentity,
+    scope: SharedPushScope<'_>,
+    reason: &str,
+    faults: &dyn FaultInjector,
+) -> Result<SharedChannelPushOutcome, RelayError> {
+    if store.is_passive() {
+        return Err(local(SyncError::InvalidInput {
+            reason: "passive store cannot write to the relay",
+        }));
+    }
+    let state = read_shared_push_state(store, workspace_id, share_id)?;
+    let dense_seq = match state.dense_seq {
+        Some(dense_seq) => dense_seq,
+        None => shared_dense_seq_through(
+            store,
+            workspace_id,
+            &identity.origin_id,
+            scope,
+            state.scanned_seq,
+        )?,
+    };
+    let mut last_scanned = state.scanned_seq;
+    let mut set_aside = 0_usize;
+    loop {
+        let page = list_replication_ops(
+            store,
+            workspace_id,
+            &identity.origin_id,
+            last_scanned,
+            crate::MAX_PULL_OPS,
+        )
+        .map_err(local)?;
+        let Some(page_last) = page.last().map(|op| op.origin_seq) else {
+            break;
+        };
+        for op in page {
+            if shared_chat_op_allowed(store, workspace_id, scope, &op)? {
+                set_shared_op_aside(
+                    store,
+                    workspace_id,
+                    &identity.origin_id,
+                    op.origin_seq,
+                    &op.op_kind,
+                    reason,
+                    faults,
+                )?;
+                set_aside += 1;
+            }
+        }
+        last_scanned = page_last;
+    }
+    if last_scanned != state.scanned_seq || state.dense_seq.is_none() {
+        write_shared_push_state(
+            store,
+            workspace_id,
+            share_id,
+            last_scanned,
+            dense_seq,
+            faults,
+        )?;
+    }
+    Ok(SharedChannelPushOutcome {
+        pushed: 0,
+        set_aside,
+    })
+}
+
 /// Keeps a chat op the relay refused as a pending refusal on its local
 /// coordinate. Notices shows it, and its chat message reads as refused.
 fn set_shared_op_aside(
@@ -7684,6 +7783,7 @@ fn set_shared_op_aside(
     origin_id: &str,
     origin_seq: i64,
     op_kind: &str,
+    reason: &str,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
     let outcome = store
@@ -7693,13 +7793,7 @@ fn set_shared_op_aside(
                  (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
                  VALUES (?1,?2,?3,?4,'invalid-input',?5) \
                  ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                params![
-                    workspace_id,
-                    origin_id,
-                    origin_seq,
-                    op_kind,
-                    SHARE_CHAT_REFUSED
-                ],
+                params![workspace_id, origin_id, origin_seq, op_kind, reason],
             )
             .map_err(SyncError::persist)?;
             Ok::<(), SyncError>(())
