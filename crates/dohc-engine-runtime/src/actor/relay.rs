@@ -54,6 +54,12 @@ fn live_build_inputs_include_ancestors_descendants_and_disk_aliases() {
         &["orders-archive/a".into(), "shared/page.md".into()]
     ));
     assert!(!disjoint_paths(&[String::new()], &["other/page.md".into()]));
+    let waiting = ["owner.md".to_owned()];
+    assert!(disjoint_paths(&inputs, &waiting));
+    assert!(!disjoint_paths(
+        &["Orders".into(), "owner.md".into()],
+        &waiting
+    ));
 }
 
 #[cfg(not(test))]

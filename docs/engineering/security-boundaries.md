@@ -342,10 +342,11 @@ Each build checks the engine's remote change count before and after capture.
 A synced edit to the app folder or any selected input since the session began
 keeps the app waiting for review. Other edits can pass only when the engine
 can account for every change since the first capture. If it loses that path
-history, a change to the home-wide count requires review. A queued page
-update or settlement can still write a recovery copy after it counts.
-Live reload requires review if it arrives during a session or is still
-waiting when the session starts.
+history, a change to the home-wide count requires review. Live reload
+cannot start while a counted page update or settlement still awaits a
+write. In an existing session, a settlement bound to the same file counts
+against that path. A deferred update that could create a recovery file
+elsewhere requires review for every app.
 Each clean build of the saved source
 then runs in that view in a new session,
 with its own origin and policy, bound to the approved publication: every request

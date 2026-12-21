@@ -296,14 +296,13 @@ fn count_applied(
         {
             paths.push(path.map_err(SyncError::corrupt)?);
         }
-        // A deferred update can later write a recovery copy at a different
-        // path. Neither a parked write nor a truncated list proves scope.
+        // A deferred Y.Doc can recover elsewhere. An owner settlement,
+        // however, binds the payload path on enqueue and refuses a changed
+        // binding on drain. The original session must keep that path.
         let parked: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates
-                WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3)
-             OR EXISTS(SELECT 1 FROM owner_pending_settlements
-                WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3)",
+                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3)",
                 params![ws, op.origin_id, op.origin_seq],
                 |row| row.get(0),
             )
