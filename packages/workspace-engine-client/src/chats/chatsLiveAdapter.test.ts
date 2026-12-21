@@ -196,6 +196,9 @@ describe("ChatsLiveAdapter", () => {
       "@agent no-account",
       "my-reply",
     ]);
+    // A thread is unread for it while its latest post is its person's.
+    const unread = await adapter.listAgentUnreadThreads("workspace", unnamed(["me"], false));
+    expect(unread.map((thread) => thread.id)).toEqual(["posted"]);
   });
 
   engineIt("cuts a requests page at the engine's 256 KiB and continues after it", async () => {

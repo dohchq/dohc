@@ -1361,8 +1361,9 @@ fn agent_reader(
 
 /// The query for one reader's unread requests. Every kind binds the
 /// workspace, the reader's place, the `after` coordinate, the limit, and the
-/// Group and thread filters as ?1 to ?8. A connected reader adds its handle,
-/// its requesters as a JSON array, and whether a post with no account counts.
+/// Group and thread filters as ?1 to ?8. Unnamed and connected readers add
+/// their handle, their requesters as a JSON array, and whether a post with no
+/// account counts.
 ///
 /// Each candidate source skips what the reader has read and what comes before
 /// `after`, so read history never enters the union.
@@ -1387,7 +1388,8 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
                    GROUP BY thread_id \
                  ), candidates AS ( \
                    SELECT x.thread_id, x.message_id FROM chat_mentions x {read_x} \
-                   WHERE x.workspace_id = ?1 AND x.handle = 'agent' AND {unread_x} \
+                   WHERE x.workspace_id = ?1 AND x.handle = ?9 AND x.author_kind = 'human' \
+                     AND {unread_x} \
                      AND NOT EXISTS (SELECT 1 FROM chat_dispatch_ledger l \
                        WHERE l.workspace_id = x.workspace_id \
                          AND l.trigger_message_id = x.message_id) \
@@ -5304,7 +5306,8 @@ impl<'a> LinkedChatStore<'a> {
     }
 
     /// Threads whose latest message is human-authored and beyond the reader's
-    /// place, newest coordinate first. An unnamed reader skips agent chats.
+    /// place, newest coordinate first. An unnamed reader skips agent chats and
+    /// threads whose latest message is not its person's.
     pub fn list_agent_unread_threads(
         &self,
         workspace_id: &str,

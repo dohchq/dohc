@@ -1,7 +1,17 @@
-import type { ChatMessage, LinkedChatStore } from "@dohc/workspace-contracts/engine";
+import type {
+  ChatAgentReader,
+  ChatMessage,
+  LinkedChatStore,
+} from "@dohc/workspace-contracts/engine";
 import { describe, expect, it, vi } from "vitest";
 import { readChat } from "@dohc/workspace-operations/chats";
 import { ROOM_REQUEST_PAGES, roomRunReads } from "./roomReads";
+
+const UNNAMED: ChatAgentReader = {
+  kind: "unnamed",
+  requesters: ["owner"],
+  unattributedCounts: true,
+};
 
 const W = "home";
 const STARTED = Date.UTC(2026, 11, 21, 8, 30);
@@ -193,7 +203,7 @@ describe("a Room run's chat reads", () => {
         ? [...["p1", "p2", "p3"].map((id) => message(id, "shop", "friend")), messages.shop![1]!]
         : messages[threadId]!,
     );
-    const reader = { kind: "unnamed" } as never;
+    const reader = UNNAMED;
     expect(await store.listAgentRequestsPage({ workspaceId: W, reader })).toEqual({
       requests: [row("shop", "m2")],
       more: false,
@@ -203,7 +213,7 @@ describe("a Room run's chat reads", () => {
 
   it("stops after a bounded walk of request pages it leaves out, saying more follow", async () => {
     const { raw, store } = fixture();
-    const reader = { kind: "unnamed" } as never;
+    const reader = UNNAMED;
     expect(await store.listAgentRequestsPage({ workspaceId: W, reader })).toEqual({
       requests: [],
       more: true,
@@ -216,9 +226,7 @@ describe("a Room run's chat reads", () => {
     expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
     expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
     expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
-    expect((await store.listAgentUnreadThreads(W, { kind: "unnamed" } as never))[0]!.title).toBe(
-      `Fair · ${HEADING}`,
-    );
+    expect((await store.listAgentUnreadThreads(W, UNNAMED))[0]!.title).toBe(`Fair · ${HEADING}`);
   });
 
   it("heads each Room thread with the Room's name and when it started, and says the thread is cut", async () => {
@@ -325,10 +333,7 @@ describe("a Room run's chat reads", () => {
 
   it("leaves out requests and mentions in others' Room messages", async () => {
     const { store } = fixture();
-    expect(ids(await store.listAgentUnreadRequests(W, { kind: "unnamed" } as never))).toEqual([
-      "m2",
-      "m3",
-    ]);
+    expect(ids(await store.listAgentUnreadRequests(W, UNNAMED))).toEqual(["m2", "m3"]);
   });
 
   it("leaves others' posts, repliers, replies and reactions out of the Room's stream", async () => {
@@ -356,7 +361,7 @@ describe("a Room run's chat reads", () => {
     const { raw, store } = fixture();
     raw.listAgentUnreadRequests = async () =>
       Array.from({ length: 500 }, (_, order) => row("shop", order % 2 ? "m1" : "m2"));
-    expect(await store.listAgentUnreadRequests(W, { kind: "unnamed" } as never)).toHaveLength(250);
+    expect(await store.listAgentUnreadRequests(W, UNNAMED)).toHaveLength(250);
     expect(raw.listChannels).toHaveBeenCalledTimes(1);
     expect(raw.findThreadChannelId).toHaveBeenCalledTimes(1);
     expect(raw.listMessages).toHaveBeenCalledTimes(1);

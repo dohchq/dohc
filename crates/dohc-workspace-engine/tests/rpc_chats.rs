@@ -1895,7 +1895,10 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
         &handle,
         &mut id,
         "chats.agentReadState.listRequestsPage",
-        json!({ "reader": { "kind": "unnamed", "agentId": "terminal" } }),
+        json!({ "reader": {
+            "kind": "unnamed", "requesters": ["me"], "unattributedCounts": true,
+            "agentId": "terminal",
+        } }),
     )
     .await;
     assert_eq!(unknown_field.code, ErrorCode::InvalidParams);
@@ -1984,19 +1987,23 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
     );
     let mut someone_else = reader.clone();
     someone_else["requesters"] = json!(["bob"]);
-    let refused = call_error(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.agentReadState.listUnreadRequests",
-        json!({ "reader": someone_else, "pageLimit": 1, "cursor": first["nextCursor"] }),
-    )
-    .await;
-    assert_eq!(
-        (refused.code, refused.message.as_str()),
-        (ErrorCode::InvalidParams, "invalid-cursor"),
-        "a cursor from one unnamed reader is refused for another."
-    );
+    let mut counts_no_account = reader.clone();
+    counts_no_account["unattributedCounts"] = json!(true);
+    for other in [someone_else, counts_no_account] {
+        let refused = call_error(
+            &transport,
+            &handle,
+            &mut id,
+            "chats.agentReadState.listUnreadRequests",
+            json!({ "reader": other.clone(), "pageLimit": 1, "cursor": first["nextCursor"] }),
+        )
+        .await;
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (ErrorCode::InvalidParams, "invalid-cursor"),
+            "a cursor from one unnamed reader is refused for another: {other}."
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

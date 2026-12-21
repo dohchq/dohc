@@ -809,6 +809,27 @@ describe("CLI socket server", () => {
           })
         ).messages,
       ).toEqual([]);
+      // Your reply from the CLI is the CLI's, not a request.
+      await invoke("reply", {
+        cwd: workspaceRoot,
+        actor: "human",
+        thread: root.threadId,
+        body: "From the terminal",
+        attachments: [],
+        needsDecision: false,
+      });
+      expect(
+        (
+          await invoke("watch", {
+            cwd: workspaceRoot,
+            actor: "agent",
+            group: "general",
+            thread: root.threadId,
+            cursor: batch.cursor,
+            timeoutMs: 0,
+          })
+        ).messages,
+      ).toEqual([]);
       const later = await appReply("Another reply");
       expect(
         (
@@ -994,7 +1015,60 @@ describe("CLI socket server", () => {
       expect(await watched()).not.toContain(cliMessageId(friend.id));
     });
 
-    it("reads a home with no accounts as before", async () => {
+    it("takes no @agent from the CLI or another agent, nor one with no account in a share you received", async () => {
+      const fromCli = await post({ group: "general", actor: "human", body: "@agent from the CLI" });
+      const { message: byAgent } = await context.store.startChannelThread({
+        workspaceId: WORKSPACE_ID,
+        body: "@agent and you",
+        authorActorKey: null,
+        author: { kind: "agent", displayName: "Nova" },
+        authorUserId: "verified-user-id",
+        channelId: await generalId(),
+      });
+      const noAccount = await ask("@agent tidy up");
+      const own = await ask("@agent restock the mugs", "verified-user-id");
+      // In your own home a post with no account is yours.
+      for (const ids of [await watched(), await inboxed()]) {
+        expect(ids.toSorted()).toEqual(
+          [cliMessageId(noAccount.id), cliMessageId(own.id)].toSorted(),
+        );
+        expect(ids).not.toContain(fromCli.messageId);
+        expect(ids).not.toContain(cliMessageId(byAgent.id));
+      }
+      chatRow = {
+        shareView: { recipientUserId: "verified-user-id" } as unknown as NonNullable<
+          RegistryEntry["shareView"]
+        >,
+      };
+      for (const ids of [await watched(), await inboxed()]) {
+        expect(ids).toEqual([cliMessageId(own.id)]);
+      }
+    });
+
+    it("keeps your @agent after another account comments, with the thread no longer unread", async () => {
+      const own = await ask("@agent restock the mugs", "verified-user-id");
+      await ask("I can help", "friend", own.threadId);
+      for (const ids of [await watched(), await inboxed()]) {
+        expect(ids).toEqual([cliMessageId(own.id)]);
+      }
+      const { threads } = await invoke("threads", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        group: "general",
+      });
+      expect(threads.find((thread) => thread.id === cliThreadId(own.threadId))?.unread).toBe(false);
+    });
+
+    it("takes nothing while the accounts you post as are unknown", async () => {
+      await ask("@agent tidy up");
+      await ask("@agent restock the mugs", "verified-user-id");
+      expect(await watched()).toHaveLength(2);
+      context = { ...context, requesters: undefined };
+      expect(await watched()).toEqual([]);
+      expect(await inboxed()).toEqual([]);
+    });
+
+    it("reads a home with no accounts as before for posts you make in the app", async () => {
       chatRow = {};
       const ask1 = await ask("@agent tidy up");
       expect(await watched()).toEqual([cliMessageId(ask1.id)]);

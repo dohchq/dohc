@@ -634,7 +634,7 @@ const LISTED_CAPABILITIES = {
   }),
   "chat.threads.list": capability("List the threads in a Group."),
   "chat.inbox.read": capability(
-    "List unread threads. For an agent, also list its unread requests: mentions of it, its DMs, and replies in threads it posted in.",
+    "List unread threads. For an agent, also list its unread requests: your mentions of it, its DMs, and your replies in threads it posted in.",
     { mcp: { owner: ["dohc_wait_for_messages"] } },
   ),
   "chat.show": capability("Show a thread or message and mark the thread read."),

@@ -446,20 +446,36 @@ fn an_unnamed_agents_unread_threads_end_with_its_persons_post() {
         Some("cli"),
         30,
     );
+    say(
+        &mut chats,
+        "no-account",
+        "n1",
+        "@agent go",
+        human,
+        None,
+        None,
+        40,
+    );
 
     assert_eq!(
         unread_threads_for(&chats, &unnamed(&["me"], false)),
-        ["mine"]
+        ["mine"],
+        "a post with no account is not yours where such posts don't count."
+    );
+    assert_eq!(
+        unread_threads_for(&chats, &unnamed(&["me"], true)),
+        ["no-account", "mine"],
+        "in your own workspace a post with no account is yours."
     );
     assert_eq!(
         unread_threads_for(&chats, &terminal(&["me"], false)),
-        ["cli", "theirs", "mine"],
+        ["no-account", "cli", "theirs", "mine"],
         "an agent you run reads unread threads as before."
     );
 }
 
 #[test]
-fn a_local_home_with_no_accounts_asks_unnamed_agents_as_before() {
+fn a_local_home_with_no_accounts_asks_unnamed_agents_as_before_for_posts_in_the_app() {
     let (_scratch, mut store) = open_store();
     base_chat(&mut store);
     let mut chats = LinkedChatStore::new(&mut store);

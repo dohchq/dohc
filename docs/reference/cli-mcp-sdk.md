@@ -2691,7 +2691,7 @@ With `--json`, prints `{ schemaVersion, messages: { threadId, messageId, group, 
 dohc chat inbox [options]
 ```
 
-List unread threads. For an agent, also list its unread requests: mentions of it, its DMs, and replies in threads it posted in.
+List unread threads. For an agent, also list its unread requests: your mentions of it, its DMs, and your replies in threads it posted in.
 
 With `--json`, prints `{ schemaVersion, threads: { lane?, id, title, commentCount, openDecisionCount, unread, updatedAtMs, group }[], mentions: { threadId, messageId, group, author, createdAtMs, text }[] }`.
 
