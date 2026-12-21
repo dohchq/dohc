@@ -311,8 +311,8 @@ Automatic updates recheck eligibility after compilation and skip versions in
 the app's history so a restore holds. Once someone interacts with a widget,
 the update waits for Reload app to protect unfinished work.
 
-Owners can also toggle live reload on a Main app in its own tab or on the
-canvas. Both automatic and manual live reload are limited to a
+Owners can also toggle live reload on a Main app on the canvas. Both automatic
+and manual live reload are limited to a
 personal workspace this computer created where no other person or share link can
 or could edit the files a build reads (an unsynced home, or a synced or
 paused-sync personal home checked against the relay roster, fresh when syncing),
@@ -1164,7 +1164,7 @@ switch state (whether on or explicitly turned off).
 The summary stays on the owner's computer. Personal apps, member apps, remote publishing,
 and the relay's owner publish and reactivate routes refuse the app. Sending to the phone
 sends it without the key, so the phone's copy is approved on the phone as one that can't
-read the summary. Only an app open on Main in an editor tab or on a canvas can read it. A
+read the summary. Only an app open on Main on a canvas can read it. A
 version preview, a side panel, the external browser, and share-web answer that it's off.
 
 Work starts counting when the owner approves the app on Main (or turns the switch back on). The first day includes only page
@@ -1202,7 +1202,7 @@ only the window approves it, and Personal apps, member apps, sharing, and the re
 publish and reactivate routes refuse it. Sending to the phone sends it without the key, and
 the phone's app web view offers no agent, so the phone's copy can't message one.
 
-Main offers the call only to an app open on Main in an editor tab or on a canvas, and admits it only on a
+Main offers the call only to an app open on Main on a canvas, and admits it only on a
 pointer press or an Enter or Space key in the focused app within five seconds. Arrow keys
 and other keys don't count. One press allows one call. Each tab or canvas placement sends one message at a time
 and one per 10 seconds. The text is at most 2,000 characters with no control characters

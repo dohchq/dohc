@@ -596,7 +596,7 @@ export function registerBrowserViews(
     guest.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown" || expected(entry, `key:${input.key}`)) return;
       if (!input.isComposing && input.key === "Escape") canvasInput(entry, "cancel");
-      const shortcut = appViewShortcut(input, process.platform, true);
+      const shortcut = appViewShortcut(input, process.platform);
       if (shortcut) {
         event.preventDefault();
         if (input.key === "F6") return canvasInput(entry, "heading");

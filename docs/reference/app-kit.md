@@ -371,7 +371,7 @@ if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arri
 - Each arrival is `{ id, kind, by, first }`. `kind` is `"page"` or `"app"`. `by` is `"person"` or `"agent"`. `first` is true the first time that pair arrives since the switch went on.
 - Asking with `after` marks every arrival up to that id seen, and returns only later ones. Store the highest id you showed, and pass it next time.
 - Work counts from the moment the owner turns on **Work summary**. A finished local day brings at most two arrivals plus one first. At most three wait.
-- The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off outside a Main editor tab.
+- The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off unless the app is open on Main in a canvas Widget.
 - `useApp().openAccess?.()` opens the app's review card so the owner can turn it on. Call it from a click. It returns false without one.
 
 Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `workSummary`, so its copy there always answers `{ on: false }`.
@@ -387,14 +387,14 @@ const answer = await useApp().askAgent?.({ text: "The bridge puzzle is stuck. Wh
 - With `text`, dohc posts it in the owner's chat with their first agent that is on, shown under the app's name, wakes only that agent, and opens the chat beside the app. The answer is `"sent"`. An @name in the text wakes no one else.
 - Without `text`, nothing is sent. The answer is `"ready"` when an agent is on.
 - With no agent on, dohc opens Agents in Settings, at the agent that is off or at Add agent, and answers `"setup"`.
-- `"busy"` means a message is sending, or one was sent from this tab in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open in a Main editor tab. An arrow key isn't a press.
+- `"busy"` means a message is sending, or one was sent from this Widget in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open on Main in a canvas Widget. An arrow key isn't a press.
 - `text` must not be empty, holds at most 2000 characters, and has no control characters other than line breaks. A refusal names the limit and the length used.
 
 Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `agent`, so its copy there always answers `"unavailable"`.
 
 ## Opening a file from the app's folder
 
-`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and outside a Main editor tab. It needs no entry in `app.publish.json`.
+`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and when the app isn't open on Main in a canvas Widget. It needs no entry in `app.publish.json`.
 
 ## Who signed in on a share link (`useAppUser`)
 

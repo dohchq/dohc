@@ -173,14 +173,14 @@ function fixture(
   cleanups.push(() => manager.closeOwner(owner.id));
   const invoke = (payload: unknown, sender: unknown = owner) =>
     Promise.resolve(handler({ sender } as unknown as IpcMainInvokeEvent, payload));
-  const open = (viewId = "one", inEditorTab?: boolean) =>
+  const open = (viewId = "one", canvasPlacementId?: string) =>
     invoke({
       action: "open",
       workspaceId: "w",
       appRoot: "app",
       viewId,
       colorScheme: "dark",
-      ...(inEditorTab === undefined ? {} : { inEditorTab }),
+      ...(canvasPlacementId === undefined ? {} : { canvasPlacementId }),
     });
   return {
     manager,
@@ -205,7 +205,7 @@ it("opens the version's approved app in that version's partition", async () => {
     viewId: "one",
     colorScheme: "dark",
     versionId: "feature",
-    inEditorTab: true,
+    canvasPlacementId: "slot-0",
   })) as { partition: string };
   expect(f.activePublication).toHaveBeenCalledWith(expect.anything(), "app", "feature");
   expect(result.partition).toBe(appViewPartition("w", "app", "feature"));
@@ -219,7 +219,6 @@ it("opens the version's approved app in that version's partition", async () => {
     canvasPlacementId: "slot",
     versionId: "feature",
     colorScheme: "dark",
-    inEditorTab: false,
   });
   expect(f.launches[1]!.actions.beginOpenCollection).toBeUndefined();
   expect(f.launches[1]!.actions.beginOpenFile).toBeUndefined();
@@ -298,7 +297,6 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
     appRoot: "app",
     viewId: "one",
     canvasPlacementId: "photo",
-    inEditorTab: false,
     colorScheme: "dark",
   })) as { url: string };
   expect(opened).toMatchObject({ liveReload: true, visitors: true });
@@ -440,27 +438,22 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   expect(f.owner.send).not.toHaveBeenCalled();
 });
 
-it("offers no Collection open to an app pinned in the side panel", async () => {
+it("offers no Collection open to an app that is not on a canvas", async () => {
   const f = fixture();
   await f.open("side");
-  await f.open("pinned", false);
-  expect(f.launches.map((launch) => launch.actions.beginOpenCollection)).toEqual([
-    undefined,
-    undefined,
-  ]);
+  expect(f.launches.map((launch) => launch.actions.beginOpenCollection)).toEqual([undefined]);
 });
 
-it("offers the work summary and open access only to a Main app in an editor tab or canvas placement", async () => {
+it("offers the work summary and open access only to a Main app on a canvas", async () => {
   const f = fixture();
   await f.open("side");
-  await f.open("tab", true);
+  await f.open("tab", "card-0");
   await f.invoke({
     action: "open",
     workspaceId: "w",
     appRoot: "app",
     viewId: "canvas",
     canvasPlacementId: "card-1",
-    inEditorTab: false,
     colorScheme: "dark",
   });
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
@@ -469,9 +462,9 @@ it("offers the work summary and open access only to a Main app in an editor tab 
     workspaceId: "w",
     appRoot: "app",
     viewId: "feature",
+    canvasPlacementId: "card-3",
     colorScheme: "dark",
     versionId: "feature",
-    inEditorTab: true,
   });
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
   await f.invoke({
@@ -482,7 +475,6 @@ it("offers the work summary and open access only to a Main app in an editor tab 
     canvasPlacementId: "card-2",
     colorScheme: "dark",
     versionId: "feature",
-    inEditorTab: false,
   });
   expect(
     f.launches.map(({ actions }) => [actions.workSummary, typeof actions.beginOpenAccess]),
@@ -512,7 +504,6 @@ it("forwards and live-updates the canvas Room agentId on canvas app asks", async
     viewId: "canvas-ask",
     canvasPlacementId: "card-1",
     agentId: "claude",
-    inEditorTab: false,
     colorScheme: "dark",
   })) as { url: string };
   const guest = Object.assign(new EventEmitter(), {
@@ -581,7 +572,7 @@ it("forwards and live-updates the canvas Room agentId on canvas app asks", async
   );
 });
 
-it("runs a sign-in app as a link's visitor only in the owner's tab where live reload runs, with none of the owner's actions", async () => {
+it("runs a sign-in app as a link's visitor only on the owner's canvas where live reload runs, with none of the owner's actions", async () => {
   let allowed = false;
   const f = fixture({ liveLaunch: vi.fn(), liveReloadAllowed: () => allowed });
   f.activePublication.mockResolvedValue({
@@ -589,19 +580,19 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     versionId: "main",
     signIn: true,
   });
-  const open = async (viewId: string, visitor: "signedOut" | "a" | "b", inEditorTab = true) => {
+  const open = async (viewId: string, visitor: "signedOut" | "a" | "b", placed = true) => {
     const opened = (await f.invoke({
       action: "open",
       workspaceId: "w",
       appRoot: "app",
       viewId,
       colorScheme: "dark",
-      inEditorTab,
+      ...(placed && { canvasPlacementId: viewId }),
       visitor,
     })) as { visitors: boolean };
     return { visitors: opened.visitors, actions: f.launches.at(-1)!.actions };
   };
-  // A workspace where live reload is disallowed, or a tab beside the editor, refuses visitor preview instead of silently launching as owner.
+  // A workspace where live reload is disallowed, or an app not on a canvas, refuses visitor preview instead of silently launching as owner.
   await expect(open("synced", "a")).rejects.toThrow(/without other editors/);
   allowed = true;
   await expect(open("side", "a", false)).rejects.toThrow(/without other editors/);
@@ -633,7 +624,7 @@ it("runs a sign-in app as a link's visitor only in the owner's tab where live re
     appRoot: "app",
     viewId: "owner",
     colorScheme: "dark",
-    inEditorTab: true,
+    canvasPlacementId: "owner",
   })) as { visitors: boolean };
   expect(ownerOpened.visitors).toBe(false);
   expect(f.launches.at(-1)!.actions.visitor).toBeUndefined();
@@ -653,7 +644,10 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     versionId: "main",
     agent: true,
   });
-  const opened = (await f.open("one", true)) as { url: string };
+  // A canvas Widget reports presses to its host in window coordinates.
+  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 1 });
+  const opened = (await f.open("one", "one")) as { url: string };
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,
     hostWebContents: f.owner,
@@ -691,7 +685,12 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
     [{ workspaceId: "w" }, { appRoot: "app", text: undefined }],
   ]);
-  expect(f.owner.send.mock.calls).toEqual([
+  // A press on the Widget also tells the canvas where it landed.
+  expect(
+    f.owner.send.mock.calls.filter(
+      ([, event]) => (event as { kind: string }).kind !== "canvas-input",
+    ),
+  ).toEqual([
     [CHANNELS.appViewEvent, { kind: "app-open-chat", viewId: "one", channelId: "dm-1" }],
     [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one", agentId: "codex" }],
     [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one" }],
@@ -731,7 +730,10 @@ it("opens only a file inside the app's own folder", async () => {
     path.endsWith(".md"),
   );
   const f = fixture({ appFile });
-  const opened = (await f.open("one", true)) as { url: string };
+  // A canvas Widget reports presses to its host in window coordinates.
+  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 1 });
+  const opened = (await f.open("one", "one")) as { url: string };
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,
     hostWebContents: f.owner,
@@ -760,11 +762,14 @@ it("opens only a file inside the app's own folder", async () => {
     ["app", "app/link.png"],
     ["app", "app/notes/day-1.md"],
   ]);
-  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
-    kind: "app-open-file",
-    viewId: "one",
-    path: "app/notes/day-1.md",
-  });
+  // A press on the Widget also tells the canvas where it landed.
+  expect(
+    f.owner.send.mock.calls.filter(
+      ([, event]) => (event as { kind: string }).kind !== "canvas-input",
+    ),
+  ).toEqual([
+    [CHANNELS.appViewEvent, { kind: "app-open-file", viewId: "one", path: "app/notes/day-1.md" }],
+  ]);
 });
 
 it("counts the window's web pages against the apps it can open", async () => {
@@ -946,10 +951,10 @@ it("denies permission checks and display capture, and guards main-frame requests
   });
   guest.emit("will-frame-navigate", { ...navigation, url: "https://example.com/again" });
   expect(links()).toHaveLength(1);
-  // Ctrl+Tab as typed (Control, then Tab) and Escape aren't a press.
+  // dohc's own shortcuts, a modifier key alone and Escape aren't a press.
   for (const key of [
+    { key: "F5", code: "F5" },
     { key: "Control", code: "ControlLeft", control: true },
-    { key: "Tab", code: "Tab", control: true },
     { key: "Escape", code: "Escape" },
   ]) {
     guest.emit(
@@ -1025,7 +1030,7 @@ it("keeps a page whose session ended until its tab reloads, and removes one whos
   await expect.poll(() => removed.close.mock.calls.length).toBe(1);
 });
 
-it("live reload moves the owner's Main tab to a new session for each clean build, and back to the approved app when off", async () => {
+it("live reload moves the owner's Main Widget to a new session for each clean build, and back to the approved app when off", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanups.push(async () => void vi.useRealTimers());
   const builds: Array<() => Promise<LiveLaunch>> = [];
@@ -1045,20 +1050,13 @@ it("live reload moves the owner's Main tab to a new session for each clean build
     launch: (await f.launch(undefined, "approved", {})) as never,
     ...(sourceRevision ? { sourceRevision } : {}),
   });
-  const attach = async (viewId: string, inEditorTab: boolean, canvas = false) => {
-    const opened = (await (canvas
-      ? f.invoke({
-          action: "open",
-          workspaceId: "w",
-          appRoot: "app",
-          viewId,
-          canvasPlacementId: viewId,
-          inEditorTab,
-          colorScheme: "dark",
-        })
-      : f.open(viewId, inEditorTab))) as { url: string; liveReload: boolean };
-    // The tab shows the switch only where main allows live reload.
-    expect(opened.liveReload).toBe((canvas || inEditorTab) && allowed);
+  const attach = async (viewId: string, placed: boolean) => {
+    const opened = (await f.open(viewId, placed ? viewId : undefined)) as {
+      url: string;
+      liveReload: boolean;
+    };
+    // The Widget shows the switch only where main allows live reload.
+    expect(opened.liveReload).toBe(placed && allowed);
     f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
     const guest = Object.assign(new EventEmitter(), {
       id: nextId++,
@@ -1180,7 +1178,7 @@ it("live reload moves the owner's Main tab to a new session for each clean build
     });
     liveLaunch.mockClear();
     builds.push(async () => ({ kind: "unchanged" }));
-    await attach(id, false, true);
+    await attach(id, true);
     expect(liveLaunch).toHaveBeenCalledTimes(1);
     if (changed) {
       builds.push(async () => ({ kind: "unchanged" }));
@@ -1235,7 +1233,6 @@ it("rebuilds the first local edit after an unchanged initial build, then latches
     appRoot: "app",
     canvasPlacementId: "slot",
     colorScheme: "dark",
-    inEditorTab: false,
   })) as { url: string };
   expect(opened).toMatchObject({ autoUpdate: true });
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
@@ -1586,7 +1583,7 @@ it("establishes liveBaseline before liveReload returns so an immediate local edi
     },
   });
 
-  const opened = (await f.open("delayed", true)) as { url: string };
+  const opened = (await f.open("delayed", "delayed")) as { url: string };
   f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,

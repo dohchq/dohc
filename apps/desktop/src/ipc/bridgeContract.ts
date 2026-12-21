@@ -4052,8 +4052,6 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       appRoot: z.string().min(1).max(4096),
       versionId: OPAQUE_ID.optional(),
       colorScheme: z.enum(["light", "dark"]),
-      // The app shows in an editor tab, so the window can open a Collection beside it.
-      inEditorTab: z.boolean().optional(),
       // Routes native pointer input and identifies a canvas widget placement.
       canvasPlacementId: AppViewId.optional(),
       // Optional preferred local agent (e.g. the canvas Room's selected agent) for approved agent: true presses.

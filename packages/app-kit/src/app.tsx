@@ -156,7 +156,7 @@ export interface AppClient {
    * text it sends nothing: "ready" when an agent can take a message, or "setup" after opening
    * Agents in Settings. "busy" while a message is sending or within 10 s of the last one. Needs
    * `"agent": true` in app.publish.json, a click, Enter, or Space in the app, and the app open on
-   * Main in an editor tab or canvas widget.
+   * Main in a canvas widget.
    */
   askAgent?(input?: { text?: string }): Promise<AskAgentResult>;
   /** Opens a file from the app's own folder beside the app. Needs a click in the app. */

@@ -153,7 +153,6 @@ export function appViewShortcut(
     "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isComposing"
   >,
   platform: string = process.platform,
-  canvas = false,
 ): Omit<Shortcut, "viewId" | "kind"> | null {
   if (input.type !== "keyDown" || input.isComposing) return null;
   if (["BrowserBack", "BrowserForward"].includes(input.key))
@@ -173,20 +172,7 @@ export function appViewShortcut(
     altKey: input.alt,
     metaKey: input.meta,
   };
-  const shell = canvas
-    ? matchesShortcut(key, "command-palette", platform)
-    : (
-        [
-          "quick-open",
-          "command-palette",
-          "open-home",
-          "close-tab",
-          "reopen-closed-tab",
-          "toggle-sidebar",
-          "next-tab",
-          "previous-tab",
-        ] as const
-      ).some((id) => matchesShortcut(key, id, platform));
+  const shell = matchesShortcut(key, "command-palette", platform);
   const bare = !input.control && !input.meta && !input.alt && !input.shift;
   const primary =
     !input.alt &&
@@ -244,9 +230,7 @@ interface Entry {
   publicationId: string;
   partition: string;
   colorScheme: ColorScheme;
-  // The owner's Main tab in the editor.
-  editorTab: boolean;
-  // The owner's Main view, either in the editor tab or on a Canvas widget.
+  // The owner's Main app on a Canvas widget.
   ownerMain: boolean;
   autoUpdate?: boolean;
   interacted?: boolean;
@@ -694,7 +678,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     guest.on("before-input-event", (event, input) => {
       if (placementId && input.type === "keyDown" && !input.isComposing && input.key === "Escape")
         canvasInput("cancel");
-      const shortcut = appViewShortcut(input, process.platform, !!placementId);
+      const shortcut = appViewShortcut(input, process.platform);
       if (shortcut) {
         event.preventDefault();
         if (placementId && input.key === "F6") return canvasInput("heading");
@@ -783,7 +767,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     },
     (ownerId) => issuedByOwner.get(ownerId)?.size ?? 0,
   );
-  // The owner's Main view (editor tab or Canvas widget), in a personal workspace where no one else edits the app.
+  // The owner's Main app on a Canvas widget, in a personal workspace where no one else edits the app.
   const liveReloadable = async (entry: Entry, workspace: Workspace) =>
     entry.ownerMain &&
     !!dependencies.liveLaunch &&
@@ -1107,7 +1091,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         publicationId: "",
         partition: "",
         colorScheme: input.colorScheme,
-        editorTab: false,
         ownerMain: false,
         visitorSessionId: keepVisitorSession,
         attached: false,
@@ -1140,8 +1123,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         // this one is still attached before it writes.
         const workspace = operation.workspace;
         const main = active.versionId === "main";
-        entry.editorTab = main && !entry.canvasPlacementId && input.inEditorTab === true;
-        entry.ownerMain = main && (entry.editorTab || Boolean(entry.canvasPlacementId));
+        entry.ownerMain = main && Boolean(entry.canvasPlacementId);
         const liveReload = await liveReloadable(entry, workspace);
         operation.assertCurrent();
         if (entry.closed) throw Error("This app tab closed. Open the app again.");
@@ -1189,8 +1171,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             },
           }),
           // A visitor gets none of the owner's own actions.
-          ...(main &&
-            (entry.editorTab || entry.canvasPlacementId) &&
+          ...(entry.ownerMain &&
             !visitor && {
               workSummary: true,
               beginOpenCollection: () => {
