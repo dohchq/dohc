@@ -19,6 +19,7 @@ const DESCRIBED_VERBS: Record<string, string> = {
   dohc_reply_to_chat: "reply",
   dohc_react_to_chat: "react",
   dohc_workspace_status: "workspaceStatus",
+  dohc_write_file: "fileWrite",
 };
 
 const RECORD_WRITE =
