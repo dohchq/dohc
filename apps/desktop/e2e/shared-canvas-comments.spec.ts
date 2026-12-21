@@ -35,7 +35,7 @@ async function withSharedComment(
     pagePath: string;
     threadId: string;
     ownerComments: () => Promise<
-      Array<{ messages: string[]; quote?: string; resolved: number; id: string }>
+      Array<{ messages: string[]; authors: string[]; quote?: string; resolved: number; id: string }>
     >;
     // Kai comes back to the window, which pulls the share again.
     refocus: () => Promise<void>;
@@ -110,6 +110,7 @@ async function withSharedComment(
           : listed.comments.map((each) => ({
               id: each.thread.id,
               messages: each.messages.map((message) => message.body),
+              authors: each.messages.map((message) => message.authorDisplayName),
               ...(each.thread.quote ? { quote: each.thread.quote } : {}),
               resolved: each.resolvedMarks.length,
             }));
@@ -157,6 +158,9 @@ async function withSharedComment(
       await expect(card).toContainText(QUESTION, { timeout: 2_000 });
     }).toPass({ timeout: 90_000 });
     await expect(page.getByTestId("file-comments-toggle")).toHaveText("Comments1");
+    // Sam has no profile name, so Sam's own computer calls Sam "You". Kai sees
+    // the account instead.
+    await expect(card.getByTestId("file-comment-message").first()).toContainText(OWNER);
 
     await run({ owner: ownerPage, page, pagePath, threadId, ownerComments, refocus });
   } finally {
@@ -192,6 +196,9 @@ test("a Comment recipient replies, starts a comment and resolves, and the owner 
         timeout: 60_000,
       })
       .toEqual([QUESTION, "Two, in case one breaks."]);
+    expect((await ownerComments()).find((each) => each.id === threadId)?.authors[1]).toBe(
+      RECIPIENT,
+    );
 
     // The page is read-only, so a new comment is on the whole file.
     await page.getByTestId("file-comment-new").click();

@@ -69,9 +69,9 @@ const NO_NAME = "No name";
 type ServedOp = Record<string, unknown>;
 
 /**
- * A joined workspace names each person by their account, as the Members page
- * does, never as the author's own computer named them: that computer calls a
- * person with no profile name "You". An agent's or automation's message
+ * Every share names each person by their account, as the Members page does,
+ * never as the author's own computer named them: that computer calls a person
+ * with no profile name "You". An agent's or automation's message
  * names the account it ran for the same way. Each account is looked up once
  * per page.
  */
@@ -389,9 +389,7 @@ export function createNamedShareTransportRoutes(
           stillHeld();
           return null;
         }
-        const ops = isWorkspaceSelector(share.selector)
-          ? await nameAuthorsByAccount(held.ops, lookupUserDisplayName)
-          : held.ops;
+        const ops = await nameAuthorsByAccount(held.ops, lookupUserDisplayName);
         const latest = stillHeld();
         if (markOf(latest.effectiveSelector) !== mark) return null;
         const levelChanged =

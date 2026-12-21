@@ -108,12 +108,17 @@ class OwnerLog {
     });
   }
 
-  message(messageId: string, threadId: string, body: string): OwnerOp {
+  message(
+    messageId: string,
+    threadId: string,
+    body: string,
+    authorDisplayName = "Granter",
+  ): OwnerOp {
     return this.op("chat.message.append", {
       messageId,
       threadId,
       authorKind: "human",
-      authorDisplayName: "Granter",
+      authorDisplayName,
       authorUserId: GRANTER,
       body,
       createdAtMs: 200,
@@ -305,6 +310,31 @@ describe("chat over a file share", () => {
     const served = chatOps(await readShareLog(h, shareId));
     expect(served.map((op) => op.payload.messageId).filter(Boolean)).toContain("m-recipient");
     expect(served.map((op) => op.payload.messageId).filter(Boolean)).toContain("m-recipient-2");
+  });
+
+  it("names each comment's author by their account, never as the owner's computer named them", async () => {
+    const storage = await testStorage();
+    const names: Record<string, string | null> = { [GRANTER]: "Sam", [RECIPIENT]: null };
+    const h = testHandler(storage, {
+      nowMs: () => 4242,
+      lookupUserDisplayName: (userId) => names[userId] ?? null,
+    });
+    const log = await seedWorkspace(h);
+    // A computer with no profile name calls its own person "You".
+    await log.append(log.message("m-you", "thread-in", "from a computer with no name", "You"));
+    const shareId = await createShare(h, "comment");
+
+    const served = chatOps(await readShareLog(h, shareId));
+    const byId = (messageId: string) =>
+      served.find((op) => op.payload.messageId === messageId)?.payload.authorDisplayName;
+    expect(byId("m-in")).toBe("Sam");
+    expect(byId("m-you")).toBe("Sam");
+
+    names[GRANTER] = null;
+    const unnamed = chatOps(await readShareLog(h, shareId));
+    expect(unnamed.find((op) => op.payload.messageId === "m-you")?.payload.authorDisplayName).toBe(
+      "No name",
+    );
   });
 
   it("rejects the whole batch when one op names a thread outside the selector", async () => {
