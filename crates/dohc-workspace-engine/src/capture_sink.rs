@@ -1314,6 +1314,8 @@ impl StoreCaptureSink {
     /// policy tracks both paths, the old one is gone, and the new one holds
     /// the bytes capture last saw at the old one. The actor checks the paths,
     /// the store and live documents. `Ok(false)` when nothing was recorded.
+    /// A caller pairs only paths capture tracks as plain files, so this never
+    /// reads a secret; the actor refuses any other path.
     fn record_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
         if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
             return Ok(false);
