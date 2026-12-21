@@ -120,8 +120,8 @@ export function createProposalRoutes(
   // selector shares. Edit and nothing else — and the refusal is the same
   // `relayError("share_read_only")` code and body a comment or a view share gets on the
   // append route, because a level-specific refusal would tell a probing
-  // recipient the selector's level. Changes follow PATHS, so a version share
-  // (no paths) proposes nothing at any level.
+  // recipient the selector's level. Changes follow named files on main, so a
+  // share of one version proposes nothing at any level.
   // One op as the granter's review reads it. Shared by the listing and by the
   // single-op route, so a row and the file it opens can never disagree about
   // where a change lands or whether it drifted.

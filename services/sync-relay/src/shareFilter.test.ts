@@ -863,6 +863,41 @@ describe("file-chat share filter", () => {
   });
 });
 
+describe("proposed change share filter", () => {
+  it("takes a proposed change only through a share of main", () => {
+    const live: ShareSelector = { paths: ["docs"], versionId: null, access: "edit" };
+    const pinned: ShareSelector = { ...live, versionId: "v1" };
+    const write = {
+      basedOnPath: "docs/plan.md",
+      basedOnBlobSha256: "1".repeat(64),
+      operation: "write",
+      afterPath: "docs/plan.md",
+      afterBlobSha256: "2".repeat(64),
+      afterContentKind: "text",
+      afterByteLength: 12,
+      recordedAtMs: 1,
+    };
+    const remove = {
+      ...write,
+      operation: "delete",
+      afterPath: null,
+      afterBlobSha256: null,
+      afterContentKind: null,
+      afterByteLength: null,
+    };
+    const create = {
+      ...write,
+      basedOnPath: null,
+      basedOnBlobSha256: null,
+      afterPath: "docs/new.md",
+    };
+    for (const [name, change] of Object.entries({ write, remove, create })) {
+      expect(filterProposedChangeForShare(live, change).allowed, name).toBe(true);
+      expect(filterProposedChangeForShare(pinned, change).allowed, `${name}, pinned`).toBe(false);
+    }
+  });
+});
+
 describe("a new page under Edit", () => {
   const sha = (n: number) => String(n % 10).repeat(64);
   const page = (path: string, overrides: Record<string, unknown> = {}) => ({

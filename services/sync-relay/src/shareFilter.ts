@@ -384,6 +384,13 @@ export function takesFileComments(selector: ShareSelector): boolean {
   return namesFiles(selector) && selector.versionId === null;
 }
 
+// A file side a recipient proposes changes through: one that names files on
+// main. A share of one version is a fixed copy of its files, not a way to
+// change the live ones, so it takes no proposed change.
+export function takesProposedChanges(selector: ShareSelector): boolean {
+  return namesFiles(selector) && selector.versionId === null;
+}
+
 export type GroupSelectorValidation =
   | { ok: true; selector: StoredGroupShareSelector }
   | {
@@ -1954,8 +1961,7 @@ export function filterProposedChangeForShare(
     if (!groupChannelIsOrdinary(selector, chat)) return { allowed: false };
     return filterProposedChangeForShare(fileHalfOfGroup(selector), raw, chat);
   }
-  // Changes follow named files. A version share names none, so it proposes nothing.
-  if (!namesFiles(selector)) return { allowed: false };
+  if (!takesProposedChanges(selector)) return { allowed: false };
   const record = asRecord(raw);
   if (!record) return { allowed: false };
 
