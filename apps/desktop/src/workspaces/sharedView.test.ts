@@ -1079,7 +1079,7 @@ describe("shareViewIdentitySelector", () => {
 });
 
 describe("incremental refresh and batched pending recovery", () => {
-  it("skips store.readTextFile on unchanged tracked files and clears multiple pending paths in one batch", async () => {
+  it("skips store.readTextFile on unchanged tracked files, batches pending clears, and flushes cleared paths on partial failure", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-batch-");
     const relay = new FakeShareRelay();
     const harness = daemonHarness(relay);
@@ -1088,6 +1088,7 @@ describe("incremental refresh and batched pending recovery", () => {
     await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
 
     const baseStore = harness.openStore({ workspaceId: WORKSPACE, rootPath: rootDir });
+    const origReadTextFile = baseStore.readTextFile.bind(baseStore);
     const readTextFileSpy = vi.spyOn(baseStore, "readTextFile");
     try {
       // Unchanged tracked-ordinary files match listTextFileMetadata sha256 without invoking store.readTextFile.
@@ -1105,15 +1106,29 @@ describe("incremental refresh and batched pending recovery", () => {
       });
       expect(readTextFileSpy).not.toHaveBeenCalled();
 
-      // Mark all 4 paths pending and verify all 4 clear in a single batched write/remove.
+      // Mark all 4 paths pending (docs/d.md count 2) and verify markers stay untouched until the single batch flush.
       const recDir = join(rootDir, ".dohc", "local", "share-refresh");
+      const pendingFile = join(recDir, "pending-materialization.json");
       await mkdir(recDir, { recursive: true, mode: 0o700 });
       await chmod(recDir, 0o700);
       await writeFile(
-        join(recDir, "pending-materialization.json"),
-        JSON.stringify({ counts: Object.fromEntries(paths.map((p) => [p, 1])) }),
+        pendingFile,
+        JSON.stringify({
+          counts: { "docs/a.md": 1, "docs/b.md": 1, "docs/c.md": 1, "docs/d.md": 2 },
+        }),
         { mode: 0o600 },
       );
+
+      let pendingKeysSeenMidPass: string[] | null = null;
+      readTextFileSpy.mockImplementation(async (input) => {
+        if (input.path === "docs/d.md") {
+          const mid = JSON.parse(await readFile(pendingFile, "utf8")) as {
+            counts: Record<string, number>;
+          };
+          pendingKeysSeenMidPass = Object.keys(mid.counts).sort();
+        }
+        return origReadTextFile(input);
+      });
 
       const recovered = await captureStandaloneShareViewRefresh({
         rootDir,
@@ -1124,10 +1139,42 @@ describe("incremental refresh and batched pending recovery", () => {
         ended: false,
       });
       expect(recovered).toMatchObject({ ok: true, captured: { repairedPaths: 4 } });
-      await expect(lstat(join(recDir, "pending-materialization.json"))).rejects.toMatchObject({
-        code: "ENOENT",
+      // During processing of the 4th path, none of the earlier 3 paths had been rewritten yet (single batch).
+      expect(pendingKeysSeenMidPass).toEqual(paths);
+      const afterBatch = JSON.parse(await readFile(pendingFile, "utf8")) as {
+        counts: Record<string, number>;
+      };
+      expect(afterBatch.counts).toEqual({ "docs/d.md": 1 });
+
+      // Partial failure: fail on docs/c.md and verify docs/a.md and docs/b.md are flushed in catch.
+      await writeFile(
+        pendingFile,
+        JSON.stringify({ counts: Object.fromEntries(paths.map((p) => [p, 1])) }),
+        { mode: 0o600 },
+      );
+      readTextFileSpy.mockImplementation(async (input) => {
+        if (input.path === "docs/c.md") throw new Error("injected read failure");
+        return origReadTextFile(input);
       });
+      const partial = await captureStandaloneShareViewRefresh({
+        rootDir,
+        workspaceId: WORKSPACE,
+        store: baseStore,
+        pinnedSelector: { paths: ["docs"], versionId: null, access: "view" },
+        shareId: SHARE_ID,
+        ended: false,
+      });
+      expect(partial).toMatchObject({
+        ok: false,
+        changedPaths: 2,
+        errorMessage: expect.stringMatching(/injected read failure/),
+      });
+      const afterPartial = JSON.parse(await readFile(pendingFile, "utf8")) as {
+        counts: Record<string, number>;
+      };
+      expect(afterPartial.counts).toEqual({ "docs/c.md": 1, "docs/d.md": 1 });
     } finally {
+      readTextFileSpy.mockRestore();
       await baseStore.close();
     }
   });

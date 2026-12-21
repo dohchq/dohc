@@ -2361,7 +2361,7 @@ export class EngineClient implements EngineTransport {
           if (ordinary && serializedPrefix !== null) {
             const effectiveDeadline = Math.min(deadlineMs!, remaining);
             if (effectiveDeadline !== deadlineMs!) {
-              payload = `${serializedPrefix},"deadlineMs":${effectiveDeadline}}`;
+              payload = `${serializedPrefix},"deadlineMs":${JSON.stringify(effectiveDeadline)}}`;
             }
           }
         }

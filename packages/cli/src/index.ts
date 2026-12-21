@@ -1,13 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { enableCompileCache } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
-try {
-  enableCompileCache?.();
-} catch {
-  // Best-effort compile cache; ignore restricted cache directories.
-}
 import { parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";

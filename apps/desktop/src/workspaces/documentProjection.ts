@@ -291,12 +291,10 @@ export function createDocumentProjectionWorker(
 
   function send(
     request: DocumentProjectionRequest,
-    queuedAt: number,
+    remainingMs: number,
   ): Promise<
     string | Uint8Array | boolean | RecoveredDocument | NoteFile | SeedProjectionError | null
   > {
-    const remainingMs =
-      request.kind === "seed" ? deadlineMs - (performance.now() - queuedAt) : deadlineMs;
     if (remainingMs <= 0) {
       return Promise.reject(new Error(timeoutMessage(request)));
     }
@@ -339,10 +337,46 @@ export function createDocumentProjectionWorker(
 
   const projection: DocumentProjection = {
     run(request) {
+      if (request.kind !== "seed") {
+        const result = queue.then(() => send(request, deadlineMs));
+        queue = result.catch(() => undefined);
+        return result as Promise<DocumentProjectionResult<typeof request>>;
+      }
+
       const queuedAt = performance.now();
-      const result = queue.then(() => send(request, queuedAt));
-      queue = result.catch(() => undefined);
-      return result as Promise<DocumentProjectionResult<typeof request>>;
+      let expired = false;
+      let startedInWorker = false;
+      let rejectQueued!: (error: Error) => void;
+      const queueTimeout = new Promise<never>((_, reject) => {
+        rejectQueued = reject;
+      });
+      const enqueueTimer = setTimeout(
+        () => {
+          if (startedInWorker) return;
+          expired = true;
+          rejectQueued(new Error(timeoutMessage(request)));
+        },
+        Math.max(0, deadlineMs),
+      );
+
+      const scheduled = queue.then(() => {
+        clearTimeout(enqueueTimer);
+        if (expired) return undefined;
+        const remainingMs = deadlineMs - (performance.now() - queuedAt);
+        if (remainingMs <= 0) {
+          expired = true;
+          throw new Error(timeoutMessage(request));
+        }
+        startedInWorker = true;
+        return send(request, remainingMs);
+      });
+      queue = scheduled.catch(() => undefined);
+      void scheduled.catch(() => undefined);
+
+      const raced = Promise.race([scheduled, queueTimeout]).finally(() => {
+        clearTimeout(enqueueTimer);
+      });
+      return raced as Promise<DocumentProjectionResult<typeof request>>;
     },
   };
 
