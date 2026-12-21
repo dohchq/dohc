@@ -280,6 +280,7 @@ async function files({ page, proxy, temp, env, upload }: Fixture, record: Record
     peer = await launchDesktopApp({ workspace: second, env });
     const right = peer.page;
     await right.getByTestId("first-run-join-synced").click();
+    await right.getByRole("button", { name: "Use a workspace code" }).click();
     await right.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${proxy.origin}`);
     await chooseJoinFolder(right);
     await right.getByTestId("join-workspace-start").click();
