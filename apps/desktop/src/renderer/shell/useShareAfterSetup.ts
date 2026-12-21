@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { marker } from "../../canvasLayout";
 import { readLayout } from "../canvas/canvasStore";
 import { bridge } from "../bridge";
 import type { RelayShareTarget } from "../RelayShareDialog";
@@ -21,6 +22,7 @@ export function useShareAfterSetup(input: {
   stopped: { readonly current: boolean };
   // The shell's latest read for this workspace, including the signed-in account.
   status: CloudStatusResult | null;
+  share: RelayShareTarget | undefined;
   // Cloud sign-in, or Settings on Sync and sharing, is open.
   setupOpen: boolean;
   // A shared view never resumes Share.
@@ -35,6 +37,7 @@ export function useShareAfterSetup(input: {
     session,
     stopped,
     status,
+    share,
     setupOpen,
     shareView,
     setDialog,
@@ -48,6 +51,7 @@ export function useShareAfterSetup(input: {
     sessionKey?: string;
     token: number;
     signedIn?: boolean;
+    inline?: boolean;
   } | null>(null);
   const tokenRef = useRef(0);
   const cancel = useCallback(() => {
@@ -68,8 +72,15 @@ export function useShareAfterSetup(input: {
     [session, status?.sessionKey],
   );
 
+  // The shell can see the new session before the device panel finishes polling.
+  // Check the canvas even when this home was already synced before sign-in.
+  useEffect(() => {
+    if (share?.kind !== "paths" || !share.canvas || !status?.settled || status.connected) return;
+    setWaiting({ target: share, session, token: ++tokenRef.current, inline: true });
+  }, [share, session, status?.settled, status?.connected]);
+  const inline = waiting?.inline === true && waiting.target === share;
+
   // A successful sign-in from a file or version can still need the sync step.
-  // The canvas signs in inline and comes here only for sync.
   const signedIn = useCallback(() => {
     setWaiting((current) =>
       current && !current.sessionKey ? { ...current, signedIn: true } : current,
@@ -83,13 +94,17 @@ export function useShareAfterSetup(input: {
     !changedAccount &&
     status?.settled &&
     status.connected &&
-    (waiting.signedIn || (setupOpen && status.workspaceSynced && status.workspaceSyncConnected))
+    (inline ||
+      waiting.signedIn ||
+      (setupOpen && status.workspaceSynced && status.workspaceSyncConnected))
       ? waiting
       : null;
   const selection = useWorkspaceQuery(session, {
-    key: resume ? `share-return:${workspaceId}:${resume.token}` : "share-return:idle",
+    key: resume
+      ? `share-return:${workspaceId}:${resume.token}:${status?.sessionKey}`
+      : "share-return:idle",
     manual: !resume,
-    load: async () => {
+    load: async (signal) => {
       if (!resume) return null;
       const { target } = resume;
       if (target.kind === "version") {
@@ -97,8 +112,22 @@ export function useShareAfterSetup(input: {
         return versions.some((version) => version.id === target.versionId) ? target : null;
       }
       if (target.canvas) {
-        const { layout } = await readLayout(workspaceId, target.canvas.id);
-        return layout.deleted ? null : { ...target, label: layout.title };
+        const { id } = target.canvas;
+        try {
+          const { layout } = await readLayout(workspaceId, id);
+          return layout.deleted ? null : { ...target, label: layout.title };
+        } catch (error) {
+          // A failed read alone doesn't tell us the folder was removed.
+          if (signal.aborted) return null;
+          const fresh = await refreshFiles();
+          if (
+            !fresh.cached &&
+            fresh.visibility.status === "ready" &&
+            !fresh.files.some((file) => file.path === marker(id))
+          )
+            return null;
+          throw error;
+        }
       }
       const fresh = await refreshFiles();
       return target.paths.every(
@@ -117,15 +146,15 @@ export function useShareAfterSetup(input: {
       stopped.current ||
       shareView ||
       waiting.session !== session ||
-      (!setupOpen && !waiting.signedIn)
+      (waiting.inline ? !inline : !setupOpen && !waiting.signedIn)
     ) {
       cancel();
       return;
     }
     if (changedAccount) {
       cancel();
-      setDialog("settings", null);
-      showWarningNotice("The account changed. Open Share again to continue.");
+      if (status?.connected)
+        showWarningNotice("The account changed. Open Share again to continue.");
       return;
     }
     if (!resume || selection.pending) return;
@@ -145,10 +174,12 @@ export function useShareAfterSetup(input: {
     }
     if (selection.value === undefined) return;
     cancel();
-    setDialog("cloud", null);
-    setDialog("settings", null);
-    if (selection.value) setDialog("share", selection.value);
-    else
+    if (!inline) {
+      setDialog("cloud", null);
+      setDialog("settings", null);
+    }
+    setDialog("share", selection.value);
+    if (!selection.value)
       showWarningNotice(
         waiting.target.kind === "version"
           ? "That version is no longer in this workspace."
@@ -161,6 +192,8 @@ export function useShareAfterSetup(input: {
     session,
     setupOpen,
     changedAccount,
+    status?.connected,
+    inline,
     stopped,
     shareView,
     cancel,
@@ -170,5 +203,11 @@ export function useShareAfterSetup(input: {
     setDialog,
     showWarningNotice,
   ]);
-  return { open, startSetup, cancel, signedIn };
+  return {
+    open,
+    startSetup,
+    cancel,
+    signedIn,
+    checkingCanvas: inline && status?.connected !== false,
+  };
 }

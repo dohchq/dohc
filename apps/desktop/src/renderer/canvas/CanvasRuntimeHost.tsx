@@ -939,6 +939,7 @@ export function CanvasRuntimeHost(props: {
     session,
     stopped: stoppedRef,
     status: cloudStatus,
+    share: dialog.share,
     setupOpen: Boolean(
       dialog.cloud || (dialog.settings?.section === "cloud" && syncSheetTab === "sync"),
     ),
@@ -1152,15 +1153,16 @@ export function CanvasRuntimeHost(props: {
   const accessContext = useMemo<AccessContext>(
     () => ({
       facts: {
-        cloud: cloudStatusUnreadable
-          ? "unreadable"
-          : !cloudStatus?.settled
-            ? "checking"
-            : {
-                connected: cloudStatus.connected,
-                workspaceSynced: cloudStatus.workspaceSynced === true,
-                workspaceSyncConnected: cloudStatus.workspaceSyncConnected === true,
-              },
+        cloud:
+          cloudStatusUnreadable && !shareAfterSetup.checkingCanvas
+            ? "unreadable"
+            : !cloudStatus?.settled || shareAfterSetup.checkingCanvas
+              ? "checking"
+              : {
+                  connected: cloudStatus.connected,
+                  workspaceSynced: cloudStatus.workspaceSynced === true,
+                  workspaceSyncConnected: cloudStatus.workspaceSyncConnected === true,
+                },
         shareView: false,
       },
       server: cloudStatus?.serverUrl ?? null,
@@ -1176,6 +1178,7 @@ export function CanvasRuntimeHost(props: {
     [
       cloudStatus,
       cloudStatusUnreadable,
+      shareAfterSetup.checkingCanvas,
       openSyncSheet,
       openConnectServer,
       openSharePath,
