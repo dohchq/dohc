@@ -85,6 +85,7 @@ import {
   datasetStepEffects,
   findValueProblem,
   readDatasetRecord,
+  readDatasetRecords,
   rowsOf,
   type DatasetAutomationRunDependencies,
   type DatasetRow,
@@ -168,6 +169,7 @@ const failed = (error: string): CollectionAutomationRunOutcome => ({
 });
 // The largest page a generated read operation returns (packages/security-contract/src/datasetOperations.ts).
 const DATASET_FIND_PAGE = 100;
+const DOCUMENT_READ_CONCURRENCY = 8;
 
 function savedHttpHeadersAndBodyMatchDeclaration(
   effect: Extract<PlannedEffect, { kind: "http" }>,
@@ -1007,6 +1009,53 @@ export async function prepareRecordBackend(
           if (record !== null) snapshots.set(key, record);
           return record;
         };
+        const documents = async (path: string, ids: readonly string[]) => {
+          const loaded = new Map<string, RunRecord>();
+          if (ids.length === 0) return loaded;
+          await ensure(path);
+          const uncached: string[] = [];
+          const seen = new Set<string>();
+          for (const id of ids) {
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const cached = snapshots.get(JSON.stringify([path, id]));
+            if (cached !== undefined) loaded.set(id, cached);
+            else uncached.push(id);
+          }
+          if (uncached.length === 0) return loaded;
+          const loadBatch = async (reader: CollectionAutomationReads) => {
+            let next = 0;
+            let firstError: { index: number; error: unknown } | null = null;
+            const recordError = (index: number, error: unknown) => {
+              if (firstError === null || index < firstError.index) firstError = { index, error };
+            };
+            const workers = Array.from(
+              { length: Math.min(DOCUMENT_READ_CONCURRENCY, uncached.length) },
+              async () => {
+                while (next < uncached.length && firstError === null && !signal.aborted) {
+                  const index = next++;
+                  const id = uncached[index]!;
+                  try {
+                    const record = await readDocumentRecord(reader, path, id);
+                    if (record !== null) {
+                      snapshots.set(JSON.stringify([path, id]), record);
+                      loaded.set(id, record);
+                    }
+                  } catch (error) {
+                    recordError(index, error);
+                  }
+                }
+              },
+            );
+            await Promise.all(workers);
+            if (firstError !== null) throw (firstError as { index: number; error: unknown }).error;
+            return true as const;
+          };
+          const finished =
+            reads === null ? await deps.withReads?.(loadBatch) : await loadBatch(reads);
+          if (finished == null) throw new AutomationRunWait("The workspace engine is unavailable.");
+          return loaded;
+        };
         try {
           return await work({
             ...source.reads(
@@ -1066,6 +1115,7 @@ export async function prepareRecordBackend(
               const records = new Map<string, RunRecord>();
               // Check every returned destination before reading the first requested record.
               for (const change of changes) await ensure(change.collection);
+              const documentByCollection = new Map<string, Array<{ id: string; key: string }>>();
               for (const change of changes) {
                 const target = inventory.targets.get(change.collection)!;
                 if (
@@ -1075,70 +1125,124 @@ export async function prepareRecordBackend(
                 ) {
                   const key = codeRecordKey(change.collection, change.id, change.table);
                   if (!records.has(key)) {
-                    const found = await document(change.collection, change.id);
-                    if (found !== null) records.set(key, found);
+                    const list = documentByCollection.get(change.collection) ?? [];
+                    list.push({ id: change.id, key });
+                    documentByCollection.set(change.collection, list);
                   }
                 }
               }
+              for (const [collectionPath, entries] of documentByCollection) {
+                const loaded = await documents(
+                  collectionPath,
+                  entries.map((entry) => entry.id),
+                );
+                for (const { id, key } of entries) {
+                  const found = loaded.get(id);
+                  if (found !== undefined) records.set(key, found);
+                }
+              }
+              const datasetGroups = new Map<
+                string,
+                {
+                  collection: string;
+                  reader: DatasetOperation;
+                  table: DatasetTable;
+                  entries: Array<{ id: DatasetRecordId; keys: string[] }>;
+                }
+              >();
               for (const [key, { request, table, id, keys }] of changed) {
                 const target = inventory.targets.get(request.collection)!;
                 if (target.kind !== "dataset") throw new Error(RULES_CHANGED_ERROR);
                 const reader = codeOperations.get(request)!.reader!;
-                let snapshot = snapshots.get(key);
+                const snapshot = snapshots.get(key);
                 if (
-                  snapshot === undefined ||
-                  request.fields.some((field) => !Object.hasOwn(snapshot!.values, field))
+                  snapshot !== undefined &&
+                  !request.fields.some((field) => !Object.hasOwn(snapshot.values, field))
                 ) {
-                  const row = await readDatasetRecord(
-                    (op, value) => call(request.collection, op, value),
-                    reader,
-                    table,
-                    id,
-                  );
-                  snapshot = row === null ? undefined : remember(request.collection, row, table);
+                  for (const recordKey of keys) records.set(recordKey, snapshot);
+                  continue;
                 }
-                if (snapshot !== undefined) for (const key of keys) records.set(key, snapshot);
+                const groupKey = JSON.stringify([
+                  request.collection,
+                  table.tableId,
+                  reader.operationId,
+                ]);
+                const group = datasetGroups.get(groupKey) ?? {
+                  collection: request.collection,
+                  reader,
+                  table,
+                  entries: [],
+                };
+                group.entries.push({ id, keys });
+                datasetGroups.set(groupKey, group);
+              }
+              for (const group of datasetGroups.values()) {
+                const rows = await readDatasetRecords(
+                  (op, value) => call(group.collection, op, value),
+                  group.reader,
+                  group.table,
+                  group.entries.map((entry) => entry.id),
+                );
+                for (const { id, keys } of group.entries) {
+                  const row = rows.get(id);
+                  if (row === undefined) continue;
+                  const snapshot = remember(group.collection, row, group.table);
+                  for (const recordKey of keys) records.set(recordKey, snapshot);
+                }
               }
               return { records };
             },
             async bound(ordinal, refs) {
+              if (refs.length === 0) return [];
               const path = pathOf(ordinal);
               const target = inventory.targets.get(path)!;
-              const records: RunRecord[] = [];
-              for (const ref of refs) {
-                if (target.kind === "document") {
-                  const record = await document(path, ref.id);
-                  if (record !== null) records.push(record);
-                } else {
-                  const steps = inventory.datasets.get(path)!.steps;
-                  const own = steps.steps.get(ordinal)!;
-                  const reader =
-                    own.operation.kind === "read" ? own.operation : steps.rereads.get(ordinal);
-                  if (
-                    ref.key === undefined ||
-                    ref.path !==
-                      datasetRecordKey(target.approved.datasetId, own.table.tableId, ref.key)
-                  )
-                    throw new Error(RULES_CHANGED_ERROR);
-                  if (reader === undefined) {
-                    const created = state.applied
-                      .flatMap((entry) => (entry.ordinal === ordinal ? entry.writes : []))
-                      .find(
-                        (write) => write.kind === "dataset-created" && write.recordId === ref.key,
-                      );
-                    if (created?.kind === "dataset-created")
-                      versions.set(ref.path, { id: ref.key, version: created.version });
-                    records.push({ ...ref, values: {} });
-                    continue;
-                  }
-                  const row = await readDatasetRecord(
-                    (op, value) => call(path, op, value),
-                    reader,
-                    own.table,
-                    ref.key,
-                  );
-                  if (row !== null) records.push(remember(path, row, own.table));
+              if (target.kind === "document") {
+                const loaded = await documents(
+                  path,
+                  refs.map((ref) => ref.id),
+                );
+                const records: RunRecord[] = [];
+                for (const ref of refs) {
+                  const record = loaded.get(ref.id);
+                  if (record !== undefined) records.push(record);
                 }
+                return records;
+              }
+              const steps = inventory.datasets.get(path)!.steps;
+              const own = steps.steps.get(ordinal)!;
+              const reader =
+                own.operation.kind === "read" ? own.operation : steps.rereads.get(ordinal);
+              for (const ref of refs) {
+                if (
+                  ref.key === undefined ||
+                  ref.path !==
+                    datasetRecordKey(target.approved.datasetId, own.table.tableId, ref.key)
+                )
+                  throw new Error(RULES_CHANGED_ERROR);
+              }
+              const records: RunRecord[] = [];
+              if (reader === undefined) {
+                for (const ref of refs) {
+                  const created = state.applied
+                    .flatMap((entry) => (entry.ordinal === ordinal ? entry.writes : []))
+                    .find(
+                      (write) => write.kind === "dataset-created" && write.recordId === ref.key,
+                    );
+                  if (created?.kind === "dataset-created")
+                    versions.set(ref.path, { id: ref.key!, version: created.version });
+                  records.push({ ...ref, values: {} });
+                }
+                return records;
+              }
+              const rows = await readDatasetRecords(
+                (op, value) => call(path, op, value),
+                reader,
+                own.table,
+                refs.map((ref) => ref.key!),
+              );
+              for (const ref of refs) {
+                const row = rows.get(ref.key!);
+                if (row !== undefined) records.push(remember(path, row, own.table));
               }
               return records;
             },

@@ -380,6 +380,20 @@ function readRecord(
   );
 }
 
+const DATASET_READ_PAGE = 100;
+
+function compareDatasetRecordIds(left: DatasetRecordId, right: DatasetRecordId): number {
+  if (typeof left === "number" && typeof right === "number") return left - right;
+  return Buffer.compare(Buffer.from(String(left), "utf8"), Buffer.from(String(right), "utf8"));
+}
+
+function isResourceLimitError(error: unknown): boolean {
+  return (
+    (isAppBackendRuntimeError(error) && error.refusal.code === "resource_limit") ||
+    (error instanceof Error && error.name === "AppBackendLimitError")
+  );
+}
+
 /** One record by its id through `call`, as readRecord describes. */
 export async function readDatasetRecord(
   call: (operationId: string, input: JsonObject) => Promise<DatasetInvocationResult>,
@@ -399,6 +413,80 @@ export async function readDatasetRecord(
         : { limit: 1, after: { id: "\u0000", value: recordId } };
   const [row] = rowsOf(await call(read.operationId, input));
   return row !== undefined && row.id === recordId ? row : null;
+}
+
+/**
+ * Multiple records by id through `call` using adaptive primary-key range paging
+ * over the existing generated read contract (`after` + `limit`). Dense sets of
+ * 500 records resolve in ~5 invocations instead of 500; sparse sets fall back to
+ * single-record reads without exceeding 1 call per id, and wide rows that hit a
+ * query/result size limit halve the page size down to 1.
+ */
+export async function readDatasetRecords(
+  call: (operationId: string, input: JsonObject) => Promise<DatasetInvocationResult>,
+  read: DatasetOperation,
+  table: DatasetTable,
+  recordIds: readonly DatasetRecordId[],
+): Promise<Map<DatasetRecordId, DatasetRow>> {
+  const ordered = [...new Set(recordIds)];
+  const found = new Map<DatasetRecordId, DatasetRow>();
+  if (ordered.length === 0) return found;
+  if (ordered.length === 1) {
+    const row = await readDatasetRecord(call, read, table, ordered[0]!);
+    if (row !== null) found.set(row.id, row);
+    return found;
+  }
+  ordered.sort(compareDatasetRecordIds);
+  const remaining = new Set<DatasetRecordId>(ordered);
+  let maxLimit = DATASET_READ_PAGE;
+  let sparseStreak = 0;
+  for (let index = 0; index < ordered.length;) {
+    const id = ordered[index]!;
+    if (!remaining.has(id)) {
+      index += 1;
+      continue;
+    }
+    const need = remaining.size;
+    if (need === 1 || maxLimit === 1 || sparseStreak >= 2) {
+      const row = await readDatasetRecord(call, read, table, id);
+      if (row !== null) found.set(row.id, row);
+      remaining.delete(id);
+      index += 1;
+      continue;
+    }
+    const limit = Math.min(maxLimit, need * 2);
+    const input: JsonObject =
+      typeof id === "number"
+        ? { limit, after: { id, value: id - 1 } }
+        : id === "\u0000"
+          ? { limit }
+          : { limit, after: { id: "\u0000", value: id } };
+    let result: DatasetInvocationResult;
+    try {
+      result = await call(read.operationId, input);
+    } catch (error) {
+      if (isResourceLimitError(error) && limit > 1) {
+        maxLimit = Math.max(1, Math.floor(limit / 2));
+        continue;
+      }
+      throw error;
+    }
+    const rows = rowsOf(result);
+    let hits = 0;
+    for (const row of rows) {
+      if (remaining.delete(row.id)) {
+        found.set(row.id, row);
+        hits += 1;
+      }
+    }
+    // The page started right before `id` in primary-key order, so if `id` is
+    // absent from the returned page it no longer exists in the table.
+    remaining.delete(id);
+    index += 1;
+    if (rows.length === limit && hits <= 1) sparseStreak += 1;
+    else if (hits > 1) sparseStreak = 0;
+  }
+  return found;
 }
 
 /**

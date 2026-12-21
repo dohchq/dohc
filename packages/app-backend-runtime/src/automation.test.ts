@@ -7,7 +7,12 @@ import { Worker } from "node:worker_threads";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTOMATION_LIMITS, createAutomationEvaluator } from "./automation.ts";
 import type { AutomationFormula, AutomationScope, JsonObject, JsonValue } from "./automation.ts";
-import { answerItems, evaluateItem, newQuickJS } from "./automation-evaluate.ts";
+import {
+  answerItems,
+  createFormulaSession,
+  evaluateItem,
+  newQuickJS,
+} from "./automation-evaluate.ts";
 import type { AutomationWorkerReply } from "./automation-protocol.ts";
 
 const threads = vi.hoisted(() => ({
@@ -1052,5 +1057,154 @@ describe("evaluator lifetime", () => {
     } finally {
       await standIn.close();
     }
+  });
+});
+
+describe("snapshot-reused formula sessions", () => {
+  it("isolates adversarial prototype, intrinsic, RegExp, and global mutations across items and guarded phases", async () => {
+    const results = await evaluator.evaluate(scope, [
+      // Mutate unreached intrinsic prototypes (iterators, generators, TypedArray base).
+      expression("(Object.getPrototypeOf([][Symbol.iterator]()).next = () => ({ done: true }), 1)"),
+      expression(
+        "(Object.getPrototypeOf(new Map()[Symbol.iterator]()).next = () => ({ done: true }), 2)",
+      ),
+      expression(
+        "(Object.getPrototypeOf(new Set()[Symbol.iterator]()).next = () => ({ done: true }), 3)",
+      ),
+      expression(
+        "(Object.getPrototypeOf(Uint8Array.prototype).slice = () => new Uint8Array(0), 4)",
+      ),
+      expression(
+        '(Object.getPrototypeOf((function* () {})()).next = () => ({ value: "bad", done: true }), 5)',
+      ),
+      expression('(Object.prototype.polluted = "bad", 6)'),
+      expression("(Math.random = () => 0.1234, 7)"),
+      // Verify later items in the same batch see pristine state.
+      expression("[...record.Tags]"),
+      expression('[...new Map([["k", 9]]).values()]'),
+      expression("[...new Set([1, 2])]"),
+      expression("Array.from(new Uint8Array([4, 5]).slice(0))"),
+      expression('(function* () { yield "clean"; })().next().value'),
+      expression('("polluted" in {})'),
+      // Guarded phase 2 reuses the same run's session and must also be isolated.
+      {
+        kind: "text",
+        parts: [
+          { kind: "text", text: "Hello " },
+          { kind: "expression", expression: "record.Name" },
+          { kind: "text", text: " (" },
+          { kind: "expression", expression: "String([...record.Tags].length)" },
+          { kind: "text", text: ")" },
+        ],
+        when: [{ index: 0, equals: 1 }],
+      },
+    ]);
+    expect(results).toEqual([
+      { ok: true, value: 1 },
+      { ok: true, value: 2 },
+      { ok: true, value: 3 },
+      { ok: true, value: 4 },
+      { ok: true, value: 5 },
+      { ok: false, error: expect.objectContaining({ code: "runtime" }) },
+      { ok: false, error: expect.objectContaining({ code: "runtime" }) },
+      { ok: true, value: ["trip", "urgent"] },
+      { ok: true, value: [9] },
+      { ok: true, value: [1, 2] },
+      { ok: true, value: [4, 5] },
+      { ok: true, value: "clean" },
+      { ok: true, value: false },
+      { ok: true, value: "Hello Ana Lopez (2)" },
+    ]);
+  });
+
+  it("reseeds Math.random() freshly for every item in a batch and across runs", async () => {
+    const batch1 = await values([
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+    ]);
+    const batch2 = await values(["Math.random()", "Math.random()"]);
+    for (const sample of [...batch1, ...batch2]) {
+      expect(typeof sample).toBe("number");
+      expect(sample as number).toBeGreaterThanOrEqual(0);
+      expect(sample as number).toBeLessThan(1);
+    }
+    expect(new Set([...batch1, ...batch2]).size).toBe(6);
+  });
+
+  it("recovers cleanly after timeout, stack overflow, OOM, and oversized first item without restarting the worker", async () => {
+    const started = threads.started;
+    const results = await evaluator.evaluate(scope, [
+      expression("x".repeat(AUTOMATION_LIMITS.sourceBytes + 1)),
+      expression("(() => { for (;;) {} })()"),
+      expression("(function f() { return f(); })()"),
+      expression("new Uint8Array(25 << 20).fill(1).length"),
+      expression("new Uint8Array(12 << 20).fill(1).length"),
+      {
+        kind: "text",
+        parts: [
+          { kind: "text", text: "OK:" },
+          { kind: "expression", expression: "record.Name" },
+        ],
+      },
+    ]);
+    expect(results).toEqual([
+      { ok: false, error: expect.objectContaining({ code: "too_large" }) },
+      { ok: false, error: expect.objectContaining({ code: "timeout" }) },
+      { ok: false, error: expect.objectContaining({ code: "memory" }) },
+      { ok: false, error: expect.objectContaining({ code: "memory" }) },
+      { ok: true, value: 12 << 20 },
+      { ok: true, value: "OK:Ana Lopez" },
+    ]);
+    expect(threads.started).toBe(started);
+  });
+
+  it("prepares scope once in createFormulaSession and falls back cleanly on prepare failure", async () => {
+    const largeScope = {
+      ...scope,
+      bindings: {
+        rows: Array.from({ length: 200 }, (_, i) => ({ id: i, text: "x".repeat(400) })),
+      },
+    };
+    const session = await createFormulaSession(JSON.stringify(largeScope));
+    const oversized = session.evaluate({
+      kind: "expression",
+      source: "x".repeat(AUTOMATION_LIMITS.sourceBytes + 1),
+    });
+    expect(oversized).toEqual({
+      result: { ok: false, error: expect.objectContaining({ code: "too_large" }) },
+      prepareMs: 0,
+      runMs: 0,
+    });
+    const first = session.evaluate({ kind: "expression", source: "rows.length" });
+    const second = session.evaluate({
+      kind: "text",
+      parts: [
+        { kind: "text", text: "count=" },
+        { kind: "expression", expression: "rows.length" },
+      ],
+    });
+    expect(first.result).toEqual({ ok: true, value: 200 });
+    expect(second.result).toEqual({ ok: true, value: "count=200" });
+    expect(second.prepareMs).toBeLessThan(first.prepareMs);
+
+    // Clean prepare failure falls back without poisoning later items.
+    const bad = await createFormulaSession("not json");
+    expect(bad.evaluate({ kind: "expression", source: "1" }).result).toEqual({
+      ok: false,
+      error: {
+        code: "too_large",
+        message: "The record and step results are too large or too deeply nested to read.",
+      },
+    });
+    expect(bad.evaluate({ kind: "expression", source: "2" }).result).toEqual({
+      ok: false,
+      error: {
+        code: "too_large",
+        message: "The record and step results are too large or too deeply nested to read.",
+      },
+    });
+    expect(bad.unusable).toBe(false);
   });
 });

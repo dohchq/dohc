@@ -1064,6 +1064,15 @@ export interface AutomationRunStore {
     claimId: string,
   ): Promise<{ runs: StoredRun[]; unreadable: boolean }>;
   /**
+   * Batch equivalent of `runsOf`: lists the automation's runs folder once and
+   * reads only files matching the requested claims through the same trust and
+   * validation checks.
+   */
+  runsForClaims(
+    automationId: string,
+    claimIds: readonly string[],
+  ): Promise<Map<string, { runs: StoredRun[]; unreadable: boolean }>>;
+  /**
    * Saves a run: its state, and its progress as `steps` and `applied` hold
    * it. Refuses a run too large to read back.
    */
@@ -1629,25 +1638,18 @@ export function createAutomationRunStore(
       }
     });
   };
-  const removeRun = async (folder: string, name: string) => {
-    const fileName = `${name}${RUN_SUFFIX}`;
-    for (const file of await readdir(folder)) {
-      assertCurrent();
-      if (file === fileName || file.startsWith(`${fileName}.tmp-`))
-        await rm(join(folder, file), { force: true });
+  const isMissingFile = async (path: string): Promise<boolean> => {
+    try {
+      await lstat(path);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
     }
   };
-  // A crash before the first rename leaves no published run. The file queue
-  // excludes active writers before expiry discards that run's temporary files.
-  const discardUnpublished = async (folder: string) => {
-    for (const file of await readdir(folder)) {
-      const split = file.indexOf(`${RUN_SUFFIX}.tmp-`);
-      if (split < 0) continue;
-      const name = file.slice(0, split);
-      const path = join(folder, `${name}${RUN_SUFFIX}`);
-      await withFile(path, async () => {
-        if ((await lstat(path).catch(() => null)) === null) await removeRun(folder, name);
-      });
+  const removeListedFiles = async (folder: string, files: readonly string[]) => {
+    for (const file of files) {
+      assertCurrent();
+      await rm(join(folder, file), { force: true });
     }
   };
   // When each folder next holds a claim past its 30 days, and the claims in
@@ -1660,6 +1662,8 @@ export function createAutomationRunStore(
     path: string;
     claims: string[][];
     groups: Map<string, string[]>;
+    tmps: Map<string, string[]>;
+    removed: Set<string>;
     until: number;
     recheck: string[];
   } | null = null;
@@ -1729,6 +1733,8 @@ export function createAutomationRunStore(
     names: readonly string[],
     weighed: Extract<Weighed, { texts: unknown }>,
     now: number,
+    tmps: Map<string, string[]>,
+    removed: Set<string>,
   ) =>
     serial(async () => {
       if (names.length !== weighed.texts.size) return false;
@@ -1747,8 +1753,12 @@ export function createAutomationRunStore(
               : await readHeaderLineUnlocked(path);
           if ((weighed.kind === "end" ? firstLine(text) : text) !== weighed.texts.get(name))
             return false;
-          if (weighed.kind === "remove") await removeRun(folder, name);
-          else if (typeof text === "string") {
+          if (weighed.kind === "remove") {
+            const listed = tmps.get(name);
+            await removeListedFiles(folder, [`${name}${RUN_SUFFIX}`, ...(listed ?? [])]);
+            tmps.delete(name);
+            removed.add(name);
+          } else if (typeof text === "string") {
             const newline = text.indexOf("\n");
             const header = parseHeader(text.slice(0, newline));
             if (header !== null && header.finishedAtMs === null) {
@@ -1784,23 +1794,62 @@ export function createAutomationRunStore(
     return rest;
   };
 
+  const readClaims = async (
+    automationId: string,
+    claimIds: readonly string[],
+  ): Promise<Map<string, { runs: StoredRun[]; unreadable: boolean }>> => {
+    const unique = [...new Set(claimIds)];
+    if (unique.length === 0) return new Map();
+    const unreadableAll = () =>
+      new Map(unique.map((claimId) => [claimId, { runs: [] as StoredRun[], unreadable: true }]));
+    const read = await readStoreFolder(["runs", hashName(automationId)], async (runs) => {
+      if (runs === null)
+        return new Map(
+          unique.map((claimId) => [claimId, { runs: [] as StoredRun[], unreadable: false }]),
+        );
+      if (runs === "unusable") return unreadableAll();
+      const byHash = new Map<string, string[]>();
+      const results = new Map<string, { runs: StoredRun[]; unreadable: boolean }>();
+      for (const claimId of unique) {
+        results.set(claimId, { runs: [], unreadable: false });
+        const hashed = hashName(claimId);
+        const bucket = byHash.get(hashed);
+        if (bucket === undefined) byHash.set(hashed, [claimId]);
+        else bucket.push(claimId);
+      }
+      const matched = new Map<string, string[]>();
+      for (const file of await readdir(runs)) {
+        if (!file.endsWith(RUN_SUFFIX)) continue;
+        const dash = file.indexOf("-");
+        if (dash <= 0) continue;
+        const prefix = file.slice(0, dash);
+        if (!byHash.has(prefix)) continue;
+        const list = matched.get(prefix);
+        if (list === undefined) matched.set(prefix, [file]);
+        else list.push(file);
+      }
+      for (const [prefix, files] of matched) {
+        const claims = byHash.get(prefix)!;
+        for (const file of files) {
+          const run = await readRun(runs, file.slice(0, -RUN_SUFFIX.length), automationId);
+          for (const claimId of claims) {
+            const entry = results.get(claimId)!;
+            if (run?.claimId === claimId) entry.runs.push(run);
+            else entry.unreadable = true;
+          }
+        }
+      }
+      return results;
+    });
+    return read === REFUSED ? unreadableAll() : read;
+  };
+
   return {
     async runsOf(automationId, claimId) {
-      const read = await readStoreFolder(["runs", hashName(automationId)], async (runs) => {
-        if (runs === null) return { runs: [], unreadable: false };
-        if (runs === "unusable") return { runs: [], unreadable: true };
-        const prefix = `${hashName(claimId)}-`;
-        const found: StoredRun[] = [];
-        let unreadable = false;
-        for (const file of await readdir(runs)) {
-          if (!file.startsWith(prefix) || !file.endsWith(RUN_SUFFIX)) continue;
-          const run = await readRun(runs, file.slice(0, -RUN_SUFFIX.length), automationId);
-          if (run?.claimId === claimId) found.push(run);
-          else unreadable = true;
-        }
-        return { runs: found, unreadable };
-      });
-      return read === REFUSED ? { runs: [], unreadable: true } : read;
+      return (await readClaims(automationId, [claimId])).get(claimId)!;
+    },
+    runsForClaims(automationId, claimIds) {
+      return readClaims(automationId, claimIds);
     },
     save(run) {
       return serial(async () => {
@@ -2074,13 +2123,38 @@ export function createAutomationRunStore(
           const listed = await serial(async () => {
             const path = await existingFolder(join(runs, name));
             if (path === null || path === "unusable") return null;
-            await discardUnpublished(path);
+            const entries = await readdir(path);
+            const published = new Set<string>();
+            const tmps = new Map<string, string[]>();
+            for (const file of entries) {
+              if (file.endsWith(RUN_SUFFIX)) {
+                published.add(file.slice(0, -RUN_SUFFIX.length));
+                continue;
+              }
+              const split = file.indexOf(`${RUN_SUFFIX}.tmp-`);
+              if (split >= 0) {
+                const run = file.slice(0, split);
+                const list = tmps.get(run);
+                if (list === undefined) tmps.set(run, [file]);
+                else list.push(file);
+              }
+            }
+            // A crash before the first rename leaves no published run. The file queue
+            // excludes active writers before expiry discards that run's temporary files.
+            for (const [run, tmpFiles] of [...tmps]) {
+              if (published.has(run)) continue;
+              const runPath = join(path, `${run}${RUN_SUFFIX}`);
+              await withFile(runPath, async () => {
+                if (await isMissingFile(runPath)) await removeListedFiles(path, tmpFiles);
+              });
+              tmps.delete(run);
+            }
             const groups = new Map<string, string[]>();
-            for (const file of await readdir(path)) {
-              if (!file.endsWith(RUN_SUFFIX)) continue;
-              const run = file.slice(0, -RUN_SUFFIX.length);
+            for (const run of published) {
               if (!whole && !recheck.has(claimOf(run))) continue;
-              groups.set(claimOf(run), [...(groups.get(claimOf(run)) ?? []), run]);
+              const bucket = groups.get(claimOf(run));
+              if (bucket === undefined) groups.set(claimOf(run), [run]);
+              else bucket.push(run);
             }
             // A folder read whole is read whole again 30 days on, at the latest.
             expiring = {
@@ -2088,6 +2162,8 @@ export function createAutomationRunStore(
               path,
               claims: [...groups.values()],
               groups,
+              tmps,
+              removed: new Set(),
               until: whole ? now + RUN_HISTORY_MS : plan.until,
               recheck: [],
             };
@@ -2107,7 +2183,14 @@ export function createAutomationRunStore(
           let weighed = await weigh(current.path, names, now, standing);
           if (weighed.kind !== "keep") {
             const ended: Weighed = { kind: "keep", until: now + RUN_HISTORY_MS };
-            weighed = !(await apply(current.path, names, weighed, now))
+            weighed = !(await apply(
+              current.path,
+              names,
+              weighed,
+              now,
+              current.tmps,
+              current.removed,
+            ))
               ? { kind: "keep", recheck: true }
               : weighed.kind === "end"
                 ? ended
@@ -2120,8 +2203,30 @@ export function createAutomationRunStore(
         }
         await serial(async () => {
           expiring = null;
+          let entries = await readdir(current.path);
+          if (current.removed.size > 0) {
+            const leftover = new Map<string, string[]>();
+            for (const file of entries) {
+              const split = file.indexOf(`${RUN_SUFFIX}.tmp-`);
+              if (split < 0) continue;
+              const run = file.slice(0, split);
+              if (!current.removed.has(run)) continue;
+              const list = leftover.get(run);
+              if (list === undefined) leftover.set(run, [file]);
+              else list.push(file);
+            }
+            if (leftover.size > 0) {
+              for (const [run, tmpFiles] of leftover) {
+                const runPath = join(current.path, `${run}${RUN_SUFFIX}`);
+                await withFile(runPath, async () => {
+                  if (await isMissingFile(runPath)) await removeListedFiles(current.path, tmpFiles);
+                });
+              }
+              entries = await readdir(current.path);
+            }
+          }
           // An automation whose every run left, such as one deleted since, leaves no folder.
-          if ((await readdir(current.path)).length === 0) {
+          if (entries.length === 0) {
             await rmdir(current.path).catch(() => undefined);
             planned.delete(name);
           } else {

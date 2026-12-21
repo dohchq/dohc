@@ -1,6 +1,13 @@
 import { parentPort } from "node:worker_threads";
 import type { QuickJSWASMModule } from "quickjs-emscripten-core";
-import { answerItems, evaluateItem, jsonDepth, newQuickJS } from "./automation-evaluate.js";
+import {
+  answerItems,
+  createFormulaSession,
+  evaluateItem,
+  jsonDepth,
+  newQuickJS,
+} from "./automation-evaluate.js";
+import type { FormulaSession } from "./automation-evaluate.js";
 import {
   AUTOMATION_LIMITS,
   NOT_JSON,
@@ -35,7 +42,14 @@ const globals = await (async () => {
   }
 })();
 
-let prepared: { runId: number; scopeJson: string; quickjs: QuickJSWASMModule } | undefined;
+let prepared:
+  | {
+      runId: number;
+      scopeJson: string;
+      quickjs?: QuickJSWASMModule;
+      session?: FormulaSession;
+    }
+  | undefined;
 const reply = (message: AutomationWorkerReply) => {
   if (message.kind === "restart" || (message.kind === "result" && message.restart))
     prepared = undefined;
@@ -86,18 +100,43 @@ async function answer(request: AutomationWorkerRequest): Promise<void> {
         () => ({ result: scopeFailure, prepareMs: 0, runMs: 0 }),
         reply,
       );
-    // Only phases of this run share the instance. Each formula still gets a fresh runtime and context.
-    let quickjs: QuickJSWASMModule;
-    try {
-      quickjs = await newQuickJS();
-    } catch {
-      return reply({ kind: "restart" });
-    }
-    prepared = { runId, scopeJson, quickjs };
+    // Only phases of this run share the instance. Multi-item formula batches reuse a request-local
+    // pristine Wasm snapshot; single-item and code runs use a fresh runtime and context without snapshot copy.
+    prepared = { runId, scopeJson };
   }
   if (prepared?.runId !== runId)
     return reply({ kind: "refused", message: "The automation could not continue. Try again." });
-  const { quickjs, scopeJson } = prepared;
-  answerItems(items, spent, (item) => evaluateItem(quickjs, scopeJson, item), reply);
+  const active = prepared;
+  const hasCode = items.some((item) => item.kind === "code");
+  const useSession = !hasCode && (active.session !== undefined || items.length > 1);
+  if (useSession && (active.session === undefined || active.session.unusable)) {
+    active.quickjs = undefined;
+    try {
+      active.session = await createFormulaSession(active.scopeJson);
+    } catch {
+      return reply({ kind: "restart" });
+    }
+  }
+  if (!useSession && active.quickjs === undefined) {
+    active.session = undefined;
+    try {
+      active.quickjs = await newQuickJS();
+    } catch {
+      return reply({ kind: "restart" });
+    }
+  }
+  answerItems(
+    items,
+    spent,
+    (item) => {
+      if (item.kind !== "code" && active.session !== undefined) {
+        return active.session.evaluate(item);
+      }
+      if (active.quickjs === undefined)
+        throw new Error("The automation evaluator cannot fall back without a runtime.");
+      return evaluateItem(active.quickjs, active.scopeJson, item);
+    },
+    reply,
+  );
 }
 reply({ kind: "ready" });

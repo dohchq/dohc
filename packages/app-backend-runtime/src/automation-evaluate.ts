@@ -1,7 +1,8 @@
+import { randomFillSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core";
-import type { QuickJSWASMModule } from "quickjs-emscripten-core";
+import type { QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten-core";
 import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import { en } from "zod/locales";
 import * as z from "zod/mini";
@@ -122,25 +123,349 @@ const sourceBytes = (item: AutomationWorkerItem) =>
     : Buffer.byteLength(item.source);
 
 let compiled: Promise<WebAssembly.Module> | undefined;
+const compileQuickJS = (): Promise<WebAssembly.Module> =>
+  (compiled ??= (async () => {
+    const wasmPath = fileURLToPath(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));
+    return WebAssembly.compile(await readFile(wasmPath));
+  })());
+
 /**
  * A new QuickJS instance with its own capped WebAssembly memory, so it never reads memory another instance used.
  * QuickJS's own memory limit cannot measure allocations in this build, so the memory's cap is the bound.
  * The QuickJS code is compiled once.
  */
 export async function newQuickJS(): Promise<QuickJSWASMModule> {
-  compiled ??= (async () => {
-    const wasmPath = fileURLToPath(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));
-    return WebAssembly.compile(await readFile(wasmPath));
-  })();
   return newQuickJSWASMModuleFromVariant(
     newVariant(RELEASE_SYNC, {
-      wasmModule: await compiled,
+      wasmModule: await compileQuickJS(),
       wasmMemory: new WebAssembly.Memory({
         initial: INITIAL_MEMORY_BYTES / WASM_PAGE,
         maximum: AUTOMATION_LIMITS.memoryBytes / WASM_PAGE,
       }),
     }),
   );
+}
+
+interface Allocator {
+  _malloc(bytes: number): number;
+  _free(pointer: number): void;
+}
+
+const seedBuf = new Uint32Array(4);
+function nextSeeds(): [number, number, number, number] {
+  randomFillSync(seedBuf);
+  const s0 = seedBuf[0]!,
+    s1 = seedBuf[1]!,
+    s2 = seedBuf[2]!,
+    s3 = seedBuf[3]!;
+  return (s0 | s1 | s2 | s3) === 0 ? [1, 2, 3, 4] : [s0, s1, s2, s3];
+}
+
+function captureSnapshot(raw: Uint8Array): Uint8Array {
+  const words = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength >>> 2);
+  let end = words.length;
+  while (end > 0 && words[end - 1] === 0) end -= 1;
+  return raw.slice(0, end << 2);
+}
+
+export interface FormulaSession {
+  evaluate(item: Exclude<AutomationWorkerItem, { kind: "code" }>): Evaluated;
+  /** True when the session encountered a prepare failure or abnormal exit and must not be reused. */
+  readonly unusable: boolean;
+}
+
+/**
+ * Request-local QuickJS formula evaluator that prepares `GUEST_SOURCE` and the frozen scope once,
+ * captures a pristine WebAssembly linear memory snapshot before any authored formula runs, and
+ * restores linear memory bit-for-bit before each subsequent formula in the same request.
+ * Never shared across runs; discarded on `end`, new scope, prepare failure, or abnormal exit.
+ */
+export async function createFormulaSession(
+  scopeJson: string,
+  clock = () => performance.now(),
+): Promise<FormulaSession> {
+  const pages = AUTOMATION_LIMITS.memoryBytes / WASM_PAGE;
+  const wasmMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
+  const code = await compileQuickJS();
+  let booted = false;
+  let allocator: Allocator | undefined;
+  const state = {
+    exhausted: false,
+    tainted: false,
+    shouldInterrupt: () => false,
+  };
+  const emscriptenModule = {
+    thisProgram: "./automation",
+    onAbort: () => {
+      state.tainted = true;
+    },
+    onExit: () => {
+      state.tainted = true;
+    },
+    instantiateWasm(
+      imports: WebAssembly.Imports,
+      onSuccess: (instance: WebAssembly.Instance) => void,
+    ) {
+      const glue = imports.a as Record<string, unknown>;
+      const names = Object.keys(glue).filter((name) => typeof glue[name] === "function");
+      const find = (re: RegExp, label: string) => {
+        const found = names.filter((name) => re.test(String(glue[name])));
+        if (found.length !== 1) throw new Error(`QuickJS's ${label} changed.`);
+        return found[0]!;
+      };
+      glue[find(/\.grow\(/, "memory resize import")] = () => {
+        state.exhausted = true;
+        return false;
+      };
+      const freeRefName = find(/freeHostRef/, "host-ref import");
+      const origFreeHostRef = glue[freeRefName] as (...args: unknown[]) => unknown;
+      glue[freeRefName] = (...args: unknown[]) => {
+        if (booted) state.tainted = true;
+        return origFreeHostRef(...args);
+      };
+      return WebAssembly.instantiate(code, imports).then((instance) => {
+        onSuccess(instance);
+        return instance.exports;
+      });
+    },
+    postRun: [(loaded: Allocator) => (allocator = loaded)],
+  };
+  const module = await newQuickJSWASMModuleFromVariant(
+    newVariant(RELEASE_SYNC, { wasmMemory, emscriptenModule }),
+  );
+  const heap = allocator;
+  if (!heap) throw new Error("QuickJS did not start.");
+  const runtime = module.newRuntime();
+  runtime.setMaxStackSize(AUTOMATION_LIMITS.stackBytes);
+  runtime.removeModuleLoader();
+  runtime.setInterruptHandler(() => state.shouldInterrupt());
+  const vm = runtime.newContext();
+  // Prime cached static handles before capturing the snapshot.
+  void [vm.undefined, vm.null, vm.true, vm.false, vm.global];
+  const raw = new Uint8Array(wasmMemory.buffer);
+  const room = (text: string): boolean => {
+    const pointer = heap._malloc(3 * Buffer.byteLength(text) + 4096);
+    if (pointer) heap._free(pointer);
+    return pointer !== 0;
+  };
+  booted = true;
+
+  let preparedFn: QuickJSHandle | undefined;
+  let snapshot: Uint8Array | undefined;
+  let fallback = false;
+  let unusable = false;
+
+  const dropInitialContext = () => {
+    try {
+      vm.dispose();
+    } finally {
+      runtime.dispose();
+    }
+  };
+
+  const evaluate = (item: Exclude<AutomationWorkerItem, { kind: "code" }>): Evaluated => {
+    if (unusable || state.tainted)
+      throw new Error("The formula evaluator session can no longer be used.");
+    if (fallback) return evaluateItem(module, scopeJson, item, clock);
+    const subject = subjectOf(item),
+      limitMs = itemLimitMs(item);
+    if (sourceBytes(item) > AUTOMATION_LIMITS.sourceBytes) {
+      return {
+        result: failure(
+          "too_large",
+          `${subject} is longer than ${AUTOMATION_LIMITS.sourceBytes / KiB} KiB.`,
+        ),
+        prepareMs: 0,
+        runMs: 0,
+      };
+    }
+    const started = clock();
+    let ready: number | undefined;
+    const done = (result: AutomationOutcome<JsonValue>): Evaluated => {
+      const ended = clock();
+      return {
+        result,
+        prepareMs: (ready ?? ended) - started,
+        runMs: ready === undefined ? 0 : ended - ready,
+      };
+    };
+
+    if (snapshot === undefined) {
+      let deadline = started + AUTOMATION_LIMITS.prepareMs;
+      state.exhausted = false;
+      state.shouldInterrupt = () => clock() >= deadline;
+      let cleanPrepare = false;
+      try {
+        if (!room(GUEST_SOURCE) || !room(scopeJson)) {
+          dropInitialContext();
+          fallback = true;
+          cleanPrepare = true;
+          return done(failure("too_large", "The record and step results are too large to read."));
+        }
+        const guest = vm.evalCode(GUEST_SOURCE, "automation.js");
+        let prepared = guest;
+        if (!guest.error) {
+          const scopeArg = vm.newString(scopeJson);
+          const modeArg = vm.newString("formula");
+          if (scopeArg.value === 0 || modeArg.value === 0) {
+            if (scopeArg.value !== 0) scopeArg.dispose();
+            if (modeArg.value !== 0) modeArg.dispose();
+            guest.value.dispose();
+            dropInitialContext();
+            fallback = true;
+            cleanPrepare = true;
+            return done(failure("too_large", "The record and step results are too large to read."));
+          }
+          prepared = vm.callFunction(guest.value, vm.undefined, scopeArg, modeArg);
+          guest.value.dispose();
+          scopeArg.dispose();
+          modeArg.dispose();
+        }
+        const prepareTimeout =
+          clock() >= deadline
+            ? failure(
+                "timeout",
+                `Reading the record and step results took longer than ${AUTOMATION_LIMITS.prepareMs} ms.`,
+              )
+            : undefined;
+        if (prepared.error) {
+          prepared.error.dispose();
+          dropInitialContext();
+          fallback = true;
+          cleanPrepare = true;
+          return done(
+            prepareTimeout ??
+              failure("too_large", "The record and step results are too large to read."),
+          );
+        }
+        if (prepareTimeout || state.exhausted || vm.typeof(prepared.value) !== "function") {
+          const reply =
+            prepareTimeout ??
+            (state.exhausted
+              ? failure("too_large", "The record and step results are too large to read.")
+              : (outcome(
+                  vm.typeof(prepared.value) === "string" ? vm.getString(prepared.value) : "",
+                ) ?? failure("too_large", "The record and step results cannot be read.")));
+          prepared.value.dispose();
+          dropInitialContext();
+          fallback = true;
+          cleanPrepare = true;
+          return done(reply);
+        }
+        if (state.tainted) {
+          unusable = true;
+          throw new Error("QuickJS became tainted while preparing the formula scope.");
+        }
+        preparedFn = prepared.value;
+        snapshot = captureSnapshot(raw);
+        cleanPrepare = true;
+      } finally {
+        state.shouldInterrupt = () => false;
+        if (!cleanPrepare || state.tainted) unusable = true;
+      }
+    } else {
+      raw.set(snapshot);
+      raw.fill(0, snapshot.length);
+      state.exhausted = false;
+    }
+
+    const timeout = () =>
+      failure(
+        "timeout",
+        `${subject} ran longer than ${limitMs} ms, so it stopped. Check it for a loop that never ends.`,
+      );
+    const source = item.kind === "text" ? JSON.stringify(item.parts) : item.source;
+    if (!room(source)) {
+      return done(
+        failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
+      );
+    }
+    const [s0, s1, s2, s3] = nextSeeds();
+    let cleanRun = false;
+    try {
+      const args = [
+        vm.newString(source),
+        vm.newNumber(AUTOMATION_LIMITS.resultBytes),
+        vm.newString(item.kind),
+        vm.newNumber(s0),
+        vm.newNumber(s1),
+        vm.newNumber(s2),
+        vm.newNumber(s3),
+      ];
+      if (args.some((handle) => handle.value === 0)) {
+        for (const handle of args) if (handle.value !== 0) handle.dispose();
+        unusable = true;
+        throw new Error("QuickJS failed to allocate formula arguments.");
+      }
+      ready = clock();
+      const deadline = ready + limitMs;
+      let interrupted = false;
+      state.shouldInterrupt = () => (interrupted ||= clock() >= deadline);
+      const result = vm.callFunction(preparedFn!, vm.undefined, ...args);
+      for (const handle of args) handle.dispose();
+      if (state.tainted) {
+        unusable = true;
+        throw new Error("QuickJS became tainted while evaluating the formula.");
+      }
+      if (result.error) {
+        result.error.dispose();
+        cleanRun = true;
+        return done(
+          interrupted || clock() >= deadline
+            ? timeout()
+            : failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
+        );
+      }
+      try {
+        if (interrupted || clock() >= deadline) {
+          cleanRun = true;
+          return done(timeout());
+        }
+        if (state.exhausted) {
+          cleanRun = true;
+          return done(
+            failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
+          );
+        }
+        const reply = vm.typeof(result.value) === "string" ? vm.getString(result.value) : "";
+        if (Buffer.byteLength(reply) > AUTOMATION_LIMITS.resultBytes) {
+          cleanRun = true;
+          return done(
+            failure(
+              "too_large",
+              `${subject} produced more than ${AUTOMATION_LIMITS.resultBytes / KiB} KiB.`,
+            ),
+          );
+        }
+        if (jsonDepth(reply) > AUTOMATION_LIMITS.resultDepth + 1) {
+          cleanRun = true;
+          return done(
+            failure(
+              "invalid_result",
+              `${subject} nested lists or objects more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
+            ),
+          );
+        }
+        cleanRun = true;
+        return done(
+          outcome(reply) ??
+            failure("invalid_result", `${subject} produced a value that cannot be saved.`),
+        );
+      } finally {
+        result.value.dispose();
+      }
+    } finally {
+      state.shouldInterrupt = () => false;
+      if (!cleanRun || state.tainted) unusable = true;
+    }
+  };
+
+  return {
+    evaluate,
+    get unusable() {
+      return unusable || state.tainted;
+    },
+  };
 }
 
 export type Evaluated = { result: AutomationOutcome<JsonValue> } & AutomationTimeSpent;

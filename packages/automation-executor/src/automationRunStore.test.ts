@@ -991,4 +991,106 @@ describe("files the run store does not trust", () => {
       );
     },
   );
+
+  it("matches runsOf in runsForClaims across missing, corrupt, mismatched, duplicate, and refused reads", async () => {
+    const root = await createTestScratch("dohc-runs-batch-");
+    const store = createAutomationRunStore(testStoreFolder(root));
+
+    // Empty input returns empty Map.
+    expect(await store.runsForClaims(AUTOMATION, [])).toEqual(new Map());
+    // Missing folder returns empty readable entries.
+    expect(await store.runsForClaims(AUTOMATION, ["missing-1", "missing-2"])).toEqual(
+      new Map([
+        ["missing-1", { runs: [], unreadable: false }],
+        ["missing-2", { runs: [], unreadable: false }],
+      ]),
+    );
+
+    const goodA = run("claim-a", "done", 1000);
+    const goodB = run("claim-b", "done", 2000);
+    await store.save(goodA);
+    await store.save(goodB);
+    const runDir = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
+    // Corrupt file under claim-corrupt's prefix.
+    await writeFile(join(runDir, `${hashOf("claim-corrupt")}-deadbeef.json`), "not json\n", {
+      mode: 0o600,
+    });
+    // Valid JSON file whose header claimId does not match the prefix claim.
+    await writeFile(
+      join(runDir, `${hashOf("claim-mismatch")}-0123456789abcdef.json`),
+      await readFile(join(runDir, `${hashOf("claim-a")}-${goodA.keySeed}.json`), "utf8"),
+      { mode: 0o600 },
+    );
+
+    const batch = await store.runsForClaims(AUTOMATION, [
+      "claim-a",
+      "claim-b",
+      "claim-missing",
+      "claim-corrupt",
+      "claim-mismatch",
+      "claim-a",
+    ]);
+    for (const id of ["claim-a", "claim-b", "claim-missing", "claim-corrupt", "claim-mismatch"]) {
+      expect(batch.get(id)).toEqual(await store.runsOf(AUTOMATION, id));
+    }
+    expect(batch.get("claim-a")!.runs).toHaveLength(1);
+    expect(batch.get("claim-corrupt")).toEqual({ runs: [], unreadable: true });
+    expect(batch.get("claim-mismatch")).toEqual({ runs: [], unreadable: true });
+
+    // Host refusing after callback completes must discard read data and return unreadable entries.
+    const refusingStore = createAutomationRunStore({
+      forWrite: async () => root,
+      read: async (work) => {
+        await work(root);
+        throw new Error("workspace switched");
+      },
+    });
+    expect(await refusingStore.runsForClaims(AUTOMATION, ["claim-a", "claim-b"])).toEqual(
+      new Map([
+        ["claim-a", { runs: [], unreadable: true }],
+        ["claim-b", { runs: [], unreadable: true }],
+      ]),
+    );
+  });
+
+  it("sweeps leftover temp files of expired runs at folder end and handles resumed expiry", async () => {
+    const root = await createTestScratch("dohc-expire-tmp-");
+    const store = createAutomationRunStore(testStoreFolder(root), undefined, {
+      expireBatchRuns: 2,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await store.save(run(`exp-${i}`, "done", 1000 + i));
+    }
+    const runDir = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
+    const existingName = `${hashOf("exp-0")}-0123456789abcdef`;
+    // Unpublished orphan temp file + pre-existing temp file for exp-0.
+    await writeFile(join(runDir, `${hashOf("orphan")}-abcd.json.tmp-1-a`), "orphan", {
+      mode: 0o600,
+    });
+    await writeFile(join(runDir, `${existingName}.json.tmp-1-b`), "stale", { mode: 0o600 });
+
+    let cursor: string | null = null;
+    let batches = 0;
+    do {
+      cursor = await store.expire(
+        NOW + 100,
+        async (claim) => {
+          // Simulate a late temp file appearing after folder listing for exp-1 before folder finishes.
+          if (claim.claimId === "exp-1") {
+            await writeFile(
+              join(runDir, `${hashOf("exp-1")}-0123456789abcdef.json.tmp-2-late`),
+              "late-tmp",
+              { mode: 0o600 },
+            );
+          }
+          return "gone";
+        },
+        cursor,
+      );
+      batches += 1;
+    } while (cursor !== null);
+    expect(batches).toBeGreaterThanOrEqual(2);
+    // Entire runs folder should be swept clean and removed.
+    await expect(readdir(runDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });

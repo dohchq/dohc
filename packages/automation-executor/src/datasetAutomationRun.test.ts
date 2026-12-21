@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { type JsonValue } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
+import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import type {
   DatasetAutomationClaim,
   DatasetChangeClaimFact,
@@ -26,6 +27,7 @@ import { datasetEffectKey } from "./datasetAutomationPlan";
 import {
   type DatasetAutomationRunDependencies,
   type DatasetAutomationRunInput,
+  readDatasetRecords,
   runDatasetAutomation,
   type DatasetAutomationContext,
   type DatasetInvocation,
@@ -807,5 +809,173 @@ describe("a dataset action a run invokes", () => {
       });
       expect(host.sent).toEqual([]);
     });
+  });
+
+  describe("batched dataset record reads (adaptive PK range paging)", () => {
+    const makeTableHost = (
+      rows: Array<{ id: string | number; version: number; status: string }>,
+      options: { limitErrorAbove?: number; errorKind?: "refusal" | "limit" } = {},
+    ) => {
+      const sorted = [...rows].sort((a, b) =>
+        typeof a.id === "number" && typeof b.id === "number"
+          ? a.id - b.id
+          : Buffer.compare(Buffer.from(String(a.id), "utf8"), Buffer.from(String(b.id), "utf8")),
+      );
+      let calls = 0;
+      const limits: number[] = [];
+      const call = async (
+        _op: string,
+        input: Record<string, JsonValue>,
+      ): Promise<DatasetInvocationResult> => {
+        calls += 1;
+        const limit = Number(input.limit ?? 50);
+        limits.push(limit);
+        if (options.limitErrorAbove !== undefined && limit > options.limitErrorAbove) {
+          if (options.errorKind === "limit")
+            throw new AppBackendLimitError("Query result exceeded 256 KiB.");
+          throw new AppBackendRuntimeError({
+            code: "resource_limit",
+            message: "Query result exceeded 256 KiB.",
+          });
+        }
+        let filtered = sorted;
+        const filters = input.filters as Array<{ fieldId: string; value: JsonValue }> | undefined;
+        if (filters && filters.length > 0) {
+          filtered = filtered.filter((row) => row.id === filters[0]!.value);
+        }
+        const after = input.after as { id: string | number; value: string | number } | undefined;
+        if (after !== undefined) {
+          filtered = filtered.filter((row) => {
+            const cmpVal =
+              typeof row.id === "number" && typeof after.value === "number"
+                ? row.id - after.value
+                : Buffer.compare(Buffer.from(String(row.id)), Buffer.from(String(after.value)));
+            if (cmpVal > 0) return true;
+            if (cmpVal < 0) return false;
+            return typeof row.id === "number" && typeof after.id === "number"
+              ? row.id > after.id
+              : Buffer.compare(Buffer.from(String(row.id)), Buffer.from(String(after.id))) > 0;
+          });
+        }
+        const page = filtered.slice(0, limit);
+        return {
+          revision: 1,
+          replayed: false,
+          result: {
+            rows: page.map((row) => ({
+              id: row.id,
+              version: row.version,
+              values: { [STATUS]: row.status },
+            })),
+            nextCursor:
+              filtered.length > limit ? { id: page.at(-1)!.id, value: page.at(-1)!.id } : null,
+          },
+        };
+      };
+      return { call, getCalls: () => calls, limits };
+    };
+
+    it("reads 500 dense records in 5 invocations while preserving hidden PKs, '\\u0000', duplicates, and missing ids", async () => {
+      const table = definition.tables[0]!;
+      const read = definition.operations[0]!; // hides PK (fieldIds: [STATUS])
+      const allRows = [
+        { id: "\u0000", version: 2, status: "NullId" },
+        ...Array.from({ length: 499 }, (_, i) => ({
+          id: `rec-${String(i).padStart(4, "0")}`,
+          version: 1,
+          status: `S${i}`,
+        })),
+      ];
+      const host = makeTableHost(allRows);
+      const dense = await readDatasetRecords(
+        host.call,
+        read,
+        table,
+        allRows.map((r) => r.id),
+      );
+      expect(dense.size).toBe(500);
+      expect(host.getCalls()).toBe(5);
+
+      const mixedHost = makeTableHost(allRows);
+      const requested = [
+        "rec-0005",
+        "\u0000",
+        "missing-mid",
+        ...allRows.slice(1).map((r) => r.id),
+        "rec-0005",
+      ];
+      const result = await readDatasetRecords(mixedHost.call, read, table, requested);
+      expect(result.size).toBe(500);
+      expect(result.get("\u0000")?.values[STATUS]).toBe("NullId");
+      expect(result.get("rec-0498")?.values[STATUS]).toBe("S498");
+      expect(result.has("missing-mid")).toBe(false);
+      expect(mixedHost.getCalls()).toBeLessThanOrEqual(6);
+    });
+
+    it("reads numeric primary keys in batches and omits missing records", async () => {
+      const idField = definition.tables[0]!.fields[0]!;
+      if (idField.type === "button") throw new Error("fixture");
+      const numTable = {
+        ...definition.tables[0]!,
+        fields: [{ ...idField, type: "number" as const }, definition.tables[0]!.fields[1]!],
+      };
+      const read = definition.operations[0]!;
+      const allRows = Array.from({ length: 150 }, (_, i) => ({
+        id: i + 1,
+        version: 1,
+        status: `N${i + 1}`,
+      }));
+      const host = makeTableHost(allRows);
+      const requested = [150, 1, 999, ...Array.from({ length: 148 }, (_, i) => i + 2)];
+      const result = await readDatasetRecords(host.call, read, numTable, requested);
+      expect(result.size).toBe(150);
+      expect(result.get(1)?.values[STATUS]).toBe("N1");
+      expect(result.get(150)?.values[STATUS]).toBe("N150");
+      expect(result.has(999)).toBe(false);
+      expect(host.getCalls()).toBe(3); // 100 + 50 + 1 for missing 999
+    });
+
+    it("adapts to sparse tables without exceeding one invocation per requested id", async () => {
+      const table = definition.tables[0]!;
+      const read = definition.operations[0]!;
+      const allRows = Array.from({ length: 2000 }, (_, i) => ({
+        id: `row-${String(i).padStart(5, "0")}`,
+        version: 1,
+        status: "Open",
+      }));
+      const host = makeTableHost(allRows);
+      const sparseIds = Array.from(
+        { length: 10 },
+        (_, i) => `row-${String(i * 200).padStart(5, "0")}`,
+      );
+      const result = await readDatasetRecords(host.call, read, table, sparseIds);
+      expect(result.size).toBe(10);
+      expect(host.getCalls()).toBe(10);
+      // First two pages probe range paging; remaining 8 drop to limit: 1.
+      expect(host.limits.slice(2)).toEqual(Array.from({ length: 8 }, () => 1));
+    });
+
+    it.each(["refusal", "limit"] as const)(
+      "halves page size on %s resource limit and remembers the reduced limit",
+      async (errorKind) => {
+        const table = definition.tables[0]!;
+        const read = definition.operations[0]!;
+        const allRows = Array.from({ length: 80 }, (_, i) => ({
+          id: `wide-${String(i).padStart(3, "0")}`,
+          version: 1,
+          status: "Wide",
+        }));
+        const host = makeTableHost(allRows, { limitErrorAbove: 25, errorKind });
+        const result = await readDatasetRecords(
+          host.call,
+          read,
+          table,
+          allRows.map((r) => r.id),
+        );
+        expect(result.size).toBe(80);
+        // 100 (fail) -> 50 (fail) -> 25 (ok, 25 rows) -> 25 (ok) -> 25 (ok) -> 5 (ok)
+        expect(host.limits).toEqual([100, 50, 25, 25, 25, 10]);
+      },
+    );
   });
 });
