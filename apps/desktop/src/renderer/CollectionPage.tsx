@@ -577,14 +577,20 @@ export function CollectionPage({
   // A broad invalidation wins over every path in the same burst. A record
   // name can also be displayed by other rows in a self-relation.
   const pendingPaths = useRef<Set<string> | null>(new Set());
+  const relatedPaths = useRef<string[]>([]);
+  relatedPaths.current = useMemo(
+    () =>
+      details?.schema.fields.flatMap((field) =>
+        field.type === "relation" ? [field.collection] : [],
+      ) ?? [],
+    [details],
+  );
   const canRefreshRecord = useRef(false);
   canRefreshRecord.current =
     !receivedShare &&
     details !== null &&
     !loadError &&
-    !details.schema.fields.some(
-      (field) => field.type === "relation" && field.collection === collectionPath,
-    );
+    !relatedPaths.current.includes(collectionPath);
   const refreshCoalescer = useMemo(
     () =>
       createActivityCoalescer(() => {
@@ -626,8 +632,13 @@ export function CollectionPage({
         return;
       }
       if (!activityAffectsFiles(event)) return;
+      // A separate event can change the label on any row linking to the target.
+      const related = event.paths?.some((path) =>
+        relatedPaths.current.some((target) => path === target || path.startsWith(`${target}/`)),
+      );
       if (
         event.paths?.length &&
+        !related &&
         !event.paths.some((path) => path === collectionPath || path.startsWith(prefix))
       ) {
         return;
@@ -635,13 +646,14 @@ export function CollectionPage({
       if (!event.paths?.length || event.paths.includes(automationsPath)) {
         automationsTouched.current = true;
       }
-      if (!event.paths?.length || event.pathSetChanged) pendingPaths.current = null;
+      if (!event.paths?.length || event.pathSetChanged || related) pendingPaths.current = null;
       else for (const path of event.paths) pendingPaths.current?.add(path);
       refreshCoalescer.schedule();
     });
     return () => {
       refreshCoalescer.cancel();
-      pendingPaths.current = new Set();
+      // If the subscription changes mid-burst, the next edit must cover it too.
+      if (pendingPaths.current?.size) pendingPaths.current = null;
       unsubscribe();
     };
   }, [refreshCoalescer, workspaceId, collectionPath]);

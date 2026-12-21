@@ -870,6 +870,24 @@ describe("a relation to another Collection", () => {
     ],
   });
 
+  it("refreshes resolved labels when a related edit arrives separately from a local edit", async () => {
+    const ship = record("rec-2", "Ship");
+    const bridge = makeBridge([task("rec-p1", "Ada"), ship], RELATION_SCHEMA);
+    renderPage(bridge);
+    await screen.findByRole("link", { name: "Ada" });
+    const read = bridge.queryCollectionRecords.getMockImplementation()!;
+    bridge.queryCollectionRecords.mockImplementation(async (params) => ({
+      ...(await read(params)),
+      records: "cursor" in params ? [ship] : [task("rec-p1", "Grace"), ship],
+    }));
+    vi.useFakeTimers();
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["people/Ada.md"] });
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: [ship.path] });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(screen.queryByRole("link", { name: "Grace" })).toBeTruthy();
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+  });
+
   it("opens the related record as its own Page from its chip", async () => {
     const bridge = makeBridge([task("rec-p1", "Ada")], RELATION_SCHEMA, {
       related: { people: [person("rec-p2", "Grace"), person("rec-p1", "Ada")] },
