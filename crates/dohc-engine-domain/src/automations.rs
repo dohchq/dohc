@@ -3939,9 +3939,12 @@ mod lifecycle_prefix_tests {
                     [],
                 )
                 .map_err(DomainError::sql_persist)?;
-                // Drop moments rows? Keep none for unrelated path: even with malformed/absent
-                // moments or unrelated paths, prefix filtering short-circuits cleanly.
-                let lifecycle = vec![
+                // Shadow `moments` with a temp view lacking its columns so any
+                // moment lookup fails with a SQL error.
+                tx.execute_batch("CREATE TEMP VIEW moments AS SELECT 1 AS invalid_col;")
+                    .map_err(DomainError::sql_persist)?;
+
+                let unrelated = vec![
                     CollectionRecordLifecycle {
                         kind: CollectionRecordLifecycleKind::Added,
                         record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
@@ -3957,8 +3960,21 @@ mod lifecycle_prefix_tests {
                         removed_fields: Vec::new(),
                     },
                 ];
-                let claims = claim_record_lifecycle_in_tx(tx, "ws", "main", &lifecycle, 200)?;
+                let claims = claim_record_lifecycle_in_tx(tx, "ws", "main", &unrelated, 200)?;
                 assert!(claims.is_empty());
+
+                // Confirm the trap fires when a prefix actually matches.
+                let matching = vec![CollectionRecordLifecycle {
+                    kind: CollectionRecordLifecycleKind::Added,
+                    record_id: "rec_cccccccccccccccccccccccccc".into(),
+                    collection_path: "subscribed/sub".into(),
+                    object_id: "obj-3".into(),
+                    removed_fields: Vec::new(),
+                }];
+                assert!(
+                    claim_record_lifecycle_in_tx(tx, "ws", "main", &matching, 200).is_err(),
+                    "matching prefix must query moments"
+                );
                 Ok::<_, DomainError>(())
             })
             .unwrap();

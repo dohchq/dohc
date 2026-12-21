@@ -390,6 +390,39 @@ fn stage_empty_blob_if_deleting(
     Ok(())
 }
 
+/// Verify the distinct text blobs referenced by scheduled write projections
+/// before committing any write/delete jobs or active-version updates, so a
+/// corrupt text payload can never let a paired delete commit and unlink the
+/// intact source before write replay detects the integrity failure.
+fn verify_scheduled_text_blobs_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    projections: &[SwitchProjection],
+) -> Result<(), StorageError> {
+    let mut checked: HashSet<&str> = HashSet::new();
+    for projection in projections {
+        if projection.operation != MaterializationOperation::Write {
+            continue;
+        }
+        let sha = projection.spec.content_sha256.as_str();
+        if !checked.insert(sha) {
+            continue;
+        }
+        let row: Option<(i64, String)> = dohc_engine_storage::text::with_length(tx, sha)
+            .optional()
+            .map_err(StorageError::corrupt_public)?;
+        if let Some((byte_length, text)) = row
+            && (byte_length as usize != text.len()
+                || text.len() > dohc_engine_storage::MAX_BLOB_BYTES
+                || hex_sha256(text.as_bytes()) != sha)
+        {
+            return Err(StorageError::BlobIntegrity {
+                sha256: sha.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn projection_preimage(state: &ProjectionTargetState) -> Option<Preimage> {
     match state {
         ProjectionTargetState::Absent => Some(Preimage::Absent),
@@ -594,6 +627,7 @@ fn run_relay_batch(
         complete_held_switch_jobs(tx, workspace_id, holds, now_ms, |_, path| {
             targets.contains(&path_collision_key(path))
         })?;
+        verify_scheduled_text_blobs_in_tx(tx, &batch)?;
         stage_empty_blob_if_deleting(tx, &batch)?;
         for projection in &batch {
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
@@ -1287,6 +1321,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         complete_held_switch_jobs(tx, workspace_id, &holds, now_ms, |id, _| {
             id.starts_with("version-switch-mat_")
         })?;
+        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
         stage_empty_blob_if_deleting(tx, &projections)?;
         for projection in &projections {
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
@@ -1389,6 +1424,7 @@ pub(super) fn switch_active_version_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let outcome = store.write_with(faults, |tx| {
+        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
         tx.execute(
             "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
              ON CONFLICT(workspace_id) DO UPDATE SET version_id = excluded.version_id",
@@ -2797,5 +2833,130 @@ pub(super) mod tests {
                 DomainError::BinaryHeadNotText
             ))
         ));
+    }
+
+    #[test]
+    fn corrupt_text_blob_aborts_relay_rename_and_version_switch_before_deleting_source() {
+        use super::switch_active_version_on_store;
+        use dohc_engine_storage::StorageError;
+        use rusqlite::params;
+
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        let body = "precious content\n";
+        let sha = dohc_engine_storage::hex_sha256(body.as_bytes());
+        write_head(&mut store, "doc-1", "new.md", body, 2);
+        // Simulate on-disk rename source still intact at old.md while DB head moved to new.md,
+        // and corrupt the stored text bytes under the digest.
+        std::fs::write(scratch.join("old.md"), body).unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE blobs SET text = 'corrupted content' WHERE sha256 = ?1",
+                    params![&sha],
+                )
+                .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        let err = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            vec![
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "old.md".into(),
+                    operation: "delete",
+                    content_kind: "text",
+                },
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "new.md".into(),
+                    operation: "write",
+                    content_kind: "text",
+                },
+            ],
+            &(),
+            20,
+            &CancellationToken::new(),
+        )
+        .expect_err("corrupt destination text blob must abort batch before committing delete");
+        assert!(matches!(
+            err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("old.md")).unwrap(),
+            body
+        );
+        assert!(!scratch.join("new.md").exists());
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Same invariant on active version switch: corrupt target blob aborts before
+        // switching active_versions or committing deletes for previous version files.
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+                     VALUES ('ws', 'v2', 'named', 'V2', 5)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO snapshots \
+                     (workspace_id, version_id, object_id, path, blob_sha256, content_kind, \
+                      updated_at_ms, latest_moment_id, metadata_origin) \
+                     VALUES ('ws', 'v2', 'doc-1', 'v2-new.md', ?1, 'text', 6, 'm-v2', 'test')",
+                    params![&sha],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+                     VALUES ('ws', 'v2', 'v2-new.md', 'doc-1')",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+        let switch_err = switch_active_version_on_store(
+            &mut store,
+            "ws",
+            "v2",
+            &scratch,
+            &(),
+            30,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .expect_err("corrupt target blob must abort version switch before committing");
+        assert!(matches!(
+            switch_err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            VersionedTextStore::new(&mut store)
+                .get_active_version("ws")
+                .unwrap()
+                .version_id,
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("old.md")).unwrap(),
+            body
+        );
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

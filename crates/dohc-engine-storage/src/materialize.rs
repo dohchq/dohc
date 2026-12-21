@@ -142,6 +142,21 @@ pub fn enqueue_delete_job(
 /// the replay ladder's "target already absent" short-circuit makes a later
 /// delete idempotent even if its preimage is stale. An empty `workspace_id` is
 /// the legacy global sentinel and matches every workspace's jobs for the path.
+const CANCEL_PENDING_JOBS_SCOPED_SQL: &str = "\
+UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
+WHERE workspace_id IN (?1, '') AND target_path = ?2 \
+  AND status = 'pending' AND operation = 'write'";
+
+const HAS_PENDING_JOB_SCOPED_SQL: &str = "\
+SELECT EXISTS (SELECT 1 FROM materialization_jobs \
+WHERE workspace_id IN (?1, '') AND target_path = ?2 AND status = 'pending')";
+
+const MAX_COMPLETED_GENERATION_SCOPED_SQL: &str = "\
+SELECT MAX(target_generation) FROM materialization_jobs \
+WHERE workspace_id IN (?1, '') \
+  AND target_path = ?2 AND status = 'complete' \
+  AND job_id NOT LIKE 'version-switch-%'";
+
 pub fn cancel_pending_jobs_for_path(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -157,14 +172,10 @@ pub fn cancel_pending_jobs_for_path(
         .execute(rusqlite::params![path, now_ms])
         .map_err(StorageError::persist)
     } else {
-        tx.prepare_cached(
-            "UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
-             WHERE workspace_id IN (?1, '') AND target_path = ?2 \
-               AND status = 'pending' AND operation = 'write'",
-        )
-        .map_err(StorageError::persist)?
-        .execute(rusqlite::params![workspace_id, path, now_ms])
-        .map_err(StorageError::persist)
+        tx.prepare_cached(CANCEL_PENDING_JOBS_SCOPED_SQL)
+            .map_err(StorageError::persist)?
+            .execute(rusqlite::params![workspace_id, path, now_ms])
+            .map_err(StorageError::persist)
     }
 }
 
@@ -510,13 +521,10 @@ pub(crate) fn has_pending_job_for_path(
         .query_row([path], |row| row.get(0))
         .map_err(StorageError::corrupt)
     } else {
-        conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM materialization_jobs \
-             WHERE workspace_id IN (?1, '') AND target_path = ?2 AND status = 'pending')",
-        )
-        .map_err(StorageError::corrupt)?
-        .query_row([workspace_id, path], |row| row.get(0))
-        .map_err(StorageError::corrupt)
+        conn.prepare_cached(HAS_PENDING_JOB_SCOPED_SQL)
+            .map_err(StorageError::corrupt)?
+            .query_row([workspace_id, path], |row| row.get(0))
+            .map_err(StorageError::corrupt)
     }
 }
 
@@ -991,15 +999,10 @@ pub(crate) fn max_completed_generation_for_path(
         .query_row([path], |r| r.get::<_, Option<i64>>(0))
         .map_err(StorageError::corrupt)
     } else {
-        conn.prepare_cached(
-            "SELECT MAX(target_generation) FROM materialization_jobs \
-             WHERE workspace_id IN (?1, '') \
-               AND target_path = ?2 AND status = 'complete' \
-               AND job_id NOT LIKE 'version-switch-%'",
-        )
-        .map_err(StorageError::corrupt)?
-        .query_row([workspace_id, path], |r| r.get::<_, Option<i64>>(0))
-        .map_err(StorageError::corrupt)
+        conn.prepare_cached(MAX_COMPLETED_GENERATION_SCOPED_SQL)
+            .map_err(StorageError::corrupt)?
+            .query_row([workspace_id, path], |r| r.get::<_, Option<i64>>(0))
+            .map_err(StorageError::corrupt)
     }
 }
 
@@ -1294,39 +1297,29 @@ mod tests {
                 for (name, sql, params) in [
                     (
                         "max_completed_generation_for_path",
-                        "EXPLAIN QUERY PLAN \
-                         SELECT MAX(target_generation) FROM materialization_jobs \
-                         WHERE workspace_id IN (?1, '') \
-                           AND target_path = ?2 AND status = 'complete' \
-                           AND job_id NOT LIKE 'version-switch-%'",
+                        format!("EXPLAIN QUERY PLAN {MAX_COMPLETED_GENERATION_SCOPED_SQL}"),
                         vec!["ws-1", "a.md"],
                     ),
                     (
                         "has_pending_job_for_path",
-                        "EXPLAIN QUERY PLAN \
-                         SELECT EXISTS (SELECT 1 FROM materialization_jobs \
-                         WHERE workspace_id IN (?1, '') AND target_path = ?2 AND status = 'pending')",
+                        format!("EXPLAIN QUERY PLAN {HAS_PENDING_JOB_SCOPED_SQL}"),
                         vec!["ws-1", "a.md"],
                     ),
                     (
                         "cancel_pending_jobs_for_path",
-                        "EXPLAIN QUERY PLAN \
-                         UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
-                         WHERE workspace_id IN (?1, '') AND target_path = ?2 \
-                           AND status = 'pending' AND operation = 'write'",
+                        format!("EXPLAIN QUERY PLAN {CANCEL_PENDING_JOBS_SCOPED_SQL}"),
                         vec!["ws-1", "a.md", "99"],
                     ),
                 ] {
-                    let mut stmt = conn.prepare(sql).map_err(StorageError::corrupt)?;
+                    let mut stmt = conn.prepare(&sql).map_err(StorageError::corrupt)?;
                     let plan: Vec<String> = stmt
                         .query_map(rusqlite::params_from_iter(params), |row| row.get(3))
                         .map_err(StorageError::corrupt)?
                         .collect::<Result<_, _>>()
                         .map_err(StorageError::corrupt)?;
                     assert!(
-                        plan.iter().any(|detail| detail.contains(
-                            "idx_materialization_jobs_workspace_path_status_generation"
-                        )),
+                        plan.iter().any(|detail| detail
+                            .contains("idx_materialization_jobs_workspace_path_status_generation")),
                         "{name} plan did not use workspace_path_status_generation index: {plan:#?}"
                     );
                 }

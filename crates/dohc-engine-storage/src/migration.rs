@@ -5303,8 +5303,8 @@ pub(crate) fn run_migrations(
             return Ok(MigrationOutcome::Crashed);
         }
 
+        let expected = expected_migration_checksum(migrations, index);
         if let Some(checksum) = completed_ledger.get(migration.id) {
-            let expected = expected_migration_checksum(migrations, index);
             if checksum.as_str() != expected.as_ref() {
                 // A completed migration whose DDL this build defines
                 // differently — a tampered or incompatible ledger. Fail
@@ -5326,7 +5326,7 @@ pub(crate) fn run_migrations(
             continue;
         }
 
-        match apply_transactional(conn, migration, ctx, faults)? {
+        match apply_transactional(conn, migration, expected.as_ref(), ctx, faults)? {
             MigrationOutcome::Crashed => return Ok(MigrationOutcome::Crashed),
             MigrationOutcome::Applied { .. } => newly_applied += 1,
         }
@@ -5402,10 +5402,10 @@ pub(crate) fn refuse_declared_v1_evidence(conn: &Connection) -> Result<(), Stora
 fn apply_transactional(
     conn: &mut Connection,
     migration: &Migration,
+    checksum: &str,
     ctx: &MigrationContext,
     faults: &dyn FaultInjector,
 ) -> Result<MigrationOutcome, StorageError> {
-    let checksum = migration_checksum(migration.sql);
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StorageError::migration)?;

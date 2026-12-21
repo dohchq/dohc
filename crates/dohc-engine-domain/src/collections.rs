@@ -2612,8 +2612,12 @@ fn load_collection_schema(
     Ok((parse_collection_schema(&text).schema, schema_sha))
 }
 
+/// Bump whenever Collection schema parsing, field validation, or reconciliation
+/// semantics change so persisted checkpoints self-invalidate on upgrade.
+const COLLECTION_RECONCILE_CHECKPOINT_VERSION: &str = "dohc-collection-reconcile-v1";
+
 fn collection_schema_digest_tag(schema_blob_sha256: &str) -> String {
-    format!("{}:{schema_blob_sha256}", dohc_engine_storage::ENGINE_BUILD)
+    format!("{COLLECTION_RECONCILE_CHECKPOINT_VERSION}:{schema_blob_sha256}")
 }
 
 fn invalidate_collection_reconcile_checkpoint(
@@ -2623,18 +2627,9 @@ fn invalidate_collection_reconcile_checkpoint(
     collection_path: &str,
     schema_blob_sha256: &str,
 ) -> Result<(), crate::DomainError> {
-    let row: Option<(Option<String>, String)> = conn
-        .prepare_cached(
-            "SELECT state_digest, schema_digests_json FROM collection_reconcile_state \
-             WHERE workspace_id=?1 AND version_id=?2",
-        )
-        .map_err(crate::DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()
-        .map_err(crate::DomainError::sql_corrupt)?;
-    let Some((state_digest, schema_digests_json)) = row else {
+    let Some((state_digest, schema_digests_json)) =
+        load_reconcile_state(conn, workspace_id, version_id)?
+    else {
         return Ok(());
     };
     let mut schema_digests: BTreeMap<String, String> =
@@ -2741,20 +2736,21 @@ fn insert_relation_edges(
             .collect()
     };
     for target in targets {
-        conn.execute(
+        conn.prepare_cached(
             "INSERT OR IGNORE INTO collection_relation_edges \
              (workspace_id,version_id,source_record_id,field_name,target_record_id, \
               target_collection_path,many) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                workspace_id,
-                version_id,
-                source_record_id,
-                name,
-                target,
-                collection,
-                many
-            ],
         )
+        .map_err(crate::DomainError::sql_persist)?
+        .execute(params![
+            workspace_id,
+            version_id,
+            source_record_id,
+            name,
+            target,
+            collection,
+            many
+        ])
         .map_err(crate::DomainError::sql_persist)?;
     }
     Ok(())
@@ -4629,8 +4625,7 @@ fn compute_reconcile_state_digest(
     let mut buf = Vec::with_capacity(
         64 + snapshot_meta.len() * 128 + collections.len() * 96 + records.len() * 128,
     );
-    push_framed_str(&mut buf, "dohc-collection-reconcile-v1");
-    push_framed_str(&mut buf, dohc_engine_storage::ENGINE_BUILD);
+    push_framed_str(&mut buf, COLLECTION_RECONCILE_CHECKPOINT_VERSION);
     buf.extend_from_slice(&(snapshot_meta.len() as u64).to_le_bytes());
     for row in snapshot_meta {
         push_framed_str(&mut buf, &row.path);
@@ -4742,6 +4737,9 @@ pub fn reconcile_collections_in_tx(
     let existing = load_record_bindings(tx, workspace_id, version_id)?;
     let stored_state = load_reconcile_state(tx, workspace_id, version_id)?;
 
+    // Fast-path clean-reopen skip. Any pending/deferred adoption, open
+    // conflict, UnsupportedTag flag, or dangling/orphan relation edge in the
+    // version intentionally disables the skip so the full pass runs.
     if let Some((Some(stored_digest), _)) = stored_state.as_ref()
         && existing
             .iter()
@@ -8613,6 +8611,149 @@ mod tests {
                     .map_err(crate::DomainError::sql_corrupt)?;
                 assert_eq!(swapped_a, "tasks/b.md");
                 assert_eq!(swapped_b, "tasks/a.md");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Establish a fresh clean checkpoint, then verify each refusal guard forces a full pass.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(tx.total_changes() - before, 0);
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 1. Stale checkpoint revision/digest (simulating an upgrade bump) must force a full pass
+        //    and re-validate schemas against the new revision tag.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE collection_reconcile_state \
+                     SET state_digest='stale-v0-digest', \
+                         schema_digests_json='{\"tasks\":\"dohc-collection-reconcile-v0:old\"}' \
+                     WHERE workspace_id='ws' AND version_id='main'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(
+                    tx.total_changes() - before > 0,
+                    "stale checkpoint version must refuse fast path and revalidate"
+                );
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 2. Pending adoption binding must refuse the fast path and return the adoption candidate.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='pending' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.adoptions.len(), 1);
+                assert_eq!(res.adoptions[0].object_id, "obj-a");
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='adopted' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 3. Open conflict must refuse the fast path and defer the conflicted record.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO conflicts \
+                     (workspace_id, conflict_id, path, target_version_id, source_version_id, \
+                      created_at_ms, updated_at_ms, status, chosen_from, metadata_origin, \
+                      base_exists, base_path, current_exists, current_path, current_object_id, \
+                      incoming_exists, incoming_path) \
+                     VALUES ('ws', 'c-1', 'tasks/b.md', 'main', 'v2', 100, 100, 'open', \
+                             'none', 'test', 0, 'tasks/b.md', 1, 'tasks/b.md', 'obj-a', 1, 'tasks/b.md')",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(res.adoptions.is_empty());
+                let state: String = tx
+                    .query_row(
+                        "SELECT adoption_state FROM collection_records \
+                         WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(state, "deferred-conflict");
+                tx.execute("DELETE FROM conflicts WHERE conflict_id='c-1'", [])
+                    .map_err(crate::DomainError::sql_persist)?;
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='adopted' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 4. UnsupportedTag flag must refuse the fast path and re-index the flagged record.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let reason = super::unsupported_tag_reason_json()?;
+                tx.execute(
+                    "UPDATE collection_record_fields \
+                     SET validation_status='flagged', validation_reason_json=?1 \
+                     WHERE workspace_id='ws' AND version_id='main' AND record_id=?2 AND field_name='estimate'",
+                    rusqlite::params![&reason, &rec_b],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(
+                    tx.total_changes() - before > 0,
+                    "UnsupportedTag flag must refuse fast path"
+                );
+                let status: String = tx
+                    .query_row(
+                        "SELECT validation_status FROM collection_record_fields \
+                         WHERE workspace_id='ws' AND version_id='main' AND record_id=?1 AND field_name='estimate'",
+                        rusqlite::params![&rec_b],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(status, "valid");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 5. Dangling relation edge must refuse the fast path and surface relation_cleanups.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let missing_target = super::record_id_from_random(99_u128.to_be_bytes());
+                tx.execute(
+                    "INSERT INTO collection_relation_edges \
+                     (workspace_id, version_id, source_record_id, field_name, target_record_id, \
+                      target_collection_path, many) \
+                     VALUES ('ws', 'main', ?1, 'related', ?2, 'tasks', 0)",
+                    rusqlite::params![&rec_b, &missing_target],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.relation_cleanups.len(), 1);
+                assert_eq!(res.relation_cleanups[0].target_record_id, missing_target);
                 Ok::<_, crate::DomainError>(())
             })
             .unwrap();
