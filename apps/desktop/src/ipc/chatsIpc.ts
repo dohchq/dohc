@@ -42,6 +42,7 @@ import {
   ArchiveChatBookmarkResult,
 } from "./bridgeContract";
 import { chatFileLinkScope } from "../workspaces/chatFileLinkScope";
+import { roomChannel, roomOf, roomSharing, type RoomWorkspace } from "../workspaces/room";
 import { registerOperations, type OperationHandlers } from "./operationTable";
 import { ipcWireError } from "./errorWords";
 import { fileChatsReadForIpc } from "./fileChatsIpc";
@@ -119,6 +120,16 @@ function automationForIpc(
 
 function linkAgentForIpc(author: ChatMessage["author"]): { linkAgent?: true } {
   return author.kind === "link" && author.agentConnectionId ? { linkAgent: true } : {};
+}
+
+// A canvas Room that anyone else may read, by any share that reaches it.
+function sharedRoom(
+  workspace: RoomWorkspace | null,
+  channel: Parameters<typeof roomChannel>[0]["channel"],
+  wireId: string | null,
+): boolean {
+  const room = roomOf(roomChannel({ thread: { lane: "chat" }, channel }), wireId);
+  return room !== null && roomSharing(workspace, room) !== "private";
 }
 
 export function chatThreadWorkForIpc(work: ChatThreadWork): ChatThreadWorkRecord {
@@ -217,6 +228,8 @@ export function registerChatsIpcHandlers<
   localUserId(): string;
   localInstallationId(): string;
   readWorkspace(workspaceId: string): RegistryEntry | null;
+  // A home as its Rooms are checked, with what this computer knows of its shares now.
+  roomHome(workspaceId: string): RoomWorkspace | null;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -992,6 +1005,7 @@ export function registerChatsIpcHandlers<
       kind === "workspace"
         ? { sharedChannels: workspace.sharedChannels, shareRoster: workspace.shareRoster }
         : null;
+    const roomHome = shares && dependencies.roomHome(workspace.workspaceId);
     return ListChatChannelsResult.parse({
       ...(rowsUncovered > 0 ? { sharedChannelRowsUncovered: rowsUncovered } : {}),
       channels: channels.map((channel) => ({
@@ -999,6 +1013,9 @@ export function registerChatsIpcHandlers<
         wireId: wireIds.get(channel.id) ?? null,
         ...(shares
           ? { fileLinks: chatFileLinkScope(shares, channel, wireIds.get(channel.id) ?? null) }
+          : {}),
+        ...(shares && sharedRoom(roomHome, channel, wireIds.get(channel.id) ?? null)
+          ? { roomShared: true }
           : {}),
       })),
       fileThreads: fileThreads.map((thread) => ({

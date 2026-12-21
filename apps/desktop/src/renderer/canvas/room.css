@@ -241,3 +241,10 @@
     user-select: text;
   }
 }
+
+.cv-room-notice {
+  margin: 0;
+  color: var(--cv-muted);
+  font-size: 13px;
+  text-align: center;
+}

@@ -991,7 +991,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
-import { createCanvasBuildCheck } from "./workspaces/room";
+import { createCanvasBuildCheck, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -2680,11 +2680,13 @@ const shareRosters = createShareRosters({
   logError: (workspaceId, error) =>
     console.warn(`[desktop] share roster refresh failed for ${workspaceId}:`, error),
   // The renderer re-reads what each Group's messages may link, which the
-  // roster decides.
+  // roster decides. A Room run stops once its canvas is shared, or once
+  // dohc can't tell.
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
-    notifyRenderer({ workspaceId });
+    roomSharingChanged(workspaceId);
   },
+  onUnanswered: roomSharingChanged,
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -5067,16 +5069,31 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
+function roomSharingChanged(workspaceId: string): void {
+  void chatDispatchService.stopSharedRoomRun(workspaceId).catch((error) => {
+    console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
+  });
+  notifyRenderer({ workspaceId });
+}
+
+// A home as its Rooms are checked: what this computer knows of its shares now,
+// and whether that still holds.
+function roomHome(workspaceId: string): RoomWorkspace | null {
+  const entry = findWorkspace(workspaceId);
+  return entry && { ...entry, roster: shareRosters.observation(workspaceId) };
+}
+
 // May an agent build on a Room's canvas. A run's prompt and each canvas command ask it.
 const canvasBuildCheck = createCanvasBuildCheck({
-  home: findWorkspace,
+  home: roomHome,
   activeVersionId: async ({ workspaceId, rootPath }) => {
     const capture = activity.engineCaptureFor(workspaceId, rootPath);
     return capture ? (await capture.listVersions()).activeVersionId : null;
   },
 });
 const chatDispatchService = createChatDispatchService({
-  roomWorkspace: findWorkspace,
+  roomWorkspace: roomHome,
+  listRoomShares: (workspaceId) => shareRosters.forRun(workspaceId),
   canvasBuildCheck,
   onDispatchNotice: (workspace, notice) => {
     withWorkspaceAttachment(workspace, () =>
@@ -8134,6 +8151,7 @@ async function pushShareViewChat(workspaceId: string): Promise<unknown> {
 }
 
 const chatWrites = createChatWrites({
+  roomHome,
   readRoomAgents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   findWorkspace,
   warmCredentials: warmCredentialCache,
@@ -14126,6 +14144,7 @@ function registerIpcHandlers(): AgentDoors {
     currentCredentials: () => cachedCredentials,
     chatRelayIdentityFor,
     readWorkspace: findWorkspace,
+    roomHome,
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

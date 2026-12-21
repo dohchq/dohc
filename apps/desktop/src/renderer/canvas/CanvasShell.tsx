@@ -117,7 +117,13 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive, type OpenAppRequest } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
-import { addAnswerToRoom, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import {
+  addAnswerToRoom,
+  agentOff,
+  CanvasRoom,
+  EarlierChats,
+  initializeRoomAgent,
+} from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
@@ -675,7 +681,7 @@ function Desk({
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
   const canAskFor = (record: CanvasRecord | undefined) =>
-    drawHere && !workspace.sync && record?.channel.fileLinks?.kind !== "shared";
+    drawHere && !workspace.sync && !!record && !agentOff(record.channel);
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -2906,7 +2912,7 @@ function Desk({
               close={close}
               openHomeHistory={showAllChanges}
               addToDraft={
-                ctx.channel.fileLinks?.kind === "shared"
+                agentOff(ctx.channel)
                   ? (answer) => {
                       close();
                       addAnswerToRoom(ctx, answer);

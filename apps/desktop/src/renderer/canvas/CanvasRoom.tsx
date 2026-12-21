@@ -227,16 +227,17 @@ function resolveChoiceAgentId(
   )?.id;
 }
 
+// Anyone else reading the Room, or not knowing, turns the owner's agent off there.
+export const agentOff = (channel: CanvasContext["channel"]) =>
+  channel.fileLinks?.kind === "shared" || channel.roomShared === true;
+
 /** Selected local agent id for this canvas's private Room, or undefined when none is chosen or shared. */
 export function useRoomAgentId(
   workspaceId: string,
   channel: CanvasContext["channel"] | undefined,
   settings: CanvasContext["settings"] | undefined,
 ): string | undefined {
-  const key =
-    channel && channel.fileLinks?.kind !== "shared"
-      ? roomScope(workspaceId, channel) + ":agent"
-      : null;
+  const key = channel && !agentOff(channel) ? roomScope(workspaceId, channel) + ":agent" : null;
   const choice = useSyncExternalStore(
     useCallback((listener) => subscribeAgentChoice(key, listener), [key]),
     () => (key ? read(key) : ""),
@@ -252,7 +253,7 @@ export function initializeRoomAgent(
   report: Report,
   when: "creating" | "awaiting setup" = "creating",
 ) {
-  if (channel.fileLinks?.kind === "shared") return;
+  if (agentOff(channel)) return;
   const key = roomScope(workspaceId, channel) + ":agent";
   const stored = read(key);
   if (when === "creating" ? stored !== "" : stored !== awaitingSetup) return;
@@ -472,7 +473,7 @@ const Room = memo(function Room({
   );
   const agents = useMemo(() => (settings ? listAgents(settings.settings) : []), [settings]);
   const local = useMemo(() => (settings ? runnableAgents(settings.settings) : []), [settings]);
-  const shared = channel.fileLinks?.kind === "shared";
+  const shared = agentOff(channel);
   const awaiting = !shared && choice === awaitingSetup;
   useLayoutEffect(() => {
     if (!awaiting) return;
@@ -590,7 +591,12 @@ const Room = memo(function Room({
             ),
           }}
           notice={
-            // Once the person picks No agent or posts, only the Room agent menu offers setup.
+            shared ? (
+              <p className="cv-room-notice">
+                Your agent is off in this Room while the canvas is shared, or while dohc can't check
+                its sharing.
+              </p>
+            ) : // Once the person picks No agent or posts, only the Room agent menu offers setup.
             !shared && !local.length && (resolving || (awaiting && setup)) ? (
               <div className="cv-room-setup">
                 {resolving ? (
@@ -616,8 +622,8 @@ const Room = memo(function Room({
           selectedAgent={selected}
           dispatchPaused={paused}
           mentionCandidates={mentions}
-          fileCandidates={shared ? [] : files}
-          onAddFiles={shared ? undefined : add}
+          fileCandidates={channel.fileLinks?.kind === "shared" ? [] : files}
+          onAddFiles={channel.fileLinks?.kind === "shared" ? undefined : add}
           onOpenPath={openPath}
           onError={report}
           onNotice={ctx.notice}

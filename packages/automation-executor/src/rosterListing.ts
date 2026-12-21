@@ -88,6 +88,8 @@ const BASE = {
   status: z.enum(["active", "revoked"]),
   recipientUserId: ID.nullable(),
   recipientEmail: z.string().min(1).max(320).nullable(),
+  // When an ended share ended, so a Room's agent can leave out what was asked while it was shared.
+  revokedAtMs: z.number().int().nonnegative().optional().catch(undefined),
 };
 
 // A grant as the relay lists it, with the relay's own scope rules
@@ -182,22 +184,29 @@ export type FormerGrant = z.infer<typeof FormerGrantSchema>;
 // it to name who wrote through it, and Live Reload reads its selector to know
 // which files it could once reach. A missing or damaged selector reads as
 // absent, which reaches everything. Reach never reads it.
+const ENDED_SELECTOR = z
+  .union([
+    GroupGrant.shape.selector,
+    ChatGrant.shape.selector,
+    FileGrant.shape.selector,
+    WorkspaceGrant.shape.selector,
+  ])
+  .optional()
+  .catch(undefined);
 const EndedGrantSchema = z
-  .object({
-    ...BASE,
-    status: z.literal("revoked"),
-    selector: z
-      .union([
-        GroupGrant.shape.selector,
-        ChatGrant.shape.selector,
-        FileGrant.shape.selector,
-        WorkspaceGrant.shape.selector,
-      ])
-      .optional()
-      .catch(undefined),
-  })
+  .object({ ...BASE, status: z.literal("revoked"), selector: ENDED_SELECTOR })
   .refine((grant) => grant.recipientUserId !== null || grant.recipientEmail !== null);
 export type EndedGrant = z.infer<typeof EndedGrantSchema>;
+
+// A share link that ended without writing automations. A Room reads it to
+// know it was shared and until when; nothing else does.
+const EndedLinkSchema = z.object({
+  grantId: ID,
+  generation: GENERATION,
+  revokedAtMs: BASE.revokedAtMs,
+  selector: ENDED_SELECTOR,
+});
+export type EndedLink = z.infer<typeof EndedLinkSchema>;
 
 const ProblemSchema = z.union([
   z.object({
@@ -220,6 +229,8 @@ export type RosterListing =
       links: ListedLink[];
       formerGrants: FormerGrant[];
       endedGrants: EndedGrant[];
+      // Ended links that wrote no automations, for a Room to know it was shared.
+      endedLinks?: EndedLink[];
       // The list folders inside canvas folders that the relay leaves out of a
       // canvas share, including folders that once held a list. Absent when
       // the relay didn't list them all.
@@ -235,6 +246,7 @@ const StoredRoster = z.union([
     links: z.array(ListedLinkSchema),
     formerGrants: z.array(FormerGrantSchema),
     endedGrants: z.array(EndedGrantSchema),
+    endedLinks: z.array(EndedLinkSchema).optional(),
     canvasListFolders: CanvasListFolders.optional(),
   }),
   z.object({ grants: z.null(), problem: ProblemSchema }),
@@ -322,6 +334,7 @@ const LinkRow = z.object({
   generation: GENERATION,
   grantId: z.unknown(),
   status: z.enum(["active", "revoked"]),
+  revokedAtMs: z.unknown().optional(),
   selector: z.unknown(),
   access: z.unknown(),
   fileScope: z.enum(["served", "not-served"]).optional(),
@@ -420,6 +433,7 @@ function linkListing(
 ): RosterListing {
   const grants: ListedGrant[] = [];
   const listed: ListedLink[] = [];
+  const endedLinks: EndedLink[] = [];
   const damaged = { grants: null, problem: { kind: "damaged-link" } } as const;
   for (const value of links) {
     // A relay from before links reported their automations writes leaves
@@ -431,7 +445,12 @@ function linkListing(
     if (!link.success) return damaged;
     const ended = link.data.status !== "active";
     const wroteAutomations = link.data.automationsGeneration !== null;
-    if (ended && !wroteAutomations) continue;
+    if (ended && !wroteAutomations) {
+      const endedLink = EndedLinkSchema.safeParse(link.data);
+      if (!endedLink.success) return damaged;
+      endedLinks.push(endedLink.data);
+      continue;
+    }
     const own = ListedLinkSchema.safeParse({
       grant: { ...link.data, ...granter, recipientUserId: null, recipientEmail: null },
       ended,
@@ -452,7 +471,13 @@ function linkListing(
       grants.push(grant.data);
     }
   }
-  return { grants, links: listed, formerGrants: [], endedGrants: [] };
+  return {
+    grants,
+    links: listed,
+    formerGrants: [],
+    endedGrants: [],
+    ...(endedLinks.length > 0 ? { endedLinks } : {}),
+  };
 }
 
 const byGrantId = (left: { grantId: string }, right: { grantId: string }) =>
@@ -552,6 +577,7 @@ export async function listRosterGrants(
   }
   if (!granter) return UNUSABLE_ROSTER;
   const links: ListedLink[] = [];
+  const endedLinks: EndedLink[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; ; page += 1) {
@@ -565,6 +591,7 @@ export async function listRosterGrants(
     if (linked.grants === null) return answered(linked);
     grants.push(...linked.grants);
     links.push(...linked.links);
+    endedLinks.push(...(linked.endedLinks ?? []));
     cursor = body.data.nextCursor;
     if (cursor === undefined) break;
     if (cursors.has(cursor)) return UNUSABLE_ROSTER;
@@ -582,6 +609,7 @@ export async function listRosterGrants(
     links: links.sort((left, right) => byGrantId(left.grant, right.grant)),
     formerGrants: formerGrants.sort((left, right) => byGrantId(left.grant, right.grant)),
     endedGrants: endedGrants.sort(byGrantId),
+    ...(endedLinks.length > 0 ? { endedLinks: endedLinks.sort(byGrantId) } : {}),
     ...(canvasListFolders ? { canvasListFolders } : {}),
   });
 }

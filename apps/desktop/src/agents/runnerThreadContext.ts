@@ -33,6 +33,12 @@ interface RunnerThreadContextInput {
   askingMessageId: string;
   /** How this run reads what was left out, when it can. */
   readEarlier?: string;
+  /**
+   * Leaves out the messages a run may not read, such as other people's in a
+   * Room. Nothing then tells the run they exist: not a count, a way to read
+   * them, or a heading taken from one.
+   */
+  keep?: (message: ChatMessage) => boolean;
 }
 
 function messageForMarkdown(
@@ -86,11 +92,20 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     } while (after !== null && read.length < limit);
     return read;
   };
+  // A run that may read only some messages counts only those.
+  const readable = input.keep
+    ? (await read(null, Number.POSITIVE_INFINITY)).filter(input.keep)
+    : null;
+  const total = readable?.length ?? messageCount;
   const [newestMessages, decisions, dispatch] = await Promise.all([
-    read(
-      messageCount > RUNNER_CONTEXT_MESSAGES ? messageCount - RUNNER_CONTEXT_MESSAGES - 1 : null,
-      RUNNER_CONTEXT_MESSAGES,
-    ),
+    readable
+      ? readable.slice(-RUNNER_CONTEXT_MESSAGES)
+      : read(
+          messageCount > RUNNER_CONTEXT_MESSAGES
+            ? messageCount - RUNNER_CONTEXT_MESSAGES - 1
+            : null,
+          RUNNER_CONTEXT_MESSAGES,
+        ),
     input.store.listThreadDecisions(workspaceId, threadId),
     readThreadDispatchState(input.dispatchStore, workspaceId, threadId),
   ]);
@@ -100,7 +115,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   let inThread = false;
   const asking = messages.find((message) => message.id === input.askingMessageId);
   if (asking === undefined || (thread.lane === "chat" && asking.parentMessageId)) {
-    const all = await read(null, Number.POSITIVE_INFINITY);
+    const all = readable ?? (await read(null, Number.POSITIVE_INFINITY));
     const branch = thread.lane === "chat" ? threadBranch(all, input.askingMessageId) : null;
     inThread = branch !== null;
     messages =
@@ -128,7 +143,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
       dispatch,
       thread: {
         id: thread.id,
-        title: thread.title,
+        title: readable ? (channel?.name ?? "Room") : thread.title,
         group: channel
           ? {
               id: channel.id,
@@ -137,16 +152,17 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
               kind: cliGroupKind(channel.kind),
             }
           : FILES_GROUP,
-        commentCount: Math.max(0, messageCount - 1),
+        commentCount: Math.max(0, total - 1),
         openDecisionCount: decisions.filter((decision) => decision.state === "open").length,
       },
       messages: shown.map((message) => messageForMarkdown(message, decisionByMessage)),
     });
-    const omitted = messageCount - shown.length;
+    const omitted = total - shown.length;
     if (omitted <= 0) return markdown;
-    const readThem = input.readEarlier
-      ? ` Read ${omitted === 1 ? "it" : "them"} with \`${input.readEarlier}\`.`
-      : "";
+    const readThem =
+      input.readEarlier && !readable
+        ? ` Read ${omitted === 1 ? "it" : "them"} with \`${input.readEarlier}\`.`
+        : "";
     const note = inThread
       ? `This request was asked in a thread of this conversation, so only that thread is shown. ${omitted} other ${omitted === 1 ? "message isn't" : "messages aren't"} shown.${readThem}`
       : `${omitted} earlier ${omitted === 1 ? "message in this thread isn't" : "messages in this thread aren't"} shown.${readThem}`;

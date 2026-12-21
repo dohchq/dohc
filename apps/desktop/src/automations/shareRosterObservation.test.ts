@@ -30,8 +30,9 @@ function harness() {
     wall = 100;
   let context: unknown = Symbol("attachment and credential session");
   const list = vi.fn(async (): Promise<RosterAnswer> => answered);
-  const make = (saveRoster = store.setShareRoster) =>
+  const make = (saveRoster = store.setShareRoster, onUnanswered?: (id: string) => void) =>
     createShareRosters({
+      onUnanswered,
       findWorkspace: store.find,
       saveRoster,
       markRosterPulled: store.markShareRosterPulled,
@@ -144,4 +145,17 @@ it("cannot publish a listing after its roster is retired, even before replacemen
   response.resolve(answered);
   await pending;
   expect(h.store.find("w")?.shareRoster).toBeUndefined();
+});
+
+it("tells its owner when a listing gets no answer, so a run that relied on it can stop", async () => {
+  const h = harness();
+  const unanswered = vi.fn();
+  const r = h.make(undefined, unanswered);
+  await r.requestRefresh("w");
+  expect(unanswered).not.toHaveBeenCalled();
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
+  await r.requestRefresh("w");
+  expect(unanswered).toHaveBeenCalledWith("w");
+  expect(r.observation("w").freshness).toBe("stale");
 });

@@ -152,6 +152,8 @@ export function createShareRosters(dependencies: {
   logError(workspaceId: string, error: unknown): void;
   /** A listing answered, so claims waiting to check who can edit can run. */
   onListed?(workspaceId: string): void;
+  /** A listing got no answer, so what the roster says is in doubt until one does. */
+  onUnanswered?(workspaceId: string): void;
   // A clock that never steps backwards, for pacing listings.
   nowMs?: () => number;
   wallNowMs?: () => number;
@@ -280,6 +282,7 @@ export function createShareRosters(dependencies: {
         next: answer.next,
         partial: (state.noAnswer?.partial ?? false) || answer.partial,
       };
+      dependencies.onUnanswered?.(workspaceId);
       return "unavailable";
     }
     state.noAnswer = null;

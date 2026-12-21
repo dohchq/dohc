@@ -36,7 +36,14 @@ import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-
 import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
-import { assertPrivateRoom, roomChannel, roomOf } from "./room";
+import {
+  assertPrivateRoom,
+  roomChannel,
+  roomOf,
+  roomSharing,
+  type Room,
+  type RoomWorkspace,
+} from "./room";
 import type {
   AnswerOutcome,
   AnswerStages,
@@ -122,7 +129,7 @@ type ChatWorkspace = Pick<
 // undefined until a joined channel makes the lookup necessary.
 interface Admission {
   target: ChatRelayIdentityTarget;
-  roomId?: string;
+  room?: Room;
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -209,6 +216,8 @@ function bodyWithoutPresetChoices(body: string, presetChoices: readonly string[]
 
 export function createChatWrites(dependencies: {
   findWorkspace(workspaceId: string): ChatWorkspace | null;
+  // A home as its Rooms are checked, with what this computer knows of its shares now.
+  roomHome(workspaceId: string): RoomWorkspace | null;
   warmCredentials(): Promise<unknown>;
   currentCredentials(): CloudCredentials | null;
   // Changes whenever the credential cache sets, clears, or reloads a session.
@@ -539,7 +548,7 @@ export function createChatWrites(dependencies: {
       throw new Error(SESSION_CHANGED);
     }
     signal?.throwIfAborted();
-    if (admission.roomId) assertPrivateRoom(findWorkspace(place.workspaceId), admission.roomId);
+    if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
     return write();
   }
 
@@ -605,6 +614,27 @@ export function createChatWrites(dependencies: {
     }
   }
 
+  // The Room a message is posted in, or null when its thread isn't one.
+  async function roomAt(
+    place: ChatWritePlace,
+    admission: Admission,
+    target: ChatRelayIdentityTarget,
+    input: { lane?: ChatThreadLane },
+  ): Promise<Room | null> {
+    const { store, workspaceId } = place;
+    admission.channelWireId ??= await lookUpWireId(place, target);
+    const { channel, thread } =
+      "threadId" in target
+        ? await store.getThread({ workspaceId, threadId: target.threadId })
+        : {
+            channel: (await store.listChannels({ workspaceId })).find(
+              (entry) => entry.id === target.channelId,
+            ),
+            thread: input,
+          };
+    return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
+  }
+
   // Admits the message and does its async work. The caller commits the row.
   async function prepareMessage(
     place: ChatWritePlace,
@@ -660,22 +690,18 @@ export function createChatWrites(dependencies: {
     const attachments = await input.resolveAttachments();
     const writer = input.writer;
     let picked = dmAgentId;
+    const room =
+      wakeAgentIds.length > 0 || (writer.via === "renderer" && writer.targetAgentId)
+        ? await roomAt(place, admission, target, input)
+        : null;
+    // In a Room that anyone else may read, a post wakes no agent.
+    if (room && roomSharing(dependencies.roomHome(place.workspaceId), room) !== "private")
+      wakeAgentIds.length = 0;
+    if (room && wakeAgentIds.length > 0) admission.room = room;
     if (writer.via === "renderer" && writer.targetAgentId) {
-      const { store, workspaceId } = place;
-      const wireId = admission.channelWireId ?? null;
-      const { channel, thread } =
-        "threadId" in target
-          ? await store.getThread({ workspaceId, threadId: target.threadId })
-          : {
-              channel: (await store.listChannels({ workspaceId })).find(
-                (entry) => entry.id === target.channelId,
-              ),
-              thread: input,
-            };
-      const room = roomOf(roomChannel({ thread, channel }), wireId);
       if (!room) throw new Error("Choose an agent in a room.");
-      assertPrivateRoom(findWorkspace(workspaceId), room.wireId);
-      admission.roomId = room.wireId;
+      assertPrivateRoom(dependencies.roomHome(place.workspaceId), room);
+      admission.room = room;
       const agent = (await dependencies.readRoomAgents?.())?.find(
         ({ id }) => id === writer.targetAgentId,
       );

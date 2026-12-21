@@ -1,5 +1,6 @@
 import { automationWakeMessageId } from "@dohc/automation-executor/automation-chat";
 import type { ChatDispatchNotice } from "../ipc/bridgeContract";
+import { testRoomHome } from "../workspaces/testRoomHome";
 import {
   APP_QUIT_KILL_GRACE_MS,
   RUNNER_KILL_GRACE_MS,
@@ -542,7 +543,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     workspaceFor: (workspaceId) => (workspaceId === WORKSPACE_ID ? workspace : null),
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
-    roomWorkspace: () => ({}),
+    roomWorkspace: () => ({ roster: null }),
     canvasBuildCheck: createCanvasBuildCheck({
       home: (workspaceId) => serviceOptions.roomWorkspace?.(workspaceId) ?? null,
       activeVersionId: async () => "main",
@@ -1128,6 +1129,7 @@ describe("chatDispatchService", () => {
       await end(fixture, first.call, 0);
       fixture.serviceOptions.roomWorkspace = () => ({
         remote: { serverUrl: "https://relay.test", ownerUserId: "owner" },
+        roster: null,
       });
       await askGroup(fixture, "Trip", "Trip");
       await fixture.service.scanWorkspace(WORKSPACE_ID);
@@ -1236,21 +1238,15 @@ describe("chatDispatchService", () => {
         await activate(fixture);
         if (state === "branch")
           fixture.serviceOptions.canvasBuildCheck = createCanvasBuildCheck({
-            home: () => ({}),
+            home: () => ({ roster: null }),
             activeVersionId: async () => "branch",
           });
         else
-          fixture.serviceOptions.roomWorkspace = () => ({
-            [state]: { serverUrl: "https://relay.test", ownerUserId: "owner" },
-            shareRoster: {
-              version: 1,
-              listedAtMs: 1,
-              grants: [],
-              links: [],
-              formerGrants: [],
-              endedGrants: [],
-            },
-          });
+          fixture.serviceOptions.roomWorkspace = () =>
+            testRoomHome({
+              [state]: { serverUrl: "https://relay.test", ownerUserId: "owner" },
+              shareRoster: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+            });
         await askGroup(fixture, "Shop", shopFolder);
         await fixture.service.scanWorkspace(WORKSPACE_ID);
         await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
@@ -1267,10 +1263,270 @@ describe("chatDispatchService", () => {
       const first = await askGroup(fixture, "Shop", shopFolder);
       fixture.serviceOptions.roomWorkspace = () => ({
         remote: { serverUrl: "https://relay.test", ownerUserId: "owner" },
+        roster: null,
       });
       await fixture.service.scanWorkspace(WORKSPACE_ID);
       expect(fixture.spawnCalls).toHaveLength(0);
       expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    const owner = { serverUrl: "https://relay.test", ownerUserId: "user_local" };
+    const shopShare = (status: "active" | "revoked", revokedAtMs?: number) => ({
+      granterUserId: "user_local",
+      granterEmail: null,
+      subjectName: null,
+      sharerName: null,
+      shareId: "share",
+      grantId: "grant-shop",
+      generation: 1,
+      status,
+      recipientUserId: "user-2",
+      recipientEmail: null,
+      selector: { paths: [shopFolder], versionId: null },
+      access: "read-write",
+      fileScope: "served",
+      ...(revokedAtMs === undefined ? {} : { revokedAtMs }),
+    });
+    const listed = (grants: unknown[], endedGrants: unknown[] = []) =>
+      testRoomHome({
+        remote: owner,
+        shareRoster: { grants, links: [], formerGrants: [], endedGrants },
+      });
+    // A listing from before doubt arose: the relay stopped answering, or the
+    // home was shared from another computer.
+    const stale = () => {
+      const home = listed([])!;
+      return { ...home, roster: { ...home.roster!, freshness: "stale" as const } };
+    };
+
+    it("starts a Room's agent fresh after its share ended, reading only the owner's messages", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const [, sessionId] = sessionFlags(fixture.spawnCalls[0]!);
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      await linkAgentReply(fixture, first.thread.id, run.run.runId);
+      await end(fixture, fixture.spawnCalls[0]!, 0);
+      await fixture.chat.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: first.thread.id,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user-2",
+        body: "The supplier's private price list",
+      });
+      fixture.serviceOptions.roomWorkspace = () => listed([], [shopShare("revoked", 1)]);
+      await fixture.chat.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: first.thread.id,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "user_local",
+        wakeAgentIds: ["default"],
+        body: "@Nova Follow up",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(2));
+      const second = fixture.spawnCalls[1]!;
+      expect(sessionFlags(second)[0]).toBe("--session-id");
+      expect(sessionFlags(second)[1]).not.toBe(sessionId);
+      expect(second.process.stdinText).toContain("Follow up");
+      expect(second.process.stdinText).not.toContain("private price list");
+    });
+
+    it("tells a Room run nothing of the messages it may not read, in a thread someone else opened", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      const room = await fixture.chat.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type: "chat",
+        name: "Shop",
+        folderPath: shopFolder,
+      });
+      const opened = await fixture.chat.startChannelThread({
+        workspaceId: WORKSPACE_ID,
+        channelId: room.id,
+        lane: "chat",
+        title: "Supplier margins",
+        body: "Supplier margins are 40%",
+        authorActorKey: null,
+        authorUserId: "user-2",
+        author: { kind: "human", displayName: "Ana" },
+      });
+      for (const body of ["Ana's second note", "Ana's third note"])
+        await fixture.chat.sendMessage({
+          workspaceId: WORKSPACE_ID,
+          threadId: opened.thread.id,
+          authorActorKey: null,
+          authorUserId: "user-2",
+          author: { kind: "human", displayName: "Ana" },
+          body,
+        });
+      await fixture.chat.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: opened.thread.id,
+        authorActorKey: null,
+        authorUserId: "user_local",
+        author: { kind: "human", displayName: "Sam" },
+        wakeAgentIds: ["default"],
+        body: "@Nova Take stock",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const prompt = fixture.spawnCalls[0]!.process.stdinText;
+      expect(prompt).toContain("Take stock");
+      expect(prompt).toContain("Shop");
+      expect(prompt).not.toMatch(/Supplier|margins|Ana|earlier|isn't shown|aren't shown/);
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("refuses a Room request sent while the canvas was shared, once the share ended", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.setNextChatTimestamp(5_000);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      // A request sent in the same millisecond the share ended counts as shared.
+      fixture.serviceOptions.roomWorkspace = () => listed([], [shopShare("revoked", 5_000)]);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    it("stops a Room run in flight once the canvas is shared", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      await fixture.service.stopSharedRoomRun(WORKSPACE_ID);
+      expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
+      fixture.serviceOptions.roomWorkspace = () => listed([shopShare("active")]);
+      await fixture.service.stopSharedRoomRun(WORKSPACE_ID);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("stops a Room run once dohc can't tell who reads the Room, saying why", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      fixture.serviceOptions.roomWorkspace = stale;
+      expect(await fixture.service.stopSharedRoomRun(WORKSPACE_ID)).toBe(true);
+      expect(await fixture.dispatch.getRunRecord(run.run.runId)).toMatchObject({
+        failureReason: "room-shared",
+      });
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("lists the home's shares before a Room run, and starts none while it can't tell", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = stale;
+      const listings: string[] = [];
+      fixture.serviceOptions.listRoomShares = async (workspaceId) => {
+        listings.push(workspaceId);
+        if (listings.length === 2) fixture.serviceOptions.roomWorkspace = () => listed([]);
+      };
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+      const second = await askGroup(
+        fixture,
+        "Fair",
+        `canvas-${"b".repeat(8)}-0000-4000-8000-${"c".repeat(12)}`,
+      );
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      expect(listings).toEqual([WORKSPACE_ID, WORKSPACE_ID]);
+      expect(fixture.readDispatch(second.message.id, second.thread.id).state).not.toBe("failed");
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it.each(["a person", "an automation"] as const)(
+      "refuses a Room run %s asked for when the canvas was shared and unshared while it got ready",
+      async (asker) => {
+        const fixture = await memoryFixture();
+        await activate(fixture);
+        fixture.serviceOptions.roomWorkspace = () => listed([]);
+        const first = await askGroup(fixture, "Shop", shopFolder);
+        let trigger = first.message.id;
+        if (asker === "an automation") {
+          const wake = await fixture.chat.sendMessage({
+            workspaceId: WORKSPACE_ID,
+            threadId: first.thread.id,
+            authorActorKey: null,
+            author: { kind: "automation", displayName: "Answer the Group" },
+            authorOwnerDisplayName: "Sam",
+            automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
+            body: "Summarize the bookings.",
+          });
+          trigger = wake.id;
+          await fixture.dispatch.recordTrigger({
+            workspaceId: WORKSPACE_ID,
+            triggerMessageId: trigger,
+            threadId: first.thread.id,
+            agentId: "default",
+          });
+          await fixture.chat.sendMessage({
+            workspaceId: WORKSPACE_ID,
+            threadId: first.thread.id,
+            authorActorKey: null,
+            author: { kind: "human", displayName: "Sam" },
+            authorUserId: "user_local",
+            body: "Thanks",
+          });
+        }
+        // The thread is read after the Room's session is taken.
+        const store = fixture.serviceOptions.chatStoreFor;
+        fixture.serviceOptions.chatStoreFor = (workspace) => {
+          const chat = store(workspace);
+          return new Proxy(chat, {
+            get(target, key, receiver) {
+              if (key === "listThreadDecisions")
+                return async (...args: Parameters<typeof chat.listThreadDecisions>) => {
+                  fixture.serviceOptions.roomWorkspace = () =>
+                    listed([], [shopShare("revoked", 1)]);
+                  return target.listThreadDecisions(...args);
+                };
+              return Reflect.get(target, key, receiver);
+            },
+          });
+        };
+        await fixture.service.scanWorkspace(WORKSPACE_ID);
+        await vi.waitFor(() =>
+          expect(fixture.readDispatch(trigger, first.thread.id).state).toBe("failed"),
+        );
+        expect(fixture.spawnCalls).toHaveLength(0);
+      },
+    );
+
+    it("stops a Room run when the canvas is shared while its runner starts", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      // The share is listed after the last check before the spawn.
+      const record = fixture.spawnCalls.push.bind(fixture.spawnCalls);
+      fixture.spawnCalls.push = (...calls) => {
+        fixture.serviceOptions.roomWorkspace = () => listed([shopShare("active")]);
+        return record(...calls);
+      };
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() =>
+        expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed"),
+      );
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
     });
 
     it("continues one session per workspace across chats, one run at a time", async () => {
@@ -1812,7 +2068,7 @@ describe("chatDispatchService", () => {
 
     it("exempts direct owner messages in a private canvas Room while still budgeting app messages there", async () => {
       const fixture = await createFixture();
-      fixture.serviceOptions.roomWorkspace = () => ({});
+      fixture.serviceOptions.roomWorkspace = () => ({ roster: null });
       const roomFolder = "canvas-11111111-1111-4111-8111-111111111111";
       const channel = await fixture.chat.createChannel({
         workspaceId: WORKSPACE_ID,
