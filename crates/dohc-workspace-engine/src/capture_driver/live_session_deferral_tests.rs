@@ -57,6 +57,7 @@ fn head_origin(db: &Path, path: &str) -> String {
 /// Fields drop in order: a failed assertion closes the actor, and with it the
 /// database, before the scratch trees are removed.
 struct Harness {
+    events: EngineEvents,
     root: PathBuf,
     db: PathBuf,
     supervisor: WorkspaceSupervisor,
@@ -79,6 +80,7 @@ impl Harness {
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 1).expect("open actor").actor;
         Harness {
+            events: EngineEvents::default(),
             root,
             db,
             supervisor,
@@ -108,6 +110,7 @@ impl Harness {
             &self.self_writes,
         );
         context.author_json = self.author_json.clone();
+        context.events = self.events.clone();
         apply_run(context, files, run, &CancellationToken::new())
             .await
             .clean
@@ -116,6 +119,46 @@ impl Harness {
     fn close(self) {
         self.supervisor.close(&self.db).expect("close actor");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_files_only_announce_an_actual_retirement() {
+    let harness = Harness::new();
+    let mut events = harness.events.subscribe();
+    let files = FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
+        .await
+        .unwrap();
+    let files = FilesActorCloseGuard::new(files);
+    let mut announced = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| event.name == CAPTURE_MOMENT_RECORDED_EVENT)
+            .map(|event| event.payload["paths"].clone())
+            .collect::<Vec<_>>()
+    };
+    let note = harness.root.join(NOTE);
+    let grow = || {
+        std::fs::File::create(&note)
+            .unwrap()
+            .set_len(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1)
+            .unwrap();
+    };
+    grow();
+    assert!(harness.capture(&files.handle()).await);
+    assert!(announced().is_empty());
+    std::fs::write(&note, SEED).unwrap();
+    files.handle().request_rescan();
+    assert!(harness.capture(&files.handle()).await);
+    assert_eq!(announced(), [serde_json::json!([NOTE])]);
+    grow();
+    files.handle().request_rescan();
+    assert!(harness.capture(&files.handle()).await);
+    assert_eq!(announced(), [serde_json::json!([NOTE])]);
+    assert_eq!(head_count(&harness.db, NOTE), 0);
+    files.handle().request_rescan();
+    assert!(harness.capture(&files.handle()).await);
+    assert!(announced().is_empty());
+    files.close().await;
+    harness.close();
 }
 
 // A file capture recorded is deleted outside dohc while its document is open.

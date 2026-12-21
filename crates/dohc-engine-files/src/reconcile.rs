@@ -840,17 +840,32 @@ impl ReconcileController {
     /// Asks for that scan when an untracked path is new.
     pub fn offer_retire_candidates(&mut self, paths: impl IntoIterator<Item = String>) {
         let mut offered = false;
+        let mut fresh = BTreeSet::new();
         for path in paths {
             if crate::floor::is_excluded_file(&path) {
                 continue;
             }
             let untracked = self.manifest.get(&path).is_none();
-            if self.retire_candidates.insert(path) && untracked {
+            if untracked && !self.retire_candidates.contains(&path) {
                 offered = true;
+                if !self.oversized.is_empty() {
+                    fresh.insert(crate::floor::path_collision_key(&path));
+                }
             }
+            self.retire_candidates.insert(path);
         }
+        self.recheck_spellings(&fresh);
         if offered {
             self.mark_dirty();
+        }
+    }
+
+    // A session can release an old spelling after the destination settled.
+    // Its retire needs the real destination hash, including on every retry.
+    fn recheck_spellings(&mut self, keys: &BTreeSet<String>) {
+        if !keys.is_empty() {
+            self.oversized
+                .retain(|path| !keys.contains(&crate::floor::path_collision_key(path)));
         }
     }
 
@@ -1096,14 +1111,9 @@ impl ReconcileController {
             }
             if not_owned.contains(op.path()) {
                 next.remove(op.path());
-                // A failed rename may still need the destination's real hash
-                // to retry the old spelling's retire. Markers always run.
                 if let CaptureOp::Ingest { path, size, .. } = op
                     && crate::bounds::exceeds_capture_caps(*size)
                     && !is_access_marker(path)
-                    && !plan.degraded
-                    && result.failed_applies.is_empty()
-                    && result.deferred_retires.is_empty()
                 {
                     self.oversized.insert(path.clone());
                 }
@@ -1177,6 +1187,16 @@ impl ReconcileController {
         // later policy widen would diff clean and never re-ingest it.
         for path in &result.not_owned_paths {
             next.remove(path);
+        }
+        if !self.oversized.is_empty() {
+            let retry = plan
+                .unconfirmed_removed
+                .iter()
+                .chain(&result.failed_applies)
+                .chain(&result.deferred_retires)
+                .map(|path| crate::floor::path_collision_key(path))
+                .collect();
+            self.recheck_spellings(&retry);
         }
         self.manifest_revision = self.manifest_revision.wrapping_add(1);
         self.generation = plan.to_generation;

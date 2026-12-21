@@ -187,6 +187,51 @@ fn oversized_files_settle_once_and_shrinking_rearms_capture() {
 }
 
 #[test]
+fn a_late_retire_rechecks_only_its_oversized_alias_until_it_settles() {
+    let ws = Scratch::new();
+    let scanner = Scanner::new(ScanBounds::default()).unwrap();
+    let mut controller = ReconcileController::new();
+    let mut sink = IdempotentSink::default();
+    for path in ["Notes.md", "video.mp4"] {
+        std::fs::File::create(ws.path().join(path))
+            .unwrap()
+            .set_len(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1)
+            .unwrap();
+        sink.not_owned.insert(path.into());
+    }
+    let scan = |controller: &mut ReconcileController, sink: &mut IdempotentSink| {
+        let plan = completed(
+            controller
+                .reconcile(&scanner, ws.path(), &CancellationToken::new())
+                .unwrap(),
+        );
+        apply_then_ack(controller, &plan, sink, &NoFaults).unwrap()
+    };
+    sink.fail.insert("unrelated.md".into());
+    ws.write("unrelated.md", b"retry");
+    assert_eq!(
+        scan(&mut controller, &mut sink).not_owned_paths,
+        ["Notes.md", "video.mp4"]
+    );
+    assert!(scan(&mut controller, &mut sink).not_owned_paths.is_empty());
+
+    // Release can first offer the old spelling after capture saw the new one.
+    controller.offer_retire_candidates(["notes.md".to_owned()]);
+    sink.fail.insert("notes.md".into());
+    for _ in 0..2 {
+        let result = scan(&mut controller, &mut sink);
+        assert!(result.failed_applies.iter().any(|path| path == "notes.md"));
+        assert_eq!(result.not_owned_paths, ["Notes.md"]);
+    }
+    sink.fail.clear();
+    assert_eq!(
+        scan(&mut controller, &mut sink).not_owned_paths,
+        ["Notes.md"]
+    );
+    assert!(scan(&mut controller, &mut sink).not_owned_paths.is_empty());
+}
+
+#[test]
 fn capture_ignores_reserved_case_variants() {
     for name in [
         ".DOHC",
