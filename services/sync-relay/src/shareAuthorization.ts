@@ -8,6 +8,7 @@ import {
   isWorkspaceSelector,
   namesFiles,
   parseStoredAnyShareSelectorJson,
+  takesFileComments,
   type AnyShareSelector,
   type GroupShareSelector,
   type ShareSelector,
@@ -346,7 +347,7 @@ function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): 
       // Comment or Edit; the filter decides which Groups and files.
       return (
         files !== null &&
-        namesFiles(files) &&
+        takesFileComments(files) &&
         (member ? memberComment : level === "comment" || level === "edit")
       );
     }

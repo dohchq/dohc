@@ -827,6 +827,27 @@ describe("file-chat share filter", () => {
       }
     }
   });
+
+  it("takes a comment only through a share of main", () => {
+    const writes = [
+      ["chat.thread.create", JSON.stringify({ ...JSON.parse(threadCreate()), threadId: "new" })],
+      ["chat.message.append", message("thread-in")],
+      ["chat.reaction.set", message("thread-in")],
+    ] as const;
+    for (const access of ["comment", "edit"] as const) {
+      const pinned: ShareSelector = { ...share(access), versionId: "v1" };
+      for (const [opKind, payload] of writes) {
+        expect(
+          filterOpForShareAppend(share(access), opKind, payload, resolver).allowed,
+          `${opKind} @ ${access}`,
+        ).toBe(true);
+        expect(
+          filterOpForShareAppend(pinned, opKind, payload, resolver).allowed,
+          `${opKind} @ ${access}, pinned`,
+        ).toBe(false);
+      }
+    }
+  });
 });
 
 describe("a new page under Edit", () => {
