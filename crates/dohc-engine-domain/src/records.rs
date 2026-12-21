@@ -439,6 +439,66 @@ pub struct CaptureRetire {
     pub allow_ydoc_origin: bool,
 }
 
+/// A file capture last saw at `from_path` that the disk now shows only at
+/// `to_path`, holding the same bytes. See [`crate::capture_move_admit_in_tx`].
+#[derive(Debug, Clone)]
+pub struct CaptureMove {
+    pub workspace_id: String,
+    pub version_id: String,
+    pub from_path: String,
+    pub to_path: String,
+    /// The bytes found at `to_path`, which capture last saw at `from_path`.
+    pub sha256: String,
+    /// How those bytes read at `to_path`: `text` or `binary`.
+    pub content_kind: String,
+    /// The capture pass's group, so the rename joins its History entry.
+    pub metadata_correlation_id: Option<String>,
+    pub now_ms: i64,
+}
+
+/// Why a capture move is not recorded as a rename. Capture then records the
+/// new path and the missing old one, as for any other change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureMoveRefusal {
+    /// The version is not the one on disk.
+    NotActiveVersion,
+    /// A path is not a tracked plain file, or is a folder's access rules.
+    NotTrackable,
+    /// History has no file at the old path.
+    NoHead,
+    /// History does not count the old path's head as on disk.
+    NotOnDisk,
+    /// The head holds other bytes, or would read as another kind.
+    ContentChanged,
+    /// A write or delete waits to reach either path.
+    Pending,
+    /// Capture holds a change at either path.
+    Held,
+    /// The file has an open conflict, or a sync set a version aside at the
+    /// old path.
+    Conflict,
+    /// History already has a file at the new path.
+    TargetTaken,
+    /// Something is at the old path again, or an unfinished replace moved it
+    /// aside.
+    FromPresent,
+    /// A document session holds the file, or a new file at the new path.
+    LiveSession,
+    /// This computer owns or hosts the file's live page.
+    LivePage,
+    /// Folding the rename into the file's live document was refused.
+    FoldRefused,
+}
+
+/// How [`CaptureMove`] ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureMoveOutcome {
+    /// History recorded the move as a rename of the same file.
+    Moved(RenameResult),
+    /// Nothing was recorded.
+    NotPaired(CaptureMoveRefusal),
+}
+
 /// Inputs to [`crate::VersionedTextStore::delete_text_file`].
 #[derive(Debug, Clone)]
 pub struct DeleteTextFile {

@@ -164,7 +164,8 @@ pub use merge::{
 pub use normalize::NormalizedState;
 pub use records::{
     ApplySecretFileFromVersion, BinaryBlobRead, BinaryHead, BinaryWriteResult, CaptureIngest,
-    CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CaptureRetireResult,
+    CaptureIngestBinary, CaptureIngestBinaryResult, CaptureMove, CaptureMoveOutcome,
+    CaptureMoveRefusal, CaptureRetire, CaptureRetireResult,
     CreateNamedVersion, DeleteResult, DeleteTextFile, FileObjectRecord, InbandBinary, InbandSecret,
     InbandText, ListMomentsQuery, MomentOp, MomentPage, MomentRecord, RenameResult, RenameTextFile,
     RollbackTextFileMutation, SnapshotContent, SnapshotMetadata, SnapshotView, TextBlobRead,
@@ -191,6 +192,7 @@ pub use store::{
     VersionedTextStore, binary_rollback_job_identity, capture_ingest_binary_in_tx,
     capture_ingest_binary_with_admission_in_tx, capture_ingest_in_batch_with_admission_in_tx,
     capture_ingest_in_tx, capture_ingest_with_admission_in_tx, capture_manifest_seed,
+    capture_move_admit_in_tx,
     capture_recoveries_in, capture_retire_absent_in_tx, capture_retire_in_tx,
     capture_retire_respelled_in_tx, clear_capture_recovery_in, decode_binary_rollback_job_identity,
     delete_text_in_tx, delete_text_in_tx_checked, derive_capture_moment_id,

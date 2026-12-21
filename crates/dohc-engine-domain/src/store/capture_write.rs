@@ -2583,7 +2583,10 @@ fn derive_disambiguated_capture_object_id(
     )
 }
 
-fn capture_producer_id(tx: &Transaction<'_>, workspace_id: &str) -> Result<String, DomainError> {
+pub(super) fn capture_producer_id(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+) -> Result<String, DomainError> {
     tx.query_row(
         "SELECT COALESCE(\
              (SELECT origin_id FROM sync_identity WHERE workspace_id = ?1), \

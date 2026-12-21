@@ -209,6 +209,7 @@ fn collection_record_from_store(
 mod batching;
 mod collections;
 mod ingestion;
+mod moves;
 mod policy;
 mod provenance;
 mod root_binding;
