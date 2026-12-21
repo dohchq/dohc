@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { type DatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetSchemaChange } from "@dohc/cli/dataset";
+import { DatasetResult, DesktopDatasetResult, type DatasetSchemaChange } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError, generateDatasetSchemaChange } from "./datasetSchemaChanges";
 import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddress";
 import { generateDatasetSources } from "./datasetGenerator";
@@ -812,6 +812,8 @@ it("conditionally removes a generated owner-only null column without relaxing ac
   const removal = await f.remove();
   expect(removal.preservesAccess).toBe(false);
   expect(removal.unusedField).toEqual(f.fieldId);
+  expect(DesktopDatasetResult.parse(removal)).toEqual(removal);
+  expect(DatasetResult.safeParse(removal).success).toBe(false);
   expect(await f.apply(removal)).toMatchObject({
     kind: "migrated",
     cursor: { revision: removal.expected.revision + 1 },
@@ -824,6 +826,7 @@ it("skips unused field checks unless the window requests them", async () => {
   const review = await f.remove(false);
   expect(versions).not.toHaveBeenCalled();
   expect(review.unusedField).toBeUndefined();
+  expect(DatasetResult.parse(review)).toEqual(review);
   await expect(f.apply(review)).rejects.toThrow(/review/i);
   expect(await approve(f, review)).toMatchObject({ kind: "migrated" });
 });

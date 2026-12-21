@@ -1120,6 +1120,11 @@ export const DatasetApproval = z
   .strict();
 export type DatasetApproval = z.infer<typeof DatasetApproval>;
 const fileResult = z.object({ kind: z.literal("file"), file, bytesBase64: fileBytes }).strict();
+const migrationResult = DatasetMigrationPreparation.extend({
+  kind: z.literal("migration-prepared"),
+});
+// Only the desktop window can request the unused-field check.
+const cliMigrationResult = migrationResult.omit({ unusedField: true });
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1224,7 +1229,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("uploaded"), file, replayed: z.boolean() }).strict(),
   fileResult,
   z.object({ kind: z.literal("discarded") }).strict(),
-  DatasetMigrationPreparation.extend({ kind: z.literal("migration-prepared") }).strict(),
+  cliMigrationResult,
   DatasetMigrationPreviewPage.extend({ kind: z.literal("migration-preview-page") }).strict(),
   z.object({ kind: z.literal("migrated"), revision, cursor: DatasetCursor }).strict(),
   z.object({ kind: z.literal("migration-discarded") }).strict(),
@@ -1237,12 +1242,17 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type DatasetResult = z.infer<typeof DatasetResult>;
-/** The desktop window's answers, which carry a file's bytes rather than base64. */
+/** The desktop window receives raw file bytes and can request field-removal checks. */
 export const DesktopDatasetResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("file"), file, bytes: rawBytes }).strict(),
+  migrationResult,
   ...DatasetResult.options.filter(
-    (option): option is Exclude<(typeof DatasetResult.options)[number], typeof fileResult> =>
-      option !== fileResult,
+    (
+      option,
+    ): option is Exclude<
+      (typeof DatasetResult.options)[number],
+      typeof fileResult | typeof cliMigrationResult
+    > => option !== fileResult && option !== cliMigrationResult,
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
