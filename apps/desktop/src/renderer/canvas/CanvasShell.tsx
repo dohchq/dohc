@@ -1375,7 +1375,11 @@ function Desk({
       setPendingPlan(undefined);
       insert(result);
       const style = source && prefs.styles?.[source.id];
-      if (style) setPrefs((p) => ({ ...p, styles: { ...p.styles, [plan.id]: style } }));
+      setPrefs((p) => ({
+        ...p,
+        order: [...(p.order ?? []), plan.id],
+        styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
+      }));
       if (navigateOnCreate.current) {
         select(plan.id);
         if (room) {
