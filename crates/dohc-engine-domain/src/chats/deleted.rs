@@ -7,7 +7,7 @@
 
 use super::{
     CHAT_THREAD_HEADER_MESSAGE_ID, bump_chat_conversation_revision, chat_thread_display_title,
-    mark_live_bookmarks_pending, upsert_chat_search_index_row,
+    delete_chat_search_index_row, mark_live_bookmarks_pending, upsert_chat_search_index_row,
 };
 use crate::error::DomainError;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -104,12 +104,8 @@ pub fn erase_deleted_message(
         params![workspace_id, thread_id, message_id],
     )
     .map_err(DomainError::sql_persist)?;
-    tx.execute(
-        "DELETE FROM engine_search_chat_messages_fts \
-         WHERE workspace_id=?1 AND thread_id=?2 AND message_id=?3",
-        params![workspace_id, thread_id, message_id],
-    )
-    .map_err(DomainError::sql_persist)?;
+    delete_chat_search_index_row(tx, workspace_id, thread_id, message_id)
+        .map_err(DomainError::sql_persist)?;
     reindex_header_without(tx, workspace_id, thread_id, message_id)?;
     mark_live_bookmarks_pending(tx, workspace_id, thread_id, deleted_at_ms)?;
     bump_chat_conversation_revision(tx, workspace_id, thread_id)?;

@@ -1903,9 +1903,34 @@ pub fn chat_message_search_text(display_name: &str, author_kind: &str, body: &st
     parts.join("\n")
 }
 
-/// The one delete-then-insert SQL implementation for a chat FTS row. Domain
-/// writes call it inside their transaction; runtime rebuild/upsert wrappers call
-/// the same helper so the two maintenance paths cannot drift.
+// Look up every matching rowid in the content index, but delete through
+// FTS5 so it removes the corresponding search terms too.
+const DELETE_CHAT_SEARCH_ROW: &str = "DELETE FROM engine_search_chat_messages_fts \
+    WHERE rowid IN (SELECT id FROM engine_search_chat_messages_fts_content \
+        WHERE c0 = ?1 AND c1 = ?2 AND c2 = ?3)";
+
+fn delete_chat_search_index_row(
+    conn: &Connection,
+    workspace_id: &str,
+    thread_id: &str,
+    message_id: &str,
+) -> rusqlite::Result<()> {
+    conn.prepare_cached(DELETE_CHAT_SEARCH_ROW)?
+        .execute([workspace_id, thread_id, message_id])?;
+    Ok(())
+}
+
+/// Insert (workspace, thread, message, text) after clearing the key or workspace.
+pub fn prepare_chat_search_insert(
+    conn: &Connection,
+) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+    conn.prepare_cached(
+        "INSERT INTO engine_search_chat_messages_fts \
+         (workspace_id, thread_id, message_id, text) VALUES (?1, ?2, ?3, ?4)",
+    )
+}
+
+/// Replace a message or thread header inside the caller's transaction.
 pub fn upsert_chat_search_index_row(
     conn: &Connection,
     workspace_id: &str,
@@ -1913,16 +1938,8 @@ pub fn upsert_chat_search_index_row(
     message_id: &str,
     text: &str,
 ) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM engine_search_chat_messages_fts \
-         WHERE workspace_id = ?1 AND thread_id = ?2 AND message_id = ?3",
-        params![workspace_id, thread_id, message_id],
-    )?;
-    conn.execute(
-        "INSERT INTO engine_search_chat_messages_fts \
-         (workspace_id, thread_id, message_id, text) VALUES (?1, ?2, ?3, ?4)",
-        params![workspace_id, thread_id, message_id, text],
-    )?;
+    delete_chat_search_index_row(conn, workspace_id, thread_id, message_id)?;
+    prepare_chat_search_insert(conn)?.execute([workspace_id, thread_id, message_id, text])?;
     Ok(())
 }
 
@@ -9888,6 +9905,50 @@ fn map_bookmark_row(
         projection_object_id: row.get(15)?,
         failure_reason: row.get(16)?,
     }))
+}
+
+#[test]
+fn chat_search_replacement_uses_the_covering_index_and_removes_only_exact_duplicates() {
+    let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+    let path = scratch.path().join("engine.db");
+    drop(dohc_engine_storage::EngineStore::open(&path, 1).unwrap());
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO engine_search_chat_messages_fts VALUES
+         ('w','t','m','stale'), ('w','t','m','duplicate'),
+         ('w','t','__thread__','header'), ('w','other','m','thread'), ('other','t','m','workspace');",
+    )
+    .unwrap();
+    let plan = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {DELETE_CHAT_SEARCH_ROW}"))
+        .unwrap()
+        .query_map(["w", "t", "m"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|line| line
+            .contains("USING COVERING INDEX idx_engine_search_chat_key (c0=? AND c1=? AND c2=?)")),
+        "{plan:?}"
+    );
+    upsert_chat_search_index_row(&conn, "w", "t", "m", "replacement").unwrap();
+    let rows = conn
+        .prepare("SELECT text FROM engine_search_chat_messages_fts ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(rows, ["header", "thread", "workspace", "replacement"]);
+    let stale_hits: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM engine_search_chat_messages_fts \
+             WHERE engine_search_chat_messages_fts MATCH 'stale OR duplicate'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale_hits, 0);
 }
 
 #[cfg(test)]
