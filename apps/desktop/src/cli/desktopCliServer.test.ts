@@ -578,6 +578,32 @@ describe("raw fileWrite socket requests", () => {
     });
     expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
   });
+
+  // History still has the file, and capture has not recorded its deletion yet.
+  it("says a create over a file deleted from disk that it is not on disk", async () => {
+    const f = await setup();
+    const context = await f.create().openCliWorkspace(f.workspace);
+    vi.mocked(f.capture.writeAuthoredFile).mockRejectedValue(
+      new VersionedTextStoreError("target-path-exists", "File already exists: plan.md"),
+    );
+    const notOnDisk = (path: string) =>
+      `${path} is not on disk, but History still has a version of it, so nothing was created. Wait a moment for dohc to record that the file was deleted, then create it again. If you are told this again, create it under another path.`;
+    expect(
+      await f.invoke([{ path: "plan.txt", contentBase64: "bmV3", createOnly: true }]),
+    ).toMatchObject({ ok: false, path: "plan.txt", reason: notOnDisk("plan.txt") });
+    await expect(
+      context.documents!.create({ path: "plan.md", markdown: "Plan", origin: AGENT_ORIGIN }),
+    ).rejects.toThrow(notOnDisk("plan.md"));
+    // A file at the path keeps the words for one that exists.
+    await writeFile(join(f.workspace.rootPath, "plan.txt"), "original");
+    await writeFile(join(f.workspace.rootPath, "plan.md"), "original");
+    expect(
+      await f.invoke([{ path: "plan.txt", contentBase64: "bmV3", createOnly: true }]),
+    ).toMatchObject({ ok: false, reason: "File already exists: plan.md" });
+    await expect(
+      context.documents!.create({ path: "plan.md", markdown: "Plan", origin: AGENT_ORIGIN }),
+    ).rejects.toThrow("plan.md already exists. Edit it instead.");
+  });
 });
 
 describe("raw fileMove and fileDelete socket requests", () => {

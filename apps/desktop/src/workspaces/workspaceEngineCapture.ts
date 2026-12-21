@@ -1286,6 +1286,22 @@ export function requirePublishedWrite(path: string, result: { materializeOutcome
   }
 }
 
+// What an agent's create-only write is told when History still has a file at
+// the path. With nothing on disk there, capture has not recorded the deletion
+// yet. Answers undefined while a file is there.
+export async function createOverDeletedFileWords(
+  absolutePath: string,
+  path: string,
+): Promise<string | undefined> {
+  const gone = await lstat(absolutePath).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+  );
+  return gone
+    ? `${path} is not on disk, but History still has a version of it, so nothing was created. Wait a moment for dohc to record that the file was deleted, then create it again. If you are told this again, create it under another path.`
+    : undefined;
+}
+
 // A guarded restore found the file changed since its caller checked it.
 // `keptInHistory`: History saved the text before the file changed.
 export class AuthoredTextChangedError extends Error {

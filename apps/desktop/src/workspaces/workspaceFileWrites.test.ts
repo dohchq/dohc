@@ -3,6 +3,7 @@ import { mkdir, readFile, rmdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_FILE_WRITE_BYTES } from "@dohc/cli/protocol";
+import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { createTestScratch } from "./testTemp";
 import {
   AuthoredTextChangedError,
@@ -143,6 +144,21 @@ describe("workspace file write admission", () => {
     );
     expect(await f.run([file("alias/new.txt")])).toMatchObject({ ok: false, written: [] });
     expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
+  });
+
+  it("tells only an agent that a create meets a file deleted from disk", async () => {
+    const f = await fixture();
+    f.capture.writeAuthoredFile.mockRejectedValue(
+      new VersionedTextStoreError("target-path-exists", "File already exists: plan.txt"),
+    );
+    const create = [{ ...file("plan.txt"), createOnly: true }];
+    expect(await f.run(create)).toMatchObject({
+      reason: expect.stringContaining("plan.txt is not on disk"),
+    });
+    const person = { kind: "human", humanId: "person" } as const;
+    expect(
+      await writeWorkspaceFilesAs(f.operation, create, person, { capture: f.capture }),
+    ).toMatchObject({ ok: false, reason: "File already exists: plan.txt" });
   });
 
   it("accepts exactly 10 MiB and refuses one extra byte or invalid base64", () => {

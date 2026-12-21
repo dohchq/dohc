@@ -65,6 +65,7 @@ import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
+  createOverDeletedFileWords,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
 } from "../workspaces/workspaceEngineCapture";
@@ -730,7 +731,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           );
         } catch (error) {
           if (error instanceof VersionedTextStoreError && error.code === "target-path-exists") {
-            throw new Error(`${path} already exists. Edit it instead.`, { cause: error });
+            throw new Error(
+              (await createOverDeletedFileWords(absolute, path)) ??
+                `${path} already exists. Edit it instead.`,
+              { cause: error },
+            );
           }
           throw error;
         }
