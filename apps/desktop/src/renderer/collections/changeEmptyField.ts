@@ -14,6 +14,7 @@ type List = {
   datasetPath: string;
   name: string;
   clean(): boolean;
+  addition?: { available(): boolean; finish(): void };
   notice: CanvasContext["notice"];
   report(message: string, error: unknown, retry: null): void;
 };
@@ -28,11 +29,11 @@ function apply(api: Api, workspaceId: string, prepared: DatasetMigrationPreparat
   });
 }
 
-export async function removeUnusedField(
+export async function changeEmptyField(
   api: Api,
   { prepared, ...list }: List & { prepared: DatasetMigrationPreparation },
 ): Promise<"review" | "done"> {
-  const { workspaceId, name } = list;
+  const { workspaceId, name, addition } = list;
   if (!list.clean()) {
     await discardCollectionChange(api, {
       workspaceId,
@@ -40,15 +41,22 @@ export async function removeUnusedField(
     }).catch(() => {});
     return "review";
   }
-  let removed;
+  let changed;
   try {
-    removed = await apply(api, workspaceId, prepared);
+    changed = await apply(api, workspaceId, prepared);
   } catch (error) {
+    addition?.finish();
     if (fieldReviewRequired(error)) return "review";
-    list.report("Couldn’t confirm the removal. Check the list and History.", error, null);
+    list.report(
+      addition
+        ? "Couldn’t confirm adding Date. Check the list and History."
+        : "Couldn’t confirm the removal. Check the list and History.",
+      error,
+      null,
+    );
     return "done";
   }
-  const { cursor, revision } = removed;
+  const { cursor, revision } = changed;
   const request = {
     action: "prepareHistoryRestore" as const,
     workspaceId,
@@ -62,27 +70,37 @@ export async function removeUnusedField(
   };
   // The notice belongs to the workspace. The original widget may have closed.
   const table = prepared.previousRevision.definition.tables[0]!.name;
-  const identity = "removed-field:" + cursor.datasetId;
-  const message = "Removed " + name + " from " + table;
+  const options = {
+    identity: "empty-field:" + cursor.datasetId,
+    ...(addition && { onDismiss: addition.finish }),
+  };
+  const message = addition
+    ? "Added " + name + " to " + table
+    : "Removed " + name + " from " + table;
   let used = false;
-  list.notice(message, requestUndo, { identity });
+  list.notice(message, requestUndo, options);
   function requestUndo() {
     if (used) return;
+    if (addition && !addition.available()) return unavailable();
     // Clicking Undo dismisses the notice. Keep it available until we send a request.
     if (!list.clean()) {
-      list.notice(message + ". Try Undo after saving, or check History.", requestUndo, {
-        identity,
-      });
+      list.notice(message + ". Try Undo after saving, or check History.", requestUndo, options);
       return;
     }
     used = true;
-    void undo().catch((error) =>
-      list.report("Couldn’t confirm Undo. Check the list and History.", error, null),
-    );
+    void undo().catch((error) => {
+      addition?.finish();
+      list.report("Couldn’t confirm Undo. Check the list and History.", error, null);
+    });
   }
   function unavailable() {
+    addition?.finish();
     list.notice(
-      table + " changed or Undo expired. Check History before restoring " + name + ".",
+      table +
+        " changed or Undo expired. Check History before " +
+        (addition ? "removing " : "restoring ") +
+        name +
+        ".",
       undefined,
       { identity: "undo-unavailable:" + request.undoRemoval, warning: true },
     );
@@ -93,6 +111,7 @@ export async function removeUnusedField(
       if (result.kind !== "migration-prepared") throw Error("Couldn’t prepare Undo.");
       if (
         !list.clean() ||
+        (addition && !addition.available()) ||
         result.candidate.restore?.revision !== cursor.revision - 1 ||
         !sameCursor(result.expected, cursor)
       ) {
@@ -103,7 +122,9 @@ export async function removeUnusedField(
         return unavailable();
       }
       await apply(api, workspaceId, result);
-      list.notice("Restored " + name + " to " + table);
+      list.notice(
+        addition ? "Removed " + name + " from " + table : "Restored " + name + " to " + table,
+      );
     } catch (error) {
       if (!fieldReviewRequired(error)) throw error;
       unavailable();

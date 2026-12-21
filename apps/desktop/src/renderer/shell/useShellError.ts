@@ -1148,6 +1148,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       action?: ShellError["action"],
       target?: NoticeTarget,
       identity?: string,
+      onDismiss?: () => void,
     ): (() => void) => {
       const timed = typeof undo === "object" ? undo : undefined;
       const runUndo = timed?.run ?? undo;
@@ -1158,6 +1159,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         ...(kind ? { kind } : {}),
         ...(identity ? { identity } : {}),
         ...(target ? { target } : {}),
+        ...(onDismiss ? { onDismiss } : {}),
         ...(action
           ? { action }
           : typeof runUndo === "function"

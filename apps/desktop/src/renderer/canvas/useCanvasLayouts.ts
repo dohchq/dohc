@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
+import { keepChosenDates } from "../collections/calendarDateChoice";
 import { useCanvasFieldRemoval } from "../fieldRemoval";
 import { draftFiles } from "../orphanedDraftStorage";
 import { bridge } from "../bridge";
@@ -119,8 +120,9 @@ export function useCanvasLayouts(
   const copies = useRef(new Map<string, Checkpoint>());
   const stalled = useRef(new Set<string>());
   const unsafe = useRef(new Set<string>());
+  const session = useWorkspaceSession();
   useCanvasFieldRemoval(
-    useWorkspaceSession(),
+    session,
     () =>
       !recoveries.length &&
       !unavailable.length &&
@@ -128,6 +130,7 @@ export function useCanvasLayouts(
       !paused.current.size &&
       !copies.current.size &&
       !changing.current.size,
+    () => Promise.all(writers.current.values()),
   );
   const apps = useRef(running);
   useLayoutEffect(() => {
@@ -136,12 +139,14 @@ export function useCanvasLayouts(
 
   function publish(record: CanvasRecord) {
     const id = record.layout.id;
+    keepChosenDates(session, record.layout);
     latest.current.set(id, record);
     if (live.current) setRecords((all) => all.map((r) => (r.layout.id === id ? record : r)));
   }
   function insert(record: CanvasRecord) {
     const { id } = record.layout;
     known.current.add(id);
+    keepChosenDates(session, record.layout);
     latest.current.set(id, record);
     written.current.set(id, record);
     setUnavailable((all) => all.filter((value) => value !== id));

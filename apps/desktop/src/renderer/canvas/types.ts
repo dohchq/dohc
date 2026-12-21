@@ -50,7 +50,7 @@ export interface CanvasContext {
   notice: (
     message: string,
     undo?: () => void,
-    options?: { identity: string; warning?: true },
+    options?: { identity: string; warning?: true; onDismiss?(): void },
   ) => void;
   refresh: () => void;
   appEdits?: {

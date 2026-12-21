@@ -434,7 +434,16 @@ const HomeContent = memo(function HomeContent(
     (message, undo, options) => {
       if (options?.warning)
         notices.showWarning(message, { identity: options.identity, change: true });
-      else notices.showSuccess(message, undo, undefined, undefined, undefined, options?.identity);
+      else
+        notices.showSuccess(
+          message,
+          undo,
+          undefined,
+          undefined,
+          undefined,
+          options?.identity,
+          options?.onDismiss,
+        );
     },
     [notices.showWarning, notices.showSuccess],
   );
