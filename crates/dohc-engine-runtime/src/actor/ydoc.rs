@@ -6348,7 +6348,9 @@ mod wave2_open_and_cache_tests {
         assert!(
             matches!(
                 opened,
-                Err(RuntimeError::Collab(CollabError::Corrupt { .. }))
+                Err(RuntimeError::Collab(CollabError::Storage(
+                    StorageError::BlobIntegrity { .. }
+                )))
             ),
             "post-lease retired_artifact reset must surface torn/corrupt lineage instead of erasing it: {opened:?}"
         );

@@ -6639,9 +6639,9 @@ fn build_missing_blob_inventory(
             return Ok((pending, before));
         }
     }
-    let before = store_mutation_stamp(store)?;
-    let pending = collect_missing_blobs(store, blob_refs)?;
-    Ok((pending, before))
+    Err(local(SyncError::RetryableState {
+        reason: "blob inventory changed during pull hydration",
+    }))
 }
 
 fn collect_missing_blobs(
