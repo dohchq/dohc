@@ -1654,6 +1654,8 @@ export type DiskTextState =
       kind: "untracked-content";
       sha256?: string;
       reason: "oversized-text" | "oversized-binary" | "non-utf8" | "non-file";
+      // An oversized file's size, where the read knows it.
+      size?: number;
     }
   // Transiently unreadable (EACCES/EBUSY/...): leave engine state alone.
   | { kind: "unreadable" };
@@ -1720,16 +1722,16 @@ async function diskContentOf(
 ): Promise<DiskTextState> {
   if (!isTextMediaType(mediaTypeForPath(path), path)) {
     if (size > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
-      return { kind: "untracked-content", reason: "oversized-binary" };
+      return { kind: "untracked-content", reason: "oversized-binary", size };
     }
     const bytes = await read();
     if (bytes.length > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
-      return { kind: "untracked-content", reason: "oversized-binary" };
+      return { kind: "untracked-content", reason: "oversized-binary", size: bytes.length };
     }
     return { kind: "binary", bytes, sha256: sha256Bytes(bytes), byteLength: bytes.byteLength };
   }
   if (size > MAX_ENGINE_CAPTURE_TEXT_BYTES) {
-    return { kind: "untracked-content", reason: "oversized-text" };
+    return { kind: "untracked-content", reason: "oversized-text", size };
   }
   const bytes = await read();
   if (bytes.length > MAX_ENGINE_CAPTURE_TEXT_BYTES) {
@@ -1740,6 +1742,7 @@ async function diskContentOf(
       kind: "untracked-content",
       sha256: sha256Bytes(bytes),
       reason: "oversized-text",
+      size: bytes.length,
     };
   }
   const text = bytes.toString("utf8");
@@ -5767,9 +5770,13 @@ export function createWorkspaceEngineCapture(
         if (disk.kind === "unreadable") {
           throw new Error(`Could not read the current ${path} on disk.`);
         }
+        // Restore first saves the file as it is, which History cannot do here.
+        // The notice names the file before these words.
         if (disk.kind === "untracked-content") {
           throw new Error(
-            `Only tracked files can be restored. ${path} is no longer tracked by dohc.`,
+            disk.size === undefined
+              ? "On disk it is not a file History can take in, so History cannot keep a copy and dohc did not replace it. Rename or move it, then try again."
+              : `On disk it is ${overHistoryLimitWords(disk.size)}, so History cannot keep a copy and dohc did not replace it. Rename or move it, then try again.`,
           );
         }
         const saveMetadata: ActorNeutralWriteMetadata = {

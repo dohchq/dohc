@@ -302,6 +302,54 @@ describe("engine restore", () => {
     await engine.stop();
   });
 
+  it("says why it left a file History cannot keep before a restore", async () => {
+    const root = await createTestScratch("dohc-engine-restore-");
+    await write(root, "doc.md", "original\n");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = capture(root, loopback);
+    engine.start();
+    try {
+      await engine.flush();
+      await write(root, "doc.md", "edited\n");
+      engine.observeFileEvents([{ path: "doc.md", operation: "update" }]);
+      await engine.flush();
+      const edit = (await engine.listMoments()).moments[0];
+
+      await rm(join(root, "doc.md"));
+      await mkdir(join(root, "doc.md"));
+      engine.observeFileEvents([{ path: "doc.md", operation: "update" }]);
+      await engine.flush();
+      await expect(engine.restoreFileToBeforeMoment(edit.id, RESTORER)).rejects.toMatchObject({
+        message:
+          "On disk it is not a file History can take in, so History cannot keep a copy and dohc did not replace it. Rename or move it, then try again.",
+      });
+      await rm(join(root, "doc.md"), { recursive: true });
+
+      const big = "x".repeat(12 * 1024 * 1024);
+      await write(root, "doc.md", big);
+      engine.observeFileEvents([{ path: "doc.md", operation: "update" }]);
+      await engine.flush();
+      await expect(engine.restoreFileToBeforeMoment(edit.id, RESTORER)).rejects.toMatchObject({
+        message:
+          "On disk it is 12.0 MB, over the 10 MB History can take in, so History cannot keep a copy and dohc did not replace it. Rename or move it, then try again.",
+      });
+      expect((await readText(root, "doc.md")).length).toBe(big.length);
+
+      // The way forward the words give.
+      await rename(join(root, "doc.md"), join(root, "doc-big.md"));
+      engine.observeFileEvents([
+        { path: "doc.md", operation: "delete" },
+        { path: "doc-big.md", operation: "update" },
+      ]);
+      await engine.flush();
+      expect((await engine.restoreFileToBeforeMoment(edit.id, RESTORER)).restored).toBe("text");
+      expect(await readText(root, "doc.md")).toBe("original\n");
+      expect((await readText(root, "doc-big.md")).length).toBe(big.length);
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it("rejects restoring a moment that belongs to another version", async () => {
     const root = await createTestScratch("dohc-engine-restore-");
     await write(root, "plan.md", "main body\n");
