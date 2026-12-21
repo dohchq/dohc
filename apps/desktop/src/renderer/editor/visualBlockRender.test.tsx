@@ -163,6 +163,25 @@ describe("MarkdownEditor visual blocks", () => {
     view.dispatch(view.state.tr.insertText("y", pos));
     expect(store.getSnapshot()[0]!.host).toBe(replacementHost);
 
+    // Simulate temporary detachment across an intervening transaction followed by reattachment
+    const secondHost = store.getSnapshot()[1]!.host;
+    const parent1 = replacementHost.parentNode!;
+    const next1 = replacementHost.nextSibling;
+    const parent2 = secondHost.parentNode!;
+    const next2 = secondHost.nextSibling;
+    replacementHost.remove();
+    secondHost.remove();
+    view.dispatch(view.state.tr.setMeta("noop", true));
+    expect(store.getSnapshot()).toHaveLength(0);
+
+    // Reattach the original hosts without invoking toDOM, then dispatch an edit before them
+    parent1.insertBefore(replacementHost, next1);
+    parent2.insertBefore(secondHost, next2);
+    view.dispatch(view.state.tr.insertText("z", pos + 1));
+    expect(store.getSnapshot()).toHaveLength(2);
+    expect(store.getSnapshot()[0]!.host).toBe(replacementHost);
+    expect(store.getSnapshot()[1]!.host).toBe(secondHost);
+
     view.destroy();
     hostEl.remove();
   });

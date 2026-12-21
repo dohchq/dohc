@@ -166,23 +166,24 @@ export function makeVisualBlockPlugin(store?: VisualBlockStore) {
       const syncMounted = (view: EditorView, defer = false) => {
         const pluginState = visualBlockKey.getState(view.state);
         const nextVersion = pluginState?.syncVersion ?? 0;
+        const entries = pluginState?.entries ?? [];
         if (
           nextVersion === syncedVersion &&
           !hostsDirty &&
-          lastMounted.every((block) => block.host.isConnected)
+          lastMounted.length === entries.length &&
+          lastMounted.every((block) => view.dom.contains(block.host))
         ) {
           return;
         }
         syncedVersion = nextVersion;
         hostsDirty = false;
-        const entries = pluginState?.entries ?? [];
         const activeIds = new Set<string>();
         const mounted: MountedVisualBlock[] = [];
         for (const { id, language, text } of entries) {
           if (!language || !isVisual(language)) continue;
           activeIds.add(id);
           let host = hosts.get(id);
-          if (!host || !host.isConnected) {
+          if (!host || !view.dom.contains(host)) {
             host =
               view.dom.querySelector<HTMLElement>(
                 `.dohc-visual-block-host[data-visual-id="${id}"]`,

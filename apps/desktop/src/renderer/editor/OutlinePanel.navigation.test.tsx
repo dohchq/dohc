@@ -154,6 +154,13 @@ describe("OutlinePanel hidden lifecycle and typing efficiency", () => {
     roCount = 0;
     fullDocWordScans = 0;
 
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+
     const view = render(
       <OutlinePanel
         editor={editor}
@@ -166,8 +173,10 @@ describe("OutlinePanel hidden lifecycle and typing efficiency", () => {
     expect(roCount).toBe(0);
     expect(fullDocWordScans).toBe(0);
 
-    // Wait for the two-frame headingTarget jump to fire even on a 1-heading note
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Drain the two animation frames so the headingTarget jump fires on a 1-heading note
+    act(() => {
+      while (rafCallbacks.length) rafCallbacks.shift()!(performance.now());
+    });
     expect(editor.view.dom.querySelector(`.${FLASH_CLASS}`)?.textContent).toBe("Only One");
 
     // Transition 1 -> 2 headings mounts the visible outline and its observers

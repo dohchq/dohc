@@ -52,6 +52,7 @@ import {
   createBodyReader,
   formatValueWeight,
   indexAt,
+  MAX_TRACKED_FORMAT_WEIGHT,
   pathAt,
   tokenBefore,
   tokenFrom,
@@ -2104,7 +2105,6 @@ function asOneRange(transaction: Transform): Transform | null {
 
 const FAST_PATH_MAX_STEPS = 16;
 const FAST_PATH_MAX_LINE_FORMATS = 64;
-const FAST_PATH_MAX_FORMAT_WEIGHT = 2048;
 const FAST_PATH_MAX_DELETED_UNITS = 512;
 const FAST_PATH_MAX_FORMATTED_UNITS = 512;
 const FAST_PATH_MAX_RUNS = 32;
@@ -2115,7 +2115,7 @@ function markSetWeight(marks: readonly Mark[], limit: number): number {
   for (const mark of marks) {
     total +=
       16 +
-      3 * mark.type.name.length +
+      6 * mark.type.name.length +
       formatValueWeight(storedMarkAttrs(mark.type.name, mark.attrs), limit);
     if (total > limit) return limit + 1;
   }
@@ -2136,8 +2136,6 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
 
   let expectedDoc: ProseMirrorNode = reading.doc;
   let blockStart = -1;
-  let holder = -1;
-  let holderLine: NonNullable<BodyReading["lines"][number]> | null = null;
   let maxStoredWeight = 0;
   let activeFormatKeys = 0;
   let schemaMarkCount = 0;
@@ -2166,7 +2164,6 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
       const isReplace = step instanceof ReplaceStep;
       const isMark = !isReplace && (step instanceof AddMarkStep || step instanceof RemoveMarkStep);
       if (!isReplace && !isMark) return false;
-      if (step.from > step.to) return false;
       if (isReplace && (step.slice.openStart !== 0 || step.slice.openEnd !== 0)) return false;
       if (!keepsPairs(step, stepBefore)) return false;
 
@@ -2177,29 +2174,27 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
       const start = $from.before();
       if (blockStart < 0) {
         blockStart = start;
-        holder = blockStartingAt(reading, blockStart);
+        const holder = blockStartingAt(reading, blockStart);
         if (holder < 0 || boundaryAt(reading, holder) < 0) return false;
         const line = reading.lines[holder];
         if (!line || line.read?.after !== null) return false;
         if (holder > 0 && reading.lines[holder - 1] === line) return false;
         if (line.length !== 1 + reading.blocks[holder]!.node.content.size) return false;
         if (line.formatCount > FAST_PATH_MAX_LINE_FORMATS) return false;
-        if (line.maxFormatWeight > FAST_PATH_MAX_FORMAT_WEIGHT) return false;
+        if (line.maxFormatWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
 
         let activeKeys = 0;
         maxStoredWeight = line.maxFormatWeight;
         for (const [key, value] of line.marks) {
           if (value === null) continue;
           activeKeys += 1;
-          const weight =
-            16 + 3 * key.length + formatValueWeight(value, FAST_PATH_MAX_FORMAT_WEIGHT);
-          if (weight > FAST_PATH_MAX_FORMAT_WEIGHT) return false;
+          const weight = 16 + 6 * key.length + formatValueWeight(value, MAX_TRACKED_FORMAT_WEIGHT);
+          if (weight > MAX_TRACKED_FORMAT_WEIGHT) return false;
           if (weight > maxStoredWeight) maxStoredWeight = weight;
         }
         schemaMarkCount = Object.keys(reading.doc.type.schema.marks).length;
         updateRestoreBound(maxStoredWeight, activeKeys + line.formatCount);
         budgetBytes += line.formatCount * RANGE_BYTES;
-        holderLine = line;
       } else if (start !== blockStart) {
         return false;
       }
@@ -2230,8 +2225,8 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
           for (const mark of child.marks) {
             if (!parentType.allowsMarkType(mark.type)) return false;
           }
-          const addedWeight = markSetWeight(child.marks, FAST_PATH_MAX_FORMAT_WEIGHT);
-          if (addedWeight > FAST_PATH_MAX_FORMAT_WEIGHT) return false;
+          const addedWeight = markSetWeight(child.marks, MAX_TRACKED_FORMAT_WEIGHT);
+          if (addedWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
           if (child.marks.length > 0) updateRestoreBound(addedWeight, child.marks.length);
           budgetBytes += 64 + 3 * child.text!.length + perOpRestoreBound + 2 * addedWeight;
           if (budgetBytes > FAST_PATH_MAX_BUDGET_BYTES) return false;
@@ -2244,8 +2239,8 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
         if (step instanceof AddMarkStep) {
           if (!keepsAttrs(step.mark.type, step.mark.attrs)) return false;
           if (!parentType.allowsMarkType(step.mark.type)) return false;
-          markWeight = markSetWeight([step.mark], FAST_PATH_MAX_FORMAT_WEIGHT);
-          if (markWeight > FAST_PATH_MAX_FORMAT_WEIGHT) return false;
+          markWeight = markSetWeight([step.mark], MAX_TRACKED_FORMAT_WEIGHT);
+          if (markWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
           updateRestoreBound(markWeight, 1);
         }
         let runsInRange = 0;
@@ -2262,7 +2257,7 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
     expectedDoc = transaction.doc;
   }
 
-  return totalSteps > 0 && holderLine !== null && budgetBytes <= FAST_PATH_MAX_BUDGET_BYTES;
+  return totalSteps > 0;
 }
 
 /**

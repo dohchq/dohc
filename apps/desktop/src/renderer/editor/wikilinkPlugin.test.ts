@@ -185,4 +185,28 @@ describe("wikilinkPlugin incremental decorations", () => {
     state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
     expect(wikilinkPluginKey.getState(state)!.previews[0]!.display).toBe("Replaced Map");
   });
+
+  it("rebuilds cleanly when editing a single dense paragraph containing hundreds of wikilinks", () => {
+    const knownFiles = new Map<string, WikilinkFile>([["a", { path: "a.md", title: "Alpha" }]]);
+    const denseText = Array.from({ length: 200 }, () => "[[a]]").join(" ");
+    const doc = docFromParagraphs([denseText, "Second [[a]]"]);
+    let state = EditorState.create({
+      schema,
+      doc,
+      plugins: [
+        makeWikilinkPlugin(
+          () => knownFiles,
+          () => {},
+        ),
+      ],
+    });
+    expect(wikilinkPluginKey.getState(state)!.ranges).toHaveLength(201);
+
+    // Edit at the start of the dense paragraph
+    state = state.apply(state.tr.insertText("x ", 1));
+    const pluginState = wikilinkPluginKey.getState(state)!;
+    expect(pluginState.ranges).toHaveLength(201);
+    const expectedDecos = pluginState.previews.reduce((sum, p) => sum + (p.source ? 1 : 2), 0);
+    expect(pluginState.decorations.find()).toHaveLength(expectedDecos);
+  });
 });

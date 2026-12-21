@@ -28,20 +28,22 @@ export type SequenceElement = Y.XmlElement<
 type Marks = ReadonlyMap<string, unknown>;
 
 /**
- * Conservative upper bound on the encoded byte/value weight of a JSON-like format value.
- * Stops early once `limit` is exceeded so adversarial values fail fast in O(limit) time.
+ * Strict conservative upper bound on the JSON-encoded byte/value weight of a JSON-like format
+ * value. Stops early once `limit` is exceeded so adversarial objects/strings fail fast in
+ * O(limit) time without enumerating all keys up front.
  */
 export function formatValueWeight(value: unknown, limit: number): number {
   let weight = 0;
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const current = stack.pop();
-    if (current === null || typeof current === "boolean" || typeof current === "number") {
+    if (current === null || typeof current === "boolean") {
       weight += 16;
-    } else if (typeof current === "bigint") {
+    } else if (typeof current === "number" || typeof current === "bigint") {
       weight += 24;
     } else if (typeof current === "string") {
-      weight += 16 + 3 * current.length;
+      // JSON.stringify escapes control chars to 6 ASCII bytes (\uXXXX).
+      weight += 16 + 6 * current.length;
     } else if (Array.isArray(current)) {
       weight += 16;
       for (let i = 0; i < current.length; i++) {
@@ -50,10 +52,12 @@ export function formatValueWeight(value: unknown, limit: number): number {
       }
     } else if (typeof current === "object") {
       weight += 16;
-      for (const key of Object.keys(current as Record<string, unknown>)) {
-        weight += 16 + 3 * key.length;
+      const obj = current as Record<string, unknown>;
+      for (const key in obj) {
+        if (!Object.hasOwn(obj, key)) continue;
+        weight += 16 + 6 * key.length;
         if (weight > limit) return limit + 1;
-        stack.push((current as Record<string, unknown>)[key]);
+        stack.push(obj[key]);
         if (weight + stack.length * 16 > limit) return limit + 1;
       }
     } else {
@@ -64,7 +68,7 @@ export function formatValueWeight(value: unknown, limit: number): number {
   return weight;
 }
 
-const MAX_TRACKED_FORMAT_WEIGHT = 2048;
+export const MAX_TRACKED_FORMAT_WEIGHT = 2048;
 
 type SequenceLine = {
   item: Y.Item | null;
@@ -410,7 +414,7 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
         if (maxFormatWeight <= MAX_TRACKED_FORMAT_WEIGHT) {
           const weight =
             16 +
-            3 * end.content.key.length +
+            6 * end.content.key.length +
             formatValueWeight(end.content.value, MAX_TRACKED_FORMAT_WEIGHT);
           if (weight > maxFormatWeight) maxFormatWeight = weight;
         }

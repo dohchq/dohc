@@ -41,7 +41,7 @@ type WikilinkPreview = WikilinkRange & {
 };
 
 type WikilinkState = {
-  ranges: WikilinkRange[];
+  ranges: readonly WikilinkRange[];
   previews: WikilinkPreview[];
   decorations: DecorationSet;
   sourceIndices: readonly number[];
@@ -103,27 +103,6 @@ export function computeWikilinkRanges(doc: ProseMirrorNode): WikilinkRange[] {
     return false;
   });
   return ranges;
-}
-
-/** Pure: the ranges after `tr`. Textblocks the transaction changed are
- *  scanned again; every other range moves with the edit. A range whose
- *  length changed lost or gained text, so it is dropped. */
-export function mapWikilinkRanges(
-  ranges: readonly WikilinkRange[],
-  tr: Transaction,
-): WikilinkRange[] {
-  const { textblocks, mapping } = documentChange(tr.before, tr.doc);
-  const first = textblocks[0]?.pos ?? 0;
-  const last = textblocks.at(-1);
-  const end = last ? last.pos + last.node.nodeSize : 0;
-  const rescanned = (pos: number) => pos > first && pos < end;
-  const moved = ranges.flatMap((range) => {
-    const from = mapping.map(range.from, 1);
-    const to = mapping.map(range.to, -1);
-    return to - from === range.to - range.from && !rescanned(from) ? [{ ...range, from, to }] : [];
-  });
-  const found = textblocks.flatMap(({ node, pos }) => textblockWikilinkRanges(node, pos + 1));
-  return [...moved, ...found].sort((a, b) => a.from - b.from);
 }
 
 /** Pure: detect an incomplete wikilink at the cursor. Looks at the
@@ -301,7 +280,7 @@ function initWikilinkState(
     };
   });
   return {
-    ranges,
+    ranges: previews,
     previews,
     decorations: buildWikilinkDecorations(doc, previews),
     sourceIndices,
@@ -334,7 +313,7 @@ function applySelectionOnly(
   if (toRemove.length > 0) decorations = decorations.remove(toRemove);
   if (toAdd.length > 0) decorations = decorations.add(doc, toAdd);
   return {
-    ranges: old.ranges,
+    ranges: previews,
     previews,
     decorations,
     sourceIndices: nextSourceIndices,
@@ -367,20 +346,30 @@ function applyFileRefresh(
     return knownFiles === old.knownFiles ? old : { ...old, knownFiles };
   }
   let decorations: DecorationSet;
-  if (changedIndices.length * 4 < previews.length) {
-    const toRemove: Decoration[] = [];
+  if (changedIndices.length <= 32 && changedIndices.length * 4 < previews.length) {
+    const invalidatedIds = new Set<number>();
+    let removeMin = Infinity;
+    let removeMax = -1;
     const toAdd: Decoration[] = [];
     for (const i of changedIndices) {
       const prev = old.previews[i]!;
-      toRemove.push(...findDecorationsById(old.decorations, prev.from, prev.to, prev.id));
+      invalidatedIds.add(prev.id);
+      if (prev.from < removeMin) removeMin = prev.from;
+      if (prev.to > removeMax) removeMax = prev.to;
       toAdd.push(...decorationsForPreview(previews[i]!));
     }
+    const toRemove = old.decorations.find(
+      removeMin,
+      removeMax,
+      (spec: WikilinkDecoSpec) =>
+        spec.wikilinkId !== undefined && invalidatedIds.has(spec.wikilinkId),
+    );
     decorations = old.decorations.remove(toRemove).add(doc, toAdd);
   } else {
     decorations = buildWikilinkDecorations(doc, previews);
   }
   return {
-    ranges: old.ranges,
+    ranges: previews,
     previews,
     decorations,
     sourceIndices,
@@ -404,19 +393,28 @@ function applyDocChange(
   const end = last ? last.pos + last.node.nodeSize : 0;
   const rescanned = (pos: number) => pos > first && pos < end;
 
-  let decorations = old.decorations.map(mapping, doc);
-  const toRemove: Decoration[] = [];
-  const toAdd: Decoration[] = [];
+  const invalidatedIds = new Set<number>();
+  let removeMin = Infinity;
+  let removeMax = -1;
+  const markInvalidated = (id: number, lo: number, hi: number) => {
+    invalidatedIds.add(id);
+    if (lo < removeMin) removeMin = lo;
+    if (hi > removeMax) removeMax = hi;
+  };
+
   const movedPreviews: WikilinkPreview[] = [];
+  const toggledMoved: WikilinkPreview[] = [];
 
   for (const prev of old.previews) {
     const from = mapping.map(prev.from, 1);
     const to = mapping.map(prev.to, -1);
     const kept = to - from === prev.to - prev.from && !rescanned(from);
     if (!kept) {
-      const lo = Math.min(mapping.map(prev.from, -1), from);
-      const hi = Math.max(mapping.map(prev.to, 1), to);
-      toRemove.push(...findDecorationsById(decorations, lo, hi, prev.id));
+      markInvalidated(
+        prev.id,
+        Math.min(mapping.map(prev.from, -1), from),
+        Math.max(mapping.map(prev.to, 1), to),
+      );
       continue;
     }
     const source = cursorPos >= from && cursorPos <= to;
@@ -432,10 +430,10 @@ function applyDocChange(
       }
     }
     if (visualChanged) {
-      toRemove.push(...findDecorationsById(decorations, from, to, prev.id));
+      markInvalidated(prev.id, from, to);
       const updated: WikilinkPreview = { ...prev, from, to, display, resolved, source };
       movedPreviews.push(updated);
-      toAdd.push(...decorationsForPreview(updated));
+      toggledMoved.push(updated);
     } else if (from === prev.from && to === prev.to) {
       movedPreviews.push(prev);
     } else {
@@ -446,53 +444,65 @@ function applyDocChange(
   const foundPreviews: WikilinkPreview[] = [];
   for (const { node, pos } of textblocks) {
     for (const range of textblockWikilinkRanges(node, pos + 1)) {
-      const preview: WikilinkPreview = {
+      foundPreviews.push({
         ...range,
         id: nextWikilinkId++,
         ...displayFor(range.target, knownFiles),
         source: cursorPos >= range.from && cursorPos <= range.to,
-      };
-      foundPreviews.push(preview);
-      toAdd.push(...decorationsForPreview(preview));
+      });
     }
   }
 
   // Merge two sorted arrays in linear O(W) time instead of O(W log W) sorting.
   const previews: WikilinkPreview[] = new Array(movedPreviews.length + foundPreviews.length);
-  const ranges: WikilinkRange[] = new Array(previews.length);
   const sourceIndices: number[] = [];
   let mi = 0;
   let fi = 0;
   let out = 0;
+  const push = (next: WikilinkPreview) => {
+    previews[out] = next;
+    if (next.source) sourceIndices.push(out);
+    out++;
+  };
   while (mi < movedPreviews.length && fi < foundPreviews.length) {
-    const next =
+    push(
       movedPreviews[mi]!.from <= foundPreviews[fi]!.from
         ? movedPreviews[mi++]!
-        : foundPreviews[fi++]!;
-    previews[out] = next;
-    ranges[out] = { from: next.from, to: next.to, target: next.target };
-    if (next.source) sourceIndices.push(out);
-    out++;
+        : foundPreviews[fi++]!,
+    );
   }
-  while (mi < movedPreviews.length) {
-    const next = movedPreviews[mi++]!;
-    previews[out] = next;
-    ranges[out] = { from: next.from, to: next.to, target: next.target };
-    if (next.source) sourceIndices.push(out);
-    out++;
-  }
-  while (fi < foundPreviews.length) {
-    const next = foundPreviews[fi++]!;
-    previews[out] = next;
-    ranges[out] = { from: next.from, to: next.to, target: next.target };
-    if (next.source) sourceIndices.push(out);
-    out++;
+  while (mi < movedPreviews.length) push(movedPreviews[mi++]!);
+  while (fi < foundPreviews.length) push(foundPreviews[fi++]!);
+
+  // Rebuild directly when a dense paragraph or bulk edit replaces many links;
+  // avoids O(K^2) remove/add work inside a single ProseMirror DecorationSet node.
+  const churn = invalidatedIds.size + foundPreviews.length;
+  let decorations: DecorationSet;
+  if (
+    invalidatedIds.size > 64 ||
+    (churn > 32 && churn * 4 >= Math.max(old.previews.length, previews.length))
+  ) {
+    decorations = buildWikilinkDecorations(doc, previews);
+  } else {
+    decorations = old.decorations.map(mapping, doc);
+    if (invalidatedIds.size > 0) {
+      const toRemove = decorations.find(
+        removeMin,
+        removeMax,
+        (spec: WikilinkDecoSpec) =>
+          spec.wikilinkId !== undefined && invalidatedIds.has(spec.wikilinkId),
+      );
+      if (toRemove.length > 0) decorations = decorations.remove(toRemove);
+    }
+    if (toggledMoved.length > 0 || foundPreviews.length > 0) {
+      const toAdd: Decoration[] = [];
+      for (const p of toggledMoved) toAdd.push(...decorationsForPreview(p));
+      for (const p of foundPreviews) toAdd.push(...decorationsForPreview(p));
+      decorations = decorations.add(doc, toAdd);
+    }
   }
 
-  if (toRemove.length > 0) decorations = decorations.remove(toRemove);
-  if (toAdd.length > 0) decorations = decorations.add(doc, toAdd);
-
-  return { ranges, previews, decorations, sourceIndices, knownFiles };
+  return { ranges: previews, previews, decorations, sourceIndices, knownFiles };
 }
 
 /** Build the plugin.
