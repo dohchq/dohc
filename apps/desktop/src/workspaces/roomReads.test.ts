@@ -1,117 +1,267 @@
 import type { ChatMessage, LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { describe, expect, it } from "vitest";
-import { roomRunStore } from "./roomReads";
+import { describe, expect, it, vi } from "vitest";
+import { roomRunReads } from "./roomReads";
 
 const W = "home";
-const room = { wireId: "wire-shop", folder: "canvas-shop" };
-const message = (id: string, threadId: string, authorUserId?: string) =>
+const STARTED = Date.UTC(2026, 11, 21, 8, 30);
+const message = (id: string, threadId: string, authorUserId?: string, createdAtMs = 1) =>
   ({
     id,
     threadId,
     body: `body ${id}`,
+    createdAtMs,
     author: { kind: "human", displayName: authorUserId ?? "local" },
     ...(authorUserId ? { authorUserId } : {}),
   }) as unknown as ChatMessage;
 const messages: Record<string, ChatMessage[]> = {
-  shop: [message("m1", "shop", "friend"), message("m2", "shop", "owner")],
+  shop: [message("m1", "shop", "friend"), message("m2", "shop", "owner", 2)],
+  fair: [message("f1", "fair", "friend"), message("f2", "fair", "owner")],
   other: [message("m3", "other", "friend")],
 };
-const thread = (id: string) => ({ id, title: `first of ${id}` });
+const channelOf: Record<string, string> = { shop: "c-shop", fair: "c-fair", other: "c-other" };
+const thread = (id: string) => ({ id, title: `first of ${id}`, createdAtMs: STARTED });
+const work = (messageId: string) => ({ status: "done", messageId });
+const reaction = (messageId: string, authorId: string) => ({
+  threadId: "shop",
+  messageId,
+  emoji: "👍",
+  author: { authorId, kind: "human", displayName: authorId },
+});
+const row = (threadId: string, messageId: string) => ({ threadId, messageId });
+const HEADING =
+  "2026-12-21 08:30 UTC (only the owner's messages show while a Room's run works here)";
 
-const store = {
-  listChannels: async () => [
-    { id: "c-shop", name: "Shop", wireId: "wire-shop" },
-    { id: "c-other", name: "Other", wireId: "wire-other" },
-  ],
-  getChannelWireId: async () => null,
-  findThreadChannelId: async ({ threadId }: { threadId: string }) =>
-    threadId === "shop" ? "c-shop" : "c-other",
-  getMessage: async ({ messageId }: { messageId: string }) =>
-    Object.values(messages)
-      .flat()
-      .find((m) => m.id === messageId)!,
-  listMessages: async ({ threadId }: { threadId: string }) => messages[threadId]!,
-  listMessagesPage: async ({ threadId }: { threadId: string }) => ({
-    messages: messages[threadId]!,
-    nextAfterMessageOrder: 7,
-  }),
-  getThread: async ({ threadId }: { threadId: string }) => ({
-    thread: thread(threadId),
-    messageCount: messages[threadId]!.length,
-  }),
-  listThreads: async () => [thread("shop"), thread("other")],
-  listChannelThreads: async ({ channelId }: { channelId: string }) => {
-    const id = channelId === "c-shop" ? "shop" : "other";
-    return [{ thread: thread(id), messageCount: 2, openingMessage: messages[id]![0] }];
-  },
-  listGroupStream: async ({ channelId }: { channelId: string }) => ({
-    items: messages[channelId === "c-shop" ? "shop" : "other"]!.map((m) => ({
-      message: m,
-      reactions: [],
-      post: {
-        replyCount: 1,
-        repliers: [{ author: m.author, authorUserId: "friend", lastReplyAtMs: 1 }],
-        openDecisionCount: 0,
-        latestAgentReply: { id: "r", author: m.author, authorUserId: "friend", bodyExcerpt: "x" },
+function fixture() {
+  const store = {
+    listChannels: vi.fn(async () => [
+      {
+        id: "c-shop",
+        name: "Shop",
+        kind: "channel",
+        type: "chat",
+        folderPath: "canvas-11111111-1111-4111-8111-111111111111",
+        wireId: "wire-shop",
       },
-    })),
-    nextBefore: null,
-    readPosition: null,
-  }),
-  getThreadProjection: async ({ threadId }: { threadId: string }) => ({
-    path: "p.md",
-    readOnly: true,
-    threadId,
-    text: messages[threadId]!.map((m) => m.body).join("\n"),
-  }),
-  close: async () => undefined,
-} as unknown as LinkedChatStore;
-const owner = (m: Pick<ChatMessage, "authorUserId">) => m.authorUserId === "owner";
+      {
+        id: "c-fair",
+        name: "Fair",
+        kind: "channel",
+        type: "chat",
+        folderPath: "canvas-22222222-2222-4222-8222-222222222222",
+      },
+      // A canvas's chat that isn't a Workspace Group yet, so not a Room.
+      {
+        id: "c-other",
+        name: "Other",
+        kind: "channel",
+        type: "chat",
+        folderPath: "canvas-33333333-3333-4333-8333-333333333333",
+      },
+    ]),
+    getChannelWireId: async ({ channelId }: { channelId: string }) =>
+      channelId === "c-fair" ? "wire-fair" : null,
+    findThreadChannelId: vi.fn(async ({ threadId }: { threadId: string }) => channelOf[threadId]),
+    getMessage: async ({ messageId }: { messageId: string }) =>
+      Object.values(messages)
+        .flat()
+        .find((m) => m.id === messageId)!,
+    listMessages: vi.fn(async ({ threadId }: { threadId: string }) => messages[threadId]!),
+    listMessagesPage: async ({ threadId }: { threadId: string }) => ({
+      messages: messages[threadId]!.slice(0, 1),
+      nextAfterMessageOrder: 7,
+    }),
+    getThread: async ({ threadId }: { threadId: string }) => ({
+      thread: thread(threadId),
+      messageCount: messages[threadId]!.length,
+      work: work("m1"),
+    }),
+    listThreads: async () => [thread("shop"), thread("other")],
+    listChannelThreads: async ({ channelId }: { channelId: string }) => {
+      const id = channelId === "c-shop" ? "shop" : "other";
+      return [
+        {
+          thread: thread(id),
+          messageCount: 2,
+          lastReadSequence: 1,
+          unreadCount: 1,
+          openDecisionCount: 1,
+          openingMessage: messages[id]![0],
+          work: work("m1"),
+        },
+      ];
+    },
+    listThreadDecisions: async (_: string, threadId: string) =>
+      threadId === "shop"
+        ? [
+            { threadId, messageId: "m1", state: "open" },
+            {
+              threadId,
+              messageId: "m2",
+              state: "resolved",
+              resolvedByMessageId: "m1",
+              chosenOption: "Thu",
+            },
+          ]
+        : [],
+    listThreadAttachments: async () => [row("shop", "m1"), row("shop", "m2")],
+    listReactions: async () => [
+      reaction("m1", "owner"),
+      reaction("m2", "owner"),
+      reaction("m2", "friend"),
+    ],
+    listAgentUnreadRequests: async () => [row("shop", "m1"), row("shop", "m2"), row("other", "m3")],
+    listAgentRequestsPage: async () => ({ requests: [row("shop", "m1")], more: true }),
+    listMentionsForHandle: async () => [row("fair", "f1"), row("fair", "f2")],
+    listAgentUnreadThreads: async () => [thread("fair")],
+    listGroupStream: async ({ channelId }: { channelId: string }) => ({
+      items: messages[channelId === "c-shop" ? "shop" : "other"]!.map((m) => ({
+        message: m,
+        reactions: [reaction(m.id, "friend")],
+        post: {
+          replyCount: 1,
+          repliers: [{ author: m.author, authorUserId: "friend", lastReplyAtMs: 1 }],
+          lastReplyAtMs: 5,
+          openDecisionCount: 1,
+          work: work("m1"),
+          latestAgentReply: { id: "r", author: m.author, authorUserId: "friend", bodyExcerpt: "x" },
+        },
+      })),
+      nextBefore: null,
+      readPosition: null,
+    }),
+    getThreadProjection: async ({ threadId }: { threadId: string }) => ({
+      path: "p.md",
+      readOnly: true,
+      threadId,
+      text: messages[threadId]!.map((m) => m.body).join("\n"),
+    }),
+    close: async () => undefined,
+  };
+  const owner = (m: Pick<ChatMessage, "authorUserId">) => m.authorUserId === "owner";
+  return { raw: store, ...roomRunReads(store as unknown as LinkedChatStore, W, owner) };
+}
+
+const at = (threadId: string) => ({ workspaceId: W, threadId });
+const ids = (rows: { messageId: string }[]) => rows.map((r) => r.messageId);
 
 describe("a Room run's chat reads", () => {
-  const reads = roomRunStore(store, room, owner);
-  const at = (threadId: string) => ({ workspaceId: W, threadId });
-
   it("reads only the owner's messages in its Room, and every message elsewhere", async () => {
-    expect((await reads.listMessages(at("shop"))).map((m) => m.id)).toEqual(["m2"]);
-    expect((await reads.listMessagesPage({ ...at("shop"), limit: 10 })).messages).toHaveLength(1);
-    expect((await reads.listMessages(at("other"))).map((m) => m.id)).toEqual(["m3"]);
-    await expect(reads.getMessage({ workspaceId: W, messageId: "m1" })).rejects.toThrow(
+    const { store } = fixture();
+    expect((await store.listMessages(at("shop"))).map((m) => m.id)).toEqual(["m2"]);
+    expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual(["m3"]);
+    await expect(store.getMessage({ workspaceId: W, messageId: "m1" })).rejects.toThrow(
       "not found",
     );
-    await expect(reads.getMessage({ workspaceId: W, messageId: "m3" })).resolves.toMatchObject({
+    await expect(store.getMessage({ workspaceId: W, messageId: "m3" })).resolves.toMatchObject({
       id: "m3",
     });
-    const projection = await reads.getThreadProjection(at("shop"));
+    const projection = await store.getThreadProjection(at("shop"));
+    expect(projection.text).toContain(`# Shop · ${HEADING}`);
     expect(projection.text).toContain("body m2");
     expect(projection.text).not.toContain("body m1");
   });
 
-  it("names the Room's threads after the Room and counts only what it reads", async () => {
-    expect(await reads.getThread(at("shop"))).toMatchObject({
-      thread: { title: "Shop" },
-      messageCount: 1,
+  it("still says where the next page starts when it leaves out a whole page", async () => {
+    const { store } = fixture();
+    expect(await store.listMessagesPage({ ...at("shop"), limit: 1 })).toEqual({
+      messages: [],
+      nextAfterMessageOrder: 7,
     });
-    expect((await reads.getThread(at("other"))).thread.title).toBe("first of other");
-    expect((await reads.listThreads({ workspaceId: W })).map((t) => t.title)).toEqual([
-      "Shop",
-      "first of other",
-    ]);
-    const [summary] = await reads.listChannelThreads({ workspaceId: W, channelId: "c-shop" });
-    expect(summary).toMatchObject({ thread: { title: "Shop" } });
-    expect(summary).not.toHaveProperty("openingMessage");
+    expect(
+      await store.listAgentRequestsPage({ workspaceId: W, reader: { kind: "unnamed" } as never }),
+    ).toEqual({ requests: [], more: true });
   });
 
-  it("leaves others' posts, repliers and replies out of the Room's stream", async () => {
-    const stream = await reads.listGroupStream({ workspaceId: W, channelId: "c-shop" });
+  it("reads every Room in the home that way, also one whose channel lists no wire id", async () => {
+    const { store } = fixture();
+    expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
+    expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
+    expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
+    expect((await store.listAgentUnreadThreads(W, { kind: "unnamed" } as never))[0]!.title).toBe(
+      `Fair · ${HEADING}`,
+    );
+  });
+
+  it("heads each Room thread with the Room's name and when it started, and says the thread is cut", async () => {
+    const { store } = fixture();
+    expect(await store.getThread(at("shop"))).toMatchObject({
+      thread: { title: `Shop · ${HEADING}` },
+      messageCount: 1,
+    });
+    expect((await store.getThread(at("other"))).thread.title).toBe("first of other");
+    expect((await store.listThreads({ workspaceId: W })).map((t) => t.title)).toEqual([
+      `Shop · ${HEADING}`,
+      "first of other",
+    ]);
+  });
+
+  it("counts a Room thread, its decisions, and its Work card from the owner's messages", async () => {
+    const { store } = fixture();
+    const [summary] = await store.listChannelThreads({ workspaceId: W, channelId: "c-shop" });
+    expect(summary).toMatchObject({
+      thread: { title: `Shop · ${HEADING}` },
+      messageCount: 1,
+      lastReadSequence: 0,
+      unreadCount: 1,
+      openDecisionCount: 0,
+    });
+    expect(summary).not.toHaveProperty("openingMessage");
+    expect(summary).not.toHaveProperty("work");
+    expect(await store.getThread(at("shop"))).not.toHaveProperty("work");
+    expect(await store.listThreadDecisions(W, "shop")).toEqual([
+      { threadId: "shop", messageId: "m2", state: "resolved" },
+    ]);
+    expect(ids(await store.listThreadAttachments(W, "shop"))).toEqual(["m2"]);
+  });
+
+  it("leaves out reactions by others and on others' messages", async () => {
+    const { store } = fixture();
+    expect(
+      (await store.listReactions(at("shop"))).map((r) => [r.messageId, r.author.authorId]),
+    ).toEqual([["m2", "owner"]]);
+  });
+
+  it("leaves out requests and mentions in others' Room messages", async () => {
+    const { store } = fixture();
+    expect(ids(await store.listAgentUnreadRequests(W, { kind: "unnamed" } as never))).toEqual([
+      "m2",
+      "m3",
+    ]);
+  });
+
+  it("leaves others' posts, repliers, replies and reactions out of the Room's stream", async () => {
+    const { store } = fixture();
+    const stream = await store.listGroupStream({ workspaceId: W, channelId: "c-shop" });
     expect(stream.items.map((item) => item.message.id)).toEqual(["m2"]);
-    expect(stream.items[0]!.post).toMatchObject({ repliers: [] });
-    expect(stream.items[0]!.post).not.toHaveProperty("latestAgentReply");
-    const other = await reads.listGroupStream({ workspaceId: W, channelId: "c-other" });
+    const [item] = stream.items;
+    expect(item!.reactions).toEqual([]);
+    expect(item!.post).toEqual({ replyCount: 0, openDecisionCount: 0, repliers: [] });
+    const other = await store.listGroupStream({ workspaceId: W, channelId: "c-other" });
     expect(other.items[0]!.post?.repliers).toHaveLength(1);
   });
 
+  it("tells whether a row may be read, for reads that don't go through the store", async () => {
+    const { visible, heading } = fixture();
+    expect(await visible("shop", "m1")).toBe(false);
+    expect(await visible("shop", "m2")).toBe(true);
+    expect(await visible("shop")).toBe(false);
+    expect(await visible("other", "m3")).toBe(true);
+    expect(await heading("other")).toBeNull();
+    expect(await heading("shop")).toBe(`Shop · ${HEADING}`);
+  });
+
+  it("looks up each thread's Room once per request", async () => {
+    const { raw, store } = fixture();
+    raw.listAgentUnreadRequests = async () =>
+      Array.from({ length: 500 }, (_, order) => row("shop", order % 2 ? "m1" : "m2"));
+    expect(await store.listAgentUnreadRequests(W, { kind: "unnamed" } as never)).toHaveLength(250);
+    expect(raw.listChannels).toHaveBeenCalledTimes(1);
+    expect(raw.findThreadChannelId).toHaveBeenCalledTimes(1);
+    expect(raw.listMessages).toHaveBeenCalledTimes(1);
+  });
+
   it("passes every other call to the store", async () => {
-    await expect(reads.listChannels({ workspaceId: W })).resolves.toHaveLength(2);
+    const { store } = fixture();
+    await expect(store.listChannels({ workspaceId: W })).resolves.toHaveLength(3);
   });
 });

@@ -4171,7 +4171,15 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
-  ownRoomMessage: (workspaceId: string) => ownRoomMessage(roomHome(workspaceId)),
+  // A reaction made here before the home synced carries this computer's id, not a user's.
+  ownRoomMessage: (workspaceId: string) => {
+    const own = ownRoomMessage(roomHome(workspaceId));
+    const here = localInstallationId();
+    return (message: Parameters<typeof own>[0]) => {
+      const { authorUserId, ...unstamped } = message;
+      return own(authorUserId === here ? unstamped : message);
+    };
+  },
   // A run has a workspace only while it holds that workspace's slot.
   agentRunWorkspace: (runId: string) =>
     workspaceAuthorities

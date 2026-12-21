@@ -39,7 +39,7 @@ import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
-import { roomRunStore } from "../workspaces/roomReads";
+import { roomRunReads } from "../workspaces/roomReads";
 import type {
   CliRegistryWorkspace,
   CliRunCaller,
@@ -795,17 +795,18 @@ async function openForCaller(
     slot,
     personId: options.localPersonId(),
   });
-  // While a Room's run works here, its Room reads as the run may read it, to
-  // any caller, since one that doesn't prove its run may still be it.
-  const room = slot?.run.room;
+  // While a Room's run works here, every Room in the home reads as the run may
+  // read it, for every caller, including agents you run. Without the rule for
+  // which messages that is, a Room reads as empty.
   let own: ReturnType<NonNullable<CliServerOptions["ownRoomMessage"]>> | undefined;
+  const roomReads =
+    slot?.run.room &&
+    roomRunReads(opened.store, workspace.workspaceId, (message) =>
+      (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
+    );
   const context = {
     ...opened,
-    ...(room && {
-      store: roomRunStore(opened.store, room, (message) =>
-        (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
-      ),
-    }),
+    ...(roomReads && { store: roomReads.store, roomReads }),
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,

@@ -17,6 +17,7 @@ import { readOperation, undoOperation } from "@dohc/mcp/tools";
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rename,
@@ -102,7 +103,7 @@ import {
   AUTOMATION_SERVER_INSTALL_ID,
   type ScheduleHostResult,
 } from "@dohc/workspace-contracts/relay";
-import { cliThreadId } from "@dohc/workspace-operations/chats";
+import { cliMessageId, cliThreadId } from "@dohc/workspace-operations/chats";
 import { openedLocalState } from "../testing/preparedLocalState";
 import {
   agentHandle,
@@ -1713,6 +1714,230 @@ describe("CLI socket server", () => {
     delete serverOptions.ownRoomMessage;
     agentRunSlot = slot;
     expect(await read()).not.toContain("Restock the mugs");
+  });
+
+  describe("while a Room's run works in the home", () => {
+    const folder = "canvas-6e2a8b0c-4d3f-4a51-9c7e-9fa0b1c2d3e4";
+    async function room() {
+      const workspaceId = WORKSPACE_ID;
+      const channel = await context.store.createChannel({
+        workspaceId,
+        kind: "channel",
+        type: "chat",
+        name: "Fair",
+        folderPath: folder,
+      });
+      const { thread, message: friend } = await context.store.startChannelThread({
+        workspaceId,
+        channelId: channel.id,
+        lane: "chat",
+        body: "@agent supplier margins are 40%",
+        needsDecision: true,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Friend" },
+        authorUserId: "friend",
+      });
+      const owner = await context.store.sendMessage({
+        workspaceId,
+        threadId: thread.id,
+        body: "@agent restock the mugs",
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "verified-user-id",
+      });
+      await context.store.setReaction({
+        workspaceId,
+        threadId: thread.id,
+        messageId: owner.id,
+        emoji: "👍",
+        author: { authorId: "friend", kind: "human", displayName: "Friend" },
+        state: "added",
+      });
+      const wireId = (await context.store.getChannelWireId({
+        workspaceId,
+        channelId: channel.id,
+      }))!;
+      serverOptions.ownRoomMessage = () => (message) => message.authorUserId === "verified-user-id";
+      callerRunSecret = undefined;
+      // The run holds the home for a Room other than this one.
+      agentRunSlot = {
+        run: {
+          agentId: "default",
+          onBehalfOf: "person-local",
+          agentRunId: "room-run-2",
+          depth: 0,
+          dispatch: "run",
+          room: { folder: "canvas-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", wireId: "wire-elsewhere" },
+        },
+        secret: RUN_SECRET,
+      };
+      return { thread, friend, owner, wireId };
+    }
+
+    it("wakes an agent only for the owner's requests in any Room", async () => {
+      const { friend, owner } = await room();
+      const watched = await invoke("watch", { cwd: workspaceRoot, actor: "agent", timeoutMs: 0 });
+      const ids = watched.messages.map((row) => row.messageId);
+      expect(ids).toContain(cliMessageId(owner.id));
+      expect(ids).not.toContain(cliMessageId(friend.id));
+      const inbox = await invoke("inbox", { cwd: workspaceRoot, actor: "agent" });
+      expect(JSON.stringify(inbox)).not.toContain("supplier margins");
+    });
+
+    it("counts, reacts and exports a Room thread from the owner's messages alone", async () => {
+      const { thread } = await room();
+      const inbox = await invoke("inbox", { cwd: workspaceRoot, actor: "human" });
+      const listed = inbox.threads.find((row) => row.id === cliThreadId(thread.id));
+      expect(listed).toMatchObject({ commentCount: 0, openDecisionCount: 0 });
+      expect(listed?.title).toContain("Fair · ");
+      const raw = JSON.stringify(
+        await invokeAny("chat", { cwd: workspaceRoot, actor: "agent", threadId: thread.id }),
+      );
+      expect(raw).not.toContain("👍");
+      expect(raw).not.toContain("supplier margins");
+      await invoke("export", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        scope: { kind: "thread", thread: thread.id },
+        outDir: "room-export",
+        // An agent you run, which may export while a Room's run works here.
+        agentId: "terminal",
+      } as never);
+      const files = await readdir(join(workspaceRoot, "room-export"), { recursive: true });
+      const exported = await Promise.all(
+        files
+          .filter((file) => String(file).endsWith(".md"))
+          .map((file) => readFile(join(workspaceRoot, "room-export", String(file)), "utf8")),
+      );
+      expect(exported.join("\n")).toContain("restock the mugs");
+      expect(exported.join("\n")).not.toContain("supplier margins");
+    });
+
+    it("leaves others' Room messages out of chat links, file mentions, search and notices", async () => {
+      const { thread, friend, owner, wireId } = await room();
+      const at = (message: { id: string }) => ({ threadId: thread.id, messageId: message.id });
+      const envelope = {
+        versionId: "v1",
+        unchecked: [],
+        complete: true,
+        indexBuilding: false,
+        mountsCovered: true,
+        sharedChannelRowsUncovered: 0,
+        nextCursor: null,
+      };
+      const file = { objectId: "obj-plan", path: "Plan.md", folder: "" };
+      const via = (fromId: string) => ({
+        fromId,
+        fromTitle: "from",
+        edge: "chat-linked-file",
+        direction: "out",
+      });
+      serverOptions.reads = {
+        chatLinks: async () => ({
+          ...envelope,
+          subject: { channelWireId: wireId },
+          entries: [friend, owner].map((message) => ({
+            ...at(message),
+            mentionedAtMs: 1,
+            file,
+            author: {
+              kind: "human",
+              displayName: "Someone",
+              presentation: { group: "people", hue: null, self: false },
+            },
+          })),
+        }),
+        chatFileMentions: async () => ({
+          ...envelope,
+          subject: null,
+          entries: [friend, owner].map((message) => ({
+            attachment: {
+              attachmentId: `att-${message.id}`,
+              ...at(message),
+              targetKind: "file",
+              objectId: file.objectId,
+              pathHint: file.path,
+              createdAtMs: 1,
+            },
+            message: { id: message.id, authorDisplayName: "Someone", preview: "", createdAtMs: 1 },
+            thread: { id: thread.id, title: "supplier margins", createdAtMs: 1, updatedAtMs: 1 },
+          })),
+        }),
+        workspaceSearch: async () => ({
+          versionId: "v1",
+          complete: true,
+          indexBuilding: false,
+          policyDegraded: false,
+          mountsCovered: true,
+          sharedChannelRowsUncovered: 0,
+          truncated: false,
+          results: [
+            {
+              id: "hit-friend",
+              kind: "chat",
+              title: "t",
+              ...at(friend),
+              snippet: "",
+              matchedTerms: [],
+              related: [],
+            },
+            {
+              id: "hit-page",
+              kind: "page",
+              title: "Plan",
+              path: file.path,
+              snippet: "",
+              matchedTerms: [],
+              related: [
+                {
+                  kind: "chat",
+                  edge: "chat-linked-file",
+                  direction: "in",
+                  threadId: thread.id,
+                  title: "supplier margins",
+                },
+              ],
+            },
+          ],
+          neighbors: [
+            { id: "n1", kind: "page", title: "Costs", path: "Costs.md", via: [via("hit-friend")] },
+            { id: "n2", kind: "chat", threadId: thread.id, title: "x", via: [via("hit-page")] },
+          ],
+        }),
+      } as never;
+      serverOptions.notices = async () =>
+        [friend, owner].map((message) => ({
+          id: `notice-${message.id}`,
+          kind: "chat",
+          title: message.body,
+          body: "",
+          sender: null,
+          createdAtMs: 1,
+          read: false,
+          opens: { to: "chat", thread: thread.id, message: message.id },
+        })) as never;
+      const reader = { cwd: workspaceRoot, actor: "agent" as const };
+      const links = await invokeAny("chatLinks", { ...reader, channelWireId: wireId } as never);
+      expect(
+        (links as { entries: { messageId: string }[] }).entries.map((e) => e.messageId),
+      ).toEqual([owner.id]);
+      const mentions = (await invokeAny("chatFileMentions", reader as never)) as {
+        entries: { attachment: { messageId: string }; thread: { title: string } }[];
+      };
+      expect(mentions.entries.map((e) => e.attachment.messageId)).toEqual([owner.id]);
+      expect(mentions.entries[0]!.thread.title).toContain("Fair · ");
+      const search = JSON.stringify(
+        await invokeAny("workspaceSearch", { ...reader, query: "margins" } as never),
+      );
+      expect(search).not.toContain("hit-friend");
+      expect(search).not.toContain("supplier margins");
+      expect(search).not.toContain('"n1"');
+      expect(search).not.toContain('"n2"');
+      expect(search).toContain("hit-page");
+      const notices = JSON.stringify(await invokeAny("notices", reader as never));
+      expect(notices).toContain("restock the mugs");
+      expect(notices).not.toContain("supplier margins");
+    });
   });
 
   it("drives only the pages on the canvas of the Room run that asks, and stops when the run ends", async () => {
