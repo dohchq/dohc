@@ -860,6 +860,10 @@ mod relay_share_blob_tests;
 mod relay_hosted_origin_tests;
 
 #[cfg(test)]
+#[path = "relay_share_comment_tests.rs"]
+mod relay_share_comment_tests;
+
+#[cfg(test)]
 mod deferred_relay_tests {
     use super::*;
 

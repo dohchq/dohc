@@ -696,6 +696,14 @@ struct PagedShareRelay {
     /// The share took no appends any more, as at View: the relay refuses every
     /// push whole as read-only.
     read_only: std::sync::atomic::AtomicBool,
+    /// What the share log holds, by share and origin, numbered as the relay
+    /// numbers it: an op it already holds is skipped when sent again
+    /// unchanged and is a conflict when changed, and a gap is a conflict.
+    share_logs: Mutex<BTreeMap<(String, String), Vec<ShareReplicationEnvelope>>>,
+    /// The relay stores the next push, and its answer never arrives.
+    lose_next_answer: std::sync::atomic::AtomicBool,
+    /// The next push fails with this before the relay stores anything.
+    fail_next_push: Mutex<Option<RelayError>>,
 }
 
 impl PagedShareRelay {
@@ -724,7 +732,20 @@ impl PagedShareRelay {
             blob_upload_errors: Mutex::new(std::collections::VecDeque::new()),
             refused_threads: std::collections::BTreeSet::new(),
             read_only: std::sync::atomic::AtomicBool::new(false),
+            share_logs: Mutex::new(BTreeMap::new()),
+            lose_next_answer: std::sync::atomic::AtomicBool::new(false),
+            fail_next_push: Mutex::new(None),
         }
+    }
+
+    /// The ops the share log holds for one origin, in sequence.
+    fn share_log(&self, share_id: &str, origin_id: &str) -> Vec<ShareReplicationEnvelope> {
+        self.share_logs
+            .lock()
+            .expect("share logs")
+            .get(&(share_id.to_owned(), origin_id.to_owned()))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn with_view_blobs(mut self, blobs: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
@@ -817,6 +838,9 @@ impl RelayTransport for PagedShareRelay {
     }
 
     fn share_log_push(&self, req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
+        if let Some(error) = self.fail_next_push.lock().expect("next push").take() {
+            return Err(error);
+        }
         if self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(RelayError::ShareReadOnly);
         }
@@ -828,18 +852,44 @@ impl RelayTransport for PagedShareRelay {
             return Err(RelayError::ShareOperationRejected);
         }
         let accepted = req.ops.len();
-        let current_max_origin_seq = req.ops.last().map_or(-1, |op| op.origin_seq);
+        let mut logs = self.share_logs.lock().expect("share logs");
+        let log = logs
+            .entry((req.share_id.clone(), req.origin_id.clone()))
+            .or_default();
+        let mut held = log.clone();
+        let mut inserted = 0;
+        for op in &req.ops {
+            let seq = usize::try_from(op.origin_seq).map_err(|_| RelayError::Conflict)?;
+            match held.get(seq) {
+                Some(existing) if existing == op => {}
+                Some(_) => return Err(RelayError::Conflict),
+                None if seq == held.len() => {
+                    held.push(op.clone());
+                    inserted += 1;
+                }
+                None => return Err(RelayError::Conflict),
+            }
+        }
+        *log = held;
+        let current_max_origin_seq = i64::try_from(log.len()).expect("log length") - 1;
+        drop(logs);
         self.shared_pushes
             .lock()
             .expect("shared push calls")
             .push(req);
+        if self
+            .lose_next_answer
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(RelayError::Partitioned);
+        }
         Ok(PushResponse {
             registered_references: Vec::new(),
             settlement_refusals: Vec::new(),
             hosted_refusals: Vec::new(),
             accepted,
-            inserted: accepted,
-            skipped: 0,
+            inserted,
+            skipped: accepted - inserted,
             current_max_origin_seq,
         })
     }

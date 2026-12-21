@@ -880,13 +880,32 @@ pub struct RelaySyncClient<T> {
 /// the row that waited, with every count, change and fact the pass had
 /// gathered: a fresh pass would skip the rows already applied and report
 /// none of it. A new request starts empty.
+///
+/// It also keeps a received canvas's Comments that the request's last run
+/// recorded and sent, while their answer waits for the next run.
 #[derive(Clone, Default)]
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
     std::sync::Arc<std::sync::Mutex<Option<FetchPullToken>>>,
     std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
+    std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
 );
+
+/// A received canvas's recorded Comments that only this request has sent,
+/// as one batch or, with `singly`, one op at a time from the record's start.
+/// The transport holds the answer to that send for the request's next run,
+/// which alone may read it as the only answer they had, and only while the
+/// push state is still `state`: another push may set later posts aside in
+/// between, and putting the push back would send them. A crash or a new
+/// request forgets this, so the record reads as one that went unanswered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AwaitedSharePush {
+    workspace_id: String,
+    share_id: String,
+    state: SharedPushState,
+    singly: bool,
+}
 
 struct ShareLogReads {
     pull: (String, i64),
@@ -1239,6 +1258,54 @@ impl PullContinuation {
             reads.pages_decided = page;
         }
         true
+    }
+
+    /// Keeps that this run sent the batch the share's push `state` records,
+    /// and that the transport holds the answer for the next run.
+    fn await_share_push(
+        &self,
+        workspace_id: &str,
+        share_id: &str,
+        (scanned_seq, dense_seq, unanswered): (i64, i64, UnansweredBatch),
+        singly: bool,
+    ) {
+        *self
+            .4
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AwaitedSharePush {
+            workspace_id: workspace_id.to_owned(),
+            share_id: share_id.to_owned(),
+            state: SharedPushState {
+                scanned_seq,
+                dense_seq: Some(dense_seq),
+                unanswered: Some(unanswered),
+            },
+            singly,
+        });
+    }
+
+    /// How the last run sent the batch the share's push `state` records,
+    /// when only this request sent it and nothing has changed that state
+    /// since: `Some(singly)`. Each run reads this once.
+    fn take_awaited_share_push(
+        &self,
+        workspace_id: &str,
+        share_id: &str,
+        state: SharedPushState,
+    ) -> Option<bool> {
+        let mut awaited = self
+            .4
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if awaited.as_ref().is_none_or(|awaited| {
+            awaited.workspace_id != workspace_id || awaited.share_id != share_id
+        }) {
+            return None;
+        }
+        awaited
+            .take()
+            .filter(|awaited| awaited.state == state)
+            .map(|awaited| awaited.singly)
     }
 
     #[cfg(test)]
@@ -5108,7 +5175,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// the whole push and leave its Comments queued, unsent and unexplained.
     /// Each one not yet sent is set aside instead, without the network, and
     /// Notices tells of it. So is each one the relay refuses because the share
-    /// went to View before this view heard of it.
+    /// went to View before this view heard of it. A batch sent without an
+    /// answer is never set aside, since the relay may hold it. It goes again
+    /// first when the share takes Comments, and the relay skips what it holds.
     pub fn push_share_view_groups(
         &self,
         store: &mut EngineStore,
@@ -5183,7 +5252,30 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 reason: "passive store cannot write to the relay",
             }));
         }
-        let state = read_shared_push_state(store, workspace_id, share_id)?;
+        let mut state = read_shared_push_state(store, workspace_id, share_id)?;
+        let mut pushed = 0_usize;
+        let mut set_aside = 0_usize;
+        // Only a received canvas's Comments are ever set aside unsent, so only
+        // they record a batch before it goes.
+        let record = matches!(scope, SharedPushScope::FileComments);
+        let own = self
+            .continuation
+            .take_awaited_share_push(workspace_id, share_id, state);
+        if let (Some(unanswered), Some(recorded_dense)) = (state.unanswered, state.dense_seq) {
+            let sent = self.resend_unanswered(
+                store,
+                workspace_id,
+                share_id,
+                identity,
+                scope,
+                (state.scanned_seq, recorded_dense),
+                (unanswered, own),
+                faults,
+            )?;
+            pushed = sent.pushed;
+            set_aside = sent.set_aside;
+            state.dense_seq = Some(sent.dense_seq);
+        }
         let scanned = state.scanned_seq;
         let mut dense_seq = match state.dense_seq {
             Some(dense_seq) => dense_seq,
@@ -5201,8 +5293,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         };
         let mut pending = Vec::with_capacity(crate::MAX_PUSH_OPS_PER_BATCH);
         let mut last_scanned = scanned;
-        let mut pushed = 0_usize;
-        let mut set_aside = 0_usize;
+        let mut batch_after = scanned;
         let mut after = scanned;
         loop {
             let page = list_replication_ops(
@@ -5247,20 +5338,34 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     ));
                 }
                 if pending.len() == crate::MAX_PUSH_OPS_PER_BATCH {
-                    let sent =
-                        self.send_shared_batch(store, workspace_id, share_id, &pending, faults)?;
+                    let sent = self.send_shared_batch(
+                        store,
+                        workspace_id,
+                        share_id,
+                        (batch_after, record),
+                        &pending,
+                        faults,
+                    )?;
                     pushed = pushed
                         .checked_add(sent.pushed)
                         .ok_or(RelayError::InvalidResponse)?;
                     set_aside += sent.set_aside;
                     dense_seq = sent.dense_seq;
+                    batch_after = pending.last().map_or(batch_after, |(local, _)| *local);
                     pending.clear();
                 }
             }
             after = page_last;
         }
         if !pending.is_empty() {
-            let sent = self.send_shared_batch(store, workspace_id, share_id, &pending, faults)?;
+            let sent = self.send_shared_batch(
+                store,
+                workspace_id,
+                share_id,
+                (batch_after, record),
+                &pending,
+                faults,
+            )?;
             pushed = pushed
                 .checked_add(sent.pushed)
                 .ok_or(RelayError::InvalidResponse)?;
@@ -5284,35 +5389,52 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// the ops go one at a time, and each one the relay refuses is set aside
     /// as a refusal, so it holds back no later op. A refused op takes no
     /// relay sequence, so the ops after it stay dense.
+    ///
+    /// With `record`, for a received canvas's Comments, the push moves past
+    /// the batch and records it as unanswered in one write before it goes,
+    /// from `after`, the scan position before it. An answer, which means the
+    /// relay stored nothing, puts the push back before the batch. No answer
+    /// keeps the record for the next push at Comment. A send the transport
+    /// answers on the request's next run stays this request's own until then.
     fn send_shared_batch(
         &self,
         store: &mut EngineStore,
         workspace_id: &str,
         share_id: &str,
+        (after, record): (i64, bool),
         batch: &[(i64, ShareReplicationEnvelope)],
         faults: &dyn FaultInjector,
     ) -> Result<SharedBatchSent, RelayError> {
         let (Some((_, first)), Some((last_local, last))) = (batch.first(), batch.last()) else {
             return Err(RelayError::InvalidResponse);
         };
-        let send = |ops: Vec<ShareReplicationEnvelope>| {
-            let count = ops.len();
-            let push = self.transport.share_log_push(ShareLogPushRequest {
-                share_id: share_id.to_owned(),
-                origin_id: first.origin_id.clone(),
-                ops,
-            })?;
-            validate_share_push_response(&push, count)?;
-            Ok::<_, RelayError>(push.inserted)
+        let unanswered = UnansweredBatch {
+            after,
+            through: *last_local,
+            dense: first.origin_seq - 1,
         };
-        match send(batch.iter().map(|(_, op)| op.clone()).collect()) {
+        if record {
+            write_shared_push_record(
+                store,
+                workspace_id,
+                share_id,
+                *last_local,
+                last.origin_seq,
+                Some(unanswered),
+                None,
+                faults,
+            )?;
+        }
+        match self.send_shared_ops(share_id, batch.iter().map(|(_, op)| op.clone()).collect()) {
             Ok(pushed) => {
-                write_shared_push_state(
+                write_shared_push_record(
                     store,
                     workspace_id,
                     share_id,
                     *last_local,
                     last.origin_seq,
+                    None,
+                    None,
                     faults,
                 )?;
                 return Ok(SharedBatchSent {
@@ -5322,49 +5444,328 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 });
             }
             Err(RelayError::ShareOperationRejected) => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                if record {
+                    if self.transport.request_pending() {
+                        self.continuation.await_share_push(
+                            workspace_id,
+                            share_id,
+                            (*last_local, last.origin_seq, unanswered),
+                            false,
+                        );
+                    } else if !relay_may_hold_push(&error) {
+                        write_shared_push_record(
+                            store,
+                            workspace_id,
+                            share_id,
+                            after,
+                            unanswered.dense,
+                            None,
+                            None,
+                            faults,
+                        )?;
+                    }
+                }
+                return Err(error);
+            }
         }
+        let held = record.then_some(HeldBatch {
+            scanned_seq: *last_local,
+            dense_seq: last.origin_seq,
+            unanswered,
+            send: RecordedSend::Own { awaited: false },
+        });
+        self.send_shared_ops_singly(store, workspace_id, share_id, batch, held, faults)
+    }
+
+    /// Sends a received canvas's Comments that went without an answer again,
+    /// before anything newer: the same ops under the same relay sequences.
+    /// The relay skips the ones it already holds. Any other answer says
+    /// nothing of the earlier send, so the record stays, and a share lowered
+    /// to View still never sets these aside. The scan position never moves
+    /// back, past the posts set aside since.
+    ///
+    /// With `own`, only this request sent them, in its last run, as one batch
+    /// or with `Some(true)` one op at a time, and the transport holds that
+    /// answer. It is then the only answer they had, as for a fresh batch.
+    #[allow(clippy::too_many_arguments)]
+    fn resend_unanswered(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        share_id: &str,
+        identity: &crate::journal::SyncIdentity,
+        scope: SharedPushScope<'_>,
+        (scanned_seq, recorded_dense): (i64, i64),
+        (unanswered, own): (UnansweredBatch, Option<bool>),
+        faults: &dyn FaultInjector,
+    ) -> Result<SharedBatchSent, RelayError> {
+        let mut batch = Vec::new();
+        let mut dense_seq = unanswered.dense;
+        let mut after = unanswered.after;
+        'pages: loop {
+            let page = list_replication_ops(
+                store,
+                workspace_id,
+                &identity.origin_id,
+                after,
+                crate::MAX_PULL_OPS,
+            )
+            .map_err(local)?;
+            let Some(page_last) = page.last().map(|op| op.origin_seq) else {
+                break;
+            };
+            for op in page {
+                if op.origin_seq > unanswered.through {
+                    break 'pages;
+                }
+                if !shared_chat_op_allowed(store, workspace_id, scope, &op)? {
+                    continue;
+                }
+                dense_seq = dense_seq
+                    .checked_add(1)
+                    .ok_or(RelayError::InvalidResponse)?;
+                let payload =
+                    shared_chat_push_payload(store, workspace_id, scope, &op.op_kind, op.payload)?;
+                batch.push((
+                    op.origin_seq,
+                    ShareReplicationEnvelope {
+                        origin_id: identity.origin_id.clone(),
+                        origin_seq: dense_seq,
+                        op_kind: op.op_kind,
+                        payload,
+                        recorded_at_ms: op.recorded_at_ms,
+                    },
+                ));
+            }
+            after = page_last;
+        }
+        if batch.is_empty() {
+            // None of it is a comment here any more, so none of it goes
+            // again, and the push numbers on from before it, as a push did
+            // before it recorded such a batch.
+            write_shared_push_record(
+                store,
+                workspace_id,
+                share_id,
+                scanned_seq,
+                unanswered.dense,
+                None,
+                None,
+                faults,
+            )?;
+            return Ok(SharedBatchSent {
+                pushed: 0,
+                set_aside: 0,
+                dense_seq: unanswered.dense,
+            });
+        }
+        let mut send = match own {
+            Some(_) => RecordedSend::Own { awaited: true },
+            None => RecordedSend::Unanswered,
+        };
+        if own != Some(true) && batch.len() <= crate::MAX_PUSH_OPS_PER_BATCH {
+            match self.send_shared_ops(share_id, batch.iter().map(|(_, op)| op.clone()).collect()) {
+                Ok(pushed) => {
+                    write_shared_push_record(
+                        store,
+                        workspace_id,
+                        share_id,
+                        scanned_seq,
+                        dense_seq,
+                        None,
+                        None,
+                        faults,
+                    )?;
+                    return Ok(SharedBatchSent {
+                        pushed,
+                        set_aside: 0,
+                        dense_seq,
+                    });
+                }
+                Err(RelayError::ShareOperationRejected) => {
+                    if own.is_some() {
+                        send = RecordedSend::Own { awaited: false };
+                    }
+                }
+                Err(error) => {
+                    // Only this request sent them, so an answer means the
+                    // relay stored none. A send the transport holds no
+                    // answer for leaves the last run's unread: it stays.
+                    if own.is_some()
+                        && !self.transport.request_pending()
+                        && !relay_may_hold_push(&error)
+                    {
+                        write_shared_push_record(
+                            store,
+                            workspace_id,
+                            share_id,
+                            unanswered.after,
+                            unanswered.dense,
+                            None,
+                            None,
+                            faults,
+                        )?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let held = HeldBatch {
+            scanned_seq,
+            dense_seq: recorded_dense,
+            unanswered,
+            send,
+        };
+        self.send_shared_ops_singly(store, workspace_id, share_id, &batch, Some(held), faults)
+    }
+
+    /// Sends a batch the relay refused whole one op at a time. Each op the
+    /// relay refuses is set aside and takes no relay sequence.
+    ///
+    /// With `held`, the batch is recorded as unanswered. Each op's outcome
+    /// moves the record past it in the same write that sets it aside. The
+    /// scan position stays where the record put it.
+    fn send_shared_ops_singly(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        share_id: &str,
+        batch: &[(i64, ShareReplicationEnvelope)],
+        held: Option<HeldBatch>,
+        faults: &dyn FaultInjector,
+    ) -> Result<SharedBatchSent, RelayError> {
+        let Some((_, first)) = batch.first() else {
+            return Err(RelayError::InvalidResponse);
+        };
         let mut sent = SharedBatchSent {
             pushed: 0,
             set_aside: 0,
             dense_seq: first.origin_seq - 1,
         };
-        for (local_seq, op) in batch {
+        let mut settled = held.map_or(-1, |held| held.unanswered.after);
+        let mut recorded = held.map(|held| held.unanswered);
+        let mut awaited = held.is_some_and(|held| held.send == RecordedSend::Own { awaited: true });
+        for (index, (local_seq, op)) in batch.iter().enumerate() {
             let origin_seq = sent
                 .dense_seq
                 .checked_add(1)
                 .ok_or(RelayError::InvalidResponse)?;
-            match send(vec![ShareReplicationEnvelope {
-                origin_seq,
-                ..op.clone()
-            }]) {
+            let refused = match self.send_shared_ops(
+                share_id,
+                vec![ShareReplicationEnvelope {
+                    origin_seq,
+                    ..op.clone()
+                }],
+            ) {
                 Ok(pushed) => {
                     sent.pushed += pushed;
                     sent.dense_seq = origin_seq;
+                    false
                 }
                 Err(RelayError::ShareOperationRejected) => {
-                    set_shared_op_aside(
+                    sent.set_aside += 1;
+                    true
+                }
+                Err(error) => {
+                    // A batch only this request sent reached the relay only
+                    // in the sends it answered, so the rest goes again from
+                    // here. A send answered on the next run stays its own
+                    // until then, unless this run found no answer it awaited.
+                    if let (Some(held), Some(recorded)) = (held, recorded)
+                        && held.send != RecordedSend::Unanswered
+                    {
+                        if self.transport.request_pending() {
+                            if !awaited {
+                                self.continuation.await_share_push(
+                                    workspace_id,
+                                    share_id,
+                                    (held.scanned_seq, held.dense_seq, recorded),
+                                    true,
+                                );
+                            }
+                        } else if !relay_may_hold_push(&error) {
+                            write_shared_push_record(
+                                store,
+                                workspace_id,
+                                share_id,
+                                settled,
+                                sent.dense_seq,
+                                None,
+                                None,
+                                faults,
+                            )?;
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            awaited = false;
+            match held {
+                Some(held) => {
+                    let rest = (index + 1 < batch.len()).then_some(UnansweredBatch {
+                        after: *local_seq,
+                        through: held.unanswered.through,
+                        dense: sent.dense_seq,
+                    });
+                    recorded = rest;
+                    write_shared_push_record(
                         store,
                         workspace_id,
-                        &op.origin_id,
-                        *local_seq,
-                        &op.op_kind,
+                        share_id,
+                        held.scanned_seq,
+                        if rest.is_some() {
+                            held.dense_seq
+                        } else {
+                            sent.dense_seq
+                        },
+                        rest,
+                        refused.then_some((op.origin_id.as_str(), *local_seq, op.op_kind.as_str())),
                         faults,
                     )?;
-                    sent.set_aside += 1;
                 }
-                Err(error) => return Err(error),
+                None => {
+                    if refused {
+                        set_shared_op_aside(
+                            store,
+                            workspace_id,
+                            &op.origin_id,
+                            *local_seq,
+                            &op.op_kind,
+                            faults,
+                        )?;
+                    }
+                    write_shared_push_state(
+                        store,
+                        workspace_id,
+                        share_id,
+                        *local_seq,
+                        sent.dense_seq,
+                        faults,
+                    )?;
+                }
             }
-            write_shared_push_state(
-                store,
-                workspace_id,
-                share_id,
-                *local_seq,
-                sent.dense_seq,
-                faults,
-            )?;
+            settled = *local_seq;
         }
         Ok(sent)
+    }
+
+    fn send_shared_ops(
+        &self,
+        share_id: &str,
+        ops: Vec<ShareReplicationEnvelope>,
+    ) -> Result<usize, RelayError> {
+        let Some(origin_id) = ops.first().map(|op| op.origin_id.clone()) else {
+            return Err(RelayError::InvalidResponse);
+        };
+        let count = ops.len();
+        let push = self.transport.share_log_push(ShareLogPushRequest {
+            share_id: share_id.to_owned(),
+            origin_id,
+            ops,
+        })?;
+        validate_share_push_response(&push, count)?;
+        Ok(push.inserted)
     }
 
     /// Offer this replica's own edits to a received file share back to the
@@ -7675,6 +8076,20 @@ fn describe_envelope_refusal(envelope: &ReplicationEnvelope, error: SyncError) -
 struct SharedPushState {
     scanned_seq: i64,
     dense_seq: Option<i64>,
+    /// A received canvas's Comments sent without an answer. The scan
+    /// position and the relay sequence above already count them.
+    unanswered: Option<UnansweredBatch>,
+}
+
+/// Comments the relay may hold: the eligible ops in `(after, through]`,
+/// numbered from `dense + 1`. Until a push at Comment hears what became of
+/// them, nothing new takes a relay sequence, and a share lowered to View
+/// never sets them aside as unsent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnansweredBatch {
+    after: i64,
+    through: i64,
+    dense: i64,
 }
 
 fn read_shared_push_state(
@@ -7685,13 +8100,23 @@ fn read_shared_push_state(
     store
         .read_with(|conn| {
             conn.query_row(
-                "SELECT pushed_seq,dense_seq FROM shared_channel_push_state \
-                 WHERE workspace_id=?1 AND share_id=?2",
+                "SELECT pushed_seq,dense_seq,unanswered_after,unanswered_through,unanswered_dense \
+                 FROM shared_channel_push_state WHERE workspace_id=?1 AND share_id=?2",
                 params![workspace_id, share_id],
                 |row| {
+                    let unanswered = match (row.get(2)?, row.get(3)?, row.get(4)?) {
+                        (Some(after), Some(through), Some(dense)) => Some(UnansweredBatch {
+                            after,
+                            through,
+                            dense,
+                        }),
+                        // The table's CHECK keeps the three together.
+                        _ => None,
+                    };
                     Ok(SharedPushState {
                         scanned_seq: row.get(0)?,
                         dense_seq: row.get(1)?,
+                        unanswered,
                     })
                 },
             )
@@ -7700,11 +8125,145 @@ fn read_shared_push_state(
                 value.unwrap_or(SharedPushState {
                     scanned_seq: -1,
                     dense_seq: Some(-1),
+                    unanswered: None,
                 })
             })
             .map_err(SyncError::corrupt)
         })
         .map_err(local)
+}
+
+/// Writes a received canvas's whole push state, the record of an unanswered
+/// batch included, with `refused` set aside as a refusal in the same write.
+/// So a crash never leaves a refused comment that a later push sends again.
+#[allow(clippy::too_many_arguments)]
+fn write_shared_push_record(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    scanned_seq: i64,
+    dense_seq: i64,
+    unanswered: Option<UnansweredBatch>,
+    refused: Option<(&str, i64, &str)>,
+    faults: &dyn FaultInjector,
+) -> Result<(), RelayError> {
+    let wire = -1..=crate::MAX_WIRE_INTEGER;
+    if !wire.contains(&scanned_seq)
+        || !wire.contains(&dense_seq)
+        || unanswered.is_some_and(|batch| {
+            !wire.contains(&batch.after)
+                || !wire.contains(&batch.through)
+                || !wire.contains(&batch.dense)
+        })
+    {
+        return Err(RelayError::InvalidResponse);
+    }
+    let outcome = store
+        .write_with(faults, |tx| {
+            if let Some((origin_id, origin_seq, op_kind)) = refused {
+                tx.execute(
+                    "INSERT INTO replication_pending_refusals \
+                     (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
+                     VALUES (?1,?2,?3,?4,'invalid-input',?5) \
+                     ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
+                    params![
+                        workspace_id,
+                        origin_id,
+                        origin_seq,
+                        op_kind,
+                        SHARE_CHAT_REFUSED
+                    ],
+                )
+                .map_err(SyncError::persist)?;
+            }
+            tx.execute(
+                "INSERT INTO shared_channel_push_state \
+                 (workspace_id,share_id,pushed_seq,dense_seq,\
+                 unanswered_after,unanswered_through,unanswered_dense) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7) \
+                 ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
+                 pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq,\
+                 unanswered_after=excluded.unanswered_after,\
+                 unanswered_through=excluded.unanswered_through,\
+                 unanswered_dense=excluded.unanswered_dense",
+                params![
+                    workspace_id,
+                    share_id,
+                    scanned_seq,
+                    dense_seq,
+                    unanswered.map(|batch| batch.after),
+                    unanswered.map(|batch| batch.through),
+                    unanswered.map(|batch| batch.dense),
+                ],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<(), SyncError>(())
+        })
+        .map_err(local)?;
+    if matches!(outcome, TxnOutcome::Crashed { .. }) {
+        return Err(RelayError::Local("injected-crash".to_owned()));
+    }
+    Ok(())
+}
+
+/// Whether the relay may have stored a share-log push that failed with
+/// `error`. Every answer the relay gives means it stored nothing: the append
+/// and its access checks run in one transaction, and only the response
+/// follows its commit. So do the refusals this computer makes before
+/// sending. No answer, a server error a gateway may have sent after the
+/// commit, and an answer that fails its checks leave it unknown.
+fn relay_may_hold_push(error: &RelayError) -> bool {
+    match error {
+        RelayError::Partitioned
+        | RelayError::ServerInternal
+        | RelayError::InvalidResponse
+        | RelayError::OriginDiverged
+        | RelayError::NoProgress
+        | RelayError::StoreBusy
+        | RelayError::HostedRefusal(_)
+        | RelayError::ValidationPending(_)
+        | RelayError::Local(_)
+        | RelayError::RepairPending => true,
+        RelayError::HttpStatus(status) => *status >= 500,
+        RelayError::Unauthorized
+        | RelayError::BadRequest
+        | RelayError::Conflict
+        | RelayError::WorkspaceUnavailable
+        | RelayError::BlobMissing
+        | RelayError::BlobReferenceMissing
+        | RelayError::BlobInvalid
+        | RelayError::ShareBlobOverCeiling { .. }
+        | RelayError::ShareOpInvalid { .. }
+        | RelayError::BlobTooLarge { .. }
+        | RelayError::KeyEnvelopeMissing
+        | RelayError::ShareUnavailable
+        | RelayError::EpochSuperseded
+        | RelayError::IdentityNotRecognized
+        | RelayError::IdentityRequired
+        | RelayError::ClaimRefused(_)
+        | RelayError::StreamIdentityMismatch
+        | RelayError::SettlementProofBudget
+        | RelayError::ServerBusy
+        | RelayError::AuthorshipMismatch
+        | RelayError::UnknownChatOperation
+        | RelayError::ShareReadOnly
+        | RelayError::ShareOperationRejected
+        | RelayError::PayloadTooLarge
+        | RelayError::PresenceCapacity
+        | RelayError::QuotaExceeded
+        | RelayError::DiscussionRateLimited
+        | RelayError::LinkReadRateLimited
+        | RelayError::ShareAccessRateLimited
+        | RelayError::SelfShare
+        | RelayError::AmbiguousSelector
+        | RelayError::InvalidChannel
+        | RelayError::ApiVersionTooOld
+        | RelayError::ApiVersionTooNew
+        | RelayError::MethodNotAllowed
+        | RelayError::Forbidden
+        | RelayError::UnknownServerCode(_)
+        | RelayError::HttpsRequired => false,
+    }
 }
 
 struct SharedBatchSent {
@@ -7714,11 +8273,36 @@ struct SharedBatchSent {
     dense_seq: i64,
 }
 
+/// A batch recorded as unanswered while its ops go one at a time.
+#[derive(Debug, Clone, Copy)]
+struct HeldBatch {
+    /// The scan position the record set, kept throughout.
+    scanned_seq: i64,
+    /// The relay sequence the push state keeps while the record stands.
+    dense_seq: i64,
+    unanswered: UnansweredBatch,
+    send: RecordedSend,
+}
+
+/// Who sent a recorded batch before this run's sends of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedSend {
+    /// A send that never heard back, so the relay may hold any of it
+    /// whatever these sends hear.
+    Unanswered,
+    /// Only this request, so an answer now means the relay holds none of
+    /// what it has not yet taken. With `awaited`, this run's first send is
+    /// one the last run made, and the transport holds its answer.
+    Own { awaited: bool },
+}
+
 /// Sets aside every post in `scope` not yet sent, sending none, and moves the
 /// push past them. A set-aside op takes no relay sequence, as in
 /// `send_shared_batch`, so the posts after it stay dense. Each page's
 /// refusals and the push state commit together, so a crash never leaves a
-/// post that Notices calls unsent for a later push to send.
+/// post that Notices calls unsent for a later push to send. A batch recorded
+/// as unanswered sits at or before the push position, so it is never set
+/// aside here, and its record stays.
 fn set_unsent_shared_chat_aside(
     store: &mut EngineStore,
     workspace_id: &str,

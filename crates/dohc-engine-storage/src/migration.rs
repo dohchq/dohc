@@ -3873,6 +3873,19 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         sql: include_str!("chat_search_key.sql"),
         sets_user_version: None,
     },
+    // A received canvas's Comments sent without an answer: the local scan
+    // position before them, the last one's local sequence, and the relay
+    // sequence before the first. The relay may hold them, so a share lowered
+    // to View never calls them unsent, and the next push at Comment sends
+    // them again under the same numbers. The push position already counts
+    // them. A CHECK that a real write could break would stop the push, so
+    // these hold only what every write keeps.
+    Migration {
+        ordinal: 121,
+        id: "v2-share-comment-unanswered",
+        sql: "ALTER TABLE shared_channel_push_state ADD COLUMN unanswered_after INTEGER CHECK (unanswered_after IS NULL OR unanswered_after >= -1);\nALTER TABLE shared_channel_push_state ADD COLUMN unanswered_through INTEGER CHECK (unanswered_through IS NULL OR (unanswered_after IS NOT NULL AND unanswered_through > unanswered_after AND unanswered_through <= pushed_seq));\nALTER TABLE shared_channel_push_state ADD COLUMN unanswered_dense INTEGER CHECK ((unanswered_after IS NULL) = (unanswered_through IS NULL) AND (unanswered_after IS NULL) = (unanswered_dense IS NULL) AND (unanswered_dense IS NULL OR (unanswered_dense >= -1 AND dense_seq IS NOT NULL)));",
+        sets_user_version: None,
+    },
 ];
 
 /// A lineage keeps its one immutable adoption. Each activation that held the
@@ -6157,6 +6170,10 @@ mod tests {
             (
                 "v2-chat-search-key",
                 "2107682fa122ff99f69b138257754a234feca303237a50e8920a13d699d758aa",
+            ),
+            (
+                "v2-share-comment-unanswered",
+                "ceb96786fd67991e958aeee49a88f05cf231495028f0f0e78c9c5fdbe90c124f",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());

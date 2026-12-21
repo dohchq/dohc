@@ -112,6 +112,9 @@ const CARRIED: [(&str, &str); 6] = [
 const HELD_THREAD: &str = "EXISTS (SELECT 1 FROM main.chat_threads t \
          WHERE t.workspace_id = c.workspace_id AND t.thread_id = c.thread_id)";
 
+// A received canvas's push position also counts Comments sent without an
+// answer, which this reads as sent. Only a whole-workspace share is rebuilt,
+// and its push never records such a batch.
 const OWN_CHAT: &str = "SELECT r.op_kind, r.payload_json FROM replication_log r \
      WHERE r.workspace_id = ?1 AND r.imported = 0 \
      AND r.op_kind IN ('chat.thread.create', 'chat.message.append', 'chat.decision.set', \
