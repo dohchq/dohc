@@ -1358,6 +1358,10 @@ function historyBehindDiskWords(path: string, reason: HistoryBehindDiskReason, s
 // The file holds a version History has not taken in, so the engine wrote
 // nothing to the file or History. The message says whether writing again helps.
 export class HistoryBehindDiskError extends AuthoredTextChangedError {
+  // Whether the same write, after reading the file again, can succeed. A held
+  // file waits for the person, and the other two for a write under another path.
+  readonly writeAgainHelps: boolean;
+
   constructor(
     path: string,
     readonly reason: HistoryBehindDiskReason = "name-the-hash",
@@ -1366,6 +1370,7 @@ export class HistoryBehindDiskError extends AuthoredTextChangedError {
     super(path);
     this.message = historyBehindDiskWords(path, reason, size);
     this.name = "HistoryBehindDiskError";
+    this.writeAgainHelps = reason !== "held" && reason !== "conflict" && reason !== "too-big";
   }
 }
 
