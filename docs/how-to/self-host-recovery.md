@@ -420,7 +420,7 @@ Keep the [host move](#move-to-a-new-host) and deployment health checks separate.
 
 ### Rehearse sign-in and account identity
 
-Use a disposable checkout and a local Docker engine with `postgres:17-alpine` already present.
+Use a disposable checkout and a local Docker engine with `postgres:17.9-alpine` already present.
 The drill starts the built account service and relay on loopback, captures email locally and uses a new temporary database.
 From the checkout root, run
 
@@ -428,7 +428,7 @@ From the checkout root, run
 pnpm --filter @dohc/app-backend-runtime build
 pnpm --filter @dohc/workspace-api build
 pnpm --filter @dohc/sync-relay build
-DOHC_RECOVERY_DRILL=1 node --test scripts/self-host/accounts.docker.test.mjs
+DOHC_RECOVERY_DRILL=1 DOHC_RECOVERY_STANDBY=1 node --test scripts/self-host/accounts.docker.test.mjs
 ```
 
 Require a pass with no skips. The owner signs in on two devices through the desktop device flow, stores a file and ends one session.
@@ -449,6 +449,19 @@ Do not replace the binding, run a first start or change the setting to match an 
 An earlier database copy can pass the identity check while restoring access that someone removed.
 Require independent proof of the latest account commits and fence the old writer and its existing connections before any cutover.
 The stopped copy in this drill simulates replacement on one machine. It proves neither synchronous replication nor recovery from physical disk loss.
+
+### Check an account standby before promotion
+
+The two standby cases in the same command use separate Postgres containers and data volumes on that Docker engine.
+With replay paused, the drill observes the removal waiting inside Postgres and the HTTP request still pending.
+It resumes replay, records the primary's flushed WAL position after the response and kills the primary without a clean shutdown.
+The unpromoted survivor must match the cluster, timeline and deployment, have replayed through that position, retain the other session and lack the ended session.
+Unrelated writes can advance this position. Treat a shortfall as insufficient evidence and keep traffic closed.
+
+The negative control deliberately permits local commits and disconnects replication.
+It must observe a successful response and reject the matching but stale survivor that still contains the ended session.
+The witness and this refusal belong to the test client. The services do not enforce them.
+Neither case promotes a server, exercises an interrupted replication wait or establishes independent physical storage, relay durability or safe failover.
 
 ## Upgrade without rolling back authority
 

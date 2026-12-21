@@ -22,8 +22,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { accountStoreGuard } from "../../packages/workspace-auth/src/accountStore.ts";
 import { pairedRelayMatches } from "../../tools/self-host/entrypoint.mjs";
+import { current, postgresImage, replicate, until } from "./accountStandby.fixture.mjs";
 
-// Run from the checkout root with freshly built service bundles and a local postgres:17-alpine.
+// Run from the checkout root with freshly built service bundles and a local postgres:17.9-alpine.
 // No operator env file, dev database, SMTP transport, test bearer or device approval shortcut.
 const relay = "services/sync-relay/dist/main.js";
 const accounts = "services/workspace-api/dist/main.js";
@@ -45,10 +46,11 @@ function run(env, args, refusal) {
 
 async function postgres(t) {
   const password = randomUUID();
+  const streamPassword = randomUUID();
   const docker = (...args) =>
     execFileSync("docker", args, {
       ...commandOptions,
-      env: { ...process.env, POSTGRES_PASSWORD: password },
+      env: { ...process.env, POSTGRES_PASSWORD: password, PGPASSWORD: streamPassword },
     }).trim();
   const endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
   assert.match(endpoint, /^(npipe|unix):\/\//);
@@ -56,24 +58,33 @@ async function postgres(t) {
   const id = docker(
     "run",
     "-d",
-    "--rm",
     "--pull=never",
-    "--tmpfs",
-    "/var/lib/postgresql/data",
     "-p",
     "127.0.0.1::5432",
     "-e",
     "POSTGRES_PASSWORD",
-    "postgres:17-alpine",
+    postgresImage,
   );
+  const cleanup = [() => docker("rm", "--force", "--volumes", id)];
   t.after(() => {
-    docker("rm", "--force", id);
+    const errors = [];
+    for (const task of cleanup.reverse())
+      try {
+        task();
+      } catch (error) {
+        errors.push(error);
+      }
+    if (errors.length) throw new AggregateError(errors, "Postgres drill cleanup failed");
   });
   const address = docker("port", id, "5432/tcp");
   assert.match(address, /^127\.0\.0\.1:\d+$/);
   const url = (name) => "postgres://postgres:" + password + "@" + address + "/" + name;
   async function query(name, text, values) {
-    const client = new pg.Client({ connectionString: url(name), connectionTimeoutMillis: 3000 });
+    const client = new pg.Client({
+      connectionString: url(name),
+      connectionTimeoutMillis: 3000,
+      query_timeout: 20000,
+    });
     try {
       await client.connect();
       return (await client.query(text, values)).rows;
@@ -92,7 +103,7 @@ async function postgres(t) {
       await delay(250);
     }
   }
-  return { url, query, admin };
+  return { url, query, admin, docker, id, cleanup, streamPassword };
 }
 
 async function service(entrypoint, env, pattern, work) {
@@ -160,6 +171,80 @@ async function signIn(origin, credentials) {
   return { user: current.user.id, session: current.session.id, headers };
 }
 
+async function deployment(t, { url, query }) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-accounts-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const disk = join(root, "disk"),
+    continuity = join(disk, "continuity"),
+    config = join(continuity, "deployment.json");
+  const origin = await accountOrigin();
+  const env = {
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    TEMP: root,
+    TMP: root,
+    TMPDIR: root,
+    NODE_ENV: "test",
+    BETTER_AUTH_SECRET: randomUUID(),
+    POSTGRES_URL: url("current_accounts"),
+    WORKSPACE_API_PORT: new URL(origin).port,
+    WORKSPACE_API_BASE_URL: origin,
+    SYNC_RELAY_AUTH_BASE_URL: origin,
+    SYNC_RELAY_PORT: "0",
+    SYNC_RELAY_BIND: loopback,
+    DOHC_RELAY_DEPLOYMENT_CONFIG: config,
+  };
+  const history = join(continuity, "history");
+  run(env, [
+    "services/sync-relay/dist/relay-deployment.js",
+    "initialize",
+    "--config",
+    config,
+    "--database",
+    join(disk, "data", "sync-relay.sqlite"),
+    "--continuity-directory",
+    history,
+  ]);
+  const { namespace } = JSON.parse(readFileSync(config, "utf8"));
+  const enroll = async (name, id) => {
+    await query(
+      name,
+      "create table public.dohc_recovery_binding (singleton boolean primary key default true check (singleton), namespace uuid not null)",
+    );
+    await query(name, "insert into public.dohc_recovery_binding(namespace) values ($1)", [id]);
+  };
+  const paired = { ...env, DOHC_RECOVERY_NAMESPACE: namespace };
+  const api = (work) => service(accounts, paired, /listening on 127\.0\.0\.1:(\d+)/, work);
+  const serve = (work) =>
+    service(relay, paired, /SYNC_RELAY_LISTENING host=127\.0\.0\.1 port=(\d+)/, work);
+  const credentials = { email: "fictional@dohc.test", password: randomUUID() };
+  async function devices() {
+    const [owner, removed] = await api(async (host) => {
+      await request(host + "/api/auth/sign-up/email", {}, { ...credentials, name: "Fictional" });
+      const { messages } = await (await request(host + "/test/email/messages")).json();
+      const token = /verify-email\?token=([^&\s]+)/.exec(messages[0].text)[1];
+      await request(host + "/api/auth/verify-email?token=" + token);
+      return [await signIn(host, credentials), await signIn(host, credentials)];
+    });
+    assert.equal(owner.user, removed.user);
+    assert.notEqual(owner.session, removed.session);
+    return { owner, removed };
+  }
+  return {
+    root,
+    disk,
+    continuity,
+    config,
+    env,
+    history,
+    namespace,
+    enroll,
+    paired,
+    api,
+    serve,
+    credentials,
+    devices,
+  };
+}
 test(
   "account identity, sign-in and session revocation across a restart and an isolated cold replacement",
   {
@@ -167,40 +252,23 @@ test(
     timeout: 300000,
   },
   async (t) => {
-    const { url, query, admin } = await postgres(t);
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-accounts-")));
-    t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
-    const disk = join(root, "disk"),
-      continuity = join(disk, "continuity"),
-      config = join(continuity, "deployment.json");
-    const origin = await accountOrigin();
-    const env = {
-      SYSTEMROOT: process.env.SYSTEMROOT,
-      TEMP: root,
-      TMP: root,
-      TMPDIR: root,
-      NODE_ENV: "test",
-      BETTER_AUTH_SECRET: randomUUID(),
-      POSTGRES_URL: url("current_accounts"),
-      WORKSPACE_API_PORT: new URL(origin).port,
-      WORKSPACE_API_BASE_URL: origin,
-      SYNC_RELAY_AUTH_BASE_URL: origin,
-      SYNC_RELAY_PORT: "0",
-      SYNC_RELAY_BIND: loopback,
-      DOHC_RELAY_DEPLOYMENT_CONFIG: config,
-    };
-    const history = join(continuity, "history");
-    run(env, [
-      "services/sync-relay/dist/relay-deployment.js",
-      "initialize",
-      "--config",
+    const db = await postgres(t);
+    const { url, query, admin } = db;
+    const {
+      root,
+      disk,
+      continuity,
       config,
-      "--database",
-      join(disk, "data", "sync-relay.sqlite"),
-      "--continuity-directory",
+      env,
       history,
-    ]);
-    const { namespace } = JSON.parse(readFileSync(config, "utf8"));
+      namespace,
+      enroll,
+      paired,
+      api,
+      serve,
+      credentials,
+      devices,
+    } = await deployment(t, db);
     const check = (settings, refusal) => run(settings, [entry, "check-accounts"], refusal);
     for (const name of ["current_accounts", "unrelated"]) {
       await admin("create database " + name);
@@ -208,17 +276,10 @@ test(
       run(unpaired, [migrate]);
       assert.equal(check(unpaired), "present");
     }
-    const paired = { ...env, DOHC_RECOVERY_NAMESPACE: namespace };
+
     const wrong = { ...paired, POSTGRES_URL: url("unrelated") };
     const mismatch = /account store/i;
     assert.equal(check(wrong, mismatch), "mismatch");
-    const enroll = async (name, id) => {
-      await query(
-        name,
-        "create table public.dohc_recovery_binding (singleton boolean primary key default true check (singleton), namespace uuid not null)",
-      );
-      await query(name, "insert into public.dohc_recovery_binding(namespace) values ($1)", [id]);
-    };
     await enroll("unrelated", randomUUID());
     assert.equal(check(wrong, mismatch), "mismatch");
     await admin("create database untouched");
@@ -264,19 +325,7 @@ test(
     const otherBefore = readFileSync(other);
     run({ ...paired, DOHC_RELAY_DEPLOYMENT_CONFIG: wrongConfig }, [relay], mismatch);
     assert.deepEqual(readFileSync(other), otherBefore);
-    const api = (work) => service(accounts, paired, /listening on 127\.0\.0\.1:(\d+)/, work);
-    const serve = (work) =>
-      service(relay, paired, /SYNC_RELAY_LISTENING host=127\.0\.0\.1 port=(\d+)/, work);
-    const credentials = { email: "fictional@dohc.test", password: randomUUID() };
-    const [owner, removed] = await api(async (host) => {
-      await request(host + "/api/auth/sign-up/email", {}, { ...credentials, name: "Fictional" });
-      const { messages } = await (await request(host + "/test/email/messages")).json();
-      const token = /verify-email\?token=([^&\s]+)/.exec(messages[0].text)[1];
-      await request(host + "/api/auth/verify-email?token=" + token);
-      return [await signIn(host, credentials), await signIn(host, credentials)];
-    });
-    assert.equal(owner.user, removed.user);
-    assert.notEqual(owner.session, removed.session);
+    const { owner, removed } = await devices();
     // With all processes stopped, keep the same account store from just before the revoke.
     await admin("create database earlier template current_accounts");
     const bytes = "Fictional packing list";
@@ -336,5 +385,136 @@ test(
     renameSync(disk, join(root, "original-withheld"));
     renameSync(copy, disk);
     await reopen("Isolated cold replacement");
+  },
+);
+
+async function synchronousAccounts(t) {
+  const db = await postgres(t);
+  const fixture = await deployment(t, db);
+  await db.admin("create database current_accounts");
+  run(fixture.env, [migrate]);
+  await fixture.enroll("current_accounts", fixture.namespace);
+  const { owner, removed } = await fixture.devices();
+  const copy = await replicate(db);
+  const sessions = "/sync/account/sessions";
+  const revoke = (host) =>
+    fetch(host + sessions + "/" + removed.session + "/revoke", {
+      method: "POST",
+      headers: owner.headers,
+      signal: AbortSignal.timeout(30000),
+    });
+  const waiting = async (pattern) =>
+    until("account transaction waiting for standby replay", async () => {
+      const rows = await db.query(
+        "postgres",
+        "select pid from pg_stat_activity where datname='current_accounts' and wait_event='SyncRep' and query ilike $1",
+        [pattern],
+      );
+      assert.ok(rows.length <= 1);
+      return rows[0]?.pid;
+    });
+  return { ...fixture, db, owner, removed, copy, revoke, waiting, sessions };
+}
+
+test(
+  "a confirmed account session removal reaches the independent Postgres process before primary loss",
+  {
+    skip: process.env.DOHC_RECOVERY_STANDBY !== "1",
+    timeout: 300000,
+  },
+  async (t) => {
+    const { api, serve, credentials, owner, removed, copy, revoke, waiting, sessions, namespace } =
+      await synchronousAccounts(t);
+    const retained = await api((host) => signIn(host, credentials));
+    assert.equal(retained.user, owner.user);
+    await serve(async (host) => {
+      await request(host + sessions, removed.headers);
+      await request(host + sessions, retained.headers);
+      await copy.pause();
+      const before = await copy.position();
+      let answered = false;
+      const pending = revoke(host)
+        .then(
+          (response) => response.status,
+          () => null,
+        )
+        .finally(() => {
+          answered = true;
+        });
+      const deletion = 'delete from "session"%';
+      const backend = await waiting(deletion);
+      const paused = copy.evidence(retained, removed);
+      assert.equal(paused.ended_device_present, true);
+      assert.equal(paused.retained, true);
+      // The Docker read blocks Node. Give queued HTTP replies a chance to settle
+      // while an independent database round trip confirms the same backend is waiting.
+      assert.equal(await waiting(deletion), backend);
+      assert.equal(answered, false);
+      copy.resume();
+      assert.equal(await pending, 200);
+      const witness = { ...(await copy.position()), namespace };
+      copy.losePrimary();
+      const survivor = copy.evidence(retained, removed);
+      assert.notEqual(before.lsn, witness.lsn);
+      assert.equal(current(paused, witness), false);
+      assert.equal(current(survivor, witness), true);
+      assert.equal(current({ ...survivor, lsn: paused.lsn }, witness), false);
+      assert.equal(current({ ...survivor, timeline: witness.timeline + 1 }, witness), false);
+      assert.equal(current({ ...survivor, system_id: "wrong" }, witness), false);
+      assert.equal(current({ ...survivor, namespace: randomUUID() }, witness), false);
+      t.diagnostic(
+        "Paused at " +
+          paused.lsn +
+          ", HTTP confirmation witnessed at " +
+          witness.lsn +
+          ", read-only survivor at " +
+          survivor.lsn +
+          ". No promotion.",
+      );
+    });
+  },
+);
+
+test(
+  "negative control: the same account identity on an isolated replica cannot clear recovery after a local-only acknowledgement",
+  {
+    skip: process.env.DOHC_RECOVERY_STANDBY !== "1",
+    timeout: 300000,
+  },
+  async (t) => {
+    const { db, serve, owner, removed, copy, revoke, namespace } = await synchronousAccounts(t);
+    await db.admin("alter database current_accounts set synchronous_commit = local");
+    assert.equal(
+      (await db.query("current_accounts", "show synchronous_commit"))[0].synchronous_commit,
+      "local",
+    );
+    await serve(async (host) => {
+      await copy.detach();
+      assert.equal((await revoke(host)).status, 200);
+      assert.deepEqual(
+        await db.query("current_accounts", 'select 1 from "session" where id=$1', [
+          removed.session,
+        ]),
+        [],
+      );
+      const witness = { ...(await copy.position()), namespace };
+      copy.losePrimary();
+      const survivor = copy.evidence(owner, removed);
+      assert.equal(survivor.namespace, witness.namespace);
+      assert.equal(survivor.system_id, witness.system_id);
+      assert.equal(survivor.timeline, witness.timeline);
+      assert.equal(survivor.read_only, true);
+      assert.equal(survivor.retained, true);
+      assert.equal(survivor.ended_device_present, true);
+      assert.equal(current(survivor, witness), false);
+      assert.equal(current({ ...survivor, ended_device_present: false }, witness), false);
+      t.diagnostic(
+        "Unsafe control returned 200 at " +
+          witness.lsn +
+          ". Survivor at " +
+          survivor.lsn +
+          " still contains the ended session. Recovery refused by the drill.",
+      );
+    });
   },
 );
