@@ -426,7 +426,8 @@ const HomeContent = memo(function HomeContent(
   const { notices } = runtime;
   const notice = useCallback<CanvasContext["notice"]>(
     (message, undo, options) => {
-      if (options?.warning) notices.showWarning(message, { identity: options.identity });
+      if (options?.warning)
+        notices.showWarning(message, { identity: options.identity, change: true });
       else notices.showSuccess(message, undo, undefined, undefined, undefined, options?.identity);
     },
     [notices.showWarning, notices.showSuccess],

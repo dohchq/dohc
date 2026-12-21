@@ -895,7 +895,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <p className="m-0 text-[12px] text-muted">
             {selectedRemovableField.type === "button"
               ? `Removing ${selectedRemovableField.name} removes the button from this ${props.canvas ? "list" : "table"}. You'll review this change before applying.`
-              : `Removing ${selectedRemovableField.name} also removes any values saved in it. ${props.onRemoveUnused ? "If dohc confirms the field is empty and unused, you’ll see Undo right away. Otherwise, you’ll review the change first." : "You’ll see what changes before you decide."}`}
+              : `Removing ${selectedRemovableField.name} also removes any values saved in it. ${props.onRemoveUnused ? "You’ll review the change unless dohc confirms the field is empty and unused. If it’s removed right away, use Undo before the list changes again." : "You’ll see what changes before you decide."}`}
           </p>
         )}
         {kind === "addField" && (

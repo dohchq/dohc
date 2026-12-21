@@ -70,7 +70,9 @@ export async function removeUnusedField(
     if (used) return;
     // Clicking Undo dismisses the notice. Keep it available until we send a request.
     if (!list.clean()) {
-      list.notice(message + ". Finish saving your edits to undo.", requestUndo, { identity });
+      list.notice(message + ". Try Undo after saving, or check History.", requestUndo, {
+        identity,
+      });
       return;
     }
     used = true;
