@@ -30,8 +30,6 @@ const CHAT_WRITE =
 
 // Offered at a share level, refused by the socket in every read-only shared view.
 const OFFERED_BUT_REFUSED: Record<string, string> = {
-  dohc_collection_access:
-    "Offered to Admins of joined workspaces, where the server checks the role. A received share refuses Collection administration.",
   dohc_create_document: PAGE_WRITE,
   dohc_edit_document: PAGE_WRITE,
   dohc_create_record: RECORD_WRITE,
