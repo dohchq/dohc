@@ -742,16 +742,22 @@ describe("workspaceEngineCapture agent attribution", () => {
     await engine.stop();
   });
 
+  const willNotHelp = "Writing again will not help";
+  const onceMore = "If you are told this again, write it under another path";
   it.each([
-    ["held", 'settles the "Outside edit not recorded" notice'],
-    ["conflict", "Ask the person which version to keep."],
-    ["missing", "plan.md is not on disk, but History still has a version of it"],
-    ["too-big", "plan.md is 15 bytes, over the 10 MB History can take in"],
-    ["untracked", "History has no version of the file at plan.md"],
-    ["refused", "History could not take in plan.md as it is on disk"],
+    [
+      "held",
+      'changes the file as the "Outside edit not recorded" notice for it describes',
+      willNotHelp,
+    ],
+    ["conflict", "kept the file and set that version aside", willNotHelp],
+    ["too-big", "over the 10 MB History can take in", willNotHelp],
+    ["missing", "plan.md is not on disk, but History still has a version of it", onceMore],
+    ["untracked", "History has no version of the file at plan.md", onceMore],
+    ["refused", "History could not take in plan.md as it is on disk", onceMore],
   ])(
-    "tells an agent writing again will not help when History cannot take in the file: %s",
-    async (reason, words) => {
+    "tells an agent what will work when History cannot take in the file: %s",
+    async (reason, words, next) => {
       const root = await createTestScratch("dohc-engine-capture-");
       const code = `history-behind-disk-${reason}` as VersionedTextStoreErrorCode;
       const behind = new Proxy(new VersionedLoopbackEngine(), {
@@ -772,8 +778,10 @@ describe("workspaceEngineCapture agent attribution", () => {
       const refused = engine.writeAuthoredFile(target, "agent text\n", author);
       await expect(refused).rejects.toMatchObject({ name: "HistoryBehindDiskError", reason });
       await expect(refused).rejects.toThrow(words);
-      await expect(refused).rejects.toThrow("Writing again will not help");
-      await expect(refused).rejects.not.toThrow("expectedSha256");
+      await expect(refused).rejects.toThrow(next);
+      await expect(refused).rejects.not.toThrow(
+        "changed outside dohc and History has not taken in",
+      );
       expect(await readFile(target, "utf8")).toBe("edited outside\n");
       await engine.stop();
     },

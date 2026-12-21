@@ -1298,9 +1298,10 @@ export class AuthoredTextChangedError extends Error {
   }
 }
 
-// Why History has not taken in the file on disk. Only "name-the-hash" means
-// writing again can land: a write that names the hash of a file History already
-// tracks at that path takes that version in first.
+// Why History has not taken in the file on disk. After "name-the-hash", a write
+// that names the hash of a file History already tracks at that path takes that
+// version in first. "missing", "untracked" and "refused" can clear once capture
+// sees a change it has not been told about yet, so the writer tries once more.
 export type HistoryBehindDiskReason =
   | "name-the-hash"
   | "held"
@@ -1331,25 +1332,26 @@ function historyBehindDiskReason(code: string): HistoryBehindDiskReason | undefi
 }
 
 const ELSEWHERE = "Writing again will not help. To keep the change, write it under another path.";
+const ONCE_MORE = "If you are told this again, write it under another path to keep the change.";
 
 function historyBehindDiskWords(path: string, reason: HistoryBehindDiskReason, size?: number) {
   switch (reason) {
     case "name-the-hash":
       return `${path} changed outside dohc and History has not taken in that version yet, so nothing was written. Read the file, then write again with its current hash as expectedSha256.`;
     case "held":
-      return `dohc cannot read the Markdown in ${path} as it is on disk, so History has not taken in that version and nothing was written. Writing again will not help until the person settles the "Outside edit not recorded" notice for this file.`;
+      return `dohc cannot read the Markdown in ${path} as it is on disk, so History has not taken in that version and nothing was written. Writing again will not help until the person changes the file as the "Outside edit not recorded" notice for it describes, so History can take it in. Then write again.`;
     case "conflict":
-      return `dohc could not put a newer version of ${path} on disk because the file had changed outside dohc, so it kept the file and set that version aside. History has not taken in the file as it is on disk, so nothing was written. Writing again will not help. Ask the person which version to keep.`;
+      return `dohc could not put a newer version of ${path} on disk because the file had changed outside dohc, so it kept the file and set that version aside. History has not taken in the file as it is on disk, so nothing was written. ${ELSEWHERE}`;
     case "missing":
-      return `${path} is not on disk, but History still has a version of it, so nothing was written. ${ELSEWHERE}`;
+      return `${path} is not on disk, but History still has a version of it, so nothing was written. Wait a moment, then write again. ${ONCE_MORE}`;
     case "too-big":
       return size === undefined
         ? `${path} on disk is not a file History can take in, so nothing was written. ${ELSEWHERE}`
         : `${path} is ${overHistoryLimitWords(size)}, so nothing was written. ${ELSEWHERE}`;
     case "untracked":
-      return `History has no version of the file at ${path}, so dohc did not write over it and nothing was written. ${ELSEWHERE}`;
+      return `History has no version of the file at ${path}, so dohc did not write over it and nothing was written. Wait a moment, read the file, then write again with its current hash as expectedSha256. ${ONCE_MORE}`;
     case "refused":
-      return `History could not take in ${path} as it is on disk, so nothing was written. ${ELSEWHERE}`;
+      return `History could not take in ${path} as it is on disk, so nothing was written. Wait a moment, then write again with the same expectedSha256. ${ONCE_MORE}`;
   }
 }
 
