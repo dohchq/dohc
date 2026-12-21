@@ -14,7 +14,7 @@ import * as Y from "yjs";
 import {
   liveEditReads,
   liveEditRefusal,
-  liveSaveFit,
+  liveSaveFitAfterEachChange,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutUsage,
 } from "@dohc/ydoc-projection/live-journal-validation";
@@ -1193,7 +1193,7 @@ export function createLiveRooms(options: LiveRoomsOptions): LiveRooms {
           const fit =
             saved.bytes + pending > options.maxNoteBytes
               ? "near"
-              : liveSaveFit(
+              : liveSaveFitAfterEachChange(
                   held.copy!,
                   [...saved.reads, ...held.unsaved.map((edit) => edit.reads), reads],
                   options.policy,

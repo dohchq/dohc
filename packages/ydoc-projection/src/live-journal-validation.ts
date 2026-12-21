@@ -6,6 +6,7 @@ export {
   liveEditReads,
   liveEditRefusal,
   liveSaveFit,
+  liveSaveFitAfterEachChange,
 } from "./liveDocumentValidation.js";
 export type { LiveEditRefusal, LiveMarkdownJournalTiming } from "./liveDocumentValidation.js";
 export type {

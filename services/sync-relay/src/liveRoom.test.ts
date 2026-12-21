@@ -595,6 +595,87 @@ it("refuses an edit that would put the note's Markdown past its limit, without a
   expect(f.journalRows().journal).toHaveLength(1);
 }, 120_000);
 
+it("takes letters typed into a note past 64 KiB, around a change from elsewhere, and saves them", async () => {
+  const line = "The quick brown fox jumps over the lazy dog and keeps running along the river.";
+  const large = markdownToYDoc(`${line}\n\n`.repeat(700), { clientID: 7 });
+  const baseline = Y.encodeStateAsUpdate(large);
+  large.destroy();
+  expect(baseline.byteLength).toBeGreaterThan(64 * 1024);
+  const f = note(baseline);
+  const engine: Engine = { outside: [] };
+  const room = rooms(f, {}, engine);
+  const a = editor(f, room, ana);
+  await a.open();
+  const type = (page: Y.Doc, at: number, letters: string) => {
+    const before = Y.encodeStateVector(page);
+    page.getText("sequence").insert(at, letters);
+    return Y.encodeStateAsUpdate(page, before);
+  };
+  for (let letter = 0; letter < 6; letter++)
+    expect((await a.submit(type(a.doc, 5 + letter, "x"))).result).toBe("success");
+  // Another writer's change reaches the room through the journal's feed, between two letters.
+  const elsewhere = new Y.Doc();
+  elsewhere.clientID = 12;
+  Y.applyUpdate(elsewhere, baseline);
+  const outside = type(elsewhere, 40, "from elsewhere ");
+  expect(f.storage.commitLiveUpdateJournal(f.capture(outside, "elsewhere")).result).toMatchObject({
+    kind: "accepted",
+  });
+  engine.outside!.push(outside);
+  await a.next();
+  expect(a.doc.getText("sequence").toString()).toContain("from elsewhere ");
+  for (let letter = 0; letter < 6; letter++)
+    expect((await a.submit(type(a.doc, 20 + letter, "y"))).result).toBe("success");
+  // A deletion and a surrogate pair are taken too, and letters after them.
+  const before = Y.encodeStateVector(a.doc);
+  a.doc.getText("sequence").delete(60, 3);
+  expect((await a.submit(Y.encodeStateAsUpdate(a.doc, before))).result).toBe("success");
+  expect((await a.submit(type(a.doc, 70, "😀"))).result).toBe("success");
+  expect((await a.submit(type(a.doc, 80, "z"))).result).toBe("success");
+  // Every one fitted with room to spare, so the save's own check was never asked.
+  expect(engine.checks ?? 0).toBe(0);
+  a.session.close();
+  await vi.waitFor(() => expect(unsaved(f)).toEqual([]));
+  const saved = new Y.Doc();
+  Y.applyUpdate(saved, baseline);
+  for (const row of f.journalRows().journal) Y.applyUpdate(saved, rowBytes(row));
+  expect(pauses(f)).toEqual([]);
+  expect(saved.getText("sequence").toString()).toBe(a.doc.getText("sequence").toString());
+  for (const doc of [saved, elsewhere]) doc.destroy();
+}, 120_000);
+
+it("leaves an item of no length out of the change it takes", async () => {
+  const f = note();
+  const room = rooms(f);
+  const a = editor(f, room, ana);
+  await a.open();
+  let after = a.doc.getText("sequence")._start;
+  while (after && !(after.content instanceof Y.ContentString)) after = after.right;
+  const varUint = (value: number) => {
+    const out: number[] = [];
+    for (; value > 127; value = Math.floor(value / 128)) out.push(128 | (value % 128));
+    return [...out, value];
+  };
+  // Two editors' items, highest editor first: a letter after the note's first, and letters of no
+  // length under `sequence`. Yjs stores the second and moves no clock, so no change it gives the
+  // room's copy would show it.
+  const change = Uint8Array.from([
+    2,
+    ...[1, 99, 0, 0x84, ...varUint(after!.id.client), ...varUint(after!.id.clock), 1, 120],
+    ...[1, 5, 0, 4, 1, 8, ...Buffer.from("sequence"), 0],
+    0,
+  ]);
+  expect(Y.decodeUpdate(change).structs.map((struct) => struct.length)).toEqual([1, 0]);
+  expect((await a.submit(change)).result).toBe("success");
+  // The room keeps the part the note does not hold yet, which an item of no length is never in.
+  expect(
+    unsaved(f).map((edit) => Y.decodeUpdate(edit.updateBytes).structs.map((s) => s.length)),
+  ).toEqual([[1]]);
+  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
+  await room.close();
+  expect(pauses(f)).toEqual([]);
+});
+
 // Proves the room counts the bytes of the rows its save reads, which can pass the note's own.
 it("refuses an edit that would put the rows a save reads past the bytes a save may hold", async () => {
   const f = note();

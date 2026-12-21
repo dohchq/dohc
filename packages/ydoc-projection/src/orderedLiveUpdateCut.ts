@@ -189,7 +189,8 @@ const POLICY_FIELDS = [
 ] as const;
 const REGISTRATION_FIELDS = ["mode", "checkpoint"] as const;
 const JOURNAL_FIELDS = ["mode", "checkpoint", "suffix", "candidate"] as const;
-const MAX_UPDATE_BYTES = 20 * 1024 * 1024;
+/** The most bytes one update, or a note's whole stored state, may hold for the cut to read it. */
+export const MAX_UPDATE_BYTES = 20 * 1024 * 1024;
 const MAX_STATE_BYTES = 20 * 1024 * 1024;
 export const MAX_OLD_SUFFIX_ENTRIES = 4_094;
 const MAX_TOTAL_CUT_BYTES = 62_914_559;
