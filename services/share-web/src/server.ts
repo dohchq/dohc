@@ -1644,10 +1644,28 @@ export function createShareWebApplication({
     );
   }
 
-  const viewerAssetCache = new Map<
-    string,
-    { raw: Buffer; etag: string; variants: Partial<Record<string, Buffer>> }
-  >();
+  type ViewerAsset = { raw: Buffer; etag: string; variants: Partial<Record<string, Buffer>> };
+  const viewerAssetCache = new Map<string, ViewerAsset>();
+  const loadingAssets = new Map<string, Promise<ViewerAsset>>();
+
+  async function loadViewerAsset(filePath: string, compressible: boolean): Promise<ViewerAsset> {
+    const loading = loadingAssets.get(filePath);
+    if (loading) return loading;
+    const load = readFile(filePath).then(async (raw) => ({
+      raw,
+      etag: `"${createHash("sha256").update(raw).digest("hex")}"`,
+      variants: compressible ? await precompressStaticAsset(raw) : {},
+    }));
+    loadingAssets.set(filePath, load);
+    try {
+      const asset = await load;
+      if (asset.raw.byteLength <= 4 * 1024 * 1024 && viewerAssetCache.size < 128)
+        viewerAssetCache.set(filePath, asset);
+      return asset;
+    } finally {
+      loadingAssets.delete(filePath);
+    }
+  }
 
   async function serveViewer(pathname: string, request: Request): Promise<Response> {
     if (!viewerAssetsDir) return refused();
@@ -1657,17 +1675,8 @@ export function createShareWebApplication({
     const filePath = join(viewerAssetsDir, relative);
     const compressible = /\.(?:js|css|html|svg|map)$/iu.test(relative);
     try {
-      let asset = viewerAssetCache.get(filePath);
-      if (!asset) {
-        const raw = await readFile(filePath);
-        asset = {
-          raw,
-          etag: `"${createHash("sha256").update(raw).digest("hex")}"`,
-          variants: compressible ? await precompressStaticAsset(raw) : {},
-        };
-        if (raw.byteLength <= 4 * 1024 * 1024 && viewerAssetCache.size < 128)
-          viewerAssetCache.set(filePath, asset);
-      }
+      const asset =
+        viewerAssetCache.get(filePath) ?? (await loadViewerAsset(filePath, compressible));
       const enc = compressible ? negotiateEncoding(request.headers.get("accept-encoding")) : null;
       const encoded = enc && asset.variants[enc] ? enc : null;
       const cacheControl = page

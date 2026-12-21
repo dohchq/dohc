@@ -1453,26 +1453,22 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
   };
   const messages: Message[] = [];
   let skippedCursor: number | undefined;
-  const partial = (selected: Message[]) => ({
+  const partial = (cursor: number | null) => ({
     ...envelope,
-    messages: selected,
-    ...(following
-      ? {
-          nextCursor:
-            selected[selected.length - 1]?.relaySeq ?? skippedCursor ?? position ?? page.nextCursor,
-          hasMore: true,
-        }
-      : {
-          olderCursor:
-            selected[selected.length - 1]?.relaySeq ?? skippedCursor ?? position ?? page.nextCursor,
-        }),
+    messages,
+    ...(following ? { nextCursor: cursor, hasMore: true } : { olderCursor: cursor }),
   });
-  const fits = (value: unknown) =>
-    Buffer.byteLength(JSON.stringify(value)) <= input.maxResponseBytes;
+  const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  // Price the empty array once, excluding the single digit of the placeholder cursor.
+  const fixedBytes = jsonBytes(partial(0)) - 1;
+  const available = (message: Message) =>
+    input.maxResponseBytes - fixedBytes - jsonBytes(message.relaySeq);
+  let used = 0;
   let truncated = false;
   for (const message of page.messages) {
     let omitted = project({ ...message, body: null, bodyTooLarge: true });
-    if (!fits(partial([omitted]))) {
+    let omittedBytes = jsonBytes(omitted);
+    if (omittedBytes > available(omitted)) {
       omitted = project({
         ...message,
         body: null,
@@ -1483,15 +1479,21 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         authorDisplayName: "",
         authorOwnerDisplayName: null,
       });
+      omittedBytes = jsonBytes(omitted);
     }
-    if (!fits(partial([...messages, omitted]))) {
+    const prefix = used + (messages.length ? 1 : 0);
+    if (prefix + omittedBytes > available(omitted)) {
       if (messages.length === 0) skippedCursor = message.relaySeq;
       truncated = true;
       break;
     }
     const projected = project(message);
-    messages.push(fits(partial([...messages, projected])) ? projected : omitted);
+    const projectedBytes = jsonBytes(projected);
+    const fits = prefix + projectedBytes <= available(projected);
+    messages.push(fits ? projected : omitted);
+    used = prefix + (fits ? projectedBytes : omittedBytes);
   }
   const complete = { ...envelope, messages };
-  return truncated || !fits(complete) ? partial(messages) : complete;
+  if (!truncated && jsonBytes(complete) <= input.maxResponseBytes) return complete;
+  return partial(messages.at(-1)?.relaySeq ?? skippedCursor ?? position ?? page.nextCursor);
 }

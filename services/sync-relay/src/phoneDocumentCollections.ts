@@ -816,7 +816,7 @@ export async function runPhoneDocumentCollectionWrite(
           .prepare(
             `SELECT json_extract(payload_json, '$.path') AS path, json_extract(payload_json, '$.objectId') AS object_id
              FROM sync_relay_log
-             WHERE workspace_id = ? AND op_kind = 'moment.append'
+             WHERE workspace_id = ? AND op_kind = 'moment.append' AND json_valid(payload_json)
                AND json_extract(payload_json, '$.versionId') = 'main'
                AND json_extract(payload_json, '$.operation') = 'write'
                AND json_extract(payload_json, '$.metadata.correlationId') = ?

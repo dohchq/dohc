@@ -430,3 +430,60 @@ it("returns one source per recipient and source only on admitted detail, never i
       .status,
   ).toBe(404);
 });
+
+it("batches inventory by account while keeping workspace email private and rechecking revocation", async () => {
+  const storage = await testStorage();
+  claim(storage);
+  seed(storage, "file");
+  seed(storage, "other");
+  seed(storage, "revoked");
+  expect(
+    storage.members.invite({
+      workspaceId: WORKSPACE,
+      actorUserId: OWNER,
+      workspaceName: "Trip",
+      email: "recipient@dohc.test",
+      recipientUserId: "recipient",
+      newMemberId: () => "member",
+      newGrantId: () => "workspace-grant",
+      newShareId: () => "membership",
+      nowMs: 1,
+    }),
+  ).toMatchObject({ ok: true });
+  const emailCalls: string[][] = [],
+    nameCalls: string[][] = [];
+  const h = testHandler(storage, {
+    lookupUserEmail: () => {
+      throw Error("unexpected single lookup");
+    },
+    lookupUserEmails: async (ids) => {
+      emailCalls.push([...ids]);
+      return new Map(ids.map((id) => [id, id + "@dohc.test"]));
+    },
+    lookupUserDisplayNames: async (ids) => {
+      nameCalls.push([...ids]);
+      storage.revokeShareGrant({ shareId: "revoked", grantId: "grant-revoked", revokedAtMs: 2 });
+      return new Map([[OWNER, "Ana"]]);
+    },
+  });
+  const body = await (await h(request("recipient", "/sync/shares?received=true"))).json();
+  expect(emailCalls).toEqual([[OWNER]]);
+  expect(nameCalls).toEqual([[OWNER]]);
+  expect(body.received).toHaveLength(3);
+  expect(body.received).toContainEqual(
+    expect.objectContaining({ shareId: "membership", granterEmail: null, sharerName: "Ana" }),
+  );
+  expect(body.received).toContainEqual(
+    expect.objectContaining({
+      shareId: "file",
+      granterEmail: "owner@dohc.test",
+      sharerName: "Ana (owner@dohc.test)",
+    }),
+  );
+  expect(body.received).not.toContainEqual(expect.objectContaining({ shareId: "revoked" }));
+  const page = await inventory(await h(request(OWNER, "/sync/shares?workspaceId=" + WORKSPACE)));
+  expect(emailCalls[1]).toEqual([OWNER, "recipient"]);
+  expect(page.granted).toContainEqual(
+    expect.objectContaining({ shareId: "file", recipientEmail: "recipient@dohc.test" }),
+  );
+});

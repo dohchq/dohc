@@ -679,6 +679,25 @@ describe("owner link contract", () => {
 });
 
 describe("owner link inventory and impact preconditions", () => {
+  it("keeps the inventory available without recipient emails when the bulk lookup fails", async () => {
+    const storage = await newStorage();
+    const calls: string[][] = [];
+    const h = handler(storage, {
+      lookupUserEmails: async (ids) => {
+        calls.push([...ids]);
+        throw new Error("Account lookup unavailable");
+      },
+    });
+    await seedFileShare(h);
+    await createLink(h);
+    const response = await h(request(OWNER, `/sync/${WORKSPACE}/shares/links`));
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([[RECIPIENT]]);
+    expect(await response.json()).toMatchObject({
+      independentGrants: [{ recipientUserId: RECIPIENT, recipientEmail: null }],
+    });
+  });
+
   it("gives non-owners and former owners the byte-identical generic 404", async () => {
     const storage = await newStorage();
     const h = handler(storage);

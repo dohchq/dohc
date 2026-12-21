@@ -1075,3 +1075,24 @@ describe("workspace Collections and Apps", () => {
     await click("Keep reviewing");
   });
 });
+
+it("groups a post's replies in arrival order while keeping other posts separate", async () => {
+  server({
+    level: "view",
+    history: {
+      "wire-plans": [
+        chat(4, "Last reply", "sam", { threadId: "t1", startsPost: false }),
+        chat(3, "Separate post"),
+        chat(2, "First reply", "ana", { threadId: "t1", startsPost: false }),
+        chat(1, "Plans start here"),
+      ],
+    },
+  });
+  await render();
+  await opened();
+  const bodies = () =>
+    [...groupPanel().querySelectorAll(".chat-body")].map((node) => node.textContent?.trim());
+  expect(bodies()).toEqual(["Plans start here", "Separate post"]);
+  await click("2 replies");
+  expect(bodies()).toEqual(["Plans start here", "First reply", "Last reply"]);
+});

@@ -571,7 +571,50 @@ it("refuses new live updates when the account is full, while letting already-adm
     ).toThrow(SyncRelayQuotaExceededError);
 
     // Arbitrary new blob uploads are also refused against the account storage quota.
+    const prepared = vi.spyOn((f.storage as StorageContext).db, "prepare");
     const unrelated = new TextEncoder().encode("arbitrary-new-upload");
+    expect(() =>
+      f.storage.putBlob({
+        workspaceId: "workspace",
+        sha256: hash(unrelated),
+        content: unrelated,
+        createdAtMs: 2,
+      }),
+    ).toThrow(SyncRelayQuotaExceededError);
+
+    const query = prepared.mock.calls.find(
+      ([sql]) => sql.includes("FROM sync_relay_live_settlement_cuts") && sql.includes("CROSS JOIN"),
+    )![0];
+    prepared.mockRestore();
+    const plan = f.raw
+      .prepare("EXPLAIN QUERY PLAN " + query)
+      .all(stateSha, stateBytes.length, stateSha, stateBytes.length, "workspace")
+      .map(({ detail }) => String(detail))
+      .join("\n");
+    expect(plan).toContain("idx_settlement_state");
+    expect(plan).toContain("idx_settlement_markdown");
+    expect(plan).toContain("SEARCH j USING INTEGER PRIMARY KEY");
+    expect(plan).not.toContain("SEARCH j USING COVERING INDEX");
+
+    // A common digest can also belong to many cuts in another workspace.
+    // Those cuts cannot grant an exemption, or hide the local Markdown cut.
+    f.write((db) => {
+      db.exec(
+        "INSERT INTO sync_relay_workspaces(workspace_id,owner_user_id,created_at_ms) VALUES('other','other-owner',0)",
+      );
+      const insert =
+        db.prepare(`INSERT INTO sync_relay_live_update_journal(delivery_id,update_digest,workspace_id,main_version_id,
+        object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,principal_kind,principal_id,
+        accepting_host_epoch,received_at_ms,update_bytes,relay_database_namespace,accepted_event_count,accepted_evidence_digest,accepted_metadata_bytes)
+        SELECT ?,update_digest,'other',main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,
+        principal_kind,principal_id,accepting_host_epoch,received_at_ms,update_bytes,relay_database_namespace,accepted_event_count,accepted_evidence_digest,accepted_metadata_bytes
+        FROM sync_relay_live_update_journal WHERE journal_cursor=?`);
+      const cut = db.prepare("INSERT INTO sync_relay_live_settlement_cuts VALUES(?,?,?,?,?)");
+      for (let i = 0; i < 65; i++) {
+        const cursor = insert.run("other-" + i, receipt.journalCursor).lastInsertRowid;
+        cut.run(cursor, hash(unrelated), markdownSha, unrelated.length, markdownBytes.length);
+      }
+    });
     expect(() =>
       f.storage.putBlob({
         workspaceId: "workspace",

@@ -399,7 +399,7 @@ export class OwnerCommittedDelivery {
       // A materialized settlement released the host's author coverage, and nothing applied since.
       let settledSinceApply = false;
       const applyPending = async (through?: LiveUpdateReceipt) => {
-        latest = this.#store.openOwnerDelivery({ host: c.host, document, actor });
+        latest = this.#store.openOwnerDelivery({ host: c.host, document, actor }, latest);
         progress = this.#store.ownerDeliveryProgress(latest);
         while (
           pendingReason === null &&

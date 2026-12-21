@@ -148,6 +148,7 @@ import type { AppAuth } from "@dohc/workspace-auth/appAuth";
 import {
   accountDisplayName,
   createMentionAccountNameRefresher,
+  readAccountDisplayNames,
   type LookupUserDisplayNames,
 } from "./accountDisplayName";
 import { createDiscussionRoutes } from "./discussionRoutes";
@@ -1203,6 +1204,19 @@ export function createSyncRelayHandler({
       linkKey,
       shareWebOrigin,
       lookupUserDisplayName,
+      (ids) =>
+        readAccountDisplayNames(ids, {
+          lookupUserDisplayNames:
+            lookupUserDisplayNames &&
+            (async (batch) => {
+              const names = await lookupUserDisplayNames(batch);
+              // As with a single lookup, clear the recorded name for a missing account.
+              return new Map(batch.map((id) => [id, names.get(id) ?? null]));
+            }),
+          lookupUserDisplayName: lookupAccountDisplayName,
+          beginLookup: () => storage.beginAccountNameLookup(),
+          onResolved: (names, generation) => storage.recordAccountNames(names, nowMs(), generation),
+        }),
     );
   const { respondToShareInventory, respondToWorkspaceLinkInventory } =
     shareInventoryRoutes(claimPendingShares);

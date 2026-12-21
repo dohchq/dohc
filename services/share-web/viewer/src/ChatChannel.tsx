@@ -514,8 +514,11 @@ function threadView(
   if (lane === "posts") {
     const threads = new Map<string, NamedChatMessage[]>();
     for (const message of messages)
-      if ((message.lane ?? "posts") === "posts")
-        threads.set(message.threadId, [...(threads.get(message.threadId) ?? []), message]);
+      if ((message.lane ?? "posts") === "posts") {
+        const thread = threads.get(message.threadId);
+        if (thread) thread.push(message);
+        else threads.set(message.threadId, [message]);
+      }
     // History loads newest first, so once a post's first message has loaded, so have all its replies.
     // Until then the post belongs above Load earlier messages.
     for (const [threadId, thread] of threads) {
