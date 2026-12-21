@@ -1,10 +1,67 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import {
+  AccountStoreMismatch,
+  checkAccountStore,
+} from "../../packages/workspace-auth/src/accountStore.ts";
 
-export function relayInitializationRequired(config, dataDirectory, continuityDirectory) {
+// A rolling update can have an active writer. Check identity only, without taking
+// its exclusive lock or comparing stamps sampled on opposite sides of a commit.
+export function pairedRelayMatches(config, data, continuity, namespace) {
+  try {
+    const record = JSON.parse(readFileSync(config, "utf8"));
+    const relay = join(data, "sync-relay.sqlite");
+    const history = join(continuity, "history");
+    if (
+      record.version !== 1 ||
+      record.namespace !== namespace ||
+      !Number.isSafeInteger(record.generation) ||
+      record.generation < 1 ||
+      record.relayPath !== relay ||
+      record.continuityDirectory !== history
+    )
+      return false;
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+    function matches(path, table) {
+      const uri = pathToFileURL(path);
+      // A normal read of a cold WAL database can create sidecars. Read the fixed lock
+      // identity and cold files directly, but include outstanding WAL in a live read.
+      if (table === "deployment" || !existsSync(path + "-wal"))
+        uri.searchParams.set("immutable", "1");
+      const db = new DatabaseSync(uri.href, { readOnly: true });
+      try {
+        const rows = db.prepare(`SELECT * FROM ${table} LIMIT 2`).all();
+        return (
+          rows.length === 1 &&
+          rows[0].namespace === namespace &&
+          (table === "deployment" ||
+            (rows[0].singleton === 1 && rows[0].generation === record.generation))
+        );
+      } finally {
+        db.close();
+      }
+    }
+    return (
+      matches(join(history, "lock.sqlite"), "deployment") &&
+      matches(join(history, "continuity.sqlite"), "continuity") &&
+      matches(relay, "sync_relay_continuity")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function relayInitializationRequired(config, dataDirectory, continuityDirectory, namespace) {
+  if (namespace !== undefined) {
+    if (pairedRelayMatches(config, dataDirectory, continuityDirectory, namespace)) return false;
+    throw new Error(
+      "Paired recovery requires the original relay deployment. Never initialize a replacement.",
+    );
+  }
   if (existsSync(config)) return false;
   if (
     [dataDirectory, continuityDirectory].some((directory) => readdirSync(directory).length !== 0)
@@ -70,6 +127,7 @@ export async function accountsSchemaState(client) {
 }
 
 async function checkAccounts() {
+  if (!process.env.POSTGRES_URL) throw new Error("Set the account database connection.");
   const { default: pg } = await import("pg");
   const client = new pg.Client({
     connectionString: process.env.POSTGRES_URL,
@@ -77,7 +135,13 @@ async function checkAccounts() {
   });
   await client.connect();
   try {
-    console.log(await accountsSchemaState(client));
+    const namespace = process.env.DOHC_RECOVERY_NAMESPACE;
+    await checkAccountStore(client, namespace);
+    console.log(namespace === undefined ? await accountsSchemaState(client) : "paired");
+  } catch (error) {
+    if (!(error instanceof AccountStoreMismatch)) throw error;
+    console.log("mismatch");
+    throw error;
   } finally {
     await client.end();
   }
@@ -105,7 +169,14 @@ async function main(action) {
   };
   if (action === "initialize") {
     const config = "/continuity/deployment.json";
-    if (relayInitializationRequired(config, "/data", "/continuity")) {
+    if (
+      relayInitializationRequired(
+        config,
+        "/data",
+        "/continuity",
+        process.env.DOHC_RECOVERY_NAMESPACE,
+      )
+    ) {
       const result = spawnSync(
         process.execPath,
         [

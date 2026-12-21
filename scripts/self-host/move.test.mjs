@@ -116,7 +116,7 @@ function relayCheck(script, present) {
     statSync: (path) => (present.has(path) ? {} : undefined),
     readdirSync: (folder) => [...present].filter((path) => path.startsWith(`${folder}/`)),
   };
-  const process = { exitCode: 0 },
+  const process = { exitCode: 0, env: {} },
     output = [];
   new Function("require", "process", "console", script)(
     (name) => {

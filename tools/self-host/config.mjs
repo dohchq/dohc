@@ -27,6 +27,17 @@ export function readSettings(path = ".env.self-host") {
 
 export function validateSettings(settings) {
   const errors = [];
+  if (
+    settings.DOHC_RECOVERY_NAMESPACE !== undefined &&
+    (!settings.DOHC_POSTGRES_HOST ||
+      !settings.DOHC_DATA_DIRECTORY ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(
+        settings.DOHC_RECOVERY_NAMESPACE,
+      ))
+  )
+    errors.push(
+      "DOHC_RECOVERY_NAMESPACE requires the original lowercase relay UUID, external Postgres and the data disk.",
+    );
   for (const name of [
     "DOHC_RELAY_APP_PUBLICATIONS",
     "DOHC_RELAY_AUTOMATIONS",
@@ -681,7 +692,9 @@ export const relayDeploymentCheck =
   "const missing=['/continuity/deployment.json','/data/sync-relay.sqlite'].filter(path=>!exists(path));" +
   "if(missing.length)console.error('Missing '+missing.join(', '));" +
   `const holding=Object.entries(${JSON.stringify(diskFolders)}).filter(([path])=>fs.readdirSync(path).length).map(([,folder])=>folder);` +
-  "console.log(JSON.stringify({deployment:!missing.length,holding}));";
+  "const namespace=process.env.DOHC_RECOVERY_NAMESPACE;" +
+  "const paired=namespace!==undefined && !missing.length && require('/app/tools/self-host/entrypoint.mjs').pairedRelayMatches('/continuity/deployment.json','/data','/continuity',namespace);" +
+  "console.log(JSON.stringify({deployment:!missing.length,holding,paired}));";
 
 /** `docker(args)` returns `{status, stdout, stderr}`. */
 export function composeConfig(envFile, settings, docker) {
@@ -689,7 +702,13 @@ export function composeConfig(envFile, settings, docker) {
   // Compose config contains secrets. Never include its output in errors.
   if (result.status !== 0)
     throw new Error("Docker Compose could not read the deployment configuration.");
-  return JSON.parse(result.stdout);
+  const config = JSON.parse(result.stdout);
+  const namespace = settings.DOHC_RECOVERY_NAMESPACE;
+  for (const name of ["postgres-migrate", "relay-initialize", "workspace-api", "sync-relay"]) {
+    if ((config.services?.[name]?.environment?.DOHC_RECOVERY_NAMESPACE ?? undefined) !== namespace)
+      throw new Error("Recovery pairing must match the deployment settings on all four services.");
+  }
+  return config;
 }
 
 /** Returns undefined only when Docker reports that the volume does not exist. */
@@ -727,6 +746,8 @@ export function dataDiskVolumeErrors(config, docker) {
  * Without a data disk, relay-initialize reads the image's empty /host-data and /snapshots, so only the relay's own volumes count.
  */
 export function relayDeploymentError(envFile, settings, docker, firstStart) {
+  if (firstStart && settings.DOHC_RECOVERY_NAMESPACE !== undefined)
+    return "Paired recovery cannot create a new relay deployment. Remove --first-start.";
   const { status, stdout } = docker(
     composeArgs(
       envFile,
@@ -761,6 +782,8 @@ export function relayDeploymentError(envFile, settings, docker, firstStart) {
   const relayData = result.holding.some(
     (folder) => folder === "sync-relay" || folder === "continuity",
   );
+  if (settings.DOHC_RECOVERY_NAMESPACE !== undefined && result.paired !== true)
+    return "The mounted relay or its continuity does not match the recovery settings. Keep the services stopped.";
   if (firstStart) {
     if (!result.holding.length) return "";
     if (!directory)
@@ -809,7 +832,10 @@ export function accountsDatabaseError(envFile, settings, config, docker) {
     );
     const result = status === 0 ? stdout?.trim() : undefined,
       database = `${settings.POSTGRES_DB} on ${settings.DOHC_POSTGRES_HOST}`;
-    if (result === "present") return "";
+    if (result === (settings.DOHC_RECOVERY_NAMESPACE === undefined ? "present" : "paired"))
+      return "";
+    if (stdout?.trim() === "mismatch" || result === "present" || result === "paired")
+      return "The account store or release does not match the recovery settings. Keep the services stopped and verify the deployment.";
     if (result === "missing")
       return `Database ${database} holds no dohc accounts. Check DOHC_POSTGRES_HOST and POSTGRES_DB, or restore the database from your provider's backup. ${lostAccounts}`;
     return `Could not check database ${database}. Check that Docker is running and that its host, port, user, password and DOHC_POSTGRES_CA_FILE are correct, then try again.`;

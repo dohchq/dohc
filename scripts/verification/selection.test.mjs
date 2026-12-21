@@ -154,6 +154,7 @@ test("canonical repository checks include every script contract except the Docke
     ].map(([path]) => path),
   );
   const optIn = new Set([
+    "scripts/self-host/accounts.docker.test.mjs",
     "scripts/self-host/recovery.docker.test.mjs",
     "scripts/self-host/drill.docker.test.mjs",
     "scripts/self-host/snapshot.docker.test.mjs",

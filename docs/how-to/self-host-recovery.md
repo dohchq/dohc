@@ -418,6 +418,38 @@ Retries use the original visitor, published operation, input and request key. Bo
 This exercises relay storage and request handlers with test identities. It does not exercise sign-in, the Compose wrapper, a native live host, automation copies, provider backups or physical disk failure.
 Keep the [host move](#move-to-a-new-host) and deployment health checks separate.
 
+### Rehearse sign-in and account identity
+
+Use a disposable checkout and a local Docker engine with `postgres:17-alpine` already present.
+The drill starts the built account service and relay on loopback, captures email locally and uses a new temporary database.
+From the checkout root, run
+
+```sh
+pnpm --filter @dohc/app-backend-runtime build
+pnpm --filter @dohc/workspace-api build
+pnpm --filter @dohc/sync-relay build
+DOHC_RECOVERY_DRILL=1 node --test scripts/self-host/accounts.docker.test.mjs
+```
+
+Require a pass with no skips. The owner signs in on two devices through the desktop device flow, stores a file and ends one session.
+The retained-disk restart and the replacement from a stopped copy must each reject the removed device and return the file to both the remaining device and a new sign-in.
+The relay must refuse to start with its continuity folder or the history inside it missing or empty.
+The drill never starts a service against the older account copy. It checks that copy separately and finds the ended session still present.
+
+**Identity and freshness need separate evidence.** The experimental pairing check is for this isolated rehearsal.
+It requires a data disk and a direct connection to external Postgres with the account tables in `public`.
+The fixture records the existing relay namespace independently, places it in `DOHC_RECOVERY_NAMESPACE` and inserts it once into the account database's `public.dohc_recovery_binding` table.
+The normal first start never enrolls a database. Standalone deployments need no setting or table.
+Once enrolled, keep the matching release, setting, disk and account database together. Never use a transaction pooler that can change databases under a connection.
+
+Before migration the release checks the mounted record against the relay database, continuity database and deployment lock.
+Migration and both services check the account store before use, including each new service connection.
+If a check fails, keep traffic closed. Verify the release, original namespace, mount and database from independent records.
+Do not replace the binding, run a first start or change the setting to match an unfamiliar disk.
+An earlier database copy can pass the identity check while restoring access that someone removed.
+Require independent proof of the latest account commits and fence the old writer and its existing connections before any cutover.
+The stopped copy in this drill simulates replacement on one machine. It proves neither synchronous replication nor recovery from physical disk loss.
+
 ## Upgrade without rolling back authority
 
 Save an online relay snapshot (and an online `pg_dump` if you use the bundled Postgres database) before upgrading.

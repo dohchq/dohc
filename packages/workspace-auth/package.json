@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./accountStore": "./src/accountStore.ts",
     "./appAuth": "./src/appAuth.ts",
     "./betterAuth": "./src/betterAuth.ts",
     "./session": "./src/session.ts",

@@ -449,6 +449,8 @@ function checkFolders(settings, mount, host) {
 
 /** A first start creates a new relay deployment. Under Drive's existing accounts, none of them could open their workspaces. */
 async function checkNoAccounts(options, settings, config, host) {
+  if (settings.DOHC_RECOVERY_NAMESPACE !== undefined)
+    throw new Error("Paired recovery cannot start a new deployment.");
   const result = await host.run(
     "docker",
     config.composeArgs(
@@ -465,6 +467,8 @@ async function checkNoAccounts(options, settings, config, host) {
   );
   const state = result.status === 0 ? result.stdout.trim() : undefined,
     database = `${settings.POSTGRES_DB} on ${settings.DOHC_POSTGRES_HOST}`;
+  if (result.stdout?.trim() === "mismatch" || state === "paired")
+    throw new Error("The account store is paired with an existing deployment. Keep it stopped.");
   if (state === "present") {
     throw new Error(
       `Database ${database} already holds dohc accounts, so this is not the deployment's first start. ` +

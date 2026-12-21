@@ -370,7 +370,15 @@ test("start runs a first start only when asked, and every other start as a norma
 });
 
 test("a first start refuses a database that already holds accounts, or one it cannot check, before the release runs", async () => {
+  const paired = driveHost({ settings: { ...baseSettings(), DOHC_RECOVERY_NAMESPACE: uuid } });
+  await assert.rejects(
+    runDrive(options("start", { firstStart: true }), paired.host),
+    /Paired recovery/,
+  );
+  assert.ok(!paired.calls.some(accountsCheck));
   for (const [accounts, message] of [
+    ["mismatch", /account store is paired/],
+    ["paired", /account store is paired/],
     [
       "present",
       /already holds dohc accounts.*run start without --first-start.*Recover from total loss/,
