@@ -1232,8 +1232,12 @@ pub const MAX_AGENT_REQUESTERS: usize = 64;
 pub enum AgentReader {
     /// The agent of a run dohc dispatched, which must still be running.
     Run { run_id: String },
-    /// An agent that gave no name. It shares one place in each thread.
-    Unnamed,
+    /// An agent that gave no name. It shares one place in each thread. Like
+    /// an agent you run, only its person's posts ask it.
+    Unnamed {
+        requesters: Vec<String>,
+        unattributed_counts: bool,
+    },
     /// An agent you run on this computer. Only its person's posts ask it:
     /// a post by one of `requesters`, or a post with no account when
     /// `unattributed_counts` is set.
@@ -1246,43 +1250,84 @@ pub enum AgentReader {
 }
 
 impl AgentReader {
-    /// Check a connected reader's id, handle, and accounts. The handle is
-    /// stored as mentions store it.
+    /// Check a reader's id, handle, and accounts. The handle is stored as
+    /// mentions store it.
     pub fn normalized(self) -> Result<Self, DomainError> {
-        let AgentReader::Connected {
-            agent_id,
-            handle,
-            requesters,
-            unattributed_counts,
-        } = self
-        else {
-            return Ok(self);
-        };
-        if !is_agent_id(&agent_id) {
-            return Err(DomainError::InvalidInput {
-                reason: "an agent you run is named by a valid id",
-            });
-        }
-        if requesters.len() > MAX_AGENT_REQUESTERS {
-            return Err(DomainError::InvalidInput {
-                reason: "an agent you run has too many requesters",
-            });
-        }
-        let mut accounts = Vec::<String>::with_capacity(requesters.len());
-        for requester in &requesters {
-            if let Some(account) = normalize_author_user_id(Some(requester))?
-                && !accounts.contains(&account)
-            {
-                accounts.push(account);
+        match self {
+            AgentReader::Run { .. } => Ok(self),
+            AgentReader::Unnamed {
+                requesters,
+                unattributed_counts,
+            } => Ok(AgentReader::Unnamed {
+                requesters: normalized_requesters(&requesters)?,
+                unattributed_counts,
+            }),
+            AgentReader::Connected {
+                agent_id,
+                handle,
+                requesters,
+                unattributed_counts,
+            } => {
+                if !is_agent_id(&agent_id) {
+                    return Err(DomainError::InvalidInput {
+                        reason: "an agent you run is named by a valid id",
+                    });
+                }
+                Ok(AgentReader::Connected {
+                    agent_id,
+                    handle: normalize_mention_handle(&handle)?,
+                    requesters: normalized_requesters(&requesters)?,
+                    unattributed_counts,
+                })
             }
         }
-        Ok(AgentReader::Connected {
-            agent_id,
-            handle: normalize_mention_handle(&handle)?,
-            requesters: accounts,
-            unattributed_counts,
-        })
     }
+
+    /// The handle that asks this reader, and the accounts whose posts ask it.
+    fn requester_rule(&self) -> Option<(&str, &[String], bool)> {
+        match self {
+            AgentReader::Run { .. } => None,
+            AgentReader::Unnamed {
+                requesters,
+                unattributed_counts,
+            } => Some(("agent", requesters, *unattributed_counts)),
+            AgentReader::Connected {
+                handle,
+                requesters,
+                unattributed_counts,
+                ..
+            } => Some((handle, requesters, *unattributed_counts)),
+        }
+    }
+}
+
+/// At most 64 accounts, each kept once.
+fn normalized_requesters(requesters: &[String]) -> Result<Vec<String>, DomainError> {
+    if requesters.len() > MAX_AGENT_REQUESTERS {
+        return Err(DomainError::InvalidInput {
+            reason: "an agent you run has too many requesters",
+        });
+    }
+    let mut accounts = Vec::<String>::with_capacity(requesters.len());
+    for requester in requesters {
+        if let Some(account) = normalize_author_user_id(Some(requester))?
+            && !accounts.contains(&account)
+        {
+            accounts.push(account);
+        }
+    }
+    Ok(accounts)
+}
+
+/// The post in `alias` is its reader's person's, by one of the accounts in
+/// the JSON array `accounts` or with no account when `counts` is 1, and came
+/// from no CLI or app.
+fn by_requester(alias: &str, accounts: &str, counts: &str) -> String {
+    format!(
+        "{alias}.author_kind = 'human' AND {alias}.origin IS NULL \
+         AND ({alias}.author_user_id IN (SELECT value FROM json_each({accounts})) \
+           OR ({alias}.author_user_id IS NULL AND {counts} = 1))"
+    )
 }
 
 /// Whose place in a thread an agent read uses: the agent of the run, which must
@@ -1295,7 +1340,7 @@ fn agent_reader(
 ) -> Result<String, DomainError> {
     let run_id = match reader {
         AgentReader::Run { run_id } => run_id,
-        AgentReader::Unnamed => return Ok(OUTSIDE_RUN_READER.to_owned()),
+        AgentReader::Unnamed { .. } => return Ok(OUTSIDE_RUN_READER.to_owned()),
         AgentReader::Connected { agent_id, .. } => return Ok(agent_id.clone()),
     };
     conn.query_row(
@@ -1329,11 +1374,12 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
             "FROM chat_dispatch_ledger l \
              JOIN chat_messages m ON m.workspace_id = l.workspace_id \
                AND m.thread_id = l.thread_id AND m.message_id = l.trigger_message_id",
-            "l.workspace_id = ?1 AND l.agent_id = ?2",
+            "l.workspace_id = ?1 AND l.agent_id = ?2".to_owned(),
         ),
-        // A plain @agent no agent was woken for, and a person's reply in a
-        // thread an unnamed agent posted in. Agent chats belong to their agents.
-        AgentReader::Unnamed => (
+        // A plain @agent no agent was woken for, and a reply in a thread an
+        // unnamed agent posted in, each by its person and not from the CLI or
+        // an app. Agent chats belong to their agents.
+        AgentReader::Unnamed { .. } => (
             format!(
                 "WITH posted AS MATERIALIZED ( \
                    SELECT thread_id, MIN(message_order) AS first_order FROM chat_messages \
@@ -1361,8 +1407,10 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
                  AND m.thread_id = candidate.thread_id",
-            "NOT (m.author_kind = 'agent' AND m.author_agent_id IS NULL) \
-             AND c.kind IS NOT 'agent'",
+            format!(
+                "{} AND c.kind IS NOT 'agent'",
+                by_requester("m", "?10", "?11")
+            ),
         ),
         // Its chat, a mention of its handle, and a reply in a thread it
         // posted in, each by its person and not from the CLI or an app.
@@ -1403,9 +1451,7 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
                  AND m.thread_id = candidate.thread_id",
-            "m.author_kind = 'human' AND m.origin IS NULL \
-             AND (m.author_user_id IN (SELECT value FROM json_each(?10)) \
-               OR (m.author_user_id IS NULL AND ?11 = 1))",
+            by_requester("m", "?10", "?11"),
         ),
     };
     let columns = if detail {
@@ -5217,13 +5263,8 @@ impl<'a> LinkedChatStore<'a> {
             let mut stmt = conn
                 .prepare_cached(&sql)
                 .map_err(DomainError::sql_corrupt)?;
-            let rows = match &reader {
-                AgentReader::Connected {
-                    handle,
-                    requesters,
-                    unattributed_counts,
-                    ..
-                } => {
+            let rows = match reader.requester_rule() {
+                Some((handle, requesters, unattributed_counts)) => {
                     let requesters =
                         serde_json::to_string(requesters).expect("a list of accounts serializes");
                     stmt.query_map(
@@ -5238,12 +5279,12 @@ impl<'a> LinkedChatStore<'a> {
                             thread_id,
                             handle,
                             requesters,
-                            i64::from(*unattributed_counts)
+                            i64::from(unattributed_counts)
                         ],
                         map,
                     )
                 }
-                AgentReader::Run { .. } | AgentReader::Unnamed => stmt.query_map(
+                None => stmt.query_map(
                     params![
                         workspace_id,
                         place,
@@ -5273,12 +5314,16 @@ impl<'a> LinkedChatStore<'a> {
     ) -> Result<Vec<AgentUnreadThreadRow>, DomainError> {
         validate_chat_page_limit(limit)?;
         let reader = reader.clone().normalized()?;
-        let skips_agent_chats = i64::from(reader == AgentReader::Unnamed);
+        let skips_agent_chats = i64::from(matches!(reader, AgentReader::Unnamed { .. }));
+        // An unnamed reader's unread thread ends with its person's post.
+        let (_, requesters, unattributed_counts) =
+            reader.requester_rule().unwrap_or(("", &[], false));
+        let requesters = serde_json::to_string(requesters).expect("a list of accounts serializes");
         let (has_after, after_created_at_ms, after_message_id) = chat_after(after);
         self.store.read_with(|conn| {
             let place = agent_reader(conn, workspace_id, &reader)?;
             let mut stmt = conn
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, \
                             t.updated_at_ms, t.channel_id, t.linked_object_id, \
                             t.linked_path_hint, t.linked_at_ms, t.lane, \
@@ -5316,8 +5361,10 @@ impl<'a> LinkedChatStore<'a> {
                          WHERE agent_chat.workspace_id = t.workspace_id \
                            AND agent_chat.channel_id = t.channel_id \
                            AND agent_chat.kind = 'agent')) \
+                       AND (?7 = 0 OR ({own})) \
                      ORDER BY latest.created_at_ms DESC, latest.message_id DESC LIMIT ?5",
-                )
+                    own = by_requester("latest", "?8", "?9")
+                ))
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
                 .query_map(
@@ -5328,7 +5375,9 @@ impl<'a> LinkedChatStore<'a> {
                         after_message_id,
                         limit,
                         place,
-                        skips_agent_chats
+                        skips_agent_chats,
+                        requesters,
+                        i64::from(unattributed_counts)
                     ],
                     |row| {
                         let thread = map_thread_row(row)?;

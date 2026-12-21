@@ -54,7 +54,9 @@ async function channel(adapter: ChatsLiveAdapter, name: string): Promise<string>
 }
 
 // The reader scenarios mirror the engine's tests in chats_agent_state.rs.
-const UNNAMED = { kind: "unnamed" as const };
+function unnamed(requesters: string[], unattributedCounts: boolean) {
+  return { kind: "unnamed" as const, requesters, unattributedCounts };
+}
 
 function terminal(requesters: string[], unattributedCounts: boolean) {
   return {
@@ -126,7 +128,7 @@ async function agentChats(adapter: ChatsLiveAdapter) {
 // requests an agent sees, not their order.
 async function requestIds(
   adapter: ChatsLiveAdapter,
-  reader: typeof UNNAMED | ReturnType<typeof terminal>,
+  reader: ReturnType<typeof unnamed> | ReturnType<typeof terminal>,
 ) {
   return (await adapter.listAgentUnreadRequests("workspace", reader))
     .map((row) => row.messageId)
@@ -157,7 +159,7 @@ describe("ChatsLiveAdapter", () => {
         "other @terminal",
         "reply",
       ]);
-      expect(await requestIds(adapter, UNNAMED)).toEqual([]);
+      expect(await requestIds(adapter, unnamed(["ada"], true))).toEqual([]);
     },
   );
 
@@ -174,6 +176,25 @@ describe("ChatsLiveAdapter", () => {
     expect(await requestIds(adapter, terminal(["me", "owner", "me"], false))).toEqual([
       "mine",
       "owners",
+    ]);
+  });
+
+  engineIt("asks an unnamed agent only with its person's posts", async () => {
+    const { adapter, post } = await readerFixture();
+    const { channel } = await agentChats(adapter);
+    await post(channel, "asks", "@agent mine", { userId: "me" });
+    await post(channel, "asks", "@agent theirs", { userId: "other" });
+    await post(channel, "asks", "@agent no-account", { userId: null });
+    await post(channel, "asks", "@agent from-cli", { userId: "me", origin: "cli" });
+    await post(channel, "posted", "hello", { kind: "agent" });
+    await post(channel, "posted", "their-reply", { userId: "other" });
+    await post(channel, "posted", "my-reply", { userId: "me" });
+
+    expect(await requestIds(adapter, unnamed(["me"], false))).toEqual(["@agent mine", "my-reply"]);
+    expect(await requestIds(adapter, unnamed(["me"], true))).toEqual([
+      "@agent mine",
+      "@agent no-account",
+      "my-reply",
     ]);
   });
 

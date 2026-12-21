@@ -1860,7 +1860,7 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
         &handle,
         &mut id,
         "chats.agentReadState.listUnreadRequests",
-        json!({ "reader": { "kind": "unnamed" } }),
+        json!({ "reader": { "kind": "unnamed", "requesters": ["me"], "unattributedCounts": true } }),
     )
     .await;
     assert_eq!(unnamed["requests"], json!([]));
@@ -1899,6 +1899,104 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     )
     .await;
     assert_eq!(unknown_field.code, ErrorCode::InvalidParams);
+    let no_person = call_error(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.agentReadState.listRequestsPage",
+        json!({ "reader": { "kind": "unnamed" } }),
+    )
+    .await;
+    assert_eq!(
+        no_person.code,
+        ErrorCode::InvalidParams,
+        "an unnamed reader names its person's accounts."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1, "rpc-unnamed-reader").await;
+    let mut id = 10;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "channel", "name": "Channel", "kind": "channel", "nowMs": 1 }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.threads.start",
+        json!({
+            "channelId": "channel", "threadId": "asks", "messageId": "first",
+            "authorKind": "human", "authorDisplayName": "Ada", "authorUserId": "ada",
+            "body": "@agent first", "nowMs": 10,
+        }),
+    )
+    .await;
+    for (message, user, at) in [("bobs", "bob", 20), ("second", "ada", 30)] {
+        call(
+            &transport,
+            &handle,
+            &mut id,
+            "chats.messages.send",
+            json!({
+                "threadId": "asks", "messageId": message, "authorKind": "human",
+                "authorDisplayName": "Ada", "authorUserId": user,
+                "body": format!("@agent {message}"), "nowMs": at,
+            }),
+        )
+        .await;
+    }
+    let reader = json!({ "kind": "unnamed", "requesters": ["ada"], "unattributedCounts": false });
+    let first = call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.agentReadState.listUnreadRequests",
+        json!({ "reader": reader, "pageLimit": 1 }),
+    )
+    .await;
+    assert_eq!(first["requests"][0]["messageId"], json!("first"));
+    let rest = call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.agentReadState.listUnreadRequests",
+        json!({ "reader": reader, "pageLimit": 10, "cursor": first["nextCursor"] }),
+    )
+    .await;
+    assert_eq!(
+        rest["requests"]
+            .as_array()
+            .expect("requests")
+            .iter()
+            .map(|request| request["messageId"].clone())
+            .collect::<Vec<_>>(),
+        [json!("second")],
+        "another account's @agent does not ask an unnamed agent."
+    );
+    let mut someone_else = reader.clone();
+    someone_else["requesters"] = json!(["bob"]);
+    let refused = call_error(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.agentReadState.listUnreadRequests",
+        json!({ "reader": someone_else, "pageLimit": 1, "cursor": first["nextCursor"] }),
+    )
+    .await;
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        (ErrorCode::InvalidParams, "invalid-cursor"),
+        "a cursor from one unnamed reader is refused for another."
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

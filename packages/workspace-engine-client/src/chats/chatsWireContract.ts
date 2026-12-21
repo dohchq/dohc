@@ -297,7 +297,7 @@ type ChatMentionsParams = ChatPageParams & {
 // its agent from the run's record.
 type ChatAgentReaderParams =
   | (ChatsJsonObject & { kind: "run"; runId: string })
-  | (ChatsJsonObject & { kind: "unnamed" })
+  | (ChatsJsonObject & { kind: "unnamed"; requesters: string[]; unattributedCounts: boolean })
   | (ChatsJsonObject & {
       kind: "connected";
       agentId: string;

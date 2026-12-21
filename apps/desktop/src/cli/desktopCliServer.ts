@@ -931,6 +931,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       dispatchStore: agentDispatchStoreHandleFor(workspace).store,
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
+      requesters: workspaceRequesters(workspace),
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
       ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
       ...(shareId && dependencies.saveReceivedFile

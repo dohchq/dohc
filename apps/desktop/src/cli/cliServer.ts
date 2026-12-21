@@ -609,6 +609,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   // The agent you run that the request named, checked against this
   // computer's settings. Absent for every other caller.
   connected?: CliConnectedAgent;
+  // The accounts this computer's person posts as here, as an agent you run
+  // reads them. Only their posts ask an unnamed agent; absent, none do.
+  requesters?: Pick<CliConnectedAgent, "requesters" | "unattributedCounts">;
   // The run dohc dispatched that this request proved it is, with the run's
   // secret. The socket sets it per request; without it, the request is no run's.
   run?: CliRunCaller;
@@ -1271,7 +1274,9 @@ function chatAgentReader(context: CliWorkspaceContext, runId: string | null): Ch
       unattributedCounts: connected.unattributedCounts,
     };
   }
-  return runId === null ? { kind: "unnamed" } : { kind: "run", runId };
+  if (runId !== null) return { kind: "run", runId };
+  const { requesters = [], unattributedCounts = false } = context.requesters ?? {};
+  return { kind: "unnamed", requesters, unattributedCounts };
 }
 
 async function markShownThreadRead(

@@ -1095,11 +1095,12 @@ interface ChatAgentReadState {
 // Which agent reads, and so which place in each thread moves. A run dohc
 // dispatched reads as its agent while it runs. Unnamed agents share one place
 // and do not read agent chats. An agent you run reads its chat, mentions of
-// its handle, and threads it posted in, where only its person asks it: a post
-// by one of `requesters`, or a post with no account when `unattributedCounts`.
+// its handle, and threads it posted in. For it and for unnamed agents only
+// their person asks: a post by one of `requesters`, or a post with no account
+// when `unattributedCounts`.
 export type ChatAgentReader =
   | { kind: "run"; runId: string }
-  | { kind: "unnamed" }
+  | { kind: "unnamed"; requesters: string[]; unattributedCounts: boolean }
   | {
       kind: "connected";
       agentId: string;

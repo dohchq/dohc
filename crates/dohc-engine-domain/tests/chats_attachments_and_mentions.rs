@@ -294,7 +294,13 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         unread(&mut store, "run-1", Some((20, "direct".to_owned()))).expect("requests"),
         vec!["asks-both"]
     );
-    read(&mut store, AgentReader::Unnamed);
+    read(
+        &mut store,
+        AgentReader::Unnamed {
+            requesters: Vec::new(),
+            unattributed_counts: true,
+        },
+    );
     assert_eq!(
         unread(&mut store, "run-1", None).expect("requests"),
         vec!["direct", "asks-both"],

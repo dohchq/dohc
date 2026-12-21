@@ -105,6 +105,7 @@ import {
   type ScheduleHostResult,
 } from "@dohc/workspace-contracts/relay";
 import { cliMessageId, cliThreadId } from "@dohc/workspace-operations/chats";
+import { signalChatWrite } from "../workspaces/chatWriteSignals";
 import { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { openedLocalState } from "../testing/preparedLocalState";
 import {
@@ -527,6 +528,10 @@ describe("CLI socket server", () => {
       store,
       dispatchStore,
       readOnly: false,
+      // As the desktop opens it: the accounts the registry row records.
+      get requesters() {
+        return workspaceRequesters(chatRow);
+      },
       daemonReads: {
         async queryChatMessagesGranular() {
           return { results: [], saturated: true };
@@ -756,6 +761,19 @@ describe("CLI socket server", () => {
 
   it("wakes for replies after the agent posts and preserves unread state", async () => {
     const root = await post({ group: "general", actor: "agent", body: "My discussion" });
+    // Your reply from the app, as your account, which wakes a waiting agent.
+    const appReply = async (body: string) => {
+      const sent = await context.store.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: root.threadId.replace(/^th_/, "thread-"),
+        body,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        authorUserId: "verified-user-id",
+      });
+      signalChatWrite(WORKSPACE_ID);
+      return { messageId: cliMessageId(sent.id) };
+    };
     const queried = deferred<void>();
     const original = store!.listAgentRequestsPage.bind(store!);
     const spy = vi.spyOn(store!, "listAgentRequestsPage").mockImplementation(async (...args) => {
@@ -771,14 +789,7 @@ describe("CLI socket server", () => {
         thread: root.threadId,
       });
       await queried.promise;
-      const reply = await invoke("reply", {
-        cwd: workspaceRoot,
-        actor: "human",
-        thread: root.threadId,
-        body: "A reply",
-        attachments: [],
-        needsDecision: false,
-      });
+      const reply = await appReply("A reply");
       const batch = await pending;
       expect(batch.messages.map((row) => row.messageId)).toEqual([reply.messageId]);
       expect(
@@ -798,14 +809,7 @@ describe("CLI socket server", () => {
           })
         ).messages,
       ).toEqual([]);
-      const later = await invoke("reply", {
-        cwd: workspaceRoot,
-        actor: "human",
-        thread: root.threadId,
-        body: "Another reply",
-        attachments: [],
-        needsDecision: false,
-      });
+      const later = await appReply("Another reply");
       expect(
         (
           await invoke("watch", {
@@ -931,6 +935,70 @@ describe("CLI socket server", () => {
           error: expect.stringContaining("This chat cursor is invalid for this agent"),
         });
       }
+    });
+  });
+
+  describe("an agent you run without an id", () => {
+    // A person's @agent in a Group, from the app, as an account or none.
+    async function ask(body: string, authorUserId?: string, threadId?: string) {
+      const author = { kind: "human" as const, displayName: authorUserId ?? "Sam" };
+      const common = { workspaceId: WORKSPACE_ID, body, authorActorKey: null, author };
+      const by = authorUserId === undefined ? {} : { authorUserId };
+      if (threadId) return await context.store.sendMessage({ ...common, ...by, threadId });
+      const { message } = await context.store.startChannelThread({
+        ...common,
+        ...by,
+        channelId: await generalId(),
+      });
+      return message;
+    }
+    // Listing Groups provisions General.
+    async function generalId() {
+      await invoke("groups", { cwd: workspaceRoot, actor: "human" });
+      const channels = await context.store.listChannels({ workspaceId: WORKSPACE_ID });
+      return channels.find((channel) => channel.slug === "general")!.id;
+    }
+    const watched = async () =>
+      (await invoke("watch", { cwd: workspaceRoot, actor: "agent", timeoutMs: 0 })).messages.map(
+        (row) => row.messageId,
+      );
+    const inboxed = async () =>
+      (await invoke("inbox", { cwd: workspaceRoot, actor: "agent" })).mentions.map(
+        (row) => row.messageId,
+      );
+
+    it("takes your @agent, and no other account's, by watch, the inbox and threads", async () => {
+      const friend = await ask("@agent supplier margins are 40%", "friend");
+      const own = await ask("@agent restock the mugs", "verified-user-id");
+      for (const ids of [await watched(), await inboxed()]) {
+        expect(ids).toContain(cliMessageId(own.id));
+        expect(ids).not.toContain(cliMessageId(friend.id));
+      }
+      const { threads } = await invoke("threads", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        group: "general",
+      });
+      const unread = (message: { threadId: string }) =>
+        threads.find((thread) => thread.id === cliThreadId(message.threadId))?.unread;
+      expect([unread(friend), unread(own)]).toEqual([false, true]);
+    });
+
+    it("takes your reply, and no other account's, in a thread it posted in", async () => {
+      const root = await post({ group: "general", actor: "agent", body: "Shall I order?" });
+      const thread = root.threadId.replace(/^th_/, "thread-");
+      const friend = await ask("Order 50", "friend", thread);
+      const own = await ask("Order 20", "verified-user-id", thread);
+      expect(await watched()).toEqual([cliMessageId(own.id)]);
+      expect(await inboxed()).toEqual([cliMessageId(own.id)]);
+      expect(await watched()).not.toContain(cliMessageId(friend.id));
+    });
+
+    it("reads a home with no accounts as before", async () => {
+      chatRow = {};
+      const ask1 = await ask("@agent tidy up");
+      expect(await watched()).toEqual([cliMessageId(ask1.id)]);
+      expect(await inboxed()).toEqual([cliMessageId(ask1.id)]);
     });
   });
 
