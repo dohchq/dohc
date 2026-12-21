@@ -167,6 +167,7 @@ async function startInboxServer(options: { readOnly?: boolean } = {}) {
     agentRunSlot: () => null,
     anyAgentRun: () => false,
     anyRoomOrAutomationRun: () => false,
+    anyRoomRun: () => false,
     agentRunWorkspace: () => undefined,
     agentRunBySecret: () => null,
     connectedAgent: async () => null,

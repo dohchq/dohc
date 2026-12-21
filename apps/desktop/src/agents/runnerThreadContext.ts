@@ -1,4 +1,5 @@
 import type { AwaitableAgentDispatchStore } from "./awaitableAgentDispatchStore";
+import { roomThreadTitle } from "../workspaces/roomReads";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
 import type { CliShowThreadResult } from "@dohc/cli/protocol";
 import type {
@@ -37,8 +38,9 @@ interface RunnerThreadContextInput {
   readEarlier?: string;
   /**
    * Leaves out the messages a run may not read, such as other people's in a
-   * Room. Nothing then tells the run they exist: not a count, a way to read
-   * them, or a heading taken from one.
+   * Room. Nothing then tells the run they exist: not a count, a choice one
+   * made, or a heading taken from one. The run's chat reads leave them out
+   * too, so it can still read the earlier messages it may.
    */
   keep?: (message: ChatMessage) => boolean;
 }
@@ -145,7 +147,10 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
         state: decision.state,
         ...(decision.options ? { options: decision.options } : {}),
         ...(decision.optionDetails ? { optionDetails: decision.optionDetails } : {}),
-        ...(decision.chosenOption ? { chosenOption: decision.chosenOption } : {}),
+        ...(decision.chosenOption &&
+        (!decision.resolvedByMessageId || (readableIds?.has(decision.resolvedByMessageId) ?? true))
+          ? { chosenOption: decision.chosenOption }
+          : {}),
       },
     ]),
   );
@@ -154,7 +159,9 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
       dispatch,
       thread: {
         id: thread.id,
-        title: readable ? (channel?.name ?? "Room") : thread.title,
+        title: readable
+          ? roomThreadTitle(channel?.name ?? "Room", thread.createdAtMs)
+          : thread.title,
         group: channel
           ? {
               id: channel.id,
@@ -170,10 +177,9 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     });
     const omitted = total - shown.length;
     if (omitted <= 0) return markdown;
-    const readThem =
-      input.readEarlier && !readable
-        ? ` Read ${omitted === 1 ? "it" : "them"} with \`${input.readEarlier}\`.`
-        : "";
+    const readThem = input.readEarlier
+      ? ` Read ${omitted === 1 ? "it" : "them"} with \`${input.readEarlier}\`.`
+      : "";
     const note = inThread
       ? `This request was asked in a thread of this conversation, so only that thread is shown. ${omitted} other ${omitted === 1 ? "message isn't" : "messages aren't"} shown.${readThem}`
       : `${omitted} earlier ${omitted === 1 ? "message in this thread isn't" : "messages in this thread aren't"} shown.${readThem}`;

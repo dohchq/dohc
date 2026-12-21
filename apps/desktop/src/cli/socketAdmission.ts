@@ -39,6 +39,7 @@ import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
+import { roomRunReads } from "../workspaces/roomReads";
 import type {
   CliRegistryWorkspace,
   CliRunCaller,
@@ -794,8 +795,18 @@ async function openForCaller(
     slot,
     personId: options.localPersonId(),
   });
+  // While a Room's run works in any home on this computer, every Room in every
+  // home reads as a Room's run may read it, for every caller, including agents
+  // you run. Without the rule for which messages that is, a Room reads as empty.
+  let own: ReturnType<NonNullable<CliServerOptions["ownRoomMessage"]>> | undefined;
+  const roomReads =
+    options.anyRoomRun() &&
+    roomRunReads(opened.store, workspace.workspaceId, (message) =>
+      (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
+    );
   const context = {
     ...opened,
+    ...(roomReads && { store: roomReads.store, roomReads }),
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,

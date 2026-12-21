@@ -721,6 +721,7 @@ async function socket(verb: string, test: SocketCase) {
       return null;
     },
     agentRunSlot: () => null,
+    anyRoomRun: () => false,
     agentRunWorkspace: () => undefined,
     agentRunBySecret: () => null,
     agentSecretHashes: async () => ({ hashes: [] }),

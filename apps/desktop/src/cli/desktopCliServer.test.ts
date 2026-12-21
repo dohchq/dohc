@@ -314,6 +314,7 @@ function fixture(
     notices: vi.fn(async () => []),
     anyAgentRun: vi.fn(() => false),
     anyRoomOrAutomationRun: vi.fn(() => false),
+    anyRoomRun: vi.fn(() => false),
     agentSecretHashes: vi.fn(async () => ({ hashes: [] })),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {
@@ -391,6 +392,7 @@ function fixture(
       engineCaptureFor: vi.fn(() => currentCapture),
       queueCloudSync: vi.fn(),
       agentRunSlot: vi.fn((): AgentRunSlot => null),
+      ownRoomMessage: vi.fn(() => () => false),
       agentRunWorkspace: vi.fn(() => undefined),
       agentRunBySecret: vi.fn((): AgentRunSlot => null),
       getStatus: vi.fn(() => ({
@@ -509,6 +511,18 @@ function fixture(
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+it("gives the CLI the rule for which Room messages a Room's run may read", async () => {
+  const f = fixture();
+  const owner = (message: { authorUserId?: string }) => message.authorUserId === "owner";
+  f.dependencies.activity.ownRoomMessage = vi.fn(() => owner);
+  await f.create().startDesktopCliServer();
+  const keep = f.options().ownRoomMessage?.("workspace");
+  const author = { kind: "human", displayName: "Ana" } as const;
+  expect(keep?.({ author, authorUserId: "owner" })).toBe(true);
+  expect(keep?.({ author, authorUserId: "ana" })).toBe(false);
+  expect(f.dependencies.activity.ownRoomMessage).toHaveBeenCalledWith("workspace");
+});
 
 describe("desktop CLI workspace context", () => {
   it("binds sync stop to the registered workspace and fences a retired attachment", async () => {

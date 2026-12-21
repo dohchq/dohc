@@ -368,6 +368,7 @@ interface DesktopCliServerDependencies<State> {
     > | null;
     queueCloudSync(workspaceId: string): void;
     agentRunSlot(workspaceId: string): AgentRunSlot;
+    ownRoomMessage: NonNullable<CliServerOptions["ownRoomMessage"]>;
     agentRunWorkspace(runId: string): string | undefined;
     agentRunBySecret(runSecret: string): AgentRunSlot;
     getStatus(
@@ -479,6 +480,8 @@ interface DesktopCliServerDependencies<State> {
   anyAgentRun(): boolean;
   /** Whether a Room run or an automation-chained run is active in any workspace (main.ts). */
   anyRoomOrAutomationRun(): boolean;
+  /** Whether a Room's run is active in any workspace (main.ts). */
+  anyRoomRun(): boolean;
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
   agentSetup?: CliServerOptions["agentSetup"];
   updates?: CliServerOptions["updates"];
@@ -1816,6 +1819,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.agentCommented ? { agentCommented: dependencies.agentCommented } : {}),
       anyAgentRun: dependencies.anyAgentRun,
       anyRoomOrAutomationRun: dependencies.anyRoomOrAutomationRun,
+      anyRoomRun: dependencies.anyRoomRun,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.updates ? { updates: dependencies.updates } : {}),
       // Each declared read runs in the workspace the request resolved to.
@@ -1837,6 +1841,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       localUserDisplayName,
       localPersonId,
       agentRunSlot: (workspaceId) => activity.agentRunSlot(workspaceId),
+      ownRoomMessage: (workspaceId) => activity.ownRoomMessage(workspaceId),
       ...(dependencies.browser ? { browser: dependencies.browser } : {}),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),

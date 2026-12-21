@@ -60,6 +60,7 @@ import {
   type RoomBuild,
 } from "./canvas";
 import { shareCanvas } from "./shareCanvas";
+import type { RoomRunReads } from "../workspaces/roomReads";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -613,6 +614,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   run?: CliRunCaller;
   // Like writer.agent.depth, a restriction even if a caller omits the run secret.
   inRoomRun?: boolean;
+  // While a Room's run works here: which chat rows its reads may show.
+  roomReads?: Pick<RoomRunReads, "visible" | "heading">;
   // Proven automation-chained run (depth > 0), even when targeting another workspace.
   chainedRun?: boolean;
   // The live run authenticated by the caller's runSecret, even when the request
@@ -895,10 +898,16 @@ export interface CliServerOptions {
   // The run holding the workspace's run slot, or null. A request's writer
   // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
+  // Which messages a Room's run may read in its Room. Without it, none.
+  ownRoomMessage?(
+    workspaceId: string,
+  ): (message: Pick<ChatMessage, "author" | "authorUserId">) => boolean;
   // Whether an agent run is active in any workspace on this computer.
   anyAgentRun(): boolean;
   // Whether a Room run or an automation-chained run is active in any workspace.
   anyRoomOrAutomationRun(): boolean;
+  // Whether a Room's run is active in any workspace on this computer.
+  anyRoomRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
   browser?(): CliBrowser | undefined;
   agentRunWorkspace(runId: string): string | undefined;
@@ -2880,7 +2889,12 @@ async function dispatchWorkspace(
       if (!options.notices) throw new CliCommandError("Notices are unavailable.");
       // Only where a row opens is a path. Its title and text stay as sent.
       const paths = await callerPaths(context, request.args.cwd);
-      const notices = await options.notices(context.workspaceId);
+      const notices = await roomRows(
+        await options.notices(context.workspaceId),
+        context.roomReads,
+        ({ opens }) =>
+          opens?.to === "chat" ? { threadId: opens.thread, messageId: opens.message } : undefined,
+      );
       return {
         notices: notices.map(({ opens, ...notice }) => ({
           ...notice,
@@ -4910,6 +4924,75 @@ async function dispatchDeclaredRead(
   return paths ? paths.result(answer) : answer;
 }
 
+// The rows a Room's run may read: outside every Room, or from a message in one it may read.
+async function roomRows<T>(
+  rows: T[],
+  room: CliWorkspaceContext["roomReads"],
+  chat: (row: T) => { threadId?: string; messageId?: string } | undefined,
+): Promise<T[]> {
+  if (!room) return rows;
+  const shown = await Promise.all(
+    rows.map(async (row) => {
+      const at = chat(row);
+      return at?.threadId ? await room.visible(at.threadId, at.messageId) : true;
+    }),
+  );
+  return rows.filter((_, index) => shown[index]);
+}
+
+type ChatRow = { kind?: string; threadId?: string; messageId?: string };
+const chatRow = (row: ChatRow) => (row.kind === undefined || row.kind === "chat" ? row : undefined);
+
+// A chat read's answer as a Room's run may read it: chat links, file mentions,
+// and search hits with their chat edges and neighbours.
+async function roomAnswer(
+  request: Extract<AdmittedCall, { at: "registry" }>["request"],
+  answer: unknown,
+  room: NonNullable<CliWorkspaceContext["roomReads"]>,
+): Promise<unknown> {
+  if (!answer) return answer;
+  if (request.verb === "chatLinks") {
+    const page = answer as { entries: ChatRow[] };
+    return { ...page, entries: await roomRows(page.entries, room, chatRow) };
+  }
+  if (request.verb === "chatFileMentions") {
+    type Entry = { attachment: ChatRow; thread: { id: string; title: string } };
+    const page = answer as { entries: Entry[] };
+    const entries = await roomRows(page.entries, room, (entry) => entry.attachment);
+    return {
+      ...page,
+      entries: await Promise.all(
+        entries.map(async (entry) => {
+          const title = await room.heading(entry.thread.id);
+          return title === null ? entry : { ...entry, thread: { ...entry.thread, title } };
+        }),
+      ),
+    };
+  }
+  type Hit = ChatRow & { id: string; title: string; matchedTerms: string[]; related: ChatRow[] };
+  type Neighbor = ChatRow & { via: { fromId: string }[] };
+  const found = answer as { results: Hit[]; neighbors: Neighbor[] };
+  const edge = (row: ChatRow) => (row.kind === "chat" ? { threadId: row.threadId } : undefined);
+  // A Room hit is scored over every message in its thread, and its file edges
+  // can come from anyone's messages, so it keeps only its heading and snippet.
+  const hits = await Promise.all(
+    (await roomRows(found.results, room, chatRow)).map(async (hit) => {
+      const title = hit.kind === "chat" && hit.threadId && (await room.heading(hit.threadId));
+      return title
+        ? { hit: { ...hit, title, matchedTerms: [], related: [] }, room: true }
+        : { hit: { ...hit, related: await roomRows(hit.related, room, edge) }, room: false };
+    }),
+  );
+  const reached = new Set(hits.filter((found) => !found.room).map(({ hit }) => hit.id));
+  return {
+    ...found,
+    results: hits.map(({ hit }) => hit),
+    neighbors: (await roomRows(found.neighbors, room, edge))
+      .filter((near) => near.via.length === 0 || near.via.some((via) => reached.has(via.fromId)))
+      .map((near) => ({ ...near, via: near.via.filter((via) => reached.has(via.fromId)) })),
+  };
+}
+
 async function dispatchAccount(
   request: Extract<CliRequest, { verb: "accountDeletePreview" | "accountDelete" }>,
   options: CliServerOptions,
@@ -5281,8 +5364,21 @@ async function dispatchAdmitted(
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }
-    case "registry":
-      return dispatchDeclaredRead(admitted, options);
+    case "registry": {
+      const { request, open } = admitted;
+      // These read chats outside the workspace's store, so a Room's run filters their answers.
+      // The workspace opens only once there's an answer to filter.
+      const room =
+        (request.verb === "chatLinks" ||
+          request.verb === "chatFileMentions" ||
+          request.verb === "workspaceSearch") &&
+        options.anyRoomRun();
+      const answer = await dispatchDeclaredRead(admitted, options);
+      if (!room) return answer;
+      const reads = (await open()).roomReads;
+      if (!reads) throw new CliCommandError("dohc can't confirm what this Room's run may read.");
+      return roomAnswer(request, answer, reads);
+    }
     case "workspace": {
       const { request, context } = admitted;
       if (isChatReadVerb(request.verb)) await notifyRead(options, context, chatReadTarget(request));

@@ -993,7 +993,7 @@ import {
   type ChatDispatchPresenceInput,
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
-import { createCanvasBuildCheck, type RoomWorkspace } from "./workspaces/room";
+import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -4173,6 +4173,15 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
+  // A reaction made here before the home synced carries this computer's id, not a user's.
+  ownRoomMessage: (workspaceId: string) => {
+    const own = ownRoomMessage(roomHome(workspaceId));
+    const here = localInstallationId();
+    return (message: Parameters<typeof own>[0]) => {
+      const { authorUserId, ...unstamped } = message;
+      return own(authorUserId === here ? unstamped : message);
+    };
+  },
   // A run has a workspace only while it holds that workspace's slot.
   agentRunWorkspace: (runId: string) =>
     workspaceAuthorities
@@ -8445,18 +8454,18 @@ const anyAgentRun = () =>
         workspaceActivity.hasAgentRun(lease.state.activity),
       ),
     );
-const anyRoomOrAutomationRun = () =>
-  privateAsks.active() ||
+const activeRuns = () =>
   workspaceAuthorities
     .workspaceIds()
-    .some((workspaceId) =>
-      isRoomOrAutomationRun(
-        withWorkspaceActivityState(
-          workspaceId,
-          (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
-        ),
+    .map((workspaceId) =>
+      withWorkspaceActivityState(
+        workspaceId,
+        (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
       ),
     );
+const anyRoomOrAutomationRun = () =>
+  privateAsks.active() || activeRuns().some((run) => isRoomOrAutomationRun(run));
+const anyRoomRun = () => activeRuns().some((run) => !!run?.room);
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
 const describeWorkReferences = createDescribeWorkReferencesHandler<
@@ -8605,6 +8614,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     ),
   anyAgentRun,
   anyRoomOrAutomationRun,
+  anyRoomRun,
   privateAsk: privateAsks.caller,
   agentSetup: {
     readHost: (workspaceId) => scheduleHostState(workspaceId),
