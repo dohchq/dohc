@@ -27,6 +27,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const rendered = vi.fn();
   const stageCommits = vi.fn();
   const move = vi.fn();
+  const reuse = vi.fn();
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
   const onNewNote = vi.fn();
@@ -53,6 +54,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
             focus(id);
           }}
           onMove={move}
+          onReuse={reuse}
           onExitFocus={inFocus ? () => setFocus(false) : undefined}
           onCamera={(next) => {
             onCamera(next);
@@ -95,6 +97,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     input,
     container,
     move,
+    reuse,
     onCamera,
     onDropFiles,
     onNewNote,
@@ -110,6 +113,35 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
 
 const press = { pointerId: 3, button: 0, clientX: 130, clientY: 200 };
 const next = { ...press, clientX: 180, clientY: 164 };
+
+it("drops a widget on another tab without moving it, except when resizing or cancelling", () => {
+  const { stage, app, grip, move, reuse } = setup();
+  const tab = document.createElement("button");
+  tab.dataset.cvTab = "fair";
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => tab });
+  try {
+    const before = app.style.transform;
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, next);
+    expect(tab.hasAttribute("data-cv-reuse")).toBe(true);
+    expect(app.style.transform).toBe(before);
+    fireEvent.pointerCancel(stage, next);
+    expect(tab.hasAttribute("data-cv-reuse")).toBe(false);
+    expect(reuse).not.toHaveBeenCalled();
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, next);
+    fireEvent.pointerUp(stage, next);
+    expect(reuse).toHaveBeenCalledWith("stock", "fair");
+    expect(app.style.transform).toBe(before);
+    expect(move).not.toHaveBeenCalled();
+    fireEvent.pointerDown(app.querySelector("[data-cv-edge=se]")!, press);
+    fireEvent.pointerUp(stage, next);
+    expect(move).toHaveBeenCalledOnce();
+    expect(reuse).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  }
+});
 
 it("makes a note at the double-click and leaves widget clicks and panning alone", () => {
   const { stage, input, onNewNote } = setup();

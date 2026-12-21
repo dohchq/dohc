@@ -11,10 +11,37 @@ import {
   startView,
   tableView,
 } from "./canvasPlacement";
-import { freeSpace, viewport } from "./stageGeometry";
+import { freeSpace, viewport, tidyCards } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
 const size = { width: 1400, height: 780 };
+it("tidies mixed sizes without changing order, size or stacking", () => {
+  const cards = [
+    [460, 610],
+    [336, 244],
+    [760, 580],
+    [340, 245],
+    [500, 440],
+  ].map(([width, height], i) => ({
+    id: String(i),
+    z: i,
+    bounds: { x: 30, y: 20, width: width!, height: height! },
+  }));
+  const after = tidyCards(cards, size);
+  expect(tidyCards(after, size)).toEqual(after);
+  for (const [i, card] of after.entries()) {
+    expect(card).toMatchObject({
+      id: String(i),
+      z: i,
+      bounds: { width: cards[i]!.bounds.width, height: cards[i]!.bounds.height },
+    });
+    const a = card.bounds;
+    for (const { bounds: b } of after.slice(i + 1)) {
+      expect(a.x + a.width < b.x || a.y + a.height < b.y).toBe(true);
+    }
+  }
+  expect(cards.every((c) => c.bounds.x === 30 && c.bounds.y === 20)).toBe(true);
+});
 it("finds free paper next to a double-click and keeps later pastes clear", () => {
   const room = { bounds: { x: 483, y: 95, width: 434, height: 610 } };
   const note = { x: 0, y: 0, width: 336, height: 244 };

@@ -162,7 +162,7 @@ import {
   restoreCard,
   startView,
 } from "./canvasPlacement";
-import { beside, freeSpace, viewport, world } from "./stageGeometry";
+import { beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
 import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
@@ -1245,12 +1245,14 @@ function Desk({
         !placedHere.current.delete(c.id) &&
         before &&
         !before.has(c.id) &&
-        isWorkCard(c) &&
+        isKnownCard(c) &&
         c.reference !== "room",
     );
     const last = added.at(-1);
     if (!last || !stage.current) return;
     const { bounds: b } = last;
+    // A browser dragged here belongs in view even when the Room is far away.
+    if (isBrowserCard(last)) return stage.current.reveal(b);
     const room = cards.find((c) => c.reference === "room")?.bounds ?? b;
     const x = Math.min(room.x, b.x),
       y = Math.min(room.y, b.y);
@@ -1395,6 +1397,39 @@ function Desk({
   function pin(canvas: string) {
     setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
   }
+  function tidy(canvas: string) {
+    close();
+    const before = position.current;
+    const moved = new Map<string, { from: Point; to: Point }>();
+    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const changed = flushSync(() =>
+      edit(canvas, (layout) => {
+        if (layout.cards.some((c) => !isKnownCard(c))) return layout;
+        const cards = tidyCards(layout.cards, area);
+        cards.forEach(({ id, bounds: to }, i) => {
+          const from = layout.cards[i]!.bounds;
+          if (from.x !== to.x || from.y !== to.y) moved.set(id, { from, to });
+        });
+        return moved.size ? { ...layout, cards } : layout;
+      }),
+    );
+    if (!changed) return;
+    stage.current?.fit();
+    notice("Tidied the widgets.", () => {
+      flushSync(() =>
+        edit(canvas, (layout) => ({
+          ...layout,
+          cards: layout.cards.map((card) => {
+            const change = moved.get(card.id);
+            if (!change || card.bounds.x !== change.to.x || card.bounds.y !== change.to.y)
+              return card;
+            return { ...card, bounds: { ...card.bounds, x: change.from.x, y: change.from.y } };
+          }),
+        })),
+      );
+      if (selected.current === canvas) stage.current?.restore(before);
+    });
+  }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
     const pinned = pinnedSet.has(canvas);
@@ -1422,6 +1457,20 @@ function Desk({
         disabled: creating || !!pendingPlan,
         onSelect: () => void create(record.layout),
       },
+      ...(canvas === id &&
+      !expanded &&
+      record.layout.cards.length > 1 &&
+      record.layout.cards.every(isKnownCard)
+        ? [
+            {
+              id: "tidy",
+              label: "Tidy widgets",
+              description: "Line up widgets without resizing them.",
+              icon: <LayoutGrid size={15} />,
+              onSelect: () => tidy(canvas),
+            },
+          ]
+        : []),
       {
         id: "style",
         label: "Canvas style",
@@ -2141,6 +2190,51 @@ function Desk({
                   ),
                 }))
               }
+              onReuse={(key, target) => {
+                const tab = tabs.find((t) => t.id === target);
+                if (!visible || !tab || target === canvas) return;
+                const card = cards.find((c) => c.id === key);
+                const source = card && sourceFor(card);
+                if (!card || !source)
+                  return notice("Open this widget’s source before adding it to another canvas.");
+                if (source.kind === "room") return notice("Each canvas has its own Room.");
+                // Reuse the saved reference and view. A browser starts at its saved address.
+                const copyId = crypto.randomUUID();
+                const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+                const camera = cameras.current[target];
+                const saved = camera ? null : readLocal(localKey + ":" + target, CameraState);
+                const center = camera
+                  ? world(camera, area.center)
+                  : (saved?.center ?? { x: 0, y: 0 });
+                const zoom = camera?.zoom ?? saved?.zoom ?? 1;
+                const size = { width: area.width / zoom, height: area.height / zoom };
+                let present = false;
+                const added = edit(target, (layout) => {
+                  const bounds = freeSpace(layout.cards, card.bounds, center, size);
+                  const next = restoreCard(layout, {
+                    ...card,
+                    id: copyId,
+                    bounds,
+                    z: nextZ(layout.cards),
+                  });
+                  present = next === layout;
+                  return next;
+                });
+                if (present) return notice("This widget is already on " + tab.title + ".");
+                if (!added) return;
+                notice(
+                  "Added to " + tab.title + ". The original stayed here.",
+                  source.kind === "app" || source.kind === "browser"
+                    ? undefined
+                    : () =>
+                        edit(target, (layout) => {
+                          const copy = layout.cards.find((c) => c.id === copyId);
+                          return copy?.reference === card.reference
+                            ? removeCard(layout, copyId)
+                            : layout;
+                        }),
+                );
+              }}
               onExpand={(key) => setExpanded((old) => (old === key ? null : key))}
               onRemove={remove}
               onAppAccess={(appRoot) => {

@@ -125,6 +125,7 @@
   flex:none;font-size:14px;letter-spacing:-.015em;gap:9px;border-radius:13px;
   & span {max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   &[aria-current] {background:var(--cv-hover);font-weight:600}
+  &[data-cv-reuse] {box-shadow:inset 0 0 0 2px var(--cv-accent);background:var(--cv-hover)}
   &[data-drop] {position:relative}
   &[data-drop]::after {content:"";position:absolute;width:3px;height:22px;background:var(--cv-accent);border-radius:2px}
   &[data-drop=before]::after {left:0}
@@ -133,6 +134,8 @@
   & [data-swatch=Mint] {background:linear-gradient(146deg,#c4e69d 43%,#59b49c 44% 66%,#266555 67%)}
   & [data-swatch=Dusk] {background:linear-gradient(146deg,#3e3564 43%,#8b78d4 44% 66%,#6253ad 67%)}
   & [data-swatch=Lakeside] {background:linear-gradient(146deg,#a6ddff 43%,#78bcdc 44% 66%,#2570a2 67%)}
+  &[data-cv-reuse] i {display:grid;place-items:center;background:none}
+  &[data-cv-reuse] i::before {content:"+";font:600 18px/15px system-ui;color:var(--cv-accent)}
 }
 @media (max-width:820px) {
   .cv-shell .cv-tabs .cv-btn {padding-inline:7px;gap:6px}
