@@ -1627,8 +1627,11 @@ export function CanvasRuntimeHost(props: {
           onBeforeRestore={beginLineageOperation}
           onRestored={onWorkspaceStateChanged}
           onSuccessNotice={notices.showSuccess}
-          onUndoRestore={undoRestoreBatch}
-          onReopen={() => undoAgentRun(agentRunUndo)}
+          // While History is paused it offers no undo, so neither do this
+          // dialog's Undo and Try again.
+          {...(historyCanUndo
+            ? { onUndoRestore: undoRestoreBatch, onReopen: () => undoAgentRun(agentRunUndo) }
+            : {})}
           onError={(fallback, error, retry, identity) =>
             notices.reportError(fallback, error, retry, undefined, identity)
           }
