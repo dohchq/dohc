@@ -26,7 +26,7 @@ export type LiveTold =
  * it is opened.
  */
 export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAgain> {
-  const result: LiveTryAgain = { tried: 0, failed: [] };
+  const result: LiveTryAgain = { tried: 0, failed: [], done: [] };
   // Each page repeats the live documents ahead of its retired ones.
   const seen = new Set<string>();
   let cursor: string | null = null;
@@ -42,7 +42,9 @@ export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAga
       seen.add(document.path);
       result.tried += 1;
       try {
-        await bridge().resumeOwnerLiveDocument({ workspaceId, path: document.path });
+        const answer = await bridge().resumeOwnerLiveDocument({ workspaceId, path: document.path });
+        // An ended document stays off: it moved or was replaced since the list.
+        if (!answer.ended) result.done!.push(document.path);
       } catch (error) {
         result.failed.push({ names: [document.path], error });
       }

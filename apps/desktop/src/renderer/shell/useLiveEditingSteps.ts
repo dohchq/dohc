@@ -181,15 +181,20 @@ export function useLiveEditingSteps(input: {
           return reads.readAgain();
         })
         .then(
-          ({ tried, failed, told = [], done = [] }) => {
+          ({ tried, failed, told = [], done }) => {
             settled();
             const here = reportHere();
             if (!here) return;
-            // Its result names only the files the answers confirm. A step with
-            // no rows of its own did what it says only if nothing failed.
+            // Its result names only the files the answers confirm. A step that
+            // confirms none of its own did what it says only if nothing failed.
             const did = step.words.did;
-            const named = [...new Set(done)];
-            if (noted && did && tried > 0 && (rows.length ? named.length > 0 : failed.length === 0))
+            const named = [...new Set(done ?? [])];
+            if (
+              noted &&
+              did &&
+              tried > 0 &&
+              (rows.length || done ? named.length > 0 : failed.length === 0)
+            )
               here.showSuccess(
                 did(files(named)),
                 undefined,
