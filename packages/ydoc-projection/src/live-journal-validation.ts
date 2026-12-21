@@ -6,8 +6,13 @@ export {
   liveEditReads,
   liveEditRefusal,
   liveSaveFit,
+  liveSaveFitAfterEachChange,
 } from "./liveDocumentValidation.js";
-export type { LiveEditRefusal, LiveMarkdownJournalTiming } from "./liveDocumentValidation.js";
+export type {
+  LiveEditRefusal,
+  LiveMarkdownJournalTiming,
+  LiveSaveFitWork,
+} from "./liveDocumentValidation.js";
 export type {
   OrderedLiveUpdateCutPolicy,
   OrderedLiveUpdateCutUsage,
