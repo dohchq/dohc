@@ -1197,6 +1197,93 @@ describe("a personal agent's reads", () => {
   });
 });
 
+// A Room is a canvas's conversation: a Group whose folder is the canvas folder.
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+const OTHER_CANVAS = "canvas-66666666-2222-4333-8444-555555555555";
+const ROOM = "wire-room";
+const BEN = "ben";
+
+async function canvasRoom(f: Fixture) {
+  const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
+  fromComputer(f, WS_A, [
+    chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
+    chatThreadCreate("thread-room", ROOM),
+  ]);
+  const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
+  const roomChat = async () => ids((await ok(await read())) as ChatPage);
+  const send = (as: string, path: string, body: unknown) => f.h(request(as, path, jsonBody(body)));
+  return { agent, read, roomChat, send };
+}
+
+describe("a personal agent in a canvas Room", () => {
+  it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
+    const f = await fixture();
+    const { agent, read, roomChat, send } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper while private")]);
+    let answer = await waitOnce(f, agent);
+    expect(ids(answer)).toEqual(["private"]);
+    expect(await roomChat()).toEqual(["private"]);
+
+    const { shareId, roomShareId } = (await ok(
+      await send(OWNER, `/sync/${WS_A}/canvas-shares`, {
+        canvasFolder: CANVAS,
+        channelWireId: ROOM,
+        recipientUserId: BEN,
+        access: "comment",
+      }),
+    )) as { shareId: string; roomShareId: string };
+    await ok(
+      await send(BEN, `/sync/shares/${roomShareId}/log`, {
+        originId: "ben-computer",
+        ops: sequenced([
+          chatMessageAppend("from-ben", "thread-room", "hello", {
+            authorUserId: BEN,
+            authorDisplayName: "Ben",
+          }),
+        ]),
+      }),
+    );
+    fromComputer(f, WS_A, [ownerSays("shared", "thread-room", "@Helper while shared")]);
+    answer = await waitOnce(f, agent, { cursor: answer.cursor });
+    expect(ids(answer)).toEqual([]);
+    await expectRefused(await read());
+
+    // Once the share ends, the Room shows the agent its person's messages alone, and a new mention wakes it.
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    expect(await roomChat()).toEqual(["shared", "private"]);
+    fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
+    expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
+  });
+
+  it("counts a share of a file in the canvas and a link left on a share of it, but not another canvas's share", async () => {
+    const f = await fixture();
+    const { agent, read, roomChat, send } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper hello")]);
+    const shareOf = async (paths: string[]) =>
+      (await ok(
+        await send(OWNER, `/sync/${WS_A}/shares`, { recipientUserId: BEN, paths, access: "view" }),
+      )) as { shareId: string; grantId: string };
+
+    await shareOf([OTHER_CANVAS]);
+    expect(await roomChat()).toEqual(["private"]);
+
+    const file = await shareOf([`${CANVAS}/notes.md`]);
+    await expectRefused(await read());
+    expect(ids(await waitOnce(f, agent))).toEqual([]);
+    await ok(await f.h(request(OWNER, `/sync/shares/${file.shareId}/revoke`, { method: "POST" })));
+    expect(await roomChat()).toEqual(["private"]);
+
+    const canvas = await shareOf([CANVAS]);
+    await ok(await send(OWNER, `/sync/${WS_A}/shares/${canvas.shareId}/links`, { access: "view" }));
+    await ok(
+      await send(OWNER, `/sync/shares/${canvas.shareId}/grants/${canvas.grantId}/revoke`, {
+        workspaceId: WS_A,
+      }),
+    );
+    await expectRefused(await read());
+  });
+});
+
 // The agent's person is a member of OTHER's workspace, which members know as "Community".
 const COMMUNITY = OTHER_WS;
 const MEMBER_ID = "member-ada";

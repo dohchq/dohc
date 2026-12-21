@@ -428,13 +428,15 @@ export function createPersonalAgentToolRoutes(input: {
     };
   }
 
-  // The messages of a page whose thread `kept` keeps, as many as fit in an
-  // answer that also holds `frame`. One check per thread on the page.
+  // The messages of a page whose thread `kept` keeps, and when `onlyBy` names
+  // an account only that account's, as many as fit in an answer that also
+  // holds `frame`. One check per thread on the page.
   function fittedPage(
     reach: PersonalReach,
     page: ReturnType<SyncRelayStorage["fetchChatMessages"]>,
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
+    onlyBy?: string,
   ): { messages: LinkChatMessage[]; olderCursor: number | null } {
     const messages: LinkChatMessage[] = [];
     let olderCursor = page.hasMore ? page.nextCursor : null;
@@ -451,7 +453,7 @@ export function createPersonalAgentToolRoutes(input: {
     const keeps = new Map<string, boolean>();
     for (const row of page.rows) {
       const read = chatMessage(row);
-      if (!read) continue;
+      if (!read || (onlyBy !== undefined && read.message.authorUserId !== onlyBy)) continue;
       const { threadId } = read.message;
       if (!keeps.has(threadId)) keeps.set(threadId, kept(threadId));
       if (!keeps.get(threadId)) continue;
@@ -480,6 +482,11 @@ export function createPersonalAgentToolRoutes(input: {
     const kind = storage.findChannelCreateKind(workspaceId, channelWireId);
     if (personalChannelLevel(reach, channelWireId, kind, authority.agentId) === null)
       throw notFound();
+    // The agent takes no part in a Room while anyone else can read it. Others
+    // post there only while it is shared, so afterwards it reads only its
+    // person's messages there.
+    const room = storage.roomSharing(workspaceId, channelWireId);
+    if (room === "shared") throw notFound();
     const page = storage.fetchChatMessages({ workspaceId, channelWireId, ...request });
     // A thread is the channel's only when its first create names the channel
     // and no file, as a share link reads it.
@@ -488,6 +495,7 @@ export function createPersonalAgentToolRoutes(input: {
       page,
       { workspaceId, channelWireId },
       (threadId) => storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
+      room === "private" ? authority.ownerUserId : undefined,
     );
     return jsonResponse({ ok: true, workspaceId, channelWireId, messages, olderCursor });
   }
@@ -973,7 +981,8 @@ export function createPersonalAgentToolRoutes(input: {
     }
   }
 
-  // The reach reads the message's channel, or its Comment's file.
+  // The reach reads the message's channel, or its Comment's file. A Room
+  // others can read takes no part, also when its share began while a wait held.
   function reaches(
     reach: PersonalReach,
     agentId: string,
@@ -986,7 +995,7 @@ export function createPersonalAgentToolRoutes(input: {
           message.channelWireId,
           storage.findChannelCreateKind(message.workspaceId, message.channelWireId),
           agentId,
-        ) !== null
+        ) !== null && storage.roomSharing(message.workspaceId, message.channelWireId) !== "shared"
       );
     const file = commentFileOf(storage, message.workspaceId, message.threadId);
     return file !== null && personalFileLevel(reach, file) !== null;

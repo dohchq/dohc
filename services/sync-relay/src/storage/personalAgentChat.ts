@@ -11,14 +11,20 @@ import {
   PERSONAL_MESSAGE_ID_PREFIX,
   PERSONAL_THREAD_ID_PREFIX,
 } from "../relayLogInputs";
-import { MAIN_VERSION_ID, pathLevel } from "../shareFilter";
+import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { pathCollisionKey } from "../pathCollisionKey";
+import { MAIN_VERSION_ID, parseStoredAnyShareSelectorJson, pathLevel } from "../shareFilter";
 import { workspaceFileReach } from "../workspaceReach";
 import type { AgentAccessCheck } from "./agentConnections";
 import type { StorageContext } from "./context";
 import { validLinkDiscussionIdempotencyKey } from "./discussion";
 import { linkChatBody, linkPostOps, replayedLinkPost } from "./linkChat";
 import { appendLogBatchInTransaction, fetchChatMessage } from "./log";
-import { findChannelCreateKind, findThreadCreateChannelWireId } from "./objectIndex";
+import {
+  findChannelCreateFolderPath,
+  findChannelCreateKind,
+  findThreadCreateChannelWireId,
+} from "./objectIndex";
 import {
   currentPersonalReach,
   membershipName,
@@ -192,6 +198,43 @@ export function personalChannelLevel(
     (kind === "agent" && agentIdForChannelWireId(channelWireId) === agentId)
     ? reach.listedLevel
     : "view";
+}
+
+/**
+ * Whether a channel is a canvas's Room, a Group whose folder is a canvas
+ * folder, and whether anyone else can read it now: a live grant or link,
+ * an invite or a membership included, on the workspace, on the Room, or on a
+ * path at, inside or holding the canvas folder. A selector the relay can't
+ * read counts as shared. Null when the channel is no Room.
+ */
+export function roomSharing(
+  storage: StorageContext,
+  workspaceId: string,
+  channelWireId: string,
+): "private" | "shared" | null {
+  if (!isWorkspaceGroup(channelWireId, findChannelCreateKind(storage, workspaceId, channelWireId)))
+    return null;
+  const folder = findChannelCreateFolderPath(storage, workspaceId, channelWireId);
+  if (typeof folder !== "string" || !CanvasFolder.safeParse(folder).success) return null;
+  const canvas = pathCollisionKey(folder);
+  const near = (path: string) => {
+    const key = pathCollisionKey(path);
+    return key === canvas || key.startsWith(`${canvas}/`) || canvas.startsWith(`${key}/`);
+  };
+  const shared = storage.db
+    .prepare(
+      `SELECT DISTINCT s.selector_json FROM sync_relay_shares s
+         JOIN sync_relay_share_grants g ON g.share_id = s.share_id AND g.status = 'active'
+         WHERE s.workspace_id = ?`,
+    )
+    .all(workspaceId)
+    .some((row) => {
+      const selector = parseStoredAnyShareSelectorJson(String(row.selector_json));
+      if (!selector || ("kind" in selector && selector.kind === "workspace")) return true;
+      if ("channelWireId" in selector && selector.channelWireId === channelWireId) return true;
+      return "paths" in selector && (selector.paths.length === 0 || selector.paths.some(near));
+    });
+  return shared ? "shared" : "private";
 }
 
 /** The agent's level at a Comment's file, or null when its reach hides the file. */

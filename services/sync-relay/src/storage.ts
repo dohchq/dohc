@@ -2906,6 +2906,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return personalAgentChatStorage.personalAgentPostedIn(this, input);
   }
 
+  roomSharing(workspaceId: string, channelWireId: string): "private" | "shared" | null {
+    return personalAgentChatStorage.roomSharing(this, workspaceId, channelWireId);
+  }
+
   readPersonalWaitWindow(
     input: Parameters<typeof personalAgentChatStorage.readPersonalWaitWindow>[1],
   ): personalAgentChatStorage.PersonalWaitWindow {
