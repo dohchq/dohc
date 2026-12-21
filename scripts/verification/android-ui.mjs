@@ -20,9 +20,19 @@ const screens = [
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
 const shell = (command) => adb("shell", command);
 const alive = () => shell(`pidof ${app} || true`).trim() !== "";
+// The last screen read, and why the last read failed, for a check that fails.
+let lastScreen = "";
+let lastReadError = "";
 const screenText = () => {
-  shell("uiautomator dump /sdcard/ui.xml > /dev/null");
-  return shell("cat /sdcard/ui.xml");
+  // A failed dump writes nothing, so an old file would stand in for this screen.
+  const said = shell("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1");
+  if (!said.includes("dumped to")) {
+    lastReadError = said.trim() || "uiautomator wrote nothing";
+    throw new Error(lastReadError);
+  }
+  lastReadError = "";
+  lastScreen = shell("cat /sdcard/ui.xml");
+  return lastScreen;
 };
 const now = () => shell("date +'%m-%d %H:%M:%S.000'").trim();
 // The app's crashes, JavaScript errors, and web view renderer crashes logged since a device time.
@@ -46,6 +56,8 @@ const problems = (since, uid) =>
 
 async function waitFor(label, ms = 30_000) {
   const until = Date.now() + ms;
+  lastScreen = "";
+  lastReadError = "";
   while (Date.now() < until) {
     if (!alive()) return "the app is not running";
     try {
@@ -56,7 +68,7 @@ async function waitFor(label, ms = 30_000) {
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return `"${label}" never appeared`;
+  return `"${label}" never appeared${lastReadError ? ` (last read failed: ${lastReadError})` : ""}`;
 }
 
 function tap(label) {
@@ -119,6 +131,8 @@ for (const mode of ["light", "dark"]) {
   for (const [name, link, label] of screens) {
     shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
     const missing = await waitFor(label);
+    // What the check last read, to see why a label it waited for was missing.
+    if (missing) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);
     const shot = (suffix = "") =>
       writeFileSync(
         `${out}/${name}${suffix}-${mode}.png`,
