@@ -495,7 +495,7 @@ pub enum CaptureMoveRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureMoveOutcome {
     /// History recorded the move as a rename of the same file.
-    Moved(RenameResult),
+    Moved(Box<RenameResult>),
     /// Nothing was recorded.
     NotPaired(CaptureMoveRefusal),
 }

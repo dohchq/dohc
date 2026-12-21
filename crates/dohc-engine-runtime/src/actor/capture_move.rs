@@ -140,7 +140,7 @@ fn capture_move_on_store(
         Ok(result)
     });
     match outcome {
-        Ok(TxnOutcome::Committed(result)) => Ok(CaptureMoveOutcome::Moved(result)),
+        Ok(TxnOutcome::Committed(result)) => Ok(CaptureMoveOutcome::Moved(Box::new(result))),
         Ok(TxnOutcome::Crashed { .. }) => Err(RuntimeError::OperationCrashed),
         Err(error) => match refused.take() {
             Some(refusal) => Ok(CaptureMoveOutcome::NotPaired(refusal)),
