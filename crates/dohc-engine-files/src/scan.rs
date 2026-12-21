@@ -1093,7 +1093,7 @@ mod scoped {
     #[cfg(unix)]
     #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
     fn unix_stat_mtime_ms(stat: &rustix::fs::Stat) -> i64 {
-        let Ok(seconds) = i64::try_from(stat.st_mtime) else {
+        let Some(seconds) = i64::try_from(stat.st_mtime).ok() else {
             return 0;
         };
         if seconds < 0 {

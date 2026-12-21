@@ -1115,7 +1115,8 @@ impl ReconcileController {
     }
 
     fn remove_manifest(&mut self, path: &str) {
-        if self.manifest.remove(path).is_some() {
+        if self.manifest.get(path).is_some() {
+            self.manifest.remove(path);
             self.untrack_collision_path(path);
             self.unpaired_paths.remove(path);
         }
