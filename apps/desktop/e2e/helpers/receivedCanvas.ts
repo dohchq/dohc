@@ -3,7 +3,10 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
+import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
+import type { DohcDesktopBridge, McpConfigResult } from "../../src/ipc/bridgeContract";
+import { resolveEngineBinary } from "../../src/testing/engineBinary";
+import { startServerProxy } from "./selfHostOnboarding";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./dohcCli";
 import { claimRelayWorkspace } from "./relayPeer";
@@ -52,28 +55,56 @@ export async function withReceivedCanvas(
     reference: string;
     shared: { shareId: string };
     grantId: string;
+    workspaceId: string;
+    profileAt(
+      level: "edit" | "comment" | "view",
+    ): Promise<Exclude<McpConfigResult, { unavailable: true }>>;
     invokeAtRelay(input: object): Promise<Response>;
     stock: List;
     prices: List;
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
+  options: { live?: boolean } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
+  let proxy: Awaited<ReturnType<typeof startServerProxy>> | undefined;
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
   try {
+    const env: Record<string, string> = {};
+    if (options.live) {
+      const ca = await mintLocalhostCa(ownerTemp.baseDir);
+      proxy = await startServerProxy(ca);
+      Object.assign(env, {
+        NODE_EXTRA_CA_CERTS: ca.caPath,
+        DOHC_ENGINE_TEST_RELAY_CA_MODE: "1",
+        DOHC_ENGINE_TEST_RELAY_CA_FILE: ca.caPath,
+        DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
+      });
+    }
     // A relay serves the widgets' references to a share only with a link key, as a deployed one does.
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
+      ...(proxy
+        ? {
+            editLinks: {
+              engineExecutable: resolveEngineBinary(),
+              publicOrigin: proxy.origin,
+              trustEnv: env,
+            },
+          }
+        : {}),
       linkBoundary: {
         linkKey: randomBytes(32).toString("base64url"),
         relayExchangeKey: randomBytes(32).toString("base64url"),
-        publicViewerOrigin: "http://127.0.0.1:4199",
+        publicViewerOrigin: proxy?.origin ?? "http://127.0.0.1:4199",
       },
     });
+    proxy?.routeRelayTo(relay.baseUrl);
+    const origin = proxy?.origin ?? relay.baseUrl;
     await claimRelayWorkspace({
       baseUrl: relay.baseUrl,
       token: `test:${OWNER}`,
@@ -84,18 +115,18 @@ export async function withReceivedCanvas(
       {
         workspaceId: OWNER_WS,
         rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+        remote: { serverUrl: origin, ownerUserId: OWNER },
       },
     ]);
     await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
+      serverUrl: origin,
+      relayUrl: origin,
       email: `${OWNER}@dohc.test`,
       userId: OWNER,
       token: `test:${OWNER}`,
     });
 
-    owner = await launchDesktopApp({ workspace: ownerTemp });
+    owner = await launchDesktopApp({ workspace: ownerTemp, env });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
     const title = await createCanvas(owner.page);
     const id = await owner.page
@@ -227,13 +258,13 @@ export async function withReceivedCanvas(
       .toBe("served");
 
     await seedCloudCredentials(recipientTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
+      serverUrl: origin,
+      relayUrl: origin,
       email: `${RECIPIENT}@dohc.test`,
       userId: RECIPIENT,
       token: `test:${RECIPIENT}`,
     });
-    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    recipient = await launchDesktopApp({ workspace: recipientTemp, env });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(shared.shareCode);
@@ -246,7 +277,30 @@ export async function withReceivedCanvas(
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
       timeout: 60_000,
     });
+    const workspaceId = await page.evaluate(async () => {
+      const registry = await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry();
+      return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
+    });
+    const profile = async () => {
+      const config = await page.evaluate(
+        (workspaceId) => (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
+        workspaceId,
+      );
+      if ("unavailable" in config) throw new Error(config.message);
+      return config;
+    };
     await check({
+      workspaceId,
+      profileAt: async (level) => {
+        if (level !== "edit") {
+          await cli("share", "level", shared.shareId, grantId, level);
+          await page.getByRole("button", { name: "Refresh", exact: true }).click();
+        }
+        await expect
+          .poll(async () => (await profile()).args.at(-1), { timeout: 30_000 })
+          .toBe(level);
+        return profile();
+      },
       owner,
       page,
       title,
@@ -273,6 +327,7 @@ export async function withReceivedCanvas(
       cli,
     });
   } finally {
+    await proxy?.close();
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
     await cleanupDesktopWorkspace(owner, ownerTemp);

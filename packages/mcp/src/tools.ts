@@ -102,6 +102,7 @@ import {
   SECRET_READ_DENIED_REASON,
   classifyEngineFilePathForRead,
 } from "@dohc/security-contract/engine-path-floor";
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 // The resolved-path rule lives in one place for every surface that decides
@@ -581,6 +582,45 @@ type WorkspaceSearchMatch =
       preview: string;
     };
 
+async function canvasFileScope(ctx: ToolContext) {
+  const entry = await enclosingWorkspaceEntry(ctx);
+  const view = entry?.shareView;
+  const selector = view?.grantedSelector;
+  const unavailable = { ok: false as const, reason: "Reopen this shared canvas in dohc." };
+  if (!view) return ctx.shareAccess ? unavailable : null;
+  if (!isRecord(selector) || !Array.isArray(selector.paths)) return unavailable;
+  if (selector.paths.length !== 1 || !isCanvasFolder(selector.paths[0])) return null;
+  if (typeof view.shareId !== "string" || relative(entry.rootPath, ctx.root) !== "")
+    return unavailable;
+  const answer = await requestCli(ctx, "fileList", { shareId: view.shareId });
+  if ("ok" in answer) return answer;
+  const paths = new Set(answer.paths);
+  const folders = new Set([""]);
+  for (const path of paths)
+    for (let end = path.indexOf("/"); end > 0; end = path.indexOf("/", end + 1))
+      folders.add(path.slice(0, end));
+  return { ok: true as const, paths, folders };
+}
+
+async function fileReadRoot(ctx: ToolContext, path?: string, fileOnly = false) {
+  const scope = await canvasFileScope(ctx);
+  if (scope && !scope.ok) return scope;
+  const root =
+    path !== undefined && (fileOnly || path.trim().length > 0)
+      ? await safeResolve(ctx, path, "read")
+      : { ok: true as const, absolute: ctx.root, normalized: "", realRelative: "" };
+  if (!root.ok) return root;
+  if (scope) {
+    const dir = !fileOnly && (await lstat(root.absolute).catch(() => null))?.isDirectory();
+    if (
+      root.realRelative !== root.normalized ||
+      !(dir ? scope.folders : scope.paths).has(root.normalized)
+    )
+      return { ok: false as const, reason: "This path isn't part of the shared canvas." };
+  }
+  return { ...root, scope };
+}
+
 export async function listWorkspaceFiles(
   ctx: ToolContext,
   args: { path?: string; recursive?: boolean } = {},
@@ -592,11 +632,9 @@ export async function listWorkspaceFiles(
     }
   | { ok: false; reason: string }
 > {
-  const root =
-    args.path && args.path.trim().length > 0
-      ? await safeResolve(ctx, args.path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "" };
-  if (!root.ok) return { ok: false as const, reason: root.reason };
+  const root = await fileReadRoot(ctx, args.path);
+  if (!root.ok) return root;
+  const { scope } = root;
 
   const entries: Array<{
     path: string;
@@ -616,6 +654,7 @@ export async function listWorkspaceFiles(
     for (const dirent of dirents) {
       const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
       if (dirent.isDirectory()) {
         entries.push({ path: rel, kind: "directory" });
@@ -697,8 +736,8 @@ export async function readWorkspaceFile(
     offsetBytes?: number;
   },
 ) {
-  const resolved = await safeResolve(ctx, args.path, "read");
-  if (!resolved.ok) return { ok: false as const, reason: resolved.reason };
+  const resolved = await fileReadRoot(ctx, args.path, true);
+  if (!resolved.ok) return resolved;
   if (isSecretResolvedPath(resolved)) {
     return { ok: false as const, reason: SECRET_READ_DENIED_REASON };
   }
@@ -840,11 +879,9 @@ export async function searchWorkspaceFiles(
   if (args.query.length === 0) {
     return { ok: false as const, reason: "query must not be empty" };
   }
-  const root =
-    args.path && args.path.trim().length > 0
-      ? await safeResolve(ctx, args.path, "read")
-      : { ok: true as const, absolute: ctx.root, normalized: "" };
-  if (!root.ok) return { ok: false as const, reason: root.reason };
+  const root = await fileReadRoot(ctx, args.path);
+  if (!root.ok) return root;
+  const { scope } = root;
 
   let regex: RegExp | null = null;
   if (args.regex) {
@@ -965,6 +1002,7 @@ export async function searchWorkspaceFiles(
     for (const dirent of dirents) {
       const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
       if (!(await walk(child, rel))) return false;
     }

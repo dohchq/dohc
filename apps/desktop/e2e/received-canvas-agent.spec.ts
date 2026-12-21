@@ -1,28 +1,23 @@
 import { expect, test } from "@playwright/test";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { runDohcCli } from "./helpers/dohcCli";
 import { withReceivedCanvas } from "./helpers/receivedCanvas";
-
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 
 test("@canvas-cutover-shares a recipient's agent reads granted records at View and Comment, edits at Edit and stops on revocation", async () => {
   test.setTimeout(300_000);
   await withReceivedCanvas(
-    async ({ page, shared, grantId, stock, prices, cli, dataset, invokeAtRelay }) => {
-      const workspaceId = await page.evaluate(async () => {
-        const registry = await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry();
-        return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
-      });
-      const profile = async () => {
-        const config = await page.evaluate(
-          (workspaceId) =>
-            (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
-          workspaceId,
-        );
-        if ("unavailable" in config) throw new Error(config.message);
-        return config;
-      };
+    async ({
+      workspaceId,
+      pagePath,
+      profileAt,
+      shared,
+      grantId,
+      stock,
+      prices,
+      cli,
+      dataset,
+      invokeAtRelay,
+    }) => {
       const { datasetId, revision, revisionSha256 } = stock;
       const describe = { action: "describe", datasetId };
       const invoke = (kind: string, input: object) => ({
@@ -40,14 +35,7 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
         return JSON.stringify(await dataset({ ...input, datasetPath: stock.datasetPath }));
       };
       for (const level of ["edit", "comment", "view"] as const) {
-        if (level !== "edit") {
-          await cli("share", "level", shared.shareId, grantId, level);
-          await page.getByRole("button", { name: "Refresh", exact: true }).click();
-        }
-        await expect
-          .poll(async () => (await profile()).args.at(-1), { timeout: 30_000 })
-          .toBe(level);
-        const config = await profile();
+        const config = await profileAt(level);
         const agent = await connectDesktopMcp(config);
         const access = (request: object) =>
           agent.callTool({ name: "dohc_collection_access", arguments: { request } });
@@ -59,6 +47,21 @@ test("@canvas-cutover-shares a recipient's agent reads granted records at View a
             JSON.stringify({ workspaceId, ...request }),
           ]);
         try {
+          if (level === "edit") {
+            // This relay serves the share without hosting live pages.
+            const args = { path: pagePath };
+            const page = await agent.callTool({ name: "dohc_read_document", arguments: args });
+            expect(page.structuredContent).toMatchObject({
+              markdown: expect.stringContaining("Bring the float"),
+              warning: expect.stringContaining("copy"),
+            });
+            const read = await runDohcCli(
+              { homeDir: config.home, rootPath: config.workspacePath },
+              ["--as-agent", "document", "read", pagePath],
+            );
+            expect(page.structuredContent).toMatchObject({ markdown: read.stdout });
+            expect(read.stderr).toContain("copy");
+          }
           expect(
             (await agent.callTool({ name: "dohc_read_canvas", arguments: {} })).isError,
           ).not.toBe(true);

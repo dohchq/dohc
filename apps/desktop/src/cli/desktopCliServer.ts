@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { encodeStateAsUpdate } from "yjs";
 import type { AgentNotice } from "../notices/agentNotices";
 import { duplicateWorkspaceFile } from "../workspaces/workspaceDuplicate";
 import {
@@ -77,9 +78,10 @@ import { captureRefusal } from "../workspaces/engineCaptureGate";
 import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndoActions";
 import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersionActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
+import { isCanvasFolder } from "../canvasFolder";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { unjournalablePathMessages } from "../workspaces/shareViewRecords";
+import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/shareViewRecords";
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
 import { syncFailureWords } from "../workspaces/syncFailureWords";
@@ -195,7 +197,15 @@ async function settledMarkdown(rootPath: string, path: string): Promise<string> 
   return read.text;
 }
 
+function canvasShareId({ shareView }: Pick<RegistryEntry, "shareView">) {
+  const paths = recordedShareSelector(shareView?.grantedSelector)?.paths;
+  return paths?.length === 1 && isCanvasFolder(paths[0]) ? shareView?.shareId : undefined;
+}
+
 interface DesktopCliServerDependencies<State> {
+  receivedFiles?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+  ): Promise<{ paths: string[]; access: string }>;
   // May an agent build on a Room's canvas, for the canvas verbs (room.ts).
   canvasBuildCheck?: CanvasBuildCheck;
   receivedCanvas?(
@@ -652,6 +662,14 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ) =>
       (input: Input) =>
         withAttachment((operation) => action(operation, input));
+    const shareId = canvasShareId(workspace);
+    if (shareId !== requested.canvasShareId) throw new Error("Reopen this shared canvas.");
+    const receivedFiles = () =>
+      withAttachment(async (operation) => {
+        if (!dependencies.receivedFiles || canvasShareId(operation.workspace) !== shareId)
+          throw new Error("Reopen this shared canvas.");
+        return dependencies.receivedFiles(operation);
+      });
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
     const asAgent = <Input, Result>(
@@ -884,6 +902,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
+      ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
       ...(shareView && dependencies.receivedCanvas
         ? { receivedCanvas: () => withAttachment(dependencies.receivedCanvas!) }
         : {}),
@@ -1118,10 +1137,27 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             workspaceId: workspace.workspaceId,
             path,
           });
+          if (shareId && path !== live.path) throw new Error("Reopen this shared page.");
           // A lossy note reads as its file, not as the editor's canonical
           // Markdown, which leaves out the parts dohc can't show.
           const file = await lossyNoteText(workspace.rootPath, live.path);
           if (file !== null) return { path: live.path, markdown: file };
+          // The recipient's file can lag an acknowledged edit until the next pull.
+          if (shareId && workspace.shareView?.grantedSelector.access === "edit") {
+            const session = await liveDocuments
+              .openSharedDocument(workspace.workspaceId, path)
+              .catch(async (error) => {
+                if (!(await receivedFiles()).paths.includes(path)) throw error;
+                return null;
+              });
+            if (session) {
+              try {
+                live.state = encodeStateAsUpdate(session.doc);
+              } finally {
+                await session.close();
+              }
+            }
+          }
           // An old-format note reads as its file, which the engine rebuilds it from when it opens.
           const markdown =
             (live.state
@@ -1131,6 +1167,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               kind: "read-settled",
               markdown: await settledMarkdown(workspace.rootPath, live.path),
             }));
+          if (shareId && !live.state)
+            return { path, markdown, warning: "This copy may be out of date. Refresh the share." };
           return { path: live.path, markdown };
         },
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {
@@ -1148,6 +1186,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             path,
             origin,
             assertEditable: async (resolved) => {
+              if (shareId) {
+                const files = await receivedFiles();
+                if (resolved !== path || files.access !== "edit" || !files.paths.includes(resolved))
+                  throw new Error("Check your Edit access to this shared page.");
+              }
               // An existing page takes the level at its current path.
               if (view?.membership === true) {
                 const level = shareViewWriteLevel(view, { path: resolved });
@@ -1718,9 +1761,10 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       serverAccount: dependencies.serverAccount,
       stateDir: stateDir(),
       listWorkspaces: () =>
-        listWorkspaces().map(({ workspaceId, rootPath }) => ({
+        listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({
           workspaceId,
           rootPath,
+          canvasShareId: canvasShareId({ shareView }),
           readOnly: Boolean(sharedViewOf(workspaceId)),
           joined: sharedViewOf(workspaceId)?.membership === true,
         })),

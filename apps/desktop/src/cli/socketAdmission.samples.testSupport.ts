@@ -357,6 +357,7 @@ export const SOCKET_SAMPLES: {
   fileDuplicate: [{ path: "a.md", requestId: REQUEST_ID }],
   fileMove: [{ fromPath: "a.md", toPath: "notes/b.md", requestId: REQUEST_ID }],
   fileDelete: [{ path: "a.md", requestId: REQUEST_ID }],
+  fileList: [{ shareId: "share-1" }],
   documentRead: [{ path: "a.md" }],
   documentHeld: [{ path: "a.md" }],
   documentEdit: [{ path: "a.md", replacement: "x" }],

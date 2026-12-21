@@ -133,6 +133,75 @@ const TRAVERSALS = [
 ];
 
 describe("mcp tool path containment", () => {
+  it("uses the live desktop file list for every received canvas read, search and listing", async () => {
+    await withWorkspace(async (ctx) => {
+      const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+      const path = folder + "/Plan.md";
+      const extra = folder + "/other.md";
+      const blocked = folder + "/notes";
+      const paths = [path];
+      await mkdir(join(ctx.root, folder));
+      for (const file of [path, extra, "outside.md"])
+        await writeFile(join(ctx.root, file), "plans");
+      let active = true;
+      const calls: unknown[] = [];
+      const shared: ToolContext = {
+        ...ctx,
+        shareAccess: "view",
+        agentId: "helper",
+        request: async (request) => {
+          calls.push(request);
+          if (!active) throw new Error("Access ended.");
+          return { paths };
+        },
+      };
+      expect((await readWorkspaceFile(shared, { path })).ok).toBe(false);
+      const shareView = {
+        shareId: "received",
+        grantedSelector: { paths: [folder], access: "view", versionId: null },
+      };
+      await writeFile(
+        join(ctx.home, "dohc-workspaces.json"),
+        JSON.stringify({
+          workspaces: [{ rootPath: ctx.root.replaceAll("\\", "/"), workspaceId: "ws", shareView }],
+        }),
+      );
+      expect(await readWorkspaceFile(shared, { path })).toMatchObject({
+        ok: true,
+        content: "plans",
+      });
+      expect(await listWorkspaceFiles(shared)).toMatchObject({
+        ok: true,
+        entries: [{ path: folder }, { path }],
+      });
+      expect(await searchWorkspaceFiles(shared, { query: "plans" })).toMatchObject({
+        ok: true,
+        matches: [{ path }],
+      });
+      expect((await readWorkspaceFile(shared, { path: extra })).ok).toBe(false);
+      expect((await searchWorkspaceFiles(shared, { query: "plans", path: "outside.md" })).ok).toBe(
+        false,
+      );
+      expect((await listWorkspaceFiles(shared, { path: extra })).ok).toBe(false);
+      await writeFile(join(ctx.root, blocked), "private plans");
+      paths.push(blocked + "/shared.md");
+      expect((await searchWorkspaceFiles(shared, { path: blocked, query: "private" })).ok).toBe(
+        false,
+      );
+      expect((await listWorkspaceFiles(shared, { path: blocked })).ok).toBe(false);
+      active = false;
+      expect((await readWorkspaceFile(shared, { path })).ok).toBe(false);
+      expect((await listWorkspaceFiles(shared)).ok).toBe(false);
+      expect((await searchWorkspaceFiles(shared, { query: "plans" })).ok).toBe(false);
+      expect(calls).toHaveLength(11);
+      for (const call of calls)
+        expect(call).toMatchObject({
+          verb: "fileList",
+          args: { agentId: "helper", cwd: ctx.root, shareId: "received" },
+        });
+    });
+  });
+
   it("safeResolve accepts an in-root path and rejects every traversal", async () => {
     await withWorkspace(async (ctx) => {
       const ok = await safeResolve(ctx, "notes/day.md");

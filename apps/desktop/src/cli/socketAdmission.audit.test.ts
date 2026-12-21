@@ -189,6 +189,7 @@ const OPTIONAL_CONTEXT = new Set([
   "admin",
   "makeWorkReference",
   "canvasLink",
+  "receivedFiles",
   "receivedCanvas",
   "heldChange",
   "createGroup",
@@ -373,6 +374,10 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     rootPath: root,
     readOnly: situation.view !== undefined,
     joined: situation.view === "joined",
+    canvasShareId:
+      situation.view === "read-only" && ["documentRead", "documentEdit", "fileList"].includes(verb)
+        ? "share-1"
+        : undefined,
   };
   const runHere = situation.run === "here" || situation.run === "proven";
   const roomElsewhere =

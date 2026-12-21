@@ -81,6 +81,9 @@
     "collectionCreateRecord": [
       "collection.record.create"
     ],
+    "fileList": [
+      "file.list"
+    ],
     "fileWrite": [
       "file.write"
     ],

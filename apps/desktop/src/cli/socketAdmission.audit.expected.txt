@@ -2297,11 +2297,11 @@ owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:conte
 received share: {"ok":true,"result":{"ok":false,"reason":"dohc: path rejected (reserved): a.md"}} | counted error | reached openWorkspace
 received share, workspace named by id: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.edit"}} | counted error | reached openWorkspace → context.documents.edit({"path":"a.md","edit":{"replacement":"x"},"origin":{"actorOriginId":"dohc-mcp","attribution":{"actorKind":"agent","onBehalfOf":"person-1","depth":0}}})
 outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":false,"error":"dohc: document changes are not available in a read-only shared view"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: reached:context.receivedFiles"} | counted refused | reached openWorkspace → context.receivedFiles()
 joined workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.edit"}} | counted error | reached openWorkspace → context.documents.edit({"path":"a.md","edit":{"replacement":"x"},"origin":{"actorOriginId":"dohc-mcp","attribution":{"actorKind":"agent","onBehalfOf":"person-1","depth":0}}})
-read-only view, no optional ports: {"ok":false,"error":"dohc: document changes are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, proven agent run: {"ok":false,"error":"dohc: document changes are not available in a read-only shared view"} | counted refused | reached nothing
-read-only view, agent run elsewhere: {"ok":false,"error":"dohc: document changes are not available in a read-only shared view"} | counted refused | reached nothing
+read-only view, no optional ports: {"ok":false,"error":"dohc: Check your Edit access to this shared page."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 no optional ports: {"ok":true,"result":{"ok":false,"reason":"documents are not available in this workspace"}} | counted error | reached openWorkspace
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"dohc: path rejected (traversal): ../escape.md"}} | counted error | reached openWorkspace
@@ -2371,11 +2371,11 @@ owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:conte
 received share: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("shared-with-me/from-sam/notes/a.md")
 received share, workspace named by id: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("a.md")
 outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("a.md")
+read-only view: {"ok":false,"error":"dohc: reached:context.receivedFiles"} | counted refused | reached openWorkspace → context.receivedFiles()
 joined workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("a.md")
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"reason":"documents are not available in this workspace"}} | counted error | reached openWorkspace
-read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("a.md")
-read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.documents.read"}} | counted error | reached openWorkspace → context.documents.read("a.md")
+read-only view, no optional ports: {"ok":false,"error":"dohc: Check your access to this shared page."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 no optional ports: {"ok":true,"result":{"ok":false,"reason":"documents are not available in this workspace"}} | counted error | reached openWorkspace
 unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
 path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"dohc: path rejected (traversal): ../escape.md"}} | counted error | reached openWorkspace
@@ -2736,6 +2736,43 @@ agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an 
 agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: reached:context.duplicateFile"} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace → context.duplicateFile("notes/a.md", {"actorOriginId":"agent-you-run","attribution":{"actorKind":"agent","onBehalfOf":"person-1","depth":0}}, "req-1")
+## fileList #1 {"shareId":"share-1"}
+owner, from a subfolder: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: reached:context.receivedFiles"} | counted error | reached openWorkspace → context.receivedFiles()
+joined workspace: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+read-only view, no optional ports: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: Open this shared canvas with an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+no optional ports: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+path with a colon: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent run in another workspace: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent run here, caller not proven: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+proven agent run: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+a person: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+a person, agent run here: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent you run: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent you run, agent run here: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+proven Room agent run: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+Room agent run here, caller not proven: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+Room agent run elsewhere, caller proven: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+a person, Room agent run here: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent you run, Room agent run here: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+agent run ended, caller sends its secret: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+a person, automation run elsewhere: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+a person, Room agent run elsewhere: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent you run, Room agent run elsewhere: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
+Room agent run elsewhere, caller sends no run secret: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached openWorkspace
+agent you run, no secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: Reopen this shared canvas."} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace
 ## fileMove #1 {"fromPath":"a.md","toPath":"notes/b.md","requestId":"req-1"}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:context.movePath"}} | counted error | reached openWorkspace → context.movePath({"fromPath":"notes/a.md","toPath":"notes/notes/b.md"}, {"actorOriginId":"dohc-mcp","attribution":{"actorKind":"agent","onBehalfOf":"person-1","depth":0}}, "req-1")
 received share: {"ok":true,"result":{"ok":false,"reason":"dohc: path rejected (reserved): a.md"}} | counted error | reached openWorkspace

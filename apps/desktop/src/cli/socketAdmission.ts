@@ -278,6 +278,7 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   groupsFull: { share: "anywhere" },
   collectionQuery: { share: "anywhere" },
   collectionRecord: { share: "anywhere" },
+  fileList: { share: "standalone" },
   documentRead: { share: "anywhere" },
   workspaceStatus: { share: "anywhere" },
   automationList: { share: "anywhere" },
@@ -527,6 +528,14 @@ export async function admitSocketCall(
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
   const found = workspace;
+  if (
+    found.readOnly &&
+    found.canvasShareId &&
+    (request.verb === "documentRead" || request.verb === "documentEdit")
+  ) {
+    admission.share = "standalone";
+    admission.readOnly = undefined;
+  }
   if (admission.share === "standalone" && found.readOnly) {
     if (found.joined) throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
     // A personal profile is never a run dispatched by a Room or an automation.

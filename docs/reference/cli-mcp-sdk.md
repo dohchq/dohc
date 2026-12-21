@@ -69,7 +69,7 @@ Read a Markdown document as it is now, including edits an open editor has not sa
 
 - `path`: `string`. Required.
 
-Returns `{ ok: true, path, markdown } | { ok: false, reason }`.
+Returns `{ ok: true, path, markdown, warning? } | { ok: false, reason }`.
 
 ### `dohc_create_document`
 
@@ -2323,7 +2323,7 @@ Read the current Markdown, including edits in an open editor.
 
 Read before editing. Without --json, prints the Markdown byte for byte.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, markdown }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, markdown, warning? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document held`
 

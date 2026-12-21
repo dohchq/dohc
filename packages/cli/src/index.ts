@@ -874,7 +874,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       Object.assign(request, { workspaceId: command.workspaceId });
     while (true) {
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
-      let result: CliResultByVerb[keyof CliResultByVerb];
+      let result: CliResultByVerb[typeof command.verb];
       if (options.request) {
         const rawResult = await options.request(request);
         try {
@@ -916,6 +916,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         request.args.cursor = batch.cursor;
         continue;
       }
+      const warning = result && "warning" in result ? result.warning : null;
       return {
         exitCode:
           refused !== null ||
@@ -933,7 +934,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
             : output
               ? `${output.replace(/\n$/, "")}\n`
               : "",
-        stderr: "",
+        stderr: command.verb === "documentRead" && !command.json && warning ? `${warning}\n` : "",
       };
     }
   } catch (error) {

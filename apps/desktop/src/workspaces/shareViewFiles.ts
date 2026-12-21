@@ -247,7 +247,7 @@ export interface ShareViewFiles {
   lookup(target: ShareViewFilesTarget, paths: readonly string[]): Promise<WorkspacePathListing>;
   list(
     target: ShareViewFilesTarget,
-    options?: { includeContentIdentity?: boolean; under?: string },
+    options?: { includeContentIdentity?: boolean; under?: string; projectedOnly?: boolean },
   ): Promise<WorkspacePathListing>;
   projectionStatus(target: ShareViewFilesTarget): Promise<ShareViewProjectionStatus>;
   reconcile(
@@ -1426,8 +1426,17 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             versionId: main.id,
             ...(options?.under === undefined ? {} : { under: options.under }),
           });
+          const debt =
+            options?.projectedOnly && target.shareId
+              ? await readSharedViewProjectionDebt(target.rootPath, target.shareId)
+              : null;
+          if (options?.projectedOnly && (!debt || debt.pullInFlight))
+            throw new Error("Refresh this share and try again.");
           const visible = metadata.filter(
-            (entry) => classifyEngineFilePath(entry.path).kind === "tracked",
+            ({ path }) =>
+              classifyEngineFilePath(path).kind === "tracked" &&
+              !debt?.collisionPaths.has(path) &&
+              !debt?.pendingPaths.has(path),
           );
           const iconSources = visible.filter((entry) => {
             if (entry.contentKind !== "text") return false;

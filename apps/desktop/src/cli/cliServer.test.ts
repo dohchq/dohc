@@ -970,6 +970,50 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasList", reader)).rejects.toThrow(/ended/);
   });
 
+  it("checks the live canvas, page and Edit level before serving a document request again", async () => {
+    callerRunSecret = undefined;
+    registryWorkspace.readOnly = context.readOnly = true;
+    registryWorkspace.canvasShareId = context.canvasShareId = "received";
+    const path = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f/Plan.md";
+    const reader = { cwd: workspaceRoot, actor: "agent" as const };
+    const page = { ...reader, path };
+    const change = { ...page, replacement: "Lamps", requestId: "change" };
+    const edit = vi.fn(async () => ({ path, changed: true }));
+    context.documents = {
+      read: async () => ({ path, markdown: "Plan" }),
+      edit,
+      create: async () => ({ path }),
+    };
+    for (const access of ["view", "comment", "edit"]) {
+      context.receivedFiles = async () => ({ paths: [path], access });
+      await expect(invokeAny("fileList", { ...reader, shareId: "other" })).rejects.toThrow(
+        /Reopen/,
+      );
+      await expect(invokeAny("fileList", { ...reader, shareId: "received" })).resolves.toEqual({
+        paths: [path],
+      });
+      await expect(invokeAny("documentRead", page)).resolves.toMatchObject({ markdown: "Plan" });
+      await expect(invokeAny("documentRead", { ...page, path: "other.md" })).rejects.toThrow(
+        /access/,
+      );
+      await expect(invokeAny("documentEdit", { ...change, path: "other.md" })).rejects.toThrow(
+        /access/,
+      );
+      if (access === "edit")
+        await expect(invokeAny("documentEdit", change)).resolves.toMatchObject({ changed: true });
+      else await expect(invokeAny("documentEdit", change)).rejects.toThrow(/Edit/);
+    }
+    callerRunSecret = RUN_SECRET;
+    await expect(invokeAny("documentEdit", change)).rejects.toThrow(/agent you run/);
+    callerRunSecret = undefined;
+    context.receivedFiles = async () => {
+      throw new Error("Access ended.");
+    };
+    await expect(invokeAny("documentRead", page)).rejects.toThrow(/ended/);
+    await expect(invokeAny("documentEdit", change)).rejects.toThrow(/ended/);
+    expect(edit).toHaveBeenCalledOnce();
+  });
+
   it("uses the authenticated Room for both canvas doors and preserves a concurrent layout edit", async () => {
     const workspaceId = WORKSPACE_ID;
     const id = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
