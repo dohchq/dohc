@@ -995,7 +995,6 @@ import {
   type ChatDispatchWorkspace,
 } from "./agents/chatDispatchService";
 import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
-import { withoutSharedRoomRequests } from "./workspaces/sharedRoomRequests";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
 import { createRunModels } from "./agents/runModels";
@@ -2013,13 +2012,13 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     },
     t3Code: t3Code(),
     chats: {
-      // A Room that others may read forwards nothing to an agent you run.
       listAgentRequestsPage: (input) =>
-        chats(input.workspaceId, (store) =>
-          withoutSharedRoomRequests(store, input.workspaceId, () =>
-            roomHome(input.workspaceId),
-          ).listAgentRequestsPage(input),
-        ),
+        chats(input.workspaceId, (store) => store.listAgentRequestsPage(input)),
+      listChannels: (input) => chats(input.workspaceId, (store) => store.listChannels(input)),
+      getChannelWireId: (input) =>
+        chats(input.workspaceId, (store) => store.getChannelWireId(input)),
+      findThreadChannelId: (input) =>
+        chats(input.workspaceId, (store) => store.findThreadChannelId(input)),
       markThreadReadByAgent: (input) =>
         chats(input.workspaceId, (store) => store.markThreadReadByAgent(input)),
       getThread: (input) => chats(input.workspaceId, (store) => store.getThread(input)),
@@ -2027,6 +2026,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
         chats(input.workspaceId, (store) => store.listMessagesPage(input)),
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
+    roomHome,
     onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,

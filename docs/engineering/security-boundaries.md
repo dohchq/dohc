@@ -720,6 +720,15 @@ only messages by the agent's own account, so neither its pages nor their cursors
 people posted while the Room was shared. See the
 [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## An agent you run stays out of a shared Room
+
+While anyone else can read a canvas's Room, or dohc can't confirm who can, an agent you run through
+dohc's CLI or MCP tools takes no part there. Its watch, inbox, unread requests and threads,
+mentions of its handle and forwarding to its thread leave the Room out. A post, reply or reaction
+it makes there is refused when the write commits. After a share ends, what was asked while it
+lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer. See the
+[CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts).
+
 ## Dataset hosts commit authority
 
 A transactional dataset's checkpoint and committed journal are authoritative.

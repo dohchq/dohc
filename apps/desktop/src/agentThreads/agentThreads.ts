@@ -21,6 +21,8 @@ import type { ForwardLedger } from "./forwardLedger";
 import { T3CodeError } from "./t3Code";
 import { createForwarding, type ForwardingDependencies, type ServedAgent } from "./forwarding";
 import type { T3CodeConnection } from "./t3CodeConnection";
+import type { RoomWorkspace } from "../workspaces/room";
+import { withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
 import { createThreadStates, type AgentThreadLine } from "./threadStates";
 
 // What the desktop does with agents that have a thread: it forwards each
@@ -41,7 +43,13 @@ export interface AgentThreadsDependencies {
   cli: CliForThread;
   t3Code: T3CodeConnection;
   hasCanvasThreads?(): Promise<boolean>;
-  chats: ForwardingDependencies["chats"] & Pick<LinkedChatStore, "listMessagesPage">;
+  chats: ForwardingDependencies["chats"] &
+    Pick<
+      LinkedChatStore,
+      "listMessagesPage" | "listChannels" | "getChannelWireId" | "findThreadChannelId"
+    >;
+  /** A home as its Rooms are checked. A Room that others may read forwards nothing. */
+  roomHome(workspaceId: string): RoomWorkspace | null;
   /** Where the forwarded messages that wait for an answer are kept. */
   ledger: ForwardLedger;
   /** A workspace's lines changed: what each agent thread is doing with its last message. */
@@ -204,7 +212,13 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
   const forwarding = createForwarding({
     cli: dependencies.cli,
     tool: dependencies.t3Code,
-    chats: dependencies.chats,
+    chats: {
+      ...dependencies.chats,
+      listAgentRequestsPage: (input) =>
+        withoutSharedRoomRequests(dependencies.chats, input.workspaceId, () =>
+          dependencies.roomHome(input.workspaceId),
+        ).listAgentRequestsPage(input),
+    },
     onProblem: dependencies.onProblem,
     workspace: serving,
     onForwarded: (forwarded) => {

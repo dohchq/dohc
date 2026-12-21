@@ -140,6 +140,9 @@ export const ROOM_OFF =
 export const ROOM_UNCHECKED =
   "Your agent wasn't asked, because dohc couldn't check whether this Room is shared. Ask again in a moment.";
 
+// What an agent you run is told when it would write in a Room others may read.
+export const agentOutOfSharedRoom = (name: string) => `${name} doesn't take part in shared Rooms.`;
+
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {
   if (roomSharing(workspace, room) !== "private") throw new Error(ROOM_OFF);

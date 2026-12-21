@@ -119,6 +119,7 @@ export function chatWriter(
     via: "cli",
     actor,
     ...(agentId ? { agentId } : agentName ? { agentName } : {}),
+    ...(agentId && agent.kind === "connected" ? { youRun: true as const } : {}),
     ...(actor === "agent" && reported ? { reported } : {}),
   };
 }

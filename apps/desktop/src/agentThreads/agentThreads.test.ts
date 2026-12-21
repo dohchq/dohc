@@ -8,6 +8,7 @@ import type { PostNoticeInput } from "../notices/noticeStore";
 import type { NoticeRow } from "../ipc/bridgeContract";
 import { T3CodeError, type T3CodeThreadState } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
+import type { RoomWorkspace } from "../workspaces/room";
 
 const WORKSPACE = "ws-1";
 type Chats = AgentThreadsDependencies["chats"];
@@ -28,6 +29,9 @@ function setup(
   const readers: unknown[] = [];
   const left = [...unread];
   const readUpTo = new Map<string, string>();
+  // The chat the requests are in, once a test makes it a canvas's Room.
+  let channels: unknown[] = [];
+  let home: RoomWorkspace | null = null;
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       readers.push(input.reader);
@@ -56,6 +60,9 @@ function setup(
       messageCount: 4,
     }),
     listMessagesPage: async () => ({ messages: replies, nextAfterMessageOrder: null }),
+    listChannels: async () => channels,
+    getChannelWireId: async () => null,
+    findThreadChannelId: async () => "c",
   } as unknown as Chats;
   const replies: Array<{ authorAgentId?: string }> = [];
   const tool: { state: T3CodeThreadState } = {
@@ -137,6 +144,7 @@ function setup(
       workspaceId === WORKSPACE
         ? { name: "Launch", requesters: ["account-1"], unattributedCounts: true }
         : null,
+    roomHome: (workspaceId) => (workspaceId === WORKSPACE ? home : null),
     onProblem: () => {},
   });
   return {
@@ -165,6 +173,31 @@ function setup(
     rows: () => saved,
     save: (next: Record<string, unknown>) => {
       settings = AgentsSettings.parse(next);
+    },
+    // The requests' chat is a canvas's Room, in a synced home this computer
+    // has listed with `grants`, or not yet listed.
+    inRoom: (grants: unknown[] | null) => {
+      channels = [
+        {
+          id: "c",
+          kind: "channel",
+          type: "chat",
+          name: "Fair",
+          folderPath: "canvas-1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8",
+          wireId: "channel_wire_fair",
+        },
+      ];
+      home = {
+        remote: { serverUrl: "https://relay.test", ownerUserId: "account-1" },
+        roster:
+          grants === null
+            ? { listing: null, checkedAtMs: null, freshness: "unknown" }
+            : {
+                listing: { grants, links: [], formerGrants: [], endedGrants: [] },
+                checkedAtMs: 1,
+                freshness: "fresh",
+              },
+      } as RoomWorkspace;
     },
     arrive: (messageId: string) => {
       left.push(messageId);
@@ -212,6 +245,21 @@ describe("agent threads", () => {
 
     await vi.waitFor(() => expect(rows()).toEqual([]));
     expect(agentThreads.lines(WORKSPACE)).toEqual([]);
+  });
+
+  it("forwards nothing from a canvas's Room until dohc knows the canvas is private", async () => {
+    const { agentThreads, order, inRoom, arrive } = started(setup({ chief }, []));
+    const messages = () => order.filter((step) => step === "sent message");
+    inRoom(null);
+    agentThreads.watch(WORKSPACE);
+    arrive("m1");
+    await settled();
+    await settled();
+    expect(messages()).toEqual([]);
+
+    inRoom([]);
+    arrive("m2");
+    await vi.waitFor(() => expect(messages()).toHaveLength(2));
   });
 
   it("forwards nothing after it stops", async () => {

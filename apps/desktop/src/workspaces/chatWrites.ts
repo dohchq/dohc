@@ -38,6 +38,7 @@ import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import {
+  agentOutOfSharedRoom,
   assertPrivateRoom,
   ROOM_UNCHECKED,
   roomChannel,
@@ -75,6 +76,7 @@ import {
 // handshake name. The message shows it; without it the message is from
 // "Agent". It is only a claim, so the message's key is the unnamed agent's.
 // `agentId` names an agent you run, or the agent of a run dohc dispatched.
+// `youRun` marks an agent you run, which takes no part in a shared Room.
 // Main knows both; the message carries that agent's id and settings name.
 // `reported` is what the agent said about itself: its MCP client's product
 // and version, and the model it stated. It sits beside the author's name and
@@ -89,6 +91,7 @@ export type ChatWriter =
       actor: "human" | "agent";
       agentName?: string;
       agentId?: string;
+      youRun?: true;
       reported?: ChatReportedAgent;
     }
   // `local` marks a message that stays on this computer, such as a wake in
@@ -137,6 +140,8 @@ type ChatWorkspace = Pick<
 interface Admission {
   target: ChatRelayIdentityTarget;
   room?: Room;
+  // The Room an agent you run writes in, and its name.
+  agentYouRun?: { room: Room; name: string };
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -564,6 +569,9 @@ export function createChatWrites(dependencies: {
     }
     signal?.throwIfAborted();
     if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
+    const youRun = admission.agentYouRun;
+    if (youRun && roomSharing(dependencies.roomHome(place.workspaceId), youRun.room) !== "private")
+      throw new Error(agentOutOfSharedRoom(youRun.name));
     return write();
   }
 
@@ -649,6 +657,19 @@ export function createChatWrites(dependencies: {
     return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
   }
 
+  // An agent you run writing in a Room, which its commit checks is private.
+  async function placeAgentYouRun(
+    place: ChatWritePlace,
+    admission: Admission,
+    target: ChatRelayIdentityTarget,
+    writer: ChatWriter,
+    input: { lane?: ChatThreadLane } = {},
+  ): Promise<void> {
+    if (writer.via !== "cli" || !writer.youRun || !writer.agentId) return;
+    const room = await roomAt(place, admission, target, input);
+    if (room) admission.agentYouRun = { room, name: await agentDisplayName(writer.agentId) };
+  }
+
   // Lists the home's shares for a Room post, within one budget. False when
   // the budget runs out or the listing can't tell. The send's own stop ends the post.
   async function roomChecked(workspaceId: string, stop?: AbortSignal): Promise<boolean> {
@@ -684,6 +705,7 @@ export function createChatWrites(dependencies: {
       if (synced && currentCredentials() === null) throw new AutomationChatSessionWait();
     }
     const admission = await admit(place, target, input.sessionKey);
+    await placeAgentYouRun(place, admission, target, input.writer, input);
     const { authorUserId } = admission;
     // A synced workspace's automation waits for a session: without one its
     // message would stay on this computer and reach nobody.
@@ -1022,6 +1044,7 @@ export function createChatWrites(dependencies: {
     const aliased = (authorUserId: string | undefined): authorUserId is string =>
       authorUserId !== undefined && authorUserId !== localAuthorId;
     const admission = await admit(place, target);
+    await placeAgentYouRun(place, admission, target, input.writer);
     const { authorUserId } = admission;
     const actor = await personActorFor(input.writer);
     const agentId = "authorAgentId" in actor ? actor.authorAgentId : undefined;

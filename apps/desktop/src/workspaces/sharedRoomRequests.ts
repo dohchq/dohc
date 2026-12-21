@@ -14,19 +14,21 @@ import {
 } from "./room";
 import { ROOM_REQUEST_PAGES } from "./roomReads";
 
+type RoomLookup = Pick<
+  LinkedChatStore,
+  "listChannels" | "getChannelWireId" | "findThreadChannelId"
+>;
 type Reads = Pick<
   LinkedChatStore,
-  | "listChannels"
-  | "getChannelWireId"
-  | "findThreadChannelId"
   | "listAgentUnreadThreads"
   | "listAgentUnreadRequests"
   | "listAgentRequestsPage"
   | "listMentionsForHandle"
 >;
 
-// The store as an agent you run reads it. Give it only to agents you run.
-export function withoutSharedRoomRequests<S extends Reads>(
+// The store as an agent you run reads it, with each of these reads it has.
+// Give it only to agents you run.
+export function withoutSharedRoomRequests<S extends RoomLookup & Partial<Reads>>(
   store: S,
   workspaceId: string,
   home: () => RoomWorkspace | null,
@@ -81,20 +83,22 @@ export function withoutSharedRoomRequests<S extends Reads>(
     at: row.createdAtMs,
   });
 
+  // Called only when the store has the read: see the proxy below.
+  const full = store as S & Reads;
   const reads: Partial<Reads> = {
     async listAgentUnreadThreads(id, reader) {
-      const threads = await store.listAgentUnreadThreads(id, reader);
+      const threads = await full.listAgentUnreadThreads(id, reader);
       for (const thread of threads) void channelOf(thread.id, thread.channelId ?? null);
       return await asking(threads, (thread) => ({ threadId: thread.id, at: thread.updatedAtMs }));
     },
     async listAgentUnreadRequests(id, reader) {
-      return await asking(await store.listAgentUnreadRequests(id, reader), request);
+      return await asking(await full.listAgentUnreadRequests(id, reader), request);
     },
     async listAgentRequestsPage(input) {
       // A page with every request left out reads on, so a reader that stops at
       // an empty page meets the next request that may ask it. After the bound,
       // an empty page still says more follow.
-      let page = await store.listAgentRequestsPage(input);
+      let page = await full.listAgentRequestsPage(input);
       for (let pages = 1; ; pages++) {
         for (const row of page.requests) void channelOf(row.threadId, row.channel?.id ?? null);
         const requests = await asking(page.requests, request);
@@ -102,14 +106,15 @@ export function withoutSharedRoomRequests<S extends Reads>(
         if (requests.length || !page.more || !last || pages === ROOM_REQUEST_PAGES)
           return { ...page, requests };
         const after = { createdAtMs: last.createdAtMs, messageId: last.messageId };
-        page = await store.listAgentRequestsPage({ ...input, after });
+        page = await full.listAgentRequestsPage({ ...input, after });
       }
     },
     async listMentionsForHandle(id, handle) {
-      return await asking(await store.listMentionsForHandle(id, handle), request);
+      return await asking(await full.listMentionsForHandle(id, handle), request);
     },
   };
   return new Proxy(store, {
-    get: (target, property) => reads[property as keyof Reads] ?? Reflect.get(target, property),
+    get: (target, property) =>
+      (property in target && reads[property as keyof Reads]) || Reflect.get(target, property),
   });
 }
