@@ -4293,7 +4293,7 @@ fn ydoc_settle_attempt_on_store(
         .flatten();
     enum SettleTxOutcome {
         Committed {
-            write: WriteResult,
+            write: Box<WriteResult>,
             collection_reconcile_required: bool,
             uses_consent: bool,
         },
@@ -4540,7 +4540,7 @@ fn ydoc_settle_attempt_on_store(
         #[cfg(any(test, feature = "fault-injection"))]
         if recorded_audit.is_none() { markdown_settlement_test_fault(tx)?; }
         Ok(SettleTxOutcome::Committed {
-            write: result,
+            write: Box::new(result),
             collection_reconcile_required: reconcile_required,
             uses_consent,
         })
@@ -4550,7 +4550,7 @@ fn ydoc_settle_attempt_on_store(
             write,
             collection_reconcile_required,
             uses_consent,
-        }) => (write, collection_reconcile_required, uses_consent),
+        }) => (*write, collection_reconcile_required, uses_consent),
         TxnOutcome::Committed(SettleTxOutcome::Held { checkpoint_sha256 }) => {
             return Err(RuntimeError::MarkdownWriteHeld {
                 key: Box::new(key.clone()),
@@ -6233,6 +6233,15 @@ mod wave2_open_and_cache_tests {
                     1,
                     &NoFaults,
                 )?;
+                store.write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                         VALUES (?1, ?2, 1)",
+                        params![key_setup.workspace_id, key_setup.object_id],
+                    )
+                    .map_err(StorageError::persist_public)?;
+                    Ok::<_, StorageError>(())
+                })?;
                 dohc_engine_collab::record_local_update(
                     store,
                     cache,
@@ -6251,7 +6260,7 @@ mod wave2_open_and_cache_tests {
                     |_tx, _outcome, _sha| Ok(()),
                 )?;
                 // Mark as settled (so absent file triggers retired_artifact) and
-                // corrupt the update blob so load_persisted must reject it.
+                // corrupt the update blob bytes so load_persisted must reject it.
                 store.write_with(&NoFaults, |tx| {
                     tx.execute(
                         "UPDATE ydoc_docs SET last_settled_sha=?4 \
@@ -6265,7 +6274,8 @@ mod wave2_open_and_cache_tests {
                     )
                     .map_err(StorageError::persist_public)?;
                     tx.execute(
-                        "DELETE FROM binary_blobs WHERE sha256 IN (\
+                        "UPDATE binary_blobs SET bytes = X'deadbeef', byte_length = 4 \
+                         WHERE sha256 IN (\
                              SELECT update_blob_sha256 FROM ydoc_updates \
                              WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3\
                          )",
