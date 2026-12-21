@@ -26,6 +26,7 @@ import {
   createOperationHistory,
   undoWorkspaceHistoryOperation,
 } from "./workspaces/workspaceHistoryOperations";
+import { saveReceivedText } from "./cli/saveReceivedText";
 import { readReceivedCanvas } from "./cli/receivedCanvas";
 import { createReceivedFileReferenceScopes } from "./workspaces/workspaceFileReferenceScopes";
 import { mountRootFor } from "./workspaces/shareMounts";
@@ -8503,20 +8504,33 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
     ownerLiveStopAgain: NonNullable<CliOptions["ownerLiveRecovery"]>["stopAgain"];
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
+async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
+  const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
+  const { files } = await createShareViewFilesForOperation(operation).list(
+    { kind: "standalone", workspaceId: operation.workspace.workspaceId },
+    { under: canvas.folder, projectedOnly: true },
+  );
+  assertCurrent();
+  operation.assertCurrent();
+  return {
+    assertCurrent,
+    access: grant.access,
+    paths: files.map((file) => file.path).filter((path) => path.startsWith(canvas.folder + "/")),
+  };
+}
 const cliOptions = (doors: AgentDoors): CliOptions => ({
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
-  receivedFiles: async (operation) => {
-    const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
-    const { files } = await createShareViewFilesForOperation(operation).list(
-      { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-      { under: canvas.folder, projectedOnly: true },
+  receivedFiles: receivedFilesForAgent,
+  saveReceivedFile: async (operation, file) => {
+    const result = await saveReceivedText(
+      operation.workspace,
+      file,
+      createShareViewFilesForOperation(operation),
+      () => receivedFilesForAgent(operation),
     );
-    assertCurrent();
-    operation.assertCurrent();
-    return {
-      access: grant.access,
-      paths: files.map((file) => file.path).filter((path) => path.startsWith(canvas.folder + "/")),
-    };
+    if (result.ok)
+      notifyRenderer({ workspaceId: operation.workspace.workspaceId, paths: [file.path] });
+    return result;
   },
   canvasBuildCheck,
   accountReadOwner: async (workspace, store, threadId) => {

@@ -387,7 +387,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_search_files:
       "`{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[] }`",
     dohc_write_file:
-      "`{ ok: true, path, bytes, sha256 }`. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.",
+      "`{ ok: true, path, bytes, sha256, recipientCopy? }`. In a received canvas, recipientCopy explains how to send the local change for review. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.",
     dohc_create_directory:
       "`{ ok: true, path }`, or `{ ok: true, path, unchanged: true }` when the folder exists.",
     dohc_duplicate_file: { cli: "fileDuplicate" },
@@ -917,9 +917,12 @@ async function mcpSection(): Promise<{ text: string; version: string }> {
       tool.description ?? "",
       !owned.has(tool.name)
         ? `Available only in a shared workspace with ${shareLevels.join(" or ")} access.`
-        : shared.has(tool.name)
-          ? ""
-          : (NOT_SHARED[tool.name] ?? "Changes the workspace, so a shared view does not offer it."),
+        : tool.name === "dohc_write_file" || tool.name === "dohc_edit_document"
+          ? "Available on an existing file in a received canvas with Edit access."
+          : shared.has(tool.name)
+            ? ""
+            : (NOT_SHARED[tool.name] ??
+              "Changes the workspace, so a shared view does not offer it."),
       args,
       returnsText,
     ]

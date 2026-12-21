@@ -550,7 +550,9 @@ export async function admitSocketCall(
   if (
     found.readOnly &&
     found.canvasShareId &&
-    (request.verb === "documentRead" || request.verb === "documentEdit")
+    (request.verb === "documentRead" ||
+      request.verb === "documentEdit" ||
+      request.verb === "fileWrite")
   ) {
     admission.share = "standalone";
     admission.readOnly = undefined;

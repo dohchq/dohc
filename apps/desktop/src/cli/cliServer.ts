@@ -696,6 +696,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
+  saveReceivedFile?(file: CliFileWrite): Promise<CliResultByVerb["fileWrite"]>;
   receivedFiles?(): Promise<{ paths: string[]; access: string }>;
   receivedCanvas?(): Promise<CliResultByVerb["canvasRead"]>;
   canvasLink?(
@@ -3496,6 +3497,21 @@ async function dispatchWorkspace(
           written: [],
           reason: `A file write through the CLI socket is recorded as an agent's; send actor "agent".`,
         };
+      if (context.canvasShareId) {
+        const [file] = request.args.files;
+        if (
+          !context.saveReceivedFile ||
+          !file ||
+          request.args.files.length !== 1 ||
+          file.createOnly ||
+          !file.expectedSha256
+        )
+          return {
+            ok: false,
+            reason: "Read one existing text file and pass its current expectedSha256.",
+          };
+        return context.saveReceivedFile(file);
+      }
       if (!context.writeFiles)
         return {
           ok: false,

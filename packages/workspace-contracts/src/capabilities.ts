@@ -718,7 +718,7 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_create_record"], edit: ["dohc_create_record"] },
   }),
   "file.write": capability("Write ordinary workspace files.", {
-    mcp: { owner: ["dohc_write_file"] },
+    mcp: { owner: ["dohc_write_file"], edit: ["dohc_write_file"] },
   }),
   "file.duplicate": capability("Duplicate one workspace file with a fresh identity.", {
     mcp: { owner: ["dohc_duplicate_file"] },
