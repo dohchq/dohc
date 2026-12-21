@@ -22,4 +22,17 @@ it("opens a shared canvas in the canvas's own Share sheet", () => {
     kind: "paths",
     paths: [`canvas-${ID}`, "docs/plan.md"],
   });
+  // A canvas share with no stored name still opens as the canvas.
+  expect(shareTargetOf(row([`canvas-${ID}`], null))).toEqual({
+    kind: "paths",
+    paths: [`canvas-${ID}`],
+    canvas: { id: ID },
+  });
+  // A canvas in another version opens no sheet, as any versioned path.
+  expect(
+    shareTargetOf({
+      ...row([`canvas-${ID}`], "Print fair"),
+      selector: { paths: [`canvas-${ID}`], versionId: "draft" },
+    } as AccessShareRow),
+  ).toBeNull();
 });
