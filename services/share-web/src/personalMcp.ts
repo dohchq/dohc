@@ -78,6 +78,11 @@ const viewOnly = (agentName: string): Refused => ({
   code: "view_only",
   error: `${agentName} can read this workspace but not post in it. Its owner can change that in Settings › Agents.`,
 });
+const roomShared = (agentName: string): Refused => ({
+  status: 403,
+  code: "room_shared",
+  error: `This Room is shared, so ${agentName} doesn't take part in it until the share ends.`,
+});
 const editNeeded = (agentName: string): Refused => ({
   status: 403,
   code: "edit_needed",
@@ -360,6 +365,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     ...REFUSALS,
     personal_agent_out_of_reach: outOfReach(reach.agent.name),
     personal_agent_view_only: viewOnly(reach.agent.name),
+    personal_agent_room_shared: roomShared(reach.agent.name),
     personal_agent_edit_needed: editNeeded(reach.agent.name),
     personal_agent_not_collection: notCollection(reach.agent.name),
   };

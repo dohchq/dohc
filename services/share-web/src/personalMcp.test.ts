@@ -324,6 +324,26 @@ it("says a View agent can read but not post, in a channel, in a thread or on a f
   });
 });
 
+it("says a Room is shared when a post there is refused, in a new thread or a reply", async () => {
+  const f = fixture({
+    answer: (call) =>
+      call.action === "post" ? refusedBy("personal_agent_room_shared", 403)() : relay(call),
+  });
+  const client = await f.connect();
+  for (const place of [{ channel: "wire-room" }, { threadId: "thread-room" }]) {
+    const result = await client.callTool({
+      name: "dohc_post_channel",
+      arguments: { workspace: "fundraiser", ...place, body: "done", idempotencyKey: "post-1" },
+    });
+    expect(result.isError).toBe(true);
+    expect(structured(result)).toEqual({
+      ok: false,
+      code: "room_shared",
+      error: "This Room is shared, so Trip helper doesn't take part in it until the share ends.",
+    });
+  }
+});
+
 const WRITE = {
   workspace: "trip",
   submitId: "write-1",

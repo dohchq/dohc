@@ -1212,19 +1212,8 @@ async function canvasRoom(f: Fixture) {
   const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
   const roomChat = async () => ids((await ok(await read())) as ChatPage);
   const send = (as: string, path: string, body: unknown) => f.h(request(as, path, jsonBody(body)));
-  return { agent, read, roomChat, send };
-}
-
-describe("a personal agent in a canvas Room", () => {
-  it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
-    const f = await fixture();
-    const { agent, read, roomChat, send } = await canvasRoom(f);
-    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper while private")]);
-    let answer = await waitOnce(f, agent);
-    expect(ids(answer)).toEqual(["private"]);
-    expect(await roomChat()).toEqual(["private"]);
-
-    const { shareId, roomShareId } = (await ok(
+  const shareCanvas = async () =>
+    (await ok(
       await send(OWNER, `/sync/${WS_A}/canvas-shares`, {
         canvasFolder: CANVAS,
         channelWireId: ROOM,
@@ -1232,6 +1221,19 @@ describe("a personal agent in a canvas Room", () => {
         access: "comment",
       }),
     )) as { shareId: string; roomShareId: string };
+  return { agent, read, roomChat, send, shareCanvas };
+}
+
+describe("a personal agent in a canvas Room", () => {
+  it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
+    const f = await fixture();
+    const { agent, read, roomChat, send, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper while private")]);
+    let answer = await waitOnce(f, agent);
+    expect(ids(answer)).toEqual(["private"]);
+    expect(await roomChat()).toEqual(["private"]);
+
+    const { shareId, roomShareId } = await shareCanvas();
     await ok(
       await send(BEN, `/sync/shares/${roomShareId}/log`, {
         originId: "ben-computer",
@@ -1281,6 +1283,56 @@ describe("a personal agent in a canvas Room", () => {
       }),
     );
     await expectRefused(await read());
+  });
+
+  it("posts in a private Room, and is refused there, in a new thread or a reply, while it's shared", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    const { message } = (await ok(await post(f, agent, { channelWireId: ROOM }))) as {
+      message: { threadId: string };
+    };
+    const before = logOf(f, WS_A).length;
+
+    const { shareId } = await shareCanvas();
+    for (const [place, idempotencyKey] of [
+      [{ channelWireId: ROOM }, "post-2"],
+      [{ threadId: message.threadId }, "post-3"],
+      [{ threadId: "thread-room" }, "post-4"],
+    ] as const) {
+      await expectCode(
+        await post(f, agent, { ...place, idempotencyKey }),
+        403,
+        "personal_agent_room_shared",
+      );
+    }
+    expect(logOf(f, WS_A)).toHaveLength(before);
+
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    await ok(await post(f, agent, { threadId: message.threadId, idempotencyKey: "post-5" }));
+  });
+
+  it("answers a held wait without a Room message once a share begins before it answers", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
+    const { cursor } = await waitOnce(f, agent);
+    const held = tool(f, agent, "wait", { cursor });
+    await parked(f, 1);
+
+    // The wait checks its authority once on waking and once more before it
+    // answers. The share lands at that second check, after the scan found the message.
+    const fresh = f.h.linkAuthority.freshPersonal.bind(f.h.linkAuthority);
+    let checks = 0;
+    vi.spyOn(f.h.linkAuthority, "freshPersonal").mockImplementation(async (authority) => {
+      if (++checks === 2) await shareCanvas();
+      return await fresh(authority);
+    });
+    fromComputer(f, WS_A, [
+      ownerSays("in-room", "thread-room", "@Helper look"),
+      ownerSays("in-dm", "thread-dm", "hello"),
+    ]);
+    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
+    expect(checks).toBe(2);
   });
 });
 

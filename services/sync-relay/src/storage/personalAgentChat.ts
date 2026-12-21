@@ -354,6 +354,7 @@ export type AppendPersonalChatPostResult =
         | "out-of-reach"
         | "not-found"
         | "read-only"
+        | "room-shared"
         | "idempotency-conflict"
         | "workspace-quota";
     };
@@ -420,6 +421,9 @@ export function appendPersonalChatPost(
     if (place.level === "view") return { ok: false, reason: "read-only" };
     const channelWireId = "channelWireId" in place ? place.channelWireId : null;
     const filePath = "channelWireId" in place ? null : place.filePath;
+    // The agent takes no part in a Room others can read.
+    if (channelWireId !== null && roomSharing(storage, workspaceId, channelWireId) === "shared")
+      return { ok: false, reason: "room-shared" };
 
     const key = sha256Hex(JSON.stringify([connection.agentId, input.idempotencyKey]));
     const originId = personalAgentOrigin(connection.agentId);

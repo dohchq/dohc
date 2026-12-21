@@ -161,6 +161,8 @@ function postRefusal(
       return relayError("personal_agent_out_of_reach");
     case "read-only":
       return relayError("personal_agent_view_only");
+    case "room-shared":
+      return relayError("personal_agent_room_shared");
     case "idempotency-conflict":
       return relayError("conflict", "idempotency key was already used for a different message");
     case "workspace-quota":
