@@ -620,8 +620,9 @@ export function registerChatsIpcHandlers<
     workspaceId: string,
     send: (operation: Operation, onSaved: (saved: ChatSavedNotice) => void) => Promise<Result>,
   ): Promise<Result | (Saved & { failure: string })> {
-    const landed: { current?: Saved } = {};
-    const onSaved = ({ message, resolveFailures }: ChatSavedNotice) => {
+    const landed: { current?: Saved; notice?: string } = {};
+    const onSaved = ({ message, resolveFailures, notice }: ChatSavedNotice) => {
+      landed.notice = notice;
       landed.current = {
         message: { id: message.id, threadId: message.threadId },
         ...(resolveFailures && resolveFailures.length > 0
@@ -641,7 +642,8 @@ export function registerChatsIpcHandlers<
         CHATS_STOPPED,
         async (operation) => {
           try {
-            return await send(operation, onSaved);
+            const result = await send(operation, onSaved);
+            return landed.notice ? { ...result, notice: landed.notice } : result;
           } catch (failure) {
             if (!landed.current) throw failure;
             return { ...landed.current, failure: String(ipcWireError(failure)) };

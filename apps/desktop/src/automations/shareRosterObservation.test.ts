@@ -120,7 +120,7 @@ it("lists at once each time sync recovers, joining or following a check the outa
   await h.advance(1_000);
   expect(settled).toBeNull();
 
-  await r.pulled("w", true);
+  await r.pulled("w", true, false);
   expect(h.list).toHaveBeenCalledTimes(3);
   await waiting;
   expect(settled).toBe("joined");
@@ -131,7 +131,7 @@ it("lists at once each time sync recovers, joining or following a check the outa
   const underWay = deferred<RosterAnswer>();
   h.list.mockImplementationOnce(() => underWay.promise);
   const first = r.requestRefresh("w");
-  const recovered = r.pulled("w", true);
+  const recovered = r.pulled("w", true, false);
   underWay.resolve({ kind: "unanswered", next: "timeout", partial: false });
   await Promise.all([first, recovered]);
   expect(h.list).toHaveBeenCalledTimes(5);
@@ -139,7 +139,7 @@ it("lists at once each time sync recovers, joining or following a check the outa
 
   // A listing that worked seconds before the outage may have missed a change made during it.
   await h.advance(1_000);
-  await r.pulled("w", true);
+  await r.pulled("w", true, false);
   expect(h.list).toHaveBeenCalledTimes(6);
 });
 
@@ -182,19 +182,22 @@ it("lists again for a Room once the relay answers, after a listing that got none
   expect(r.observation("w").freshness).toBe("fresh");
 });
 
-it("reads as stale while a pull runs, after one since the listing, and when a pull mark can't be saved", async () => {
+it("stays fresh through a pull that brought nothing, and a Room check lists again after it", async () => {
   const h = harness();
   const r = h.make();
   await r.requestRefresh("w");
-  expect(r.observation("w").freshness).toBe("fresh");
   const ended = r.pullStarting("w");
-  expect(r.observation("w").freshness).toBe("stale");
-  ended();
-  // The pull may have brought a share the listing didn't see.
-  expect(r.observation("w").freshness).toBe("stale");
-  await r.forRoom("w");
   expect(r.observation("w").freshness).toBe("fresh");
+  ended();
+  await r.pulled("w", false, false);
+  expect(r.observation("w").freshness).toBe("fresh");
+  expect(h.list).toHaveBeenCalledTimes(1);
+  // A post or a run start still lists first: the pull may have brought a share.
+  expect(await r.forRoom("w")).toMatchObject({ kind: "owner" });
+  expect(h.list).toHaveBeenCalledTimes(2);
+});
 
+it("reads as stale when a pull mark can't be saved", async () => {
   const failing = harness();
   const unsaved = failing.make(undefined, undefined, () => {
     throw new Error("disk full");
@@ -259,23 +262,93 @@ it("stops waiting for a listing when the Room check is called off", async () => 
   await expect(check).rejects.toThrow();
 });
 
-it("reads as stale while a pull that began before the listing still runs", async () => {
-  const h = harness();
-  const r = h.make();
-  const ended = r.pullStarting("w");
-  await r.requestRefresh("w");
-  expect(r.observation("w").freshness).toBe("stale");
-  ended();
-});
-
-it("lists again once a pull ends, so a Room can be checked without a send", async () => {
+it("checks a Room once more when a pull ran during its listing", async () => {
   const h = harness();
   const r = h.make();
   await r.requestRefresh("w");
   r.pullStarting("w")();
-  await h.advance(SHARE_ROSTER_FRESH_MS);
-  await r.pulled("w", false);
+  let ended = () => {};
+  h.list.mockImplementationOnce(async () => {
+    ended = r.pullStarting("w");
+    return answered;
+  });
+  const check = r.forRoom("w");
+  await h.advance(0);
+  ended();
+  expect(await check).toMatchObject({ kind: "owner" });
+  expect(h.list).toHaveBeenCalledTimes(3);
+});
+
+it("lists again at once after a pull that applied changes, with one listing running and one queued", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  const first = deferred<RosterAnswer>();
+  h.list.mockImplementationOnce(() => first.promise);
+  const pulls = [0, 1, 2].map(() => {
+    r.pullStarting("w")();
+    return r.pulled("w", false, true);
+  });
   expect(h.list).toHaveBeenCalledTimes(2);
+  first.resolve(answered);
+  await Promise.all(pulls);
+  expect(h.list).toHaveBeenCalledTimes(3);
+  expect(r.observation("w").freshness).toBe("fresh");
+  // The last listing followed every pull, so a Room check needs no other.
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(3);
+});
+
+it("lists again for a Room at most every 15 s while listings get no answer, telling its owner once", async () => {
+  const h = harness();
+  const unanswered = vi.fn();
+  const r = h.make(undefined, unanswered);
+  await r.requestRefresh("w");
+  r.pullStarting("w")();
+  h.list.mockResolvedValue({ kind: "unanswered", next: "timeout", partial: false });
+  expect(await r.forRoom("w")).toMatchObject({ kind: "unknown" });
+  await r.forRoom("w");
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(2);
+  await h.advance(14_999);
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(2);
+  await h.advance(1);
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(3);
+  expect(unanswered).toHaveBeenCalledOnce();
+});
+
+it("lists again after pulls that applied changes at most every 15 s while listings get no answer", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  h.list.mockResolvedValue({ kind: "unanswered", next: "timeout", partial: false });
+  await r.requestRefresh("w");
+  for (const _ of [1, 2, 3]) {
+    r.pullStarting("w")();
+    await r.pulled("w", false, true);
+  }
+  expect(h.list).toHaveBeenCalledTimes(2);
+  await h.advance(15_000);
+  r.pullStarting("w")();
+  await r.pulled("w", false, true);
+  expect(h.list).toHaveBeenCalledTimes(3);
+});
+
+it("lists again a minute after a listing that got no answer, with no one posting", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
+  await r.requestRefresh("w");
+  expect(r.observation("w").freshness).toBe("stale");
+  await h.advance(SHARE_ROSTER_FRESH_MS - 1);
+  expect(h.list).toHaveBeenCalledTimes(2);
+  await h.advance(1);
+  expect(h.list).toHaveBeenCalledTimes(3);
   expect(r.observation("w").freshness).toBe("fresh");
 });
 

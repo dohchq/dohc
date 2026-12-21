@@ -3644,7 +3644,7 @@ function engineForWorkspace(
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
-      void shareRosters.pulled(workspace.workspaceId, recovered);
+      void shareRosters.pulled(workspace.workspaceId, recovered, applied);
       if (recovered) receivedShareAcquisition.relayAnswered();
       if (recovered) void resumeShareMoves(workspace);
       refreshShareLabels();
@@ -8160,7 +8160,7 @@ async function pushShareViewChat(workspaceId: string): Promise<unknown> {
 
 const chatWrites = createChatWrites({
   roomHome,
-  listRoomShares: (workspaceId) => shareRosters.forRoom(workspaceId),
+  listRoomShares: (workspaceId, signal) => shareRosters.forRoom(workspaceId, signal),
   readRoomAgents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   findWorkspace,
   warmCredentials: warmCredentialCache,

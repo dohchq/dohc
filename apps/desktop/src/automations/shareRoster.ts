@@ -22,6 +22,8 @@ export const SHARE_ROSTER_FRESH_MS = 60_000;
 const SHARE_ROSTER_FRESH_FOR_MS = SHARE_ROSTER_REFRESH_MS + SHARE_ROSTER_FRESH_MS;
 // How long a share's check waits for a running pull before it lists.
 const SHARE_PULL_WAIT_MS = 10_000;
+// While listings get no answer, a Room check lists again at most this often.
+const ROOM_UNANSWERED_RELIST_MS = 15_000;
 const NOT_OPEN: ReachRoster = {
   kind: "unknown",
   problem: { kind: "unchecked", next: "Open this workspace, then try again." },
@@ -282,11 +284,13 @@ export function createShareRosters(dependencies: {
       return "unavailable";
     if (answer.kind === "unanswered") {
       state.invalidated = true;
+      const streak = state.noAnswer !== null;
       state.noAnswer = {
         next: answer.next,
         partial: (state.noAnswer?.partial ?? false) || answer.partial,
       };
-      dependencies.onUnanswered?.(workspaceId);
+      scheduleRetry(workspaceId, state);
+      if (!streak) dependencies.onUnanswered?.(workspaceId);
       return "unavailable";
     }
     state.noAnswer = null;
@@ -313,19 +317,27 @@ export function createShareRosters(dependencies: {
       running.then((status) => (status === "requested" ? "joined" : status));
     if (state.running) return joined(state.running);
     if (due(state)) return refresh(workspaceId);
-    if (!state.retry) {
-      let settle!: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
-      const listed = new Promise<"requested" | "unavailable">((resolve) => {
-        settle = resolve;
-      });
-      const timer = setTimeout(
-        () => void refresh(workspaceId),
-        Math.max(0, SHARE_ROSTER_FRESH_MS - (nowMs() - state.lastAttemptMs!)),
-      );
-      timer.unref?.();
-      state.retry = { timer, listed, settle };
-    }
-    return wait ? joined(state.retry.listed) : Promise.resolve("paced");
+    const retry = scheduleRetry(workspaceId, state);
+    return wait ? joined(retry.listed) : Promise.resolve("paced");
+  }
+
+  // Lists again a minute after the last listing started, unless one is due sooner.
+  function scheduleRetry(
+    workspaceId: string,
+    state: RosterState,
+  ): NonNullable<RosterState["retry"]> {
+    if (state.retry) return state.retry;
+    let settle!: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
+    const listed = new Promise<"requested" | "unavailable">((resolve) => {
+      settle = resolve;
+    });
+    const timer = setTimeout(
+      () => void refresh(workspaceId),
+      Math.max(0, SHARE_ROSTER_FRESH_MS - (nowMs() - state.lastAttemptMs!)),
+    );
+    timer.unref?.();
+    state.retry = { timer, listed, settle };
+    return state.retry;
   }
 
   function refresh(workspaceId: string): Promise<"requested" | "unavailable"> {
@@ -352,6 +364,10 @@ export function createShareRosters(dependencies: {
     state.running = running;
     retry?.settle(running);
     return running;
+  }
+
+  function relistable(state: RosterState): boolean {
+    return state.noAnswer === null || nowMs() - state.lastAttemptMs! >= ROOM_UNANSWERED_RELIST_MS;
   }
 
   function due(state: RosterState): boolean {
@@ -385,16 +401,20 @@ export function createShareRosters(dependencies: {
 
   /**
    * Who can read a Room now, before a Room run or a post that wakes one. A
-   * listing under way is awaited. Unless the roster is fresh, it lists again
-   * when the last listing is due or a pull followed it: the cached roster
-   * never stands in. Each wait lasts at most the relay's timeout.
+   * listing under way is awaited. Unless the roster is fresh and no pull
+   * followed it, it lists again, at most every 15 s while listings get no
+   * answer: the cached roster never stands in. Each wait lasts at most the
+   * relay's timeout. A home with no server connection is private.
    */
   async function forRoom(workspaceId: string, signal?: AbortSignal): Promise<ReachRoster> {
+    const entry = dependencies.findWorkspace(workspaceId);
+    if (entry && !entry.remote && !entry.pausedRemote && !entry.shareView)
+      return { kind: "owner", ownerUserId: null, grants: [] };
     const state = stateFor(workspaceId);
-    const fresh = () => observation(workspaceId).freshness === "fresh";
+    const fresh = () =>
+      observation(workspaceId).freshness === "fresh" && !pulledSinceListing(workspaceId, state);
     if (state.running) await bounded(state.running, signal);
-    else if (!fresh() && (due(state) || pulledSinceListing(workspaceId, state)))
-      await bounded(refresh(workspaceId), signal);
+    else if (!fresh() && relistable(state)) await bounded(refresh(workspaceId), signal);
     // A pull that overlapped that listing may have brought what it didn't see.
     if (!fresh() && state.noAnswer === null && pulledSinceListing(workspaceId, state)) {
       await bounded(pullsSettled(state), signal);
@@ -516,7 +536,6 @@ export function createShareRosters(dependencies: {
         : state.checkedAtMs === null ||
             state.invalidated ||
             state.markFailed ||
-            pulledSinceListing(workspaceId, state) ||
             state.checkedContext !== context(workspaceId) ||
             wallNowMs() - state.checkedAtMs < 0 ||
             wallNowMs() - state.checkedAtMs >= SHARE_ROSTER_FRESH_FOR_MS
@@ -566,15 +585,17 @@ export function createShareRosters(dependencies: {
 
     /**
      * A relay sync pass succeeded, so the relay answers. `recovered` is true
-     * when the pass before it failed. The roster lists again then, and after a
-     * listing that got no answer or that a pull followed, at most once a
-     * minute. Resolves when that listing ends or is scheduled.
+     * when the pass before it failed, and `applied` when its pull applied
+     * another computer's changes, which may include a share. The roster lists
+     * again then, at most every 15 s while listings get no answer, and after
+     * a listing that got no answer, at most once a minute. Resolves when that
+     * listing ends.
      */
-    pulled(workspaceId: string, recovered: boolean): Promise<void> {
+    pulled(workspaceId: string, recovered: boolean, applied: boolean): Promise<void> {
       const state = stateFor(workspaceId);
-      if (recovered) return refresh(workspaceId).then(() => undefined);
-      return (state.noAnswer !== null && due(state)) ||
-        (state.noAnswer === null && pulledSinceListing(workspaceId, state))
+      if (recovered || (applied && relistable(state)))
+        return refresh(workspaceId).then(() => undefined);
+      return state.noAnswer !== null && due(state)
         ? pacedRefresh(workspaceId).then(() => undefined)
         : Promise.resolve();
     },

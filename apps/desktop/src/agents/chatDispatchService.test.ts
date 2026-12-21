@@ -41,6 +41,9 @@ import { createAgentMemory } from "./agentMemory";
 import { createRunModels, type RunModels } from "./runModels";
 import { EngineClientError, EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createTestScratch } from "../workspaces/testTemp";
+import { createRegistryStore } from "../workspaces/registryStore";
+import { createShareRosters } from "../automations/shareRoster";
+import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createCanvasBuildCheck } from "../workspaces/room";
 import {
   APP_QUIT_EXIT_CODE,
@@ -1303,6 +1306,49 @@ describe("chatDispatchService", () => {
       return { ...home, roster: { ...home.roster!, freshness: "stale" as const } };
     };
 
+    // The home's own roster, listing what the relay holds. As in main, each
+    // listing tells the service, which stops a Room run once others read it.
+    const realRoster = async (
+      fixture: Awaited<ReturnType<typeof memoryFixture>>,
+      relay: { grants: unknown[]; list?: () => Promise<RosterAnswer> },
+      home: "remote" | "pausedRemote" | null = "remote",
+    ) => {
+      const scratch = await createTestScratch("dohc-room-roster-");
+      const store = createRegistryStore(join(scratch, "workspaces.json"));
+      store.register({
+        workspaceId: WORKSPACE_ID,
+        rootPath: fixture.root,
+        kind: "personal",
+        mode: "local-first",
+        ...(home ? { [home]: owner } : {}),
+      });
+      const rosters = createShareRosters({
+        findWorkspace: store.find,
+        saveRoster: store.setShareRoster,
+        markRosterPulled: store.markShareRosterPulled,
+        listRoster: async () =>
+          (await relay.list?.()) ??
+          ({
+            kind: "answered",
+            listing: { grants: relay.grants, links: [], formerGrants: [], endedGrants: [] },
+          } as RosterAnswer),
+        localUserId: async () => "user_local",
+        localPersonId: async () => null,
+        syncHistory: async () => {
+          throw new Error("The folder's sync record can't be read.");
+        },
+        logError: () => {},
+        onListed: () => void fixture.service.stopSharedRoomRun(WORKSPACE_ID),
+      });
+      fixture.serviceOptions.roomWorkspace = (id) => {
+        const entry = store.find(id);
+        return entry && { ...entry, roster: rosters.observation(id) };
+      };
+      fixture.serviceOptions.listRoomShares = (id, signal) => rosters.forRoom(id, signal);
+      if (home) await rosters.requestRefresh(WORKSPACE_ID);
+      return rosters;
+    };
+
     it("starts a Room's agent fresh after its share ended, reading only the owner's messages", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);
@@ -1642,6 +1688,108 @@ describe("chatDispatchService", () => {
       await vi.waitFor(() =>
         expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed"),
       );
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("keeps a private Room run going through a listing a pull overlapped", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const rosters = await realRoster(fixture, { grants: [] });
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      const ended = rosters.pullStarting(WORKSPACE_ID);
+      await rosters.relist(WORKSPACE_ID);
+      ended();
+      expect(await fixture.service.stopSharedRoomRun(WORKSPACE_ID)).toBe(false);
+      expect(await fixture.dispatch.getRunRecord(run.run.runId)).not.toMatchObject({
+        failureReason: "room-shared",
+      });
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("starts a Room run when a pull comes between its listing and its runner", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const rosters = await realRoster(fixture, { grants: [] });
+      const forRoom = fixture.serviceOptions.listRoomShares;
+      fixture.serviceOptions.listRoomShares = async (id, signal) => {
+        const roster = await forRoom(id, signal);
+        rosters.pullStarting(id)();
+        return roster;
+      };
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).not.toBe("failed");
+      expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("stops a live Room run once the listing after a pull shows the canvas shared", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const relay = { grants: [] as unknown[] };
+      const rosters = await realRoster(fixture, relay);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      relay.grants = [shopShare("active")];
+      rosters.pullStarting(WORKSPACE_ID)();
+      await rosters.pulled(WORKSPACE_ID, false, true);
+      await vi.waitFor(async () =>
+        expect(await fixture.dispatch.getRunRecord(run.run.runId)).toMatchObject({
+          failureReason: "room-shared",
+        }),
+      );
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("refuses the next Room run once a pull may have brought a share", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const relay = { grants: [] as unknown[] };
+      const rosters = await realRoster(fixture, relay);
+      relay.grants = [shopShare("active")];
+      rosters.pullStarting(WORKSPACE_ID)();
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    it.each(["remote", "pausedRemote"] as const)(
+      "starts no Room run in a %s home while each listing overlaps a pull, though the roster reads fresh",
+      async (home) => {
+        const fixture = await memoryFixture();
+        await activate(fixture);
+        const relay: { grants: unknown[]; list?: () => Promise<RosterAnswer> } = { grants: [] };
+        const rosters = await realRoster(fixture, relay, home);
+        relay.list = async () => {
+          rosters.pullStarting(WORKSPACE_ID)();
+          return {
+            kind: "answered",
+            listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+          };
+        };
+        rosters.pullStarting(WORKSPACE_ID)();
+        const first = await askGroup(fixture, "Shop", shopFolder);
+        await fixture.service.scanWorkspace(WORKSPACE_ID);
+        expect(fixture.spawnCalls).toHaveLength(0);
+        expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+        expect(rosters.observation(WORKSPACE_ID).freshness).toBe("fresh");
+      },
+    );
+
+    it("starts a Room run in a home that doesn't sync, even when its folder's sync record can't be read", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      await realRoster(fixture, { grants: [] }, null);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
       fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
     });
 

@@ -56,6 +56,7 @@ export interface PendingSaved {
   thread?: ChannelThreadRecord;
   viewerAuthorId?: string;
   decision?: ChatDecisionRecord;
+  notice?: string;
   failure?: string;
 }
 
@@ -434,6 +435,7 @@ export function PendingSendNotices() {
   const clear = useContext(ShellNoticeClear);
   const filed = useRef(new Set<string>());
   usePendingSaved((saved) => {
+    if (saved.notice) report?.({ message: saved.notice, identity: `chat-notice:${saved.id}` });
     if (saved.failure)
       report?.({
         message: "Sent your message. dohc could not show it yet.",

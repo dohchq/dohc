@@ -38,6 +38,7 @@ import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import {
   assertPrivateRoom,
+  ROOM_UNCHECKED,
   roomChannel,
   roomOf,
   roomSharing,
@@ -144,6 +145,8 @@ interface Admission {
 }
 
 const SESSION_CHANGED = "Your server session changed. Try again.";
+// How long a Room post waits to learn whether the Room is shared before it wakes an agent.
+const ROOM_CHECK_BUDGET_MS = 15_000;
 
 // Where a member writes in a joined workspace: a Group, or a file's thread,
 // which takes the level at the path the file sits at when it is written.
@@ -153,6 +156,8 @@ type ChatAttachments = NonNullable<Parameters<LinkedChatStore["sendMessage"]>[0]
 
 export interface ChatSavedNotice {
   message: ChatMessage;
+  // What the person should know of the saved post, such as an agent it didn't ask.
+  notice?: string;
   failure?: unknown;
   resolveFailures?: readonly { messageId: string; failure: unknown }[];
 }
@@ -220,7 +225,8 @@ export function createChatWrites(dependencies: {
   roomHome(workspaceId: string): RoomWorkspace | null;
   // Lists the home's shares when what it last listed no longer holds, or
   // waits for a listing under way, before a Room post that may wake an agent.
-  listRoomShares(workspaceId: string): Promise<unknown>;
+  // Rejects once `signal` aborts.
+  listRoomShares(workspaceId: string, signal: AbortSignal): Promise<{ kind: string } | void>;
   warmCredentials(): Promise<unknown>;
   currentCredentials(): CloudCredentials | null;
   // Changes whenever the credential cache sets, clears, or reloads a session.
@@ -638,6 +644,23 @@ export function createChatWrites(dependencies: {
     return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
   }
 
+  // Lists the home's shares for a Room post, within one budget. False when
+  // the budget runs out or the listing can't tell. The send's own stop ends the post.
+  async function roomChecked(workspaceId: string, stop?: AbortSignal): Promise<boolean> {
+    const budget = new AbortController();
+    const timer = setTimeout(() => budget.abort(), ROOM_CHECK_BUDGET_MS);
+    try {
+      const signal = stop ? AbortSignal.any([stop, budget.signal]) : budget.signal;
+      return (await dependencies.listRoomShares(workspaceId, signal))?.kind !== "unknown";
+    } catch (error) {
+      stop?.throwIfAborted();
+      if (budget.signal.aborted) return false;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // Admits the message and does its async work. The caller commits the row.
   async function prepareMessage(
     place: ChatWritePlace,
@@ -697,15 +720,21 @@ export function createChatWrites(dependencies: {
       wakeAgentIds.length > 0 || (writer.via === "renderer" && writer.targetAgentId)
         ? await roomAt(place, admission, target, input)
         : null;
-    if (room) await dependencies.listRoomShares(place.workspaceId);
-    // In a Room that anyone else may read, a post wakes no agent.
-    if (room && roomSharing(dependencies.roomHome(place.workspaceId), room) !== "private")
+    const unchecked = room !== null && !(await roomChecked(place.workspaceId, input.signal));
+    // In a Room that anyone else may read, or whose sharing couldn't be
+    // checked, a post wakes no agent.
+    if (
+      room &&
+      (unchecked || roomSharing(dependencies.roomHome(place.workspaceId), room) !== "private")
+    )
       wakeAgentIds.length = 0;
     if (room && wakeAgentIds.length > 0) admission.room = room;
     if (writer.via === "renderer" && writer.targetAgentId) {
       if (!room) throw new Error("Choose an agent in a room.");
-      assertPrivateRoom(dependencies.roomHome(place.workspaceId), room);
-      admission.room = room;
+      if (!unchecked) {
+        assertPrivateRoom(dependencies.roomHome(place.workspaceId), room);
+        admission.room = room;
+      }
       const agent = (await dependencies.readRoomAgents?.())?.find(
         ({ id }) => id === writer.targetAgentId,
       );
@@ -714,7 +743,7 @@ export function createChatWrites(dependencies: {
       if (writer.modelTool && launchProfile(agent.launch)?.tool !== writer.modelTool)
         throw new Error("The agent changed tools. Choose a model for its current tool.");
       picked = agent.id;
-      if (!wakeAgentIds.includes(agent.id)) wakeAgentIds.push(agent.id);
+      if (!unchecked && !wakeAgentIds.includes(agent.id)) wakeAgentIds.push(agent.id);
     }
     // Mentions and replies can wake other agents. Only the intended agent gets the model.
     if (input.rememberAgentModel) {
@@ -730,6 +759,7 @@ export function createChatWrites(dependencies: {
     });
     return {
       admission,
+      notice: unchecked ? ROOM_UNCHECKED : undefined,
       fields: {
         authorActorKey,
         ...actor,
@@ -874,14 +904,17 @@ export function createChatWrites(dependencies: {
   async function sendMessage(place: ChatWritePlace, input: ReplyInput) {
     const target = { threadId: input.threadId };
     let message;
+    let notice: string | undefined;
     try {
-      message = await commitReply(place, await prepareMessage(place, target, input), input);
+      const prepared = await prepareMessage(place, target, input);
+      notice = prepared.notice;
+      message = await commitReply(place, prepared, input);
     } catch (error) {
       const sent = await replayedMessage(place, input, target);
       if (!sent) throw error;
       message = sent;
     }
-    input.onSaved?.({ message });
+    input.onSaved?.({ message, ...(notice ? { notice } : {}) });
     afterWrite(place.workspaceId, target, true, input.writer);
     return message;
   }
@@ -900,8 +933,10 @@ export function createChatWrites(dependencies: {
   ) {
     const target = { channelId: input.channelId };
     let started;
+    let notice: string | undefined;
     try {
-      const { admission, fields } = await prepareMessage(place, target, input);
+      const { admission, fields, ...prepared } = await prepareMessage(place, target, input);
+      notice = prepared.notice;
       started = await commit(
         place,
         admission,
@@ -934,7 +969,7 @@ export function createChatWrites(dependencies: {
       afterWrite(place.workspaceId, target, true, input.writer);
       return { thread, message: sent };
     }
-    input.onSaved?.({ message: started.message });
+    input.onSaved?.({ message: started.message, ...(notice ? { notice } : {}) });
     afterWrite(place.workspaceId, target, true, input.writer);
     return started;
   }
@@ -1033,7 +1068,10 @@ export function createChatWrites(dependencies: {
             }),
           ),
       });
-      input.onSaved?.(savedOf(outcome));
+      input.onSaved?.({
+        ...savedOf(outcome),
+        ...(prepared.notice ? { notice: prepared.notice } : {}),
+      });
       return outcome;
     });
     afterWrite(place.workspaceId, target, true, input.writer);

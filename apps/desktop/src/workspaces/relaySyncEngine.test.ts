@@ -10,6 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { type RelayLogChange } from "./relayLogWait";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import { join } from "node:path";
+import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
+import { createShareRosters } from "../automations/shareRoster";
+import { createRegistryStore } from "./registryStore";
+import { createTestScratch } from "./testTemp";
 
 // The push/pull transport is injected; the capture is not over-mocked — its
 // runRelaySync invokes the engine's real callback (the closure under test in
@@ -138,6 +143,7 @@ function engine(input: {
   }) => Promise<void>;
   afterPass?: (pass: { failed: boolean }) => Promise<boolean>;
   pagePulled?: (paths: readonly RelayMaterializedPath[]) => void;
+  pullStarting?: () => () => void;
   operations?: RelaySyncOperations;
   idlePullMs?: number;
   waitForChange?: (since: number, signal: AbortSignal) => Promise<RelayLogChange>;
@@ -151,6 +157,7 @@ function engine(input: {
     ...(input.afterSuccessfulPull ? { afterSuccessfulPull: input.afterSuccessfulPull } : {}),
     ...(input.afterPass ? { afterPass: input.afterPass } : {}),
     ...(input.pagePulled ? { pagePulled: input.pagePulled } : {}),
+    ...(input.pullStarting ? { pullStarting: input.pullStarting } : {}),
     ...(input.idlePullMs === undefined ? {} : { idlePullMs: input.idlePullMs }),
     ...(input.waitForChange === undefined ? {} : { waitForChange: input.waitForChange }),
     operations: input.operations ?? mockOperations(),
@@ -399,6 +406,55 @@ describe("relaySyncEngine", () => {
     expect(pushMock.mock.invocationCallOrder[0]!).toBeGreaterThan(
       pullMock.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("keeps a private Room's sharing known through a sync, and lists again once a pull applies changes", async () => {
+    const store = createRegistryStore(
+      join(await createTestScratch("dohc-relay-roster-"), "workspaces.json"),
+    );
+    store.register({
+      workspaceId: "w",
+      rootPath: "/tmp/workspace",
+      kind: "personal",
+      mode: "local-first",
+      remote: { ownerUserId: "owner", serverUrl: "https://relay.test" },
+    });
+    const listRoster = vi.fn(async (): Promise<RosterAnswer> => ({
+      kind: "answered",
+      listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+    }));
+    const rosters = createShareRosters({
+      findWorkspace: store.find,
+      saveRoster: store.setShareRoster,
+      markRosterPulled: store.markShareRosterPulled,
+      listRoster,
+      localUserId: async () => null,
+      localPersonId: async () => null,
+      syncHistory: async () => "never-synced",
+      logError: vi.fn(),
+    });
+    await rosters.requestRefresh("w");
+    // As main wires them.
+    const sync = engine({
+      capture: capture(),
+      pullStarting: () => rosters.pullStarting("w"),
+      afterSuccessfulPull: async ({ recovered, applied }) =>
+        void rosters.pulled("w", recovered, applied),
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const pulls = pullMock.mock.calls.length;
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pullMock).toHaveBeenCalledTimes(pulls + 1);
+    expect(rosters.observation("w").freshness).toBe("fresh");
+    expect(listRoster).toHaveBeenCalledTimes(1);
+    pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, applied: 1 }));
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listRoster).toHaveBeenCalledTimes(2);
+    expect(rosters.observation("w").freshness).toBe("fresh");
+    await sync.stop();
   });
 
   it("stops as sign-in expired when the relay refuses a held read", async () => {
