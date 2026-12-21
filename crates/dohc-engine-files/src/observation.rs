@@ -339,6 +339,7 @@ impl ObservationWalker {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !state.listing_valid
                 || state.has_hard_linked_files
+                || state.has_failed_paths
                 || state
                     .racy
                     .keys()
@@ -691,6 +692,7 @@ struct State {
     racy: BTreeMap<String, [u8; 32]>,
     listing_valid: bool,
     has_hard_linked_files: bool,
+    has_failed_paths: bool,
     ready: bool,
     revision: u64,
     floor: u64,
@@ -741,6 +743,7 @@ impl ObservationFeed {
                 racy: BTreeMap::new(),
                 listing_valid: false,
                 has_hard_linked_files: false,
+                has_failed_paths: false,
                 ready: false,
                 revision: 0,
                 floor: 0,
@@ -817,6 +820,7 @@ impl ObservationFeed {
         state.racy.clear();
         state.listing_valid = false;
         state.has_hard_linked_files = false;
+        state.has_failed_paths = false;
         state.ready = true;
         state.revision += 1;
         state.floor = state.revision;
@@ -974,6 +978,7 @@ impl ObservationFeed {
         state.listing = listing;
         state.folders = folders;
         state.has_hard_linked_files = has_hard_linked_files;
+        state.has_failed_paths = !failed.is_empty();
         state.racy = digests
             .into_iter()
             .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
@@ -1034,7 +1039,7 @@ impl ObservationFeed {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.listing_valid || state.has_hard_linked_files {
+        if !state.listing_valid || state.has_hard_linked_files || state.has_failed_paths {
             return Ok(false);
         }
         let mut indices = Vec::with_capacity(updates.len());
@@ -1705,16 +1710,19 @@ mod tests {
         assert_eq!(f.feed.full_observation_count(), full_after_baseline + 1);
 
         // Case-variant folder deletion escalates to Full and disappears descendants.
-        f.write("Notes/sub.md", "sub");
+        // Use a fresh folder name so the stored spelling is unambiguous on both
+        // case-sensitive (Linux) and case-folding (APFS/NTFS) volumes.
+        f.write("case_dir/sub.md", "sub");
         f.scan(&f.cursor());
         let full_before_dir = f.feed.full_observation_count();
         let cursor = f.cursor();
-        std::fs::remove_dir_all(f.root.path().join("Notes")).unwrap();
+        std::fs::remove_dir_all(f.root.path().join("case_dir")).unwrap();
+        let folder_hint = if FOLDS { "CASE_DIR" } else { "case_dir" };
         assert!(
             f.scanner
                 .observe_paths(
                     f.root.path(),
-                    &["notes".to_owned()],
+                    &[folder_hint.to_owned()],
                     &CancellationToken::new(),
                 )
                 .unwrap()
@@ -1724,7 +1732,59 @@ mod tests {
             f.feed
                 .changes_since(Some(&cursor))
                 .facts
-                .contains(&fact("Notes/sub.md", FileChangeKind::Disappeared))
+                .contains(&fact("case_dir/sub.md", FileChangeKind::Disappeared))
+        );
+
+        // An incomplete baseline (`failed` non-empty) must disable scoping
+        // until a clean full observation succeeds.
+        let listing_snapshot = f.feed.state.lock().unwrap().listing.clone();
+        let folders_snapshot = f.feed.state.lock().unwrap().folders.clone();
+        f.feed
+            .publish(
+                listing_snapshot,
+                folders_snapshot,
+                BTreeMap::new(),
+                &[FailedPath {
+                    path: "notes".to_owned(),
+                    kind: std::io::ErrorKind::PermissionDenied,
+                }],
+                200_000,
+                FOLDS,
+            )
+            .unwrap();
+        let full_after_incomplete = f.feed.full_observation_count();
+        let scoped_after_incomplete = f.feed.scoped_observation_count();
+        f.write("notes/a.md", "a4-after-incomplete");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            f.feed.full_observation_count(),
+            full_after_incomplete + 1,
+            "incomplete observation must escalate subsequent observe_paths to Full"
+        );
+        assert_eq!(f.feed.scoped_observation_count(), scoped_after_incomplete);
+        // After the clean full walk recovers, scoped observation engages again.
+        f.write("notes/a.md", "a5-recovered-scoped");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(f.feed.full_observation_count(), full_after_incomplete + 1);
+        assert_eq!(
+            f.feed.scoped_observation_count(),
+            scoped_after_incomplete + 1
         );
     }
 
@@ -1795,6 +1855,7 @@ mod tests {
                 !facts.contains(&fact(twin, FileChangeKind::Disappeared)),
                 "twin must not be dropped: {facts:?}"
             );
+            #[cfg(not(windows))]
             assert!(
                 f.feed
                     .state

@@ -740,12 +740,10 @@ fn classify_event_burst(
         event.kind,
         EventKind::Any
             | EventKind::Other
-            | EventKind::Create(CreateKind::Folder)
-            | EventKind::Remove(RemoveKind::Folder)
+            | EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_))
     );
-    #[cfg(target_os = "linux")]
-    let escalates_kind =
-        escalates_kind || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
     if escalates_kind {
         return WatchBurst::Full;
     }
@@ -1337,12 +1335,25 @@ mod callback_tests {
             assert_eq!(burst, WatchBurst::Full, "must escalate: {path}");
         }
 
-        // Folder create/remove, Any, Other, and need_rescan -> Full.
+        // Membership-changing events (create/remove/rename), Any, Other, and need_rescan -> Full.
         for event in [
             notify::Event::new(EventKind::Create(CreateKind::Folder))
                 .add_path(root.join("notes/sub")),
+            notify::Event::new(EventKind::Create(CreateKind::File))
+                .add_path(root.join("notes/new.md")),
             notify::Event::new(EventKind::Remove(RemoveKind::Folder))
                 .add_path(root.join("notes/sub")),
+            notify::Event::new(EventKind::Remove(RemoveKind::File))
+                .add_path(root.join("notes/old.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+                .add_path(root.join("notes/old.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+                .add_path(root.join("notes/new.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any)))
+                .add_path(root.join("notes/any.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(root.join("notes/old.md"))
+                .add_path(root.join("notes/new.md")),
             notify::Event::new(EventKind::Any).add_path(root.join("notes/todo.md")),
             notify::Event::new(EventKind::Other).add_path(root.join("notes/todo.md")),
             notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
@@ -1351,6 +1362,25 @@ mod callback_tests {
         ] {
             assert_eq!(callback.expect_queued(event), WatchBurst::Full);
         }
+
+        // Recreated hard-link alias under an ignored directory: Create + Modify +
+        // Remove + Create within one debounce window must stay Full before dedup.
+        let alias = root.join("node_modules/alias.md");
+        let mut alias_debounce = Debounce::default();
+        let t_alias = Instant::now();
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Create(CreateKind::File),
+        ] {
+            let burst = callback.expect_queued(notify::Event::new(kind).add_path(alias.clone()));
+            assert_eq!(alias_debounce.event(t_alias, burst), None);
+        }
+        assert_eq!(
+            alias_debounce.timeout(t_alias + WATCH_SETTLE),
+            Some((FlushReason::Settle, WatchBurst::Full))
+        );
 
         // Queue saturation sets non-droppable overflow_pending.
         let mut full_cb = Callback::new(root.path(), 1);
