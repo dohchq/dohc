@@ -9,7 +9,7 @@ import {
 } from "@dohc/cli/protocol";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
+import { VersionedTextStoreError, type MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceAuthorityOperation } from "./workspaceAuthorityOwner";
 import { withOrderedWorkspaceTargetPath } from "./workspaceAssets";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
@@ -20,6 +20,7 @@ import {
 } from "./workspaceEnginePolicyFile";
 import {
   AuthoredTextChangedError,
+  createOverDeletedFileWords,
   HistoryBehindDiskError,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -168,14 +169,24 @@ export async function writeWorkspaceFilesAs<
       failedAbsolute
         ? await currentFileHash(failedAbsolute).catch(() => null)
         : undefined;
+    // A person's create keeps its own words.
+    const notOnDisk =
+      author.kind === "agent" &&
+      error instanceof VersionedTextStoreError &&
+      error.code === "target-path-exists" &&
+      failedAbsolute &&
+      failedPath
+        ? await createOverDeletedFileWords(failedAbsolute, failedPath)
+        : undefined;
     return {
       ok: false,
       written,
       path: failedPath,
       reason:
-        error instanceof Error
+        notOnDisk ??
+        (error instanceof Error
           ? error.message
-          : "dohc could not write the file. Check that the file is writable.",
+          : "dohc could not write the file. Check that the file is writable."),
       ...(currentSha256 !== undefined ? { currentSha256 } : {}),
     };
   }
