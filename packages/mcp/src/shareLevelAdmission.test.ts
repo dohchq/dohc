@@ -21,8 +21,6 @@ const DESCRIBED_VERBS: Record<string, string> = {
   dohc_workspace_status: "workspaceStatus",
 };
 
-const PAGE_WRITE =
-  "Offered at Edit for joined workspaces, where the write runs. A received share refuses page writes until ADR 0023 gives its agent file and page writes at Edit.";
 const RECORD_WRITE =
   "Offered at Edit for joined workspaces, where the write runs. It writes Document Collections, which a received share refuses and ADR 0023 leaves for later (#5688).";
 const CHAT_WRITE =
@@ -30,8 +28,8 @@ const CHAT_WRITE =
 
 // Offered at a share level, refused by the socket in every read-only shared view.
 const OFFERED_BUT_REFUSED: Record<string, string> = {
-  dohc_create_document: PAGE_WRITE,
-  dohc_edit_document: PAGE_WRITE,
+  dohc_create_document:
+    "Offered at Edit for joined workspaces, where the write runs. A received share edits existing pages at Edit but doesn't create them yet.",
   dohc_create_record: RECORD_WRITE,
   dohc_set_record_fields: RECORD_WRITE,
   dohc_create_group:
