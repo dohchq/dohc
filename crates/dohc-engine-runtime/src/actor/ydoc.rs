@@ -6399,11 +6399,9 @@ mod wave2_open_and_cache_tests {
             .await
             .unwrap();
         let key = DocKey::new("ws-torn", "main", &written.snapshot.object_id).unwrap();
-        let claim_id = hex_sha256(b"claim-torn");
         let base_update = plaintext_update("initial-base");
         let peer_delta = plaintext_update("peer-delta");
         let key_setup = key.clone();
-        let claim_setup = claim_id.clone();
         actor
             .run(move |store, cache| {
                 dohc_engine_collab::record_local_update(
@@ -6423,6 +6421,7 @@ mod wave2_open_and_cache_tests {
                     3,
                     |_tx, _outcome, _sha| Ok(()),
                 )?;
+                let claim_setup = store.put_binary_blob(b"claim-torn")?;
                 let peer_sha = store.put_binary_blob(&peer_delta)?;
                 let payload = ydoc_update_payload(
                     &key_setup,
