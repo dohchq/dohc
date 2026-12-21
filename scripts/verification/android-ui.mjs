@@ -223,6 +223,8 @@ const late = problems(since, uid);
 if (late.length)
   console.log(`FAIL after the last screen${late.map((line) => `\n  ${line}`).join("")}`);
 writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
+// The flags would otherwise stay for every web view on the device.
+shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {
   console.error(
     `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
