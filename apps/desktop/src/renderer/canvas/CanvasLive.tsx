@@ -30,8 +30,67 @@ type LiveProps = {
   expanded: boolean;
   focused: boolean;
   visible: boolean;
+  openingApp?: boolean;
   onTitle?: (title: string) => void;
 };
+
+async function inspectApp(workspaceId: string, appRoot: string, current: () => boolean) {
+  const source = { workspaceId, appRoot, versionId: "main" };
+  const status = await bridge()
+    .publishOwnerApp({ action: "checkLocal", ...source, sourceIfApproved: true })
+    .catch(() => {
+      throw new AppInspectionError("Couldn’t check this app’s access.");
+    });
+  if (
+    !current() ||
+    status.kind !== "localChecked" ||
+    status.staged ||
+    status.approval ||
+    status.ended.length
+  )
+    return null;
+  return bridge().publishOwnerApp({ action: "prepareLocal", ...source, opening: "inspect" });
+}
+
+async function openCandidate(
+  workspaceId: string,
+  appRoot: string,
+  candidateDigest: string,
+  current: () => boolean,
+  direct = false,
+) {
+  const app = await bridge().publishOwnerApp({
+    action: "prepareLocal",
+    workspaceId,
+    appRoot,
+    versionId: "main",
+    opening: direct ? { direct: candidateDigest } : candidateDigest,
+  });
+  if (app.kind !== "prepared" || !app.local) throw new Error("Open App access to try again.");
+  const { approvalId } = app;
+  if (!current()) {
+    await bridge().publishOwnerApp({ action: "cancel", workspaceId, approvalId });
+    return;
+  }
+  const result = await bridge().publishOwnerApp({
+    action: "approve",
+    workspaceId,
+    approvalId,
+    candidateDigest,
+  });
+  if (result.kind !== "published" || !result.local) throw new Error("Could not open this app.");
+}
+
+// Only an Open click starts this request. On a failed inspection the widget shows the ordinary repair or review.
+export async function openStandaloneApp(
+  workspaceId: string,
+  appRoot: string,
+  current: () => boolean,
+) {
+  const checked = await inspectApp(workspaceId, appRoot, current).catch(() => null);
+  if (current() && checked?.kind === "openingAccess" && !checked.capabilities.length)
+    await openCandidate(workspaceId, appRoot, checked.candidateDigest, current, true);
+}
 
 function OpenApp({
   ctx,
@@ -58,32 +117,8 @@ function OpenApp({
   } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
     load: async (signal) => {
-      const status = await bridge()
-        .publishOwnerApp({
-          action: "checkLocal",
-          workspaceId,
-          appRoot,
-          sourceIfApproved: true,
-          versionId: "main",
-        })
-        .catch(() => {
-          throw new AppInspectionError("Couldn’t check this app’s access.");
-        });
-      if (
-        signal.aborted ||
-        status.kind !== "localChecked" ||
-        status.staged ||
-        status.approval ||
-        status.ended.length
-      )
-        return null;
-      const result = await bridge().publishOwnerApp({
-        action: "prepareLocal",
-        workspaceId,
-        appRoot,
-        versionId: "main",
-        opening: "inspect",
-      });
+      const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted);
+      if (!result) return null;
       if (result.kind === "missingDoctype" && !signal.aborted) {
         const read = await bridge()
           .readWorkspaceText({ workspaceId, relativePath, expectedVersionId: "main" })
@@ -160,29 +195,9 @@ function OpenApp({
     const mine = requests.next();
     setOpening(true);
     try {
-      const app = await bridge().publishOwnerApp({
-        action: "prepareLocal",
-        workspaceId,
-        appRoot,
-        versionId: "main",
-        opening: value.candidateDigest,
-      });
-      if (app.kind !== "prepared" || !app.local) throw new Error("Open App access to try again.");
-      if (!requests.isCurrent(mine)) {
-        await bridge().publishOwnerApp({
-          action: "cancel",
-          workspaceId,
-          approvalId: app.approvalId,
-        });
-        return;
-      }
-      const result = await bridge().publishOwnerApp({
-        action: "approve",
-        workspaceId,
-        approvalId: app.approvalId,
-        candidateDigest: value.candidateDigest,
-      });
-      if (result.kind !== "published" || !result.local) throw new Error("Could not open this app.");
+      await openCandidate(workspaceId, appRoot, value.candidateDigest, () =>
+        requests.isCurrent(mine),
+      );
       if (requests.isCurrent(mine)) opened();
     } catch (error) {
       if (requests.isCurrent(mine)) {
@@ -274,6 +289,7 @@ function CanvasApp({
   ctx,
   placement,
   appRoot,
+  openingApp,
   focused,
   visible,
   onTitle,
@@ -425,12 +441,18 @@ function CanvasApp({
         </div>
       )}
       {view.state.status === "unapproved" && !view.state.ended && visible && !review ? (
-        <OpenApp
-          ctx={ctx}
-          appRoot={appRoot}
-          details={() => setReview(true)}
-          opened={() => changed((count) => count + 1)}
-        />
+        openingApp ? (
+          <p role="status" className="p-5">
+            Opening…
+          </p>
+        ) : (
+          <OpenApp
+            ctx={ctx}
+            appRoot={appRoot}
+            details={() => setReview(true)}
+            opened={() => changed((count) => count + 1)}
+          />
+        )
       ) : view.state.status === "failed" && view.state.canKeep ? (
         <div className="cv-app-ended flex-1 flex-col p-4 text-center" role="status">
           {view.state.message}
@@ -466,6 +488,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
   if (x?.kind === "app" && y?.kind === "app")
     return (
       x.path === y.path &&
+      a.openingApp === b.openingApp &&
       a.expanded === b.expanded &&
       a.focused === b.focused &&
       a.visible === b.visible &&

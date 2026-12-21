@@ -32,11 +32,12 @@ export interface CanvasContext {
   title: string;
   settings: DesktopUserSettingsResult | null;
   revision: number;
+  directOpen?: boolean;
   open: (
     source: Source | Source[],
     at?: Point,
     // "background" places a widget without taking focus from the one that asked.
-    intent?: "reference" | "edit" | "background",
+    intent?: "reference" | "edit" | "background" | "openApp",
     // A new note's held typing, which its editor takes once ready.
     hold?: TypeAheadHold,
     // The section of a Page to land on, from a section link: MarkdownView's HeadingTarget, written

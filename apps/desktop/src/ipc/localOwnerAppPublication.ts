@@ -196,6 +196,7 @@ export function createLocalOwnerAppPublicationHandler<
       signal: AbortSignal;
       digest: string;
       expectedAuthorityRevision?: number;
+      direct: boolean;
       clear(): void;
     }
   >();
@@ -532,6 +533,23 @@ export function createLocalOwnerAppPublicationHandler<
       entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
+      if (entry.direct) {
+        const { appRoot } = entry.prepared.candidate;
+        const reviews = await handle(
+          { action: "listStaged", workspaceId, appRoot },
+          callerKey,
+          operation,
+        );
+        current();
+        if (
+          !fromWindow ||
+          !writableLocalHome(operation.workspace) ||
+          reviews?.kind !== "stagedListed" ||
+          reviews.stages.length ||
+          local.apps.list(appRoot, "main").length
+        )
+          throw new Error("Check App access before opening this app.");
+      }
       const result =
         entry.expectedAuthorityRevision === undefined
           ? await local.apps.activate(entry.prepared, operation.signal, agent)
@@ -829,7 +847,21 @@ export function createLocalOwnerAppPublicationHandler<
             candidateDigest: digest,
             capabilities: shown,
           });
-        if (opening !== digest) throw new Error("The app changed. Check its access again.");
+        if (
+          typeof opening === "object" &&
+          (!writableLocalHome(operation.workspace) ||
+            candidate.versionId !== "main" ||
+            candidate.appRoot !== appRoot ||
+            candidate.entryPath !== appRoot + "/index.html" ||
+            candidate.capabilities.length ||
+            candidate.inputs.some(
+              ({ path }) =>
+                !path.startsWith(appRoot + "/") || path === appRoot + "/app.publish.json",
+            ))
+        )
+          throw new Error("Check App access before opening this app.");
+        if ((typeof opening === "object" ? opening.direct : opening) !== digest)
+          throw new Error("The app changed. Check its access again.");
       }
       const clear = () => {
         pending.delete(approvalId);
@@ -846,6 +878,7 @@ export function createLocalOwnerAppPublicationHandler<
         signal: operation.signal,
         digest,
         expectedAuthorityRevision,
+        direct: typeof opening === "object",
         clear,
       });
       operation.signal.addEventListener("abort", clear, { once: true });

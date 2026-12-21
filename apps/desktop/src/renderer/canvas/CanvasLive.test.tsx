@@ -8,7 +8,7 @@ import { deferred } from "../../testing/deferred";
 import { registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd } from "./CanvasAdd";
-import { CanvasLive } from "./CanvasLive";
+import { CanvasLive, openStandaloneApp } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
 
 // A probe that stands in for the table only in the render-count test.
@@ -44,6 +44,91 @@ afterEach(() => {
   probe.onOpenScheduleSettings = undefined;
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("makes opening a standalone page explicit in Library and keeps manifest apps on Add", async () => {
+  const open = vi.fn();
+  const ctx = {
+    workspaceId: "home",
+    files: [],
+    open,
+    report: vi.fn(),
+    directOpen: true,
+  } as unknown as CanvasContext;
+  vi.stubGlobal("dohcDesktop", {
+    listSites: async () => ({
+      sites: ["garden", "orders"].map((root) => ({
+        root,
+        title: root,
+        authority: { kind: "workspace" },
+        sourceFiles: [
+          root + "/index.html",
+          ...(root === "orders" ? [root + "/app.publish.json"] : []),
+        ],
+      })),
+    }),
+    dataset: async () => ({ kind: "list", datasets: [] }),
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Apps" }));
+  const garden = await screen.findByRole("button", { name: /^Open garden, app, garden/ });
+  expect(garden.textContent).toContain("Can use the internet");
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.click(garden);
+  expect(open).toHaveBeenCalledWith({ kind: "app", path: "garden" }, undefined, "openApp");
+  fireEvent.click(screen.getByRole("button", { name: "Add orders, app, orders" }));
+  expect(open).toHaveBeenLastCalledWith({ kind: "app", path: "orders" });
+});
+
+it("stops an Open request on earlier decisions, list access, repairs or a retired placement", async () => {
+  const publishOwnerApp = vi.fn();
+  vi.stubGlobal("dohcDesktop", { publishOwnerApp });
+  const first = { kind: "localChecked", approval: null, ended: [] };
+  const candidateDigest = "b".repeat(64);
+  for (const status of [{ staged: {} }, { approval: {} }, { ended: [{}] }]) {
+    publishOwnerApp.mockResolvedValueOnce({ ...first, ...status });
+    await openStandaloneApp("home", "garden", () => true);
+    expect(publishOwnerApp).toHaveBeenCalledOnce();
+    publishOwnerApp.mockClear();
+  }
+  for (const result of [
+    { kind: "openingAccess", capabilities: [{}] },
+    { kind: "missingDoctype" },
+  ]) {
+    publishOwnerApp.mockResolvedValueOnce(first).mockResolvedValueOnce(result);
+    await openStandaloneApp("home", "garden", () => true);
+    expect(publishOwnerApp).toHaveBeenCalledTimes(2);
+    publishOwnerApp.mockClear();
+  }
+  const prepared = deferred<{ kind: "prepared"; local: true; approvalId: string }>();
+  publishOwnerApp
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({ kind: "openingAccess", capabilities: [], candidateDigest })
+    .mockReturnValueOnce(prepared.promise);
+  let active = true;
+  const pending = openStandaloneApp("home", "garden", () => active);
+  await vi.waitFor(() =>
+    expect(publishOwnerApp).toHaveBeenCalledWith({
+      action: "prepareLocal",
+      workspaceId: "home",
+      appRoot: "garden",
+      versionId: "main",
+      opening: { direct: candidateDigest },
+    }),
+  );
+  active = false;
+  prepared.resolve({ kind: "prepared", local: true, approvalId: "unused" });
+  await pending;
+  expect(publishOwnerApp).toHaveBeenLastCalledWith({
+    action: "cancel",
+    workspaceId: "home",
+    approvalId: "unused",
+  });
+  expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
 });
 
 it("offers the location choice in Apps and on a placed app before approval", async () => {

@@ -7,10 +7,11 @@ import {
 export { OwnerAppPublicationResult, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
 
 // Only the desktop window inspects first-open access and confirms that exact candidate.
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const OwnerAppPublicationRequest = z.union([
   AppRequest,
   PrepareLocalAppRequest.extend({
-    opening: z.union([z.literal("inspect"), z.string().regex(/^[a-f0-9]{64}$/)]),
+    opening: z.union([z.literal("inspect"), digest, z.strictObject({ direct: digest })]),
   }),
 ]);
 export type OwnerAppPublicationRequest = z.infer<typeof OwnerAppPublicationRequest>;

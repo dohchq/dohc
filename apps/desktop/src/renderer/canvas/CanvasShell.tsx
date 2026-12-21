@@ -114,7 +114,7 @@ import {
   useCollectionWritesBlockingAdmission,
 } from "../collections/recordFieldWrites";
 import { useCanvasListChanges } from "./canvasListChanges";
-import { CanvasLive } from "./CanvasLive";
+import { CanvasLive, openStandaloneApp } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
 import { addAnswerToRoom, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
@@ -943,6 +943,49 @@ function Desk({
     const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
     setRunning((before) => startView(before, target, limit, inUse));
   }
+  const [openingApp, setOpeningApp] = useState<{ key: string; root: string }>();
+  const openRequest = useRef(0);
+  useLayoutEffect(() => {
+    openRequest.current++;
+  }, [id]);
+  useLayoutEffect(() => {
+    if (!openingApp) return;
+    const card = current?.layout.cards.find(
+      (c) => appKey(current.layout.id, c.id) === openingApp.key,
+    );
+    const source = card && sourceFor(card);
+    if (
+      !canAskFor(current) ||
+      source?.kind !== "app" ||
+      source.path !== openingApp.root ||
+      !running.some((v) => v.key === openingApp.key) ||
+      (expanded && expanded !== card?.id)
+    ) {
+      openRequest.current++;
+      setOpeningApp(undefined);
+    }
+  });
+  function openApp(
+    canvas: string,
+    card: string,
+    source: Extract<Source, { kind: "app" }>,
+    direct: boolean,
+  ) {
+    if (!limit || selected.current !== canvas) return;
+    const key = appKey(canvas, card);
+    startRunning({ key, canvas, title: sourceName(source), kind: "app" });
+    if (!direct) return;
+    const request = ++openRequest.current;
+    const active = () => live.current && request === openRequest.current;
+    setOpeningApp({ key, root: source.path });
+    void openStandaloneApp(workspaceId, source.path, active)
+      .catch((error) => {
+        if (active()) report("Could not open this version. Check App access.", error, null);
+      })
+      .finally(() => {
+        if (active()) setOpeningApp(undefined);
+      });
+  }
   // A widget's file rereads once the lookup says where the file is now, and
   // only while the file is still there, so a widget whose file moved shows
   // Unavailable without a read error first: the lookup can still name a file
@@ -1596,7 +1639,7 @@ function Desk({
     const open = async (
       input: Source | Source[],
       at?: Point,
-      intent?: "reference" | "edit" | "background",
+      intent?: "reference" | "edit" | "background" | "openApp",
       hold?: TypeAheadHold,
       heading?: HeadingTarget,
     ) => {
@@ -1610,11 +1653,12 @@ function Desk({
     const place = async (
       input: Source | Source[],
       at: Point | undefined,
-      intent: "reference" | "edit" | "background" | undefined,
+      intent: "reference" | "edit" | "background" | "openApp" | undefined,
       hold: TypeAheadHold | undefined,
       heading?: HeadingTarget,
     ) => {
       const fullUrls: string[] = [];
+      const visit = openRequest.current;
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
@@ -1649,7 +1693,9 @@ function Desk({
                 ? (readError(result.reason).words ?? "")
                 : "Couldn’t add " + sourceName(source) + " to " + layout.title + ".",
               result.reason,
-              tooLarge ? null : () => void open(source, at, intent),
+              tooLarge
+                ? null
+                : () => void open(source, at, intent === "openApp" ? undefined : intent),
               identity,
             );
             continue;
@@ -1660,6 +1706,8 @@ function Desk({
         }
       }
       const pages: View[] = [];
+      let appCard: string | undefined;
+      let alreadyPlaced = false;
       const placedAll = edit(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
@@ -1696,6 +1744,10 @@ function Desk({
           setLanding(heading ? { card: focus.id, heading } : null);
           setExpanded(null);
           const existing = placed.layout === now;
+          if (intent === "openApp" && focus.reference === items[0]?.reference) {
+            appCard = focus.id;
+            alreadyPlaced = existing;
+          }
           if (
             !existing &&
             !at &&
@@ -1733,6 +1785,14 @@ function Desk({
         }
         return placed.layout;
       });
+      if (
+        appCard &&
+        (placedAll || alreadyPlaced) &&
+        visit === openRequest.current &&
+        !Array.isArray(input) &&
+        input.kind === "app"
+      )
+        openApp(canvas, appCard, input, canAskFor(record));
       // A web page someone just placed opens right away.
       if (placedAll && limit > 0)
         pages.forEach((page, i) => {
@@ -1781,6 +1841,7 @@ function Desk({
       notice,
       refresh,
       appEdits,
+      directOpen: canAskFor(record),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       undoAgentRun: runtime.undoAgentRun,
@@ -2350,20 +2411,24 @@ function Desk({
                   );
                 }
                 const key = keyOf(p);
-                if (source.kind === "app" && !running.some((v) => v.key === key))
+                if (source.kind === "app" && !running.some((v) => v.key === key)) {
+                  const direct =
+                    canAskFor(record) &&
+                    !filePaths.has(source.path + "/app.publish.json") &&
+                    filePaths.has(source.path + "/index.html");
                   return (
                     <div className="cv-empty">
                       <p>App paused</p>
+                      {direct && <p>This app can use the internet.</p>}
                       <button
                         className="cv-btn"
-                        onClick={() =>
-                          startRunning({ key, canvas, title: sourceName(source), kind: "app" })
-                        }
+                        onClick={() => openApp(canvas, p.id, source, direct)}
                       >
                         Open
                       </button>
                     </div>
                   );
+                }
                 if (source.kind === "room")
                   return visible &&
                     pendingPlan?.id !== canvas &&
@@ -2453,6 +2518,7 @@ function Desk({
                 return (
                   <CanvasLive
                     ctx={contextForCard}
+                    openingApp={openingApp?.key === key}
                     placement={p}
                     expanded={expanded === p.id}
                     focused={visible && active === p.id}

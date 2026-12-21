@@ -173,6 +173,108 @@ describe("local app versions", () => {
   });
 });
 describe("local app publication review", () => {
+  it("only opens the exact standalone page from the owning window on Main", async () => {
+    const h = harness();
+    const page = {
+      ...candidate,
+      entryPath: "app/index.html",
+      inputs: [{ path: "app/index.html", sha256: hash, byteLength: 1 }],
+      capabilities: [],
+    };
+    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
+    const request = {
+      action: "prepareLocal",
+      workspaceId: "w",
+      appRoot: "app",
+      versionId: "main",
+    } as const;
+    const inspect = async (app: AppPublicationCandidate = page) => {
+      vi.mocked(prepareLocalAppPublication).mockResolvedValue({
+        candidate: app,
+        files: [],
+        likelySecrets: [],
+      });
+      const result = await h.handler(
+        { ...request, opening: "inspect" },
+        "caller",
+        operation,
+        null,
+        true,
+      );
+      if (result?.kind !== "openingAccess") throw Error("Expected access check");
+      return { ...request, opening: { direct: result.candidateDigest } };
+    };
+    vi.mocked(createLocalStagedApps).mockReturnValue({ list: async () => [] } as never);
+    const prior = h.list()[0]!;
+    h.list.mockReturnValue([]);
+    const direct = await inspect();
+    const prepare = (input = direct) => h.handler(input, "caller", operation, null, true);
+    await expect(h.handler(direct, "caller", operation)).rejects.toThrow("owning home");
+    const app = await prepare();
+    if (app?.kind !== "prepared") throw Error("Expected direct preparation");
+    const approve = (approvalId: string) =>
+      h.handler(
+        { action: "approve", workspaceId: "w", approvalId, candidateDigest: direct.opening.direct },
+        "caller",
+        operation,
+        null,
+        true,
+      );
+    await expect(approve(app.approvalId)).resolves.toMatchObject({ kind: "published" });
+    expect(h.activate).toHaveBeenCalledWith(
+      expect.objectContaining({ candidate: page }),
+      operation.signal,
+      null,
+      0,
+      undefined,
+    );
+    const next = await prepare();
+    if (next?.kind !== "prepared") throw Error("Expected direct preparation");
+    Object.assign(operation.workspace, { pausedRemote: {} });
+    await expect(approve(next.approvalId)).rejects.toThrow("App access");
+    await expect(prepare()).rejects.toThrow("App access");
+    Object.assign(operation.workspace, { pausedRemote: undefined });
+    const reviewed = await prepare();
+    if (reviewed?.kind !== "prepared") throw Error("Expected direct preparation");
+    h.list.mockReturnValue([{ ...prior, approved: false, active: false }]);
+    await expect(approve(reviewed.approvalId)).rejects.toThrow("App access");
+    h.list.mockReturnValue([]);
+    const staged = await prepare();
+    if (staged?.kind !== "prepared") throw Error("Expected direct preparation");
+    vi.mocked(createLocalStagedApps).mockReturnValueOnce({
+      list: async () => [
+        {
+          stageId: "00000000-0000-4000-8000-000000000009",
+          appRoot: "app",
+          reviewDigest: hash,
+          createdAtMs: 1,
+          sourceRevision: hash,
+          sourcePaths: ["app/index.html"],
+          likelySecrets: [],
+          collections: [],
+          capabilities: [],
+          externalNetwork: true,
+        },
+      ],
+    } as never);
+    await expect(approve(staged.approvalId)).rejects.toThrow("App access");
+    await expect(prepare(await inspect({ ...page, capabilities: [capability] }))).rejects.toThrow(
+      "App access",
+    );
+    for (const path of ["app/app.publish.json", "other/page.js"]) {
+      await expect(
+        prepare(
+          await inspect({
+            ...page,
+            inputs: [...page.inputs, { path, sha256: hash, byteLength: 1 }],
+          }),
+        ),
+      ).rejects.toThrow("App access");
+    }
+    await inspect({ ...page, sourceRevision: "b".repeat(64) });
+    await expect(prepare()).rejects.toThrow("changed");
+    expect(h.activate).toHaveBeenCalledTimes(1);
+  });
   it("confines a Room opening to the exact lists it created and an unused app root", async () => {
     const h = harness();
     const room = { runId: "run", check: vi.fn(), created: new Map<string, string>() };

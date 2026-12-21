@@ -191,6 +191,39 @@ test("@apps undo a doctype repair after restoring another file in History", asyn
   }
 });
 
+test("@apps adding from Search and restoring a canvas wait for an explicit Library Open", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeWorkspaceFiles(temp, [
+      {
+        path: "garden/index.html",
+        contents: "<!doctype html><title>Garden</title><main>Lavender</main>",
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
+    await page.locator('button.cv-icon[aria-label="Search"]').click();
+    const find = page.getByRole("dialog", { name: "Search", exact: true });
+    await find.getByRole("textbox", { name: "Search this home" }).fill("garden");
+    await find.getByRole("button", { name: /^Preview .+, app, garden$/ }).click();
+    await find.getByRole("button", { name: "Add to canvas" }).click();
+    await expect(page.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
+    await desktop.close();
+    desktop = await launchDesktopApp({ workspace: temp });
+    const reopened = desktop.page;
+    await expect(reopened.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    const garden = await placeCanvasApp(reopened, "garden");
+    await expect(garden.getByTestId("app-view-webview")).toBeVisible();
+    await expect(reopened.locator('[data-cv-kind="app"]')).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
 test("@apps opens a static workspace app in the sandboxed preview", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -211,10 +244,6 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
 
     // A folder with only index.html is an app in the Library, and opens with no workspace data.
     const widget = await placeCanvasApp(page, "demo");
-    await expect(widget.getByTestId("app-view-unapproved")).toContainText(
-      "It has no access to your workspace data.",
-    );
-    await widget.getByRole("button", { name: "Open app", exact: true }).click();
     const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
     const guestId = await view.evaluate((element) =>

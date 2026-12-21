@@ -1230,7 +1230,14 @@ export function CanvasAdd({
                       .filter(Boolean)
                       .join(" · ")
                   : detail;
-                const action = location ? "Open" : spotlight ? "Preview" : "Add";
+                const direct =
+                  ctx.directOpen &&
+                  !spotlight &&
+                  !noRoom &&
+                  source.kind === "app" &&
+                  item.sourceFiles?.includes(source.path + "/index.html") &&
+                  !item.sourceFiles.includes(source.path + "/app.publish.json");
+                const action = location || direct ? "Open" : spotlight ? "Preview" : "Add";
                 return (
                   <div
                     key={
@@ -1248,12 +1255,16 @@ export function CanvasAdd({
                         `${action} ${title}`,
                         location ? undefined : source.kind,
                         label,
+                        direct ? "Can use the internet" : undefined,
                         excerpt,
                       ]
                         .filter(Boolean)
                         .join(", ")}
                       onClick={() => {
-                        if (!spotlight) add(source);
+                        if (direct) {
+                          ctx.open(source, undefined, "openApp");
+                          close();
+                        } else if (!spotlight) add(source);
                         else if (location && item.line && source.kind === "file")
                           onOpenWidget?.(location, {
                             path: source.path,
@@ -1298,19 +1309,21 @@ export function CanvasAdd({
                         {excerpt && <span className="cv-find-excerpt">{excerpt}</span>}
                       </span>
                       <small>
-                        {spotlight || choosingFor
-                          ? label
-                          : source.kind === "app"
-                            ? "App"
-                            : source.kind === "table"
-                              ? (source.view?.kind === "calendar"
-                                  ? "Calendar"
-                                  : source.view?.kind === "board"
-                                    ? "Board"
-                                    : "Table") +
-                                " · " +
-                                detail
-                              : detail}
+                        {direct
+                          ? "Open · Can use the internet"
+                          : spotlight || choosingFor
+                            ? label
+                            : source.kind === "app"
+                              ? "App"
+                              : source.kind === "table"
+                                ? (source.view?.kind === "calendar"
+                                    ? "Calendar"
+                                    : source.view?.kind === "board"
+                                      ? "Board"
+                                      : "Table") +
+                                  " · " +
+                                  detail
+                                : detail}
                       </small>
                     </button>
                     {location && canvasFolder(location.canvas) !== ctx.folder && (
