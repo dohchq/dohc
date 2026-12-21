@@ -44,10 +44,7 @@ export interface AgentThreadsDependencies {
   t3Code: T3CodeConnection;
   hasCanvasThreads?(): Promise<boolean>;
   chats: ForwardingDependencies["chats"] &
-    Pick<
-      LinkedChatStore,
-      "listMessagesPage" | "listChannels" | "getChannelWireId" | "findThreadChannelId"
-    >;
+    Pick<LinkedChatStore, "listMessagesPage" | "listChannels" | "getChannelWireId">;
   /** A home as its Rooms are checked. A Room the agent takes no part in forwards nothing. */
   roomHome(workspaceId: string): RoomWorkspace | null;
   /** Asks for a home's shares to be listed again, when a pull keeps agents out of its Rooms until then. */

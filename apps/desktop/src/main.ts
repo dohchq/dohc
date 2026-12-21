@@ -2017,8 +2017,6 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
       listChannels: (input) => chats(input.workspaceId, (store) => store.listChannels(input)),
       getChannelWireId: (input) =>
         chats(input.workspaceId, (store) => store.getChannelWireId(input)),
-      findThreadChannelId: (input) =>
-        chats(input.workspaceId, (store) => store.findThreadChannelId(input)),
       markThreadReadByAgent: (input) =>
         chats(input.workspaceId, (store) => store.markThreadReadByAgent(input)),
       getThread: (input) => chats(input.workspaceId, (store) => store.getThread(input)),
@@ -2719,9 +2717,9 @@ const shareRosters = createShareRosters({
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
-    // Agents' watches and threads read again what a pull held back.
-    if (roomRelists.delete(workspaceId)) signalChatWrite(workspaceId);
   },
+  // Agents' watches and threads read again what a Room held back.
+  onRoomListed: (workspaceId) => signalChatWrite(workspaceId),
   // A Room run stops only if the listing it asks for next gets no answer either.
   onUnanswered: (workspaceId) => {
     notifyRenderer({ workspaceId });
@@ -5125,11 +5123,8 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
 }
 
-// The homes whose Rooms wait, after a pull, for a listing before agents take part.
-const roomRelists = new Set<string>();
 function relistRoom(workspaceId: string): void {
-  roomRelists.add(workspaceId);
-  void shareRosters.requestRefresh(workspaceId);
+  shareRosters.checkRoom(workspaceId);
 }
 
 function roomSharingChanged(workspaceId: string): void {

@@ -125,6 +125,9 @@ interface RosterState {
   retired: boolean;
   parsedSource: unknown;
   parsed: RosterListing | null;
+  // The Room check under way, and whether an agent waits for a listing to answer.
+  roomCheck: Promise<unknown> | null;
+  roomWaits: boolean;
 }
 
 /**
@@ -160,6 +163,8 @@ export function createShareRosters(dependencies: {
   logError(workspaceId: string, error: unknown): void;
   /** A listing answered, so claims waiting to check who can edit can run. */
   onListed?(workspaceId: string): void;
+  /** A listing answered after `checkRoom` asked, so agents waiting on a Room can read again. */
+  onRoomListed?(workspaceId: string): void;
   /** A listing got no answer, so what the roster says is in doubt until one does. */
   onUnanswered?(workspaceId: string): void;
   // A clock that never steps backwards, for pacing listings.
@@ -195,6 +200,8 @@ export function createShareRosters(dependencies: {
         retired: false,
         parsedSource: undefined,
         parsed: null,
+        roomCheck: null,
+        roomWaits: false,
       };
       states.set(workspaceId, state);
     }
@@ -307,6 +314,10 @@ export function createShareRosters(dependencies: {
     };
     save(workspaceId, state);
     dependencies.onListed?.(workspaceId);
+    if (state.roomWaits) {
+      state.roomWaits = false;
+      dependencies.onRoomListed?.(workspaceId);
+    }
     return "requested";
   }
 
@@ -648,6 +659,20 @@ export function createShareRosters(dependencies: {
 
     observation,
     forRoom,
+
+    /**
+     * Checks a Room's sharing again for the agents it keeps waiting, as a
+     * Room post does, without pacing. One check runs at a time per home.
+     */
+    checkRoom(workspaceId: string): void {
+      const state = stateFor(workspaceId);
+      state.roomWaits = true;
+      state.roomCheck ??= forRoom(workspaceId)
+        .catch((error: unknown) => dependencies.logError(workspaceId, error))
+        .finally(() => {
+          state.roomCheck = null;
+        });
+    },
     relist: refresh,
 
     forRun,

@@ -188,7 +188,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       threadId: request.threadId,
     });
     const { channel } = request;
-    const room = await rooms?.roomOf(request.threadId, channel?.id ?? null);
+    const room = await rooms?.roomOf(request.threadId);
     // The pass ended while it read the thread: nothing new goes out.
     if (!live()) return false;
     // Sharing is read as the message would go.

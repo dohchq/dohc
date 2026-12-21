@@ -10,14 +10,12 @@ import {
   roomChannel,
   roomOf as roomOfChannel,
   roomSessionKey,
+  roomSharing,
   type Room,
   type RoomWorkspace,
 } from "./room";
 
-type RoomLookup = Pick<
-  LinkedChatStore,
-  "listChannels" | "getChannelWireId" | "findThreadChannelId"
->;
+type RoomLookup = Pick<LinkedChatStore, "listChannels" | "getChannelWireId" | "getThread">;
 type Reads = Pick<
   LinkedChatStore,
   | "listAgentUnreadThreads"
@@ -29,10 +27,11 @@ type Reads = Pick<
 /** A home's Rooms as one agent caller meets them. */
 export interface AgentRooms {
   /**
-   * The Room a thread is in, or null when it is in none. Undefined when its
-   * Group isn't among the home's, which no agent takes part in.
+   * The Room a thread is in, or null when it is in none. Undefined when dohc
+   * can't place it, as when its Group isn't among the home's, which no agent
+   * takes part in.
    */
-  roomOf(threadId: string, channelId?: string | null): Promise<Room | null | undefined>;
+  roomOf(threadId: string): Promise<Room | null | undefined>;
   /** Whether an agent may take part in `room` now, for a message sent at `at`. */
   open(room: Room | null | undefined, at?: number): boolean;
   /** As `open`, for a thread `roomOf` placed. False for any other thread. */
@@ -46,7 +45,7 @@ export function agentRooms(
   options: {
     /** The Room whose own run calls, which works there. */
     own?: Room;
-    /** Asks for the home's shares to be listed again, after a pull put them in doubt. */
+    /** Asks for the home's shares to be checked again, while dohc can't tell. */
     relist?(): void;
   } = {},
 ): AgentRooms {
@@ -68,6 +67,7 @@ export function agentRooms(
     })().finally(() => {
       reading = undefined;
     }));
+  // Each thread's Group when it is in a Group's chat, and otherwise null.
   const channels = new Map<string, Promise<string | null>>();
   const placed = new Map<string, Room | null | undefined>();
   const open = (room: Room | null | undefined, at = Infinity) => {
@@ -76,25 +76,31 @@ export function agentRooms(
     if (options.own?.wireId === room.wireId) return true;
     const workspace = home();
     if (!agentMayTakePart(workspace, room)) {
-      // When only a pull stands in the way, a new listing settles it.
-      if (workspace?.roster?.pulled) options.relist?.();
+      // When doubt stands in the way, a new listing may settle it.
+      if (workspace?.roster?.pulled || roomSharing(workspace, room) === "unknown")
+        options.relist?.();
       return false;
     }
     const { sharedUntilMs } = roomSessionKey(workspace, room);
     return sharedUntilMs === null || at > sharedUntilMs;
   };
   return {
-    async roomOf(threadId, channelId) {
+    async roomOf(threadId) {
       let channel = channels.get(threadId);
       if (!channel) {
-        channel =
-          channelId !== undefined
-            ? Promise.resolve(channelId)
-            : lookup.findThreadChannelId({ workspaceId, threadId });
+        channel = lookup
+          .getThread({ workspaceId, threadId })
+          .then(({ thread }) => (thread.lane === "chat" ? (thread.channelId ?? null) : null));
         channels.set(threadId, channel);
         channel.catch(() => channels.delete(threadId));
       }
-      const id = await channel;
+      let id: string | null;
+      try {
+        id = await channel;
+      } catch {
+        placed.set(threadId, undefined);
+        return undefined;
+      }
       // A listing under way may have started before the Group was made.
       for (let tries = 0; id !== null && !rooms.has(id) && tries < 2; tries++) await read();
       const room = id === null ? null : rooms.get(id);
@@ -113,22 +119,12 @@ export function withoutSharedRoomRequests<S extends Partial<Reads>>(
 ): S {
   // The rows whose message, sent at `at`, may ask the agent. Sharing is read
   // once every row is placed.
-  const asking = async <T>(
-    rows: T[],
-    place: (row: T) => { threadId: string; channelId?: string | null; at: number },
-  ) => {
-    const found = await Promise.all(
-      rows.map((row) => rooms.roomOf(place(row).threadId, place(row).channelId)),
-    );
+  const asking = async <T>(rows: T[], place: (row: T) => { threadId: string; at: number }) => {
+    const found = await Promise.all(rows.map((row) => rooms.roomOf(place(row).threadId)));
     return rows.filter((row, index) => rooms.open(found[index], place(row).at));
   };
-  const request = (row: {
-    threadId: string;
-    createdAtMs: number;
-    channel?: { id: string } | null;
-  }) => ({
+  const request = (row: { threadId: string; createdAtMs: number }) => ({
     threadId: row.threadId,
-    ...(row.channel !== undefined && { channelId: row.channel?.id ?? null }),
     at: row.createdAtMs,
   });
 
@@ -138,7 +134,6 @@ export function withoutSharedRoomRequests<S extends Partial<Reads>>(
     async listAgentUnreadThreads(id, reader) {
       return await asking(await full.listAgentUnreadThreads(id, reader), (thread) => ({
         threadId: thread.id,
-        channelId: thread.channelId ?? null,
         at: thread.updatedAtMs,
       }));
     },

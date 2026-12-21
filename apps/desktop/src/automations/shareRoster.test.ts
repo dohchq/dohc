@@ -341,6 +341,68 @@ describe("keeping the roster current", () => {
     expect(await runs()).toMatchObject({ allowed: false });
   });
 
+  it("checks a Room again without pacing, one check at a time, and says when a listing answers", async () => {
+    seed();
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    let release = () => {};
+    const list = vi.fn(
+      () =>
+        new Promise<RosterAnswer>((resolve) => {
+          release = () => resolve({ kind: "answered", listing });
+        }),
+    );
+    const onRoomListed = vi.fn();
+    const r = createShareRosters({
+      findWorkspace: store.find,
+      saveRoster: store.setShareRoster,
+      markRosterPulled: store.markShareRosterPulled,
+      listRoster: list,
+      localUserId: async () => null,
+      localPersonId: async () => null,
+      syncHistory: async () => "never-synced",
+      logError: vi.fn(),
+      onRoomListed,
+      nowMs: () => now,
+    });
+    const first = r.forRun(WORKSPACE);
+    release();
+    await first;
+    // A pull just ended, well inside the paced minute.
+    r.pullStarting(WORKSPACE)();
+    expect(r.observation(WORKSPACE).pulled).toBe(true);
+    r.checkRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(onRoomListed).not.toHaveBeenCalled();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onRoomListed).toHaveBeenCalledOnce();
+    expect(r.observation(WORKSPACE).pulled).toBeUndefined();
+    // A listing nobody waits on wakes no one.
+    const later = r.relist(WORKSPACE);
+    release();
+    await later;
+    expect(onRoomListed).toHaveBeenCalledOnce();
+    // A pull overlaps a check's listing: the check waits for it and lists
+    // once more, however many reads asked.
+    r.pullStarting(WORKSPACE)();
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    const endPull = r.pullStarting(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    r.checkRoom(WORKSPACE);
+    endPull();
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(5);
+    expect(r.observation(WORKSPACE).pulled).toBeUndefined();
+    expect(onRoomListed).toHaveBeenCalledTimes(3);
+  });
+
   it("lists again for a share's check, even when fresh, and knows no one when that listing gets no answer or a pull overlaps it", async () => {
     seed();
     const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };

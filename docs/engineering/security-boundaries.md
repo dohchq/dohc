@@ -724,16 +724,20 @@ people posted while the Room was shared. See the
 
 While anyone else can read a canvas's Room, or dohc can't confirm who can, an agent that calls
 dohc's CLI or MCP tools on this computer takes no part there. That covers agents you connect,
-agents that give no name and runs started from another chat. The Room's own run is the exception and
-works in its own Room. Its watch, inbox, unread requests and threads, mentions of its handle,
-notices, forwarding to its thread and reminders leave the Room out. A post, reply or reaction it
-makes there is refused when the write commits, and it deletes only messages it wrote. dohc reads
-sharing from what this computer last listed. After it pulls changes, a request waits until dohc
-lists who can read the canvas again, and an agent's write lists first. After a share ends, what was
-asked while it lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
-Your own CLI commands work in the Room as before. Like owner-only commands, the rule sits within
-this computer's account, so it doesn't stop another process running as the same OS user from
-calling the CLI. See the [CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts) and the
+agents that give no name and runs started from another chat. The Room's own run is the exception
+and works in its own Room. An agent's watch, inbox, unread requests and threads, mentions of its
+handle, notices, forwarding to its thread and reminders leave the Room out. A post, reply or
+reaction an agent makes in the Room is refused when the write commits, and it deletes only
+messages it wrote there. Posts in the canvas's Group outside the Room's chat work as before.
+
+dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
+tell, a request waits until dohc lists who can read the canvas again. That check runs without the
+usual pacing, one at a time per home, and its answer wakes the waiting agents. An agent's write
+lists first. After a share ends, what was asked while it lasted doesn't arrive as new work. Reads
+it asks for by id or by thread still answer. Your own CLI commands work in the Room as before.
+Like owner-only commands, the rule sits within this computer's account, so it doesn't stop another
+process running as the same OS user from calling the CLI. See the
+[CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts) and the
 [agent thread tests](../../apps/desktop/src/agentThreads/agentThreads.test.ts).
 
 ## Dataset hosts commit authority

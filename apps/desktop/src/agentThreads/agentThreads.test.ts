@@ -33,6 +33,7 @@ function setup(
   const own = { id: "c", kind: "agent", name: "Chief", slug: "chief" };
   let channels: unknown[] = [own];
   let home: RoomWorkspace | null = null;
+  let relisted = () => {};
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       readers.push(input.reader);
@@ -56,14 +57,13 @@ function setup(
       readUpTo.set(JSON.stringify(input.reader), input.upTo.messageId);
     },
     getThread: async () => ({
-      thread: { id: "thread-a", title: "Hello" },
+      thread: { id: "thread-a", title: "Hello", lane: "chat", channelId: "c" },
       channel: { kind: "agent", agentId: "chief" },
       messageCount: 4,
     }),
     listMessagesPage: async () => ({ messages: replies, nextAfterMessageOrder: null }),
     listChannels: async () => channels,
     getChannelWireId: async () => null,
-    findThreadChannelId: async () => "c",
   } as unknown as Chats;
   const replies: Array<{ authorAgentId?: string }> = [];
   const tool: { state: T3CodeThreadState } = {
@@ -146,6 +146,7 @@ function setup(
         ? { name: "Launch", requesters: ["account-1"], unattributedCounts: true }
         : null,
     roomHome: (workspaceId) => (workspaceId === WORKSPACE ? home : null),
+    relistRoom: () => relisted(),
     onProblem: () => {},
   });
   return {
@@ -199,6 +200,10 @@ function setup(
                 freshness: "fresh",
               },
       } as RoomWorkspace;
+    },
+    // What a new listing of the home's shares does, once asked for.
+    onRelist: (listing: () => void) => {
+      relisted = listing;
     },
     // Whether the home's chats list the requests' chat.
     chatListed: (listed: boolean) => {
@@ -280,6 +285,22 @@ describe("agent threads", () => {
     chatListed(true);
     arrive("m2");
     await vi.waitFor(() => expect(messages()).not.toEqual([]));
+  });
+
+  it("forwards what waited in a canvas's Room once a listing it asked for finds it private", async () => {
+    const { agentThreads, order, inRoom, arrive, onRelist } = started(setup({ chief }, []));
+    const messages = () => order.filter((step) => step === "sent message");
+    inRoom(null);
+    // As in the app: the listing ends later, and its answer wakes the chats.
+    onRelist(() =>
+      setImmediate(() => {
+        inRoom([]);
+        signalChatWrite(WORKSPACE);
+      }),
+    );
+    agentThreads.watch(WORKSPACE);
+    arrive("m1");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
   });
 
   it("sets aside what waited in a canvas's Room when its agent connects, whatever its sharing then", async () => {

@@ -1151,6 +1151,7 @@ describe("CLI socket server", () => {
         localPersonId: async () => null,
         syncHistory: async () => "never-synced",
         logError: () => {},
+        onRoomListed: (workspaceId) => signalChatWrite(workspaceId),
       });
       serverOptions.roomHome = (workspaceId) =>
         workspaceId === WORKSPACE_ID
@@ -1551,6 +1552,37 @@ describe("CLI socket server", () => {
         expect((await watched()).sort()).toEqual(
           [cliMessageId(message.id), cliMessageId(general.id)].sort(),
         );
+      });
+
+      it("hands a waiting watch a Room's request a listing after a pull, not a paced minute later", async () => {
+        const home = await homeListing({});
+        const { thread } = await ownerAsks();
+        const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
+        serverOptions.relistRoom = (workspaceId) => home.rosters.checkRoom(workspaceId);
+        home.pulledFrom({});
+        const watching = invoke("watch", { ...terminal(), timeoutMs: 5_000, cursor: first.cursor });
+        const asked = await ask(thread.id, "@terminal and the cups");
+        expect(ids((await watching).messages)).toEqual([cliMessageId(asked.id)]);
+      });
+
+      it("hands over a Room post that isn't in the Room's chat, as before", async () => {
+        await homeListing({ grants: [share()] });
+        await ownerAsks();
+        const fair = (await context.store.listChannels({ workspaceId: WORKSPACE_ID })).find(
+          (channel) => channel.name === "Fair",
+        )!;
+        const { message } = await context.store.startChannelThread({
+          workspaceId: WORKSPACE_ID,
+          channelId: fair.id,
+          lane: "posts",
+          body: "@terminal the stall opens at nine",
+          needsDecision: false,
+          authorActorKey: null,
+          author: { kind: "human", displayName: "Sam" },
+          authorUserId: "verified-user-id",
+        });
+        expect(await watched()).toContain(cliMessageId(message.id));
+        expect(await mentioned()).toContain(cliMessageId(message.id));
       });
 
       it("takes an agent's reply after a pull once its write lists the home's shares again", async () => {
