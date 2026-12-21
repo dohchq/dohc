@@ -1542,6 +1542,9 @@ export const CHAT_READ_SYNC_BUDGET_MS = 10_000;
 // for what it reads joins its race instead of starting another. A read of
 // another target starts its own: a target's pass covers that target's channel
 // and returns, so joining it would serve this read before its own channel synced.
+// The sync itself keeps one pass running and one waiting for each channel
+// (desktopSharedChannelSync.ts), so reads of many threads in a stalled channel
+// wait on those two and queue no passes of their own.
 const chatReadSyncInFlight = new WeakMap<CliServerOptions, Map<string, Promise<void>>>();
 
 function chatReadSyncInFlightFor(options: CliServerOptions): Map<string, Promise<void>> {

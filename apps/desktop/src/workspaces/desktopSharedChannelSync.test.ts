@@ -292,6 +292,56 @@ describe("desktop shared-channel pass composition", () => {
       errorSpy.mockRestore();
     });
 
+    it("reports a target's failed row when the rotation it would have followed has finished", async () => {
+      const h = harness([joined("one"), joined("two"), joined("three")]);
+      const held = deferred<typeof idle>();
+      let fail = false;
+      h.pull.mockImplementation(async (input) => {
+        if (input.shareId !== "one") return await held.promise;
+        if (fail) throw new Error("ECONNRESET");
+        return idle;
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      // Named again while the first one's rotation runs, so it starts none of its own.
+      const again = h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      fail = true;
+      held.resolve(idle);
+      await expect(again).resolves.toBe(3);
+      await settled(h);
+      expect(pulled(h)).toEqual(["one", "two", "three", "one"]);
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("covered 2 of 3 joined channels this pass"),
+      );
+      info.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it("runs one pass and keeps one waiting for a channel, however many targets name it meanwhile", async () => {
+      const h = harness([joined("one")]);
+      const started = deferred();
+      const held = deferred<typeof idle>();
+      h.pull.mockImplementationOnce(async () => {
+        started.resolve();
+        return await held.promise;
+      });
+      const running = h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      await started.promise;
+      // The relay stalls. Every target named now waits on the one pass behind the running one.
+      const waiting = Array.from({ length: 20 }, () =>
+        h.sync.syncSharedChannelsForChatTarget("workspace", target),
+      );
+      held.resolve(idle);
+      await expect(Promise.all([running, ...waiting])).resolves.toEqual(Array(21).fill(0));
+      expect(pulled(h)).toEqual(["one", "one"]);
+
+      // Nothing waits any more, so the next target starts its own.
+      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      expect(pulled(h)).toEqual(["one", "one", "one"]);
+      await settled(h);
+    });
+
     it("starts no rotation for the only row, when signed out, or after a pass that stopped before its rows", async () => {
       const alone = harness([joined("one")]);
       await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
