@@ -678,7 +678,12 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
     },
     async message(messageId: string): Promise<ChatMessage> {
       const found = await rawMessage(messageId);
-      if (found !== null && (await visibleExact(found.threadId)) !== undefined) return found;
+      if (found !== null) {
+        if ((await visibleExact(found.threadId)) !== undefined) return found;
+      } else {
+        // Run the same exact thread probe as a hidden message before falling back.
+        await rawThread(messageId);
+      }
       // Preserve equal read work between missing and hidden targets on negative outcomes.
       const listed = await chats.store.listThreads({ workspaceId });
       if (found === null || !listed.some((each) => each.id === found.threadId))

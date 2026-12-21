@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import * as Y from "yjs";
 import {
@@ -231,10 +232,10 @@ function setCachedFrontmatter(
   maxBytes: number,
 ): Readonly<Record<string, unknown>> | null {
   const frozen = value ? Object.freeze(value) : null;
-  let bytes = 64;
+  let bytes = Buffer.byteLength(key, "utf8") + 64;
   if (frozen !== null) {
     try {
-      bytes = Buffer.byteLength(JSON.stringify(frozen), "utf8") + 64;
+      bytes += Buffer.byteLength(JSON.stringify(frozen), "utf8");
     } catch {
       return frozen;
     }
@@ -318,20 +319,16 @@ function liveCutCacheKey(
     (checkpoint.cursor !== null && typeof checkpoint.cursor !== "number")
   )
     return null;
-  const parts: Array<string | number> = [
-    workspaceId,
-    objectId,
-    document.lineageClaimId,
-    restoreFenceGeneration,
-    checkpoint.cursor === null ? "base" : checkpoint.cursor,
-    checkpoint.digest,
-  ];
+  const hash = createHash("sha256");
+  hash.update(
+    `${workspaceId}\0${objectId}\0${document.lineageClaimId}\0${restoreFenceGeneration}\0${checkpoint.cursor === null ? "base" : checkpoint.cursor}\0${checkpoint.digest}\0${suffix.length}`,
+  );
   for (const item of suffix) {
     if (typeof item.cursor !== "number" || typeof item.digest !== "string" || !item.digest)
       return null;
-    parts.push(item.cursor, item.digest);
+    hash.update(`\0${item.cursor}\0${item.digest}`);
   }
-  return parts.join("\0");
+  return hash.digest("hex");
 }
 
 function overlayLiveFrontmatter(

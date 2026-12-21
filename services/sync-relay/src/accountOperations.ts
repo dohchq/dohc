@@ -625,18 +625,26 @@ function withoutSecretFiles(
   const channelHidden = async (workspaceId: string, channelId: string | undefined) =>
     member !== null &&
     (channelId === undefined || !(await shownChannels(workspaceId)).has(channelId));
-  // Threads this read already listed, placed as `place` placed them.
+  // Threads this read already listed, placed as `place` placed them, plus threads
+  // authoritatively denied by exact lookup (e.g. a restricted creation-time pathHint)
+  // so a listThreads fallback (which omits pathHint) can never resurrect a hidden thread.
   const listed = new Set<string>();
+  const denied = new Set<string>();
   const threads = async <
     Thread extends Pick<ChatThread, "id" | "linkedFile" | "workspaceId" | "channelId">,
   >(
     rows: Thread[],
   ): Promise<Thread[]> => {
     const placed = await place(
-      rows.flatMap((thread) => (thread.linkedFile ? [thread.linkedFile.objectId] : [])),
+      rows.flatMap((thread) =>
+        thread.linkedFile && !denied.has(thread.id) && pathShown(member, thread.linkedFile.pathHint)
+          ? [thread.linkedFile.objectId]
+          : [],
+      ),
     );
     const kept: Thread[] = [];
     for (const thread of rows) {
+      if (denied.has(thread.id)) continue;
       if (hidden(placed, thread.linkedFile?.objectId, thread.linkedFile?.pathHint)) continue;
       if (!thread.linkedFile && (await channelHidden(thread.workspaceId, thread.channelId)))
         continue;
@@ -655,7 +663,10 @@ function withoutSecretFiles(
         throw error;
       }
       const kept = await threads([found.thread]);
-      if (kept.length === 0) throw new Error("thread-not-found");
+      if (kept.length === 0) {
+        denied.add(found.thread.id);
+        throw new Error("thread-not-found");
+      }
       const rawChannel = found.channel;
       let channel = null;
       if (rawChannel && !(await channelHidden(input.workspaceId, rawChannel.channelId))) {

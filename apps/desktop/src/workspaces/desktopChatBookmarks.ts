@@ -26,6 +26,22 @@ type BookmarkCapture = Pick<
   | "generatedTextArchiveMoved"
 >;
 
+/** Matches typed daemon/engine not-found errors as well as plain loopback test errors. */
+export function isMissingChatError(
+  error: unknown,
+  kind: "thread-not-found" | "message-not-found",
+): boolean {
+  const record = error as {
+    wireCode?: unknown;
+    wireError?: { code?: unknown; message?: unknown };
+  } | null;
+  if (typeof record?.wireCode === "string")
+    return record.wireCode === "INVALID_PARAMS" && error instanceof Error && error.message === kind;
+  if (record?.wireError !== undefined)
+    return record.wireError.code === "INVALID_PARAMS" && record.wireError.message === kind;
+  return error instanceof Error && error.message === kind;
+}
+
 export function chatBookmarkDestination(title: string, targetId: string): string {
   const stem =
     title
@@ -163,20 +179,6 @@ export function createDesktopChatBookmarks<
           });
           return ready.bookmark;
         }
-        const isMissing = (error: unknown, kind: "thread-not-found" | "message-not-found") => {
-          if (error instanceof Error && error.message === kind) return true;
-          const record = error as {
-            wireCode?: unknown;
-            wireError?: { code?: unknown; message?: unknown };
-          } | null;
-          if (
-            record?.wireCode === "INVALID_PARAMS" &&
-            error instanceof Error &&
-            error.message === kind
-          )
-            return true;
-          return record?.wireError?.code === "INVALID_PARAMS" && record.wireError.message === kind;
-        };
         let found: Awaited<ReturnType<DesktopLinkedChatStore["getThread"]>>;
         try {
           found = await store.getThread({
@@ -184,7 +186,7 @@ export function createDesktopChatBookmarks<
             threadId: bookmark.threadId,
           });
         } catch (error) {
-          if (isMissing(error, "thread-not-found")) {
+          if (isMissingChatError(error, "thread-not-found")) {
             throw new Error("The source chat no longer exists.");
           }
           throw error;
@@ -199,7 +201,7 @@ export function createDesktopChatBookmarks<
               messageId: bookmark.messageId,
             });
           } catch (error) {
-            if (isMissing(error, "message-not-found")) {
+            if (isMissingChatError(error, "message-not-found")) {
               throw new Error("The bookmarked message no longer exists.");
             }
             throw error;
@@ -216,7 +218,7 @@ export function createDesktopChatBookmarks<
               });
               if (candidate.threadId === bookmark.threadId) parent = candidate;
             } catch (error) {
-              if (!isMissing(error, "message-not-found")) throw error;
+              if (!isMissingChatError(error, "message-not-found")) throw error;
             }
           }
           selectedMessages = parent ? [parent, selected] : [selected];

@@ -705,19 +705,30 @@ export function createSyncRelayHandler({
       ...new Set(pending.filter((row) => row.showsGranterEmail).map((row) => row.granterUserId)),
     ];
     const [names, emailLookup] = await Promise.all([
-      lookupRecordedUserDisplayNames(granterIds),
+      lookupRecordedUserDisplayNames(granterIds).catch((error: unknown) => {
+        console.error("[sync-relay] share notice failed", serverLogLine(error));
+        return new Map<string, string | null>();
+      }),
       (async (): Promise<{
         emails: ReadonlyMap<string, string | null>;
         failedIds: ReadonlySet<string>;
       }> => {
         if (emailGranterIds.length === 0) return { emails: new Map(), failedIds: new Set() };
         if (lookupUserEmails) {
-          try {
-            return { emails: await lookupUserEmails(emailGranterIds), failedIds: new Set() };
-          } catch (error) {
-            console.error("[sync-relay] share notice failed", serverLogLine(error));
-            return { emails: new Map(), failedIds: new Set(emailGranterIds) };
+          const emails = new Map<string, string | null>();
+          const failedIds = new Set<string>();
+          const batchSize = 200;
+          for (let start = 0; start < emailGranterIds.length; start += batchSize) {
+            const batch = emailGranterIds.slice(start, start + batchSize);
+            try {
+              const found = await lookupUserEmails(batch);
+              for (const [id, email] of found) emails.set(id, email);
+            } catch (error) {
+              console.error("[sync-relay] share notice failed", serverLogLine(error));
+              for (const id of batch) failedIds.add(id);
+            }
           }
+          return { emails, failedIds };
         }
         if (!lookupUserEmail) return { emails: new Map(), failedIds: new Set() };
         const emails = new Map<string, string | null>();
@@ -1138,7 +1149,7 @@ export function createSyncRelayHandler({
     lookupUserEmail,
     lookupUserEmails,
     lookupUserDisplayName,
-    lookupUserDisplayNames: lookupRecordedUserDisplayNames,
+    lookupRecordedDisplayNames: lookupRecordedUserDisplayNames,
     linkKey,
     shareWebOrigin,
     hasValidRelayExchangeKey,

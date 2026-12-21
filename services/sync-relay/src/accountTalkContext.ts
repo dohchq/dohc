@@ -124,21 +124,40 @@ async function readConversation(
   let messageCount: number;
   let groupKind: ReturnType<typeof cliGroupKind> | null;
   if (host.exact) {
-    let found: Awaited<ReturnType<NonNullable<ChatsHost["exact"]>["getThread"]>>;
+    let found: Awaited<ReturnType<NonNullable<ChatsHost["exact"]>["getThread"]>> | undefined;
     try {
       found = await host.exact.getThread({ workspaceId, threadId: target.threadId });
     } catch (error) {
-      if (isThreadNotFound(error))
+      if (!isThreadNotFound(error)) throw error;
+    }
+    if (found === undefined) {
+      // Fall back to the filtered list so missing and hidden threads perform equal negative read work;
+      // threads denied by exact lookup stay denied in the filtered store.
+      const listed = (await store.listThreads({ workspaceId })).find(
+        (each) => each.id === target.threadId,
+      );
+      if (listed === undefined)
         return {
           ok: false,
           reason: `chat thread not found: ${target.threadId}`,
           refusal: "missing",
         };
-      throw error;
+      const [channels, raw] = await Promise.all([
+        store.listChannels({ workspaceId }),
+        pages.getThread({ workspaceId, threadId: listed.id }),
+      ]);
+      threadId = listed.id;
+      messageCount = raw.messageCount;
+      const channel =
+        listed.channelId === undefined
+          ? undefined
+          : channels.find((each) => each.id === listed.channelId);
+      groupKind = channel === undefined ? null : cliGroupKind(channel.kind);
+    } else {
+      threadId = found.thread.id;
+      messageCount = found.messageCount;
+      groupKind = found.channel === null ? null : cliGroupKind(found.channel.kind);
     }
-    threadId = found.thread.id;
-    messageCount = found.messageCount;
-    groupKind = found.channel === null ? null : cliGroupKind(found.channel.kind);
   } else {
     const [channels, listed] = await Promise.all([
       store.listChannels({ workspaceId }),

@@ -214,6 +214,10 @@ export function createWorkspaceMemberRoutes(options: {
   ) => Promise<ReadonlyMap<string, string>> | ReadonlyMap<string, string>;
   lookupUserDisplayName?: LookupUserDisplayName;
   lookupUserDisplayNames?: LookupUserDisplayNames;
+  /** Pre-wrapped batch display-name reader (already normalized + recorded) to avoid double batching. */
+  lookupRecordedDisplayNames?: (
+    userIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, string | null>>;
   linkKey?: string | Uint8Array;
   shareWebOrigin?: string;
   hasValidRelayExchangeKey(request: Request): boolean;
@@ -239,17 +243,24 @@ export function createWorkspaceMemberRoutes(options: {
     return token === null ? null : `${shareWebOrigin}/join#${token}`;
   };
 
+  const EMAIL_BATCH_SIZE = 200;
   const lookupEmails = async (
     userIds: readonly string[],
   ): Promise<ReadonlyMap<string, string | null>> => {
     const unique = [...new Set(userIds)];
     if (unique.length === 0) return new Map();
     if (options.lookupUserEmails) {
-      try {
-        return await options.lookupUserEmails(unique);
-      } catch {
-        return new Map();
+      const resolved = new Map<string, string | null>();
+      for (let start = 0; start < unique.length; start += EMAIL_BATCH_SIZE) {
+        const batch = unique.slice(start, start + EMAIL_BATCH_SIZE);
+        try {
+          const found = await options.lookupUserEmails(batch);
+          for (const [id, email] of found) resolved.set(id, email);
+        } catch {
+          // Isolate per-batch email lookup failures so earlier batches stay populated.
+        }
       }
+      return resolved;
     }
     if (!options.lookupUserEmail) return new Map();
     const entries = await Promise.all(
@@ -297,10 +308,12 @@ export function createWorkspaceMemberRoutes(options: {
       ...shown.flatMap((entry) => (entry.userId === null ? [] : [entry.userId])),
     ];
     const [names, emails] = await Promise.all([
-      readAccountDisplayNames(userIds, {
-        lookupUserDisplayNames: options.lookupUserDisplayNames,
-        lookupUserDisplayName: options.lookupUserDisplayName,
-      }),
+      options.lookupRecordedDisplayNames
+        ? options.lookupRecordedDisplayNames(userIds).catch(() => new Map<string, string | null>())
+        : readAccountDisplayNames(userIds, {
+            lookupUserDisplayNames: options.lookupUserDisplayNames,
+            lookupUserDisplayName: options.lookupUserDisplayName,
+          }),
       manages ? lookupEmails(userIds) : Promise.resolve(new Map<string, string | null>()),
     ]);
     const owner: WorkspacePerson = {

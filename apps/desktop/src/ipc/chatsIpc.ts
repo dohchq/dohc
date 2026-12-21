@@ -82,7 +82,7 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 import type { EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import { createChatFileMentionsReader } from "../workspaces/chatFileMentions";
-import { chatBookmarkDestination } from "../workspaces/desktopChatBookmarks";
+import { chatBookmarkDestination, isMissingChatError } from "../workspaces/desktopChatBookmarks";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { ChatScope, createChatScopeCapability } from "./chatScope";
 
@@ -505,17 +505,6 @@ export function registerChatsIpcHandlers<
     return ListChatBookmarksResult.parse({
       bookmarks: bookmarks.map(chatBookmarkForIpc),
     });
-  };
-
-  const isMissingChatError = (error: unknown, kind: "thread-not-found" | "message-not-found") => {
-    if (error instanceof Error && error.message === kind) return true;
-    const record = error as {
-      wireCode?: unknown;
-      wireError?: { code?: unknown; message?: unknown };
-    } | null;
-    if (record?.wireCode === "INVALID_PARAMS" && error instanceof Error && error.message === kind)
-      return true;
-    return record?.wireError?.code === "INVALID_PARAMS" && record.wireError.message === kind;
   };
 
   const saveChatBookmark: ChatHandler<"saveChatBookmark"> = async (input) => {

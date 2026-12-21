@@ -2830,18 +2830,27 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           const servable =
             state === "active" && collections.every((entry) => entry.state === "ready");
           const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
-          // Precompute per-collection file paths and compatible workspace defaults once inside this
-          // readTx snapshot so member readiness doesn't repeat them M × 2C times.
-          const collectionMeta = new Map(
-            declared.map((cap) => {
-              const filePaths = collectionFilePaths(storage, workspaceId, cap.datasetId);
-              const defaults = readWorkspaceDefaults(workspaceId, cap.datasetId);
+          // Lazily memoize per-collection file paths and compatible workspace defaults inside this
+          // readTx snapshot so member readiness doesn't repeat them M × 2C times and never fails
+          // readiness for collections no member reaches.
+          const collectionMeta = new Map<
+            string,
+            {
+              filePaths: ReturnType<typeof collectionFilePaths>;
+              compatibleDefaults: Defaults | null;
+            }
+          >();
+          const metaFor = (datasetId: string) => {
+            let meta = collectionMeta.get(datasetId);
+            if (!meta) {
+              const filePaths = collectionFilePaths(storage, workspaceId, datasetId);
+              const defaults = readWorkspaceDefaults(workspaceId, datasetId);
               let compatibleDefaults: Defaults | null = null;
               if (defaults) {
                 try {
                   resolveCompatibleDatasetRevision(
                     storage.db,
-                    { workspaceId, datasetId: cap.datasetId },
+                    { workspaceId, datasetId },
                     defaults,
                   );
                   compatibleDefaults = defaults;
@@ -2849,9 +2858,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
                   if (!(error instanceof DatasetHostError)) throw error;
                 }
               }
-              return [cap.datasetId, { filePaths, compatibleDefaults }] as const;
-            }),
-          );
+              meta = { filePaths, compatibleDefaults };
+              collectionMeta.set(datasetId, meta);
+            }
+            return meta;
+          };
           const defaultOpsForLevel = (defaults: Defaults | null, level: ShareAccess): string[] => {
             if (!defaults) return [];
             const levels = DEFAULT_LEVELS.filter(
@@ -2880,8 +2891,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
           const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
             const userId = String(member.user_id),
-              standing = workspaceStanding(storage, workspaceId, userId),
-              grantId = standing?.grantId;
+              grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
             const identity = {
               memberId: String(member.member_id),
               name: accountName(storage, userId),
@@ -2900,7 +2910,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
             const principalKey = datasetPrincipalKey(workspaceId, grantId, userId);
             const access = declared.map((cap) => {
-              const meta = collectionMeta.get(cap.datasetId)!;
+              const meta = metaFor(cap.datasetId);
               const level = collectionLevelFromPaths(granted.reach!, meta.filePaths);
               if (level === null) {
                 return { datasetId: cap.datasetId, reach: null, operations: [] as string[] };

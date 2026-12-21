@@ -605,8 +605,8 @@ export class DirectMcpSessionStore {
   private readonly sessionsByGrant = new Map<string, Set<string>>();
   private readonly sessionsByIp = new Map<string, Set<string>>();
   private readonly expiryHeap = new ExpiryMinHeap();
+  private readonly idleHeap = new ExpiryMinHeap();
   private nextOrder = 0;
-  private lastPruneMs = Number.NEGATIVE_INFINITY;
 
   set(session: DirectMcpSession, nowMs: number): void {
     this.prune(nowMs);
@@ -638,6 +638,7 @@ export class DirectMcpSessionStore {
     }
     ipIds.add(session.id);
     this.expiryHeap.push(session.expiresAtMs, session.id);
+    this.idleHeap.push(session.lastUsedAtMs, session.id);
     this.maybeCompactHeap();
   }
 
@@ -663,6 +664,8 @@ export class DirectMcpSessionStore {
       ipIds.delete(id);
       ipIds.add(id);
     }
+    this.idleHeap.push(nowMs, id);
+    this.maybeCompactHeap();
     return entry.session;
   }
 
@@ -733,11 +736,21 @@ export class DirectMcpSessionStore {
   }
 
   private maybeCompactHeap(): void {
-    if (this.expiryHeap.length > Math.max(256, this.sessions.size * 2)) {
+    const limit = Math.max(256, this.sessions.size * 2);
+    if (this.expiryHeap.length > limit) {
       this.expiryHeap.rebuild(
         (function* (sessions: Map<string, { session: DirectMcpSession; order: number }>) {
           for (const [id, entry] of sessions) {
             yield { expiresAtMs: entry.session.expiresAtMs, key: id };
+          }
+        })(this.sessions),
+      );
+    }
+    if (this.idleHeap.length > limit) {
+      this.idleHeap.rebuild(
+        (function* (sessions: Map<string, { session: DirectMcpSession; order: number }>) {
+          for (const [id, entry] of sessions) {
+            yield { expiresAtMs: entry.session.lastUsedAtMs, key: id };
           }
         })(this.sessions),
       );
@@ -752,10 +765,10 @@ export class DirectMcpSessionStore {
   }
 
   private prune(nowMs: number): void {
-    const cutoff = nowMs - LINK_SESSION_RENEWAL_GRACE_MS;
+    const expiryCutoff = nowMs - LINK_SESSION_RENEWAL_GRACE_MS;
     while (true) {
       const top = this.expiryHeap.peek();
-      if (!top || top.expiresAtMs >= cutoff) break;
+      if (!top || top.expiresAtMs >= expiryCutoff) break;
       this.expiryHeap.pop();
       const entry = this.sessions.get(top.key);
       if (!entry || entry.session.expiresAtMs !== top.expiresAtMs) continue;
@@ -763,22 +776,17 @@ export class DirectMcpSessionStore {
         this.removeId(top.key);
       }
     }
-    if (nowMs >= this.lastPruneMs) {
-      for (const [id, entry] of this.sessions) {
-        if (nowMs - entry.session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS) {
-          this.removeId(id);
-        } else {
-          break;
-        }
-      }
-    } else {
-      for (const [id, entry] of this.sessions) {
-        if (this.isExpired(entry.session, nowMs)) {
-          this.removeId(id);
-        }
+    const idleCutoff = nowMs - DIRECT_MCP_SESSION_IDLE_MS;
+    while (true) {
+      const top = this.idleHeap.peek();
+      if (!top || top.expiresAtMs >= idleCutoff) break;
+      this.idleHeap.pop();
+      const entry = this.sessions.get(top.key);
+      if (!entry || entry.session.lastUsedAtMs !== top.expiresAtMs) continue;
+      if (nowMs - entry.session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS) {
+        this.removeId(top.key);
       }
     }
-    this.lastPruneMs = nowMs;
     this.maybeCompactHeap();
   }
 

@@ -1230,9 +1230,23 @@ describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
     expect(store.get("s2", "hash-s2", idleCutoff)).toBeNull();
     expect(store.get("s1", "hash-s1", idleCutoff)).not.toBeNull();
 
-    // Clock rollback fallback keeps unexpired sessions intact and deletes expired ones cleanly.
-    store.deleteGrants(["g1"]);
-    expect(store.get("s1", "hash-s1", 1_000)).toBeNull();
-    expect(store.get("s3", "hash-s3", 1_000)).not.toBeNull();
+    // Clock step-back between set() and get(): s2 has an older lastUsedAtMs behind s1,
+    // and idleHeap must still prune s2 at its idle cutoff while preserving s1.
+    const rollbackStore = new DirectMcpSessionStore();
+    rollbackStore.set(make("rb1", "g1", "ip1", 2_000), 2_000);
+    rollbackStore.set(make("rb2", "g1", "ip1", 1_500), 1_500);
+    const rbCutoff = 1_500 + 30 * 60 * 1_000 + 1;
+    rollbackStore.set(make("rb3", "g2", "ip2", rbCutoff), rbCutoff);
+    expect(rollbackStore.get("rb2", "hash-rb2", rbCutoff)).toBeNull();
+    expect(rollbackStore.get("rb1", "hash-rb1", rbCutoff)).not.toBeNull();
+
+    // Clock step-back between get() touch and set() also prunes expired tail sessions.
+    const touchRollback = new DirectMcpSessionStore();
+    touchRollback.set(make("tr1", "g1", "ip1", 1_000), 1_000);
+    expect(touchRollback.get("tr1", "hash-tr1", 2_000)).not.toBeNull();
+    touchRollback.set(make("tr2", "g1", "ip1", 1_500), 1_500);
+    touchRollback.set(make("tr3", "g2", "ip2", rbCutoff), rbCutoff);
+    expect(touchRollback.get("tr2", "hash-tr2", rbCutoff)).toBeNull();
+    expect(touchRollback.get("tr1", "hash-tr1", rbCutoff)).not.toBeNull();
   });
 });
