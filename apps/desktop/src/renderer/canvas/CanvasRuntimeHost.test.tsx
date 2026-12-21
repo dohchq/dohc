@@ -2541,7 +2541,7 @@ describe("CanvasRuntimeHost", () => {
     act(() => runtime!.undoAgentRun!({ agentRunId: "run-1", agentName: "Nova" }));
     await screen.findByTestId("agent-run-undo-dialog");
   });
-  it("keeps Undo off the Notice of an Undo run that finishes after History pauses", async () => {
+  it("keeps Undo off the Notice of an Undo run confirmed after History pauses", async () => {
     let status: SyncStatusResult = SYNCED;
     const { api, emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async () => status),
