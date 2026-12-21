@@ -14,7 +14,7 @@ type List = {
   datasetPath: string;
   name: string;
   clean(): boolean;
-  addition?: { available(): boolean; finish(): void };
+  addition?: { available(): boolean; finish(): void; cancel(): void };
   notice: CanvasContext["notice"];
   report(message: string, error: unknown, retry: null): void;
 };
@@ -45,7 +45,7 @@ export async function changeEmptyField(
   try {
     changed = await apply(api, workspaceId, prepared);
   } catch (error) {
-    addition?.finish();
+    addition?.cancel();
     if (fieldReviewRequired(error)) return "review";
     list.report(
       addition
@@ -89,11 +89,12 @@ export async function changeEmptyField(
     }
     used = true;
     void undo().catch((error) => {
-      addition?.finish();
+      addition?.cancel();
       list.report("Couldn’t confirm Undo. Check the list and History.", error, null);
     });
   }
   function unavailable() {
+    // A definite refusal leaves the addition in place, just like dismissing Undo.
     addition?.finish();
     list.notice(
       table +
@@ -122,6 +123,7 @@ export async function changeEmptyField(
         return unavailable();
       }
       await apply(api, workspaceId, result);
+      addition?.cancel();
       list.notice(
         addition ? "Removed " + name + " from " + table : "Restored " + name + " to " + table,
       );

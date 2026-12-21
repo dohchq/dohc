@@ -69,7 +69,7 @@ import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
 import { addCalendarDate } from "./collections/calendarDate";
-import { finishDate, useCalendarDate } from "./collections/calendarDateChoice";
+import { finishDate, retiredDate, useCalendarDate } from "./collections/calendarDateChoice";
 import { listDefaults } from "./collections/datasetDefinitionFromDrafts";
 import { changeEmptyField } from "./collections/changeEmptyField";
 import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
@@ -434,7 +434,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       current: () =>
         pageOpen.current &&
         token === request.current &&
-        target.current === view &&
+        target.current?.viewId === view.viewId &&
+        target.current.kind === "calendar" &&
+        !target.current.dateField &&
         !sessionChanging.current,
       openDialog: () => setEditingFields("date"),
     });
@@ -442,6 +444,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // Button fields: what each shows, and presses in flight from this window.
   // A table with none asks main nothing.
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
+  useLayoutEffect(() => {
+    if (!date || !dataset || dataset.revision <= date.revision) return;
+    const kept = table?.fields.some((f) => f.type === "date" && f.fieldId === date.fieldId);
+    finishDate(session, datasetId, date, !!kept);
+  }, [date, dataset, table, session, datasetId]);
   const buttonFields = useMemo(
     () => table?.fields.flatMap((field) => (field.type === "button" ? [field.name] : [])) ?? [],
     [table],
@@ -1175,7 +1182,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           }
           onAddDateField={governs && !copy?.offline && !refreshingFields ? addDate : undefined}
           addingDateField={
-            !!calendar && ("adding" in calendar || calendar.revision > dataset.revision)
+            retiredDate(session, dataset.revisionSha256) ||
+            (!!calendar && ("adding" in calendar || calendar.revision > dataset.revision))
           }
           automaticDate={date}
           onCustomize={automations.collectionPath !== null ? () => setCustomizing(true) : undefined}

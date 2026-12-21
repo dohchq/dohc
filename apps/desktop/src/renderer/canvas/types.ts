@@ -4,6 +4,7 @@ import type {
   WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 
+import type { DateChoice } from "../collections/calendarDateChoice";
 import type { CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
@@ -22,7 +23,7 @@ export type Report = (
   action?: ShellError["action"],
 ) => void;
 export interface CanvasContext {
-  changeView?(id: string, view: CanvasView): void;
+  changeView?(id: string, view: CanvasView, defer?: DateChoice): void;
   canvasTitles?: ReadonlyMap<string, string>;
   workspaceId: string;
   channel: ChatChannelRecord;

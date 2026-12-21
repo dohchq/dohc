@@ -19,6 +19,7 @@ import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
 import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
+import type { DateChoice } from "../collections/calendarDateChoice";
 import { savedView, tableView } from "./canvasPlacement";
 import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
@@ -584,7 +585,8 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
     () => ({
       compact,
       value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
-      change: (view: CollectionTableView) => changeView?.(placement.id, savedView(view)),
+      change: (view: CollectionTableView, defer?: DateChoice) =>
+        changeView?.(placement.id, savedView(view), defer),
     }),
     [compact, placement.id, viewKey, changeView],
   );

@@ -1,4 +1,4 @@
-import { calendarDate, setCalendarDate, finishDate } from "./calendarDateChoice";
+import { calendarDate, setCalendarDate, finishDate, type DateChoice } from "./calendarDateChoice";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { bridge } from "../bridge";
@@ -64,12 +64,16 @@ export async function addCalendarDate(input: {
         canvasTableId: tableId,
       })
     ) {
-      await discardCollectionChange(api, { workspaceId, preparationId: prepared.preparationId });
+      await discardCollectionChange(api, {
+        workspaceId,
+        preparationId: prepared.preparationId,
+      }).catch(() => {});
       if (input.current()) input.openDialog();
       return;
     }
     // The window can read the new rules before approval returns.
-    const choice = {
+    const choice: DateChoice = {
+      placements: new Map(),
       fieldId,
       tableId,
       hash: prepared.revision.revisionSha256,
@@ -77,6 +81,7 @@ export async function addCalendarDate(input: {
     };
     setCalendarDate(session, datasetId, choice);
     const finish = () => finishDate(session, datasetId, choice);
+    const cancel = () => finishDate(session, datasetId, choice, false);
     const outcome = await changeEmptyField(api, {
       workspaceId,
       datasetPath,
@@ -85,10 +90,10 @@ export async function addCalendarDate(input: {
       clean,
       notice,
       report,
-      addition: { finish, available: () => calendarDate(session, datasetId) === choice },
+      addition: { finish, cancel, available: () => calendarDate(session, datasetId) === choice },
     });
     if (outcome === "review") {
-      finish();
+      cancel();
       if (input.current()) input.openDialog();
     }
   } catch (error) {

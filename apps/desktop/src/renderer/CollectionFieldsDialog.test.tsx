@@ -250,6 +250,43 @@ it.each(["no proof", "new draft", "left calendar"])(
   },
 );
 
+it("keeps the calendar choice when a new dependency prevents Undo", async () => {
+  const { input, prepared, send } = calendar();
+  send
+    .mockResolvedValueOnce(prepared)
+    .mockResolvedValueOnce({
+      kind: "migrated",
+      cursor: prepared.expected,
+      revision: prepared.revision,
+    })
+    .mockRejectedValueOnce(new FieldReviewRequiredError("In use"));
+  await addCalendarDate(input);
+  const choice = calendarDate(input.session, dataset.datasetId);
+  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
+  const save = vi.fn();
+  choice.placements.set("calendar/orders", { reference: "orders", save });
+  input.notice.mock.calls[0]![1]();
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "approveMigration",
+    "prepareHistoryRestore",
+  ]);
+});
+
+it("still offers the date editor when an unproven preview cannot be discarded", async () => {
+  const { input, prepared, send } = calendar();
+  send
+    .mockResolvedValueOnce({ ...prepared, unusedField: undefined })
+    .mockRejectedValueOnce(Error("Expired"));
+  await addCalendarDate(input);
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "discardMigration",
+  ]);
+  expect(input.openDialog).toHaveBeenCalledOnce();
+});
+
 it.each(["refused", "lost reply"])("never resubmits a Date approval after %s", async (reason) => {
   const { input, prepared, send } = calendar();
   const error = reason === "refused" ? new FieldReviewRequiredError("Review") : Error("Lost reply");

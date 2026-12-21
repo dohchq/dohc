@@ -10,6 +10,14 @@ import { WorkspaceSessionProvider, useWorkspaceSession } from "../workspace/work
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { canvasFolder, newCanvas, type CanvasRecord, type Layout } from "./canvasStore";
 import { useCanvasLayouts } from "./useCanvasLayouts";
+import { changeView, restoreCard } from "./canvasPlacement";
+import {
+  deferCalendarDate,
+  finishDate,
+  removedCalendar,
+  setCalendarDate,
+  type DateChoice,
+} from "../collections/calendarDateChoice";
 
 afterEach(() => {
   cleanup();
@@ -81,6 +89,64 @@ function fixture() {
   };
   return { desk, report, clear, id, marker, key, open, card, layout, store };
 }
+
+function withCalendar() {
+  const { open, desk, card, layout, id } = fixture();
+  const calendar = { ...card, reference: "x".repeat(43), view: { kind: "calendar" as const } };
+  desk.disk = { ...layout, cards: [calendar] };
+  const { result } = open();
+  const { session, edit } = result.current;
+  const choice: DateChoice = {
+    fieldId: crypto.randomUUID(),
+    tableId: crypto.randomUUID(),
+    hash: "a".repeat(64),
+    revision: 2,
+    placements: new Map(),
+  };
+  setCalendarDate(session, "orders", choice);
+  deferCalendarDate(choice, desk.disk, calendar.id, edit);
+  return { desk, calendar, session, choice, id, edit };
+}
+
+it("saves the first date on a hidden calendar without replacing later search settings", async () => {
+  const { desk, calendar, session, choice, id, edit } = withCalendar();
+  act(() =>
+    edit(id, (layout) => changeView(layout, calendar.id, { kind: "calendar", search: "Tea" })),
+  );
+  await act(async () => finishDate(session, "orders", choice));
+  await waitFor(() =>
+    expect(desk.disk.cards).toEqual([
+      { ...calendar, view: { kind: "calendar", search: "Tea", field: choice.fieldId } },
+    ]),
+  );
+});
+
+it("does not choose Date again after switching away and back with a second field", async () => {
+  const { desk, calendar, session, choice, id, edit } = withCalendar();
+  act(() => {
+    edit(id, (layout) => changeView(layout, calendar.id, { kind: "table" }));
+    edit(id, (layout) => changeView(layout, calendar.id, { kind: "calendar" }));
+  });
+  await act(async () => finishDate(session, "orders", choice));
+  await waitFor(() => expect(canRemoveField(session)).toBe(true));
+  expect(desk.disk.cards).toEqual([calendar]);
+});
+
+it("matches a replacement widget on Undo only if its saved settings also match", async () => {
+  const { desk, calendar, session, choice, id, edit } = withCalendar();
+  const restore = removedCalendar(session, id, calendar);
+  act(() => edit(id, (layout) => ({ ...layout, cards: [] })));
+  await act(async () => finishDate(session, "orders", choice));
+  const replacement = {
+    ...calendar,
+    id: crypto.randomUUID(),
+    view: { ...calendar.view, field: choice.fieldId },
+  };
+  const layout = { ...desk.disk, cards: [replacement] };
+  expect(restoreCard(layout, restore())).toBe(layout);
+  const filtered = changeView(layout, replacement.id, { ...replacement.view, search: "Tea" });
+  expect(restoreCard(filtered, restore()).cards).toHaveLength(2);
+});
 
 it("keeps field review for a legacy recovery, active writes, hidden editors and a retired home", async () => {
   const { open, layout, key, id } = fixture();

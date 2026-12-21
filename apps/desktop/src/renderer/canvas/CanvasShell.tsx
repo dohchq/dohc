@@ -78,6 +78,7 @@ import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { deferCalendarDate, removedCalendar } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -1985,7 +1986,10 @@ function Desk({
         }
       },
       openChat: (target) => openChatTarget(target),
-      changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
+      changeView: (key, view, defer) => {
+        if (defer) return deferCalendarDate(defer, layout, key, edit);
+        edit(canvas, (v) => changeView(v, key, view));
+      },
     };
     const stable = stableActionsFor(canvas);
     actionsFor.current.get(canvas)!.latest = latest;
@@ -2285,7 +2289,8 @@ function Desk({
         open: (...args) => refreshLatest()?.open(...args) ?? Promise.resolve(),
         openSettings: (action) => refreshLatest()?.openSettings(action),
         openChat: (target) => refreshLatest()?.openChat?.(target),
-        changeView: (key, view) => {
+        changeView: (key, view, defer) => {
+          if (defer) return refreshLatest()?.changeView(key, view, defer);
           layerDeskRef.current.edit(canvas, (v) => changeView(v, key, view));
         },
       };
@@ -3429,6 +3434,7 @@ const CanvasLayer = memo(function CanvasLayer({
   actions,
   deskRef,
 }: CanvasLayerProps) {
+  const session = useWorkspaceSession();
   const canvas = record.layout.id;
   const folder = canvasFolder(canvas);
   const contextForCard = useMemo<CanvasContext>(
@@ -3639,13 +3645,14 @@ const CanvasLayer = memo(function CanvasLayer({
       const key = appKey(canvas, cardId);
       d.setExpanded(null);
       d.setActive(null);
+      const restore = removedCalendar(session, canvas, card);
       d.edit(canvas, (v) => removeCard(v, cardId));
       d.setRunning((all) => all.filter((v) => v.key !== key));
       d.notice("Removed from canvas.", () =>
-        deskRef.current.edit(canvas, (v) => restoreCard(v, card)),
+        deskRef.current.edit(canvas, (v) => restoreCard(v, restore())),
       );
     },
-    [canvas, cards, threadsByKey, deskRef],
+    [canvas, cards, threadsByKey, deskRef, session],
   );
   const onAppAccess = useCallback((root: string) => deskRef.current.showAppAccess(root), [deskRef]);
   const onPublish = useCallback((path: string) => deskRef.current.showPublish(path), [deskRef]);
