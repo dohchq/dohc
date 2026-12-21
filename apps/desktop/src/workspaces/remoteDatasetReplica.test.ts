@@ -112,6 +112,27 @@ it("ends access only on the relay's own refusal, not on a session to renew or a 
   await expect(f.source.capture()).rejects.toThrow(/no longer available/);
   expect(f.onAccessLost).toHaveBeenCalledOnce();
 });
+it("retries a throttled chunk once and cancels waiting reads when access ends", async () => {
+  const f = fixture();
+  const chunk = { record: f.checkpoint, offset: 0, length: 3 };
+  f.relayResponse.mockResolvedValueOnce(new Response(null, { status: 429 }));
+  expect(await f.source.blob(chunk)).toEqual(new Uint8Array([1, 2, 3]));
+  expect(f.relayResponse).toHaveBeenCalledTimes(2);
+
+  const waiting = Promise.withResolvers<void>();
+  f.relayResponse.mockResolvedValueOnce(
+    new Response(new ReadableStream({ cancel: () => waiting.resolve() }), { status: 429 }),
+  );
+  const pending = expect(f.source.blob(chunk)).rejects.toMatchObject({ name: "AbortError" });
+  await waiting.promise;
+  f.relayResponse.mockResolvedValueOnce(
+    Response.json({ ok: false, code: "not_found", error: "gone" }, { status: 404 }),
+  );
+  await expect(f.source.blob(chunk)).rejects.toThrow("no longer available");
+  await pending;
+  expect(f.onAccessLost).toHaveBeenCalledOnce();
+  expect(f.relayResponse).toHaveBeenCalledTimes(4);
+});
 it("rejects cursor substitution and oversized bodies", async () => {
   const f = fixture();
   f.relayResponse.mockResolvedValueOnce(

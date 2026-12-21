@@ -11,6 +11,7 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.js";
 import { createDatasetReplicaHost } from "./replica-host.js";
 import { createDatasetReplica, type DatasetReplica, type DatasetReplicaSource } from "./replica.js";
+import { createReplayBatch, REPLAY_BATCH_BYTES } from "./persistent-protocol.js";
 import type { PersistentRuntimeOptions } from "./persistent.js";
 
 // Makes a folder's flush fail, as a network share or another filesystem might.
@@ -103,12 +104,12 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
 });
-async function fixture() {
+async function fixture(schema = schemaSql) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-replica-test-")),
     db = new DatabaseSync(join(directory, "host.sqlite")),
     seedPath = join(directory, "seed.sqlite"),
     seed = new DatabaseSync(seedPath);
-  seed.exec(schemaSql);
+  seed.exec(schema);
   const tx = <T>(run: () => T) => {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -124,7 +125,7 @@ async function fixture() {
     approved = describeDatasetRevision({
       definition,
       revision: 1,
-      schemaSql,
+      schemaSql: schema,
       operationSource: source,
     });
   let head = journal.initialize({
@@ -132,7 +133,7 @@ async function fixture() {
     hostEpoch: "host",
     approvedRevisionHash: approved.revisionSha256,
     source,
-    schemaSql,
+    schemaSql: schema,
     definitionJson: JSON.stringify(approved),
     checkpoint: await readFile(seedPath),
     authorize() {},
@@ -214,7 +215,7 @@ async function fixture() {
       hostEpoch: "new-host",
       approvedRevisionHash: approved.revisionSha256,
       source,
-      schemaSql,
+      schemaSql: schema,
       definitionJson: JSON.stringify(approved),
       checkpoint: await readFile(seedPath),
       authorize() {},
@@ -222,6 +223,7 @@ async function fixture() {
   }
   return {
     directory,
+    seed,
     remote,
     host,
     open,
@@ -269,13 +271,15 @@ it("continues through an explicit writer transition without running source actio
   f.add("first");
   const replica = await f.open();
   await replica.catchUp(f.remote);
+  f.add("before transition");
   await f.transition();
   f.add("second");
   await replica.catchUp(f.remote);
   expect(replica.state()?.cursor).toEqual(f.head());
   expect((await replica.read(f.read)).result).toEqual([
     { id: 1, value: "first" },
-    { id: 2, value: "second" },
+    { id: 2, value: "before transition" },
+    { id: 3, value: "second" },
   ]);
 });
 it("retains the prior committed page across interruption and retries after restart", async () => {
@@ -297,6 +301,68 @@ it("retains the prior committed page across interruption and retries after resta
   const resumed = await f.open();
   await resumed.catchUp(f.remote);
   expect((await resumed.read(f.read)).result).toHaveLength(2);
+});
+it("drains checked prefixes before reading a change that would exceed the batch limit", async () => {
+  const f = await fixture();
+  const after = f.head();
+  for (const name of ["one", "two", "three", "four"]) f.add(name);
+  const page = await f.remote.page({ through: f.head(), after, limit: 4 });
+  const steps: string[] = [];
+  const batch = createReplayBatch(
+    {
+      async applyBatch(events) {
+        steps.push(`batch ${events.map((event) => event.revision).join(",")}`);
+        return events[0]!;
+      },
+      async apply(event) {
+        steps.push(`single ${event.revision}`);
+        return event;
+      },
+    },
+    () => {},
+    async (record) => {
+      steps.push(`read ${record.cursor.revision}`);
+      return new Uint8Array();
+    },
+  );
+  for (const record of page.records) {
+    if (record.kind !== "event") throw Error("unexpected checkpoint");
+    const byteLength =
+      record.cursor.revision === 4 ? REPLAY_BATCH_BYTES + 1 : REPLAY_BATCH_BYTES / 2;
+    await batch.add({ ...record, byteLength });
+  }
+  await batch.flush();
+  expect(steps).toEqual([
+    "read 1",
+    "read 2",
+    "batch 1,2",
+    "batch 2",
+    "read 3",
+    "batch 3",
+    "read 4",
+    "single 4",
+  ]);
+});
+it("discards an entire page with a broken foreign key even before a replacement checkpoint", async () => {
+  const f = await fixture(
+    "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT NOT NULL UNIQUE,secret TEXT NOT NULL REFERENCES items(value));",
+  );
+  const replica = await f.open();
+  await replica.catchUp(f.remote);
+  // A damaged host recorded changes referring to a missing row.
+  f.seed.exec("PRAGMA foreign_keys=OFF");
+  f.add("one");
+  f.add("two");
+  await expect(replica.catchUp(f.remote)).rejects.toMatchObject({ code: "invalid_changeset" });
+  expect(replica.state()?.cursor.revision).toBe(0);
+  await replica.close();
+  // Even a valid replacement snapshot must not hide the invalid run before it.
+  f.seed.exec("INSERT INTO items(value,secret) VALUES('private','private')");
+  await f.transition();
+  const resumed = await f.open();
+  await expect(resumed.catchUp(f.remote)).rejects.toMatchObject({ code: "invalid_changeset" });
+  expect(resumed.state()?.cursor.revision).toBe(0);
+  expect((await resumed.read(f.read)).result).toEqual([]);
 });
 it("resumes an interrupted multi-page catch-up from the last saved page", async () => {
   const f = await fixture();

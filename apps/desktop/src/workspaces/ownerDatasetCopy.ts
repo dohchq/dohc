@@ -44,6 +44,7 @@ const SLOW_MS = 2_000;
 const FIRST_OPEN_MS = 15_000;
 
 const CHUNK = 1024 * 1024;
+const PREFETCH_CONCURRENCY = 8;
 
 // The connection never opened, so the server cannot have the change.
 const NEVER_SENT = new Set([
@@ -104,15 +105,19 @@ async function prefetch(
   const pages: Array<{ page: Page; first: number }> = [],
     files = new Map<number, string>(),
     through = parseRecoveryCursor(head.head);
+  let failure: { error: unknown } | undefined;
   const fetchRecord = async (record: JournalExportRecord) => {
+    signal.throwIfAborted();
     const path = join(directory, `${record.cursor.revision}`),
       file = await open(path, "wx", 0o600);
     try {
       for (let offset = 0; offset < record.byteLength; offset += CHUNK) {
+        signal.throwIfAborted();
+        if (failure) return false;
         const length = Math.min(CHUNK, record.byteLength - offset),
           chunk = await source.blob({ record, offset, length, signal });
         if (!(chunk instanceof Uint8Array) || chunk.length !== length) return false;
-        await file.write(chunk);
+        await file.writeFile(chunk);
       }
     } finally {
       await file.close();
@@ -130,7 +135,26 @@ async function prefetch(
       const page = await source.page({ through: head.head, after, limit: 32, signal });
       const records = page.records.map((raw) => parseRecoveryJournalRecord(raw));
       if (!records.length) break;
-      for (const record of records) if (!(await fetchRecord(record))) break fetching;
+      // Check revision order before using revisions as exclusive file names. The
+      // replica verifies the digest chain and applies the original page in order.
+      let revision = after.revision;
+      for (const record of records)
+        if (record.cursor.revision !== ++revision || revision > through.revision)
+          throw Error("The Collection history is out of order.");
+      for (let i = 0; i < records.length; i += PREFETCH_CONCURRENCY) {
+        // Drain every open file before removing the spool. A transport error must
+        // not cancel a sibling response that could confirm access was revoked.
+        const fetched = await Promise.all(
+          records.slice(i, i + PREFETCH_CONCURRENCY).map((record) =>
+            fetchRecord(record).catch((error: unknown) => {
+              failure ??= { error };
+              return false;
+            }),
+          ),
+        );
+        if (failure) throw failure.error;
+        if (fetched.includes(false)) break fetching;
+      }
       pages.push({ page, first: records[0]!.cursor.revision });
       after = records.at(-1)!.cursor;
     }
@@ -443,6 +467,7 @@ export async function createOwnerDatasetCopy(
         const spool = await mkdtemp(join(replicaRoot, "work-"));
         try {
           const fetched = await prefetch(source, head, saved?.cursor, spool, both);
+          authorize(both);
           clearTimeout(waiting);
           catchUps++;
           try {

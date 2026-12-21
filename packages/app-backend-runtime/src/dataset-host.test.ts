@@ -950,6 +950,14 @@ it("undoes the latest migration for the Owner only, until a record is saved afte
     operationSource,
   });
   await f.invoke("owner", id(6), { value: "saved" });
+  await f.host.invoke("owner", {
+    ...scope,
+    revision: 1,
+    revisionSha256: prepared.revision.revisionSha256,
+    operationId: id(6),
+    input: { value: "second" },
+    idempotencyKey: "second",
+  });
   const source2 = operationSource.replace("ORDER BY id", "ORDER BY value");
   const revision2 = describeDatasetRevision({
     definition,
@@ -984,7 +992,10 @@ it("undoes the latest migration for the Owner only, until a record is saved afte
     });
   };
   await migrate();
-  expect(await read(revision2, "migrated")).toMatchObject([{ value: "SAVED" }]);
+  expect(await read(revision2, "migrated")).toMatchObject([
+    { value: "SAVED" },
+    { value: "SECOND" },
+  ]);
   const saved = f.host.historyRevision("owner", {
     ...scope,
     revisionSha256: prepared.revision.revisionSha256,
@@ -1027,13 +1038,13 @@ it("undoes the latest migration for the Owner only, until a record is saved afte
     idempotencyKey: "other",
   });
   const candidate = await f.host.prepareMigration("owner", undo());
-  expect(candidate.restore).toEqual({ revision: 1 });
+  expect(candidate.restore).toEqual({ revision: 2 });
   await f.host.approveMigration("owner", {
     ...scope,
     candidateId: candidate.candidateId,
     checkpointSha256: candidate.checkpointSha256,
   });
-  expect(await read(revision3, "undone")).toMatchObject([{ value: "saved" }]);
+  expect(await read(revision3, "undone")).toMatchObject([{ value: "saved" }, { value: "second" }]);
   expect(f.host.approvedArtifacts("owner", scope).revision).toEqual(revision3);
 });
 

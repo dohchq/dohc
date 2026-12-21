@@ -40,6 +40,7 @@ import {
   type PersistentSqlResult,
 } from "./persistent.js";
 export type { OperationMetrics, PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
+import { createReplayBatch } from "./persistent-protocol.js";
 import { acquireSupervisorOwnership, type SupervisorOwnership } from "./worker-ownership.js";
 import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
 import {
@@ -219,6 +220,7 @@ type Lane = {
   idleWork?: Promise<void>;
   queue: Job[];
   active: boolean;
+  lastUsed: number;
   worker?: Worker;
   stopping?: Promise<void>;
   idle?: ReturnType<typeof setTimeout>;
@@ -438,6 +440,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   let preparingCandidates = 0;
   let closed = false,
     workerCount = 0,
+    useSequence = 0,
     queuedCount = 0,
     queuedBytes = 0,
     capacityWaiters = 0,
@@ -817,12 +820,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       while (workerCount >= maxWorkers) {
         standing(input);
         lane.lifecycle.signal.throwIfAborted();
-        const idle = [...lanes.values()].find(
-          (candidate) => candidate !== lane && !candidate.active && candidate.worker,
-        );
+        let idle: Lane | undefined;
+        for (const candidate of lanes.values()) {
+          if (candidate === lane || candidate.active || !candidate.worker) continue;
+          if (!idle || candidate.lastUsed < idle.lastUsed) idle = candidate;
+        }
         if (idle) {
           admitWait();
           if (idle.idle) clearTimeout(idle.idle);
+          idle.idle = undefined;
           await waitForCapacity(lane, input, [stopWorker(idle)]);
         } else {
           // Wait for another lane's work. A lane never waits for a worker while it holds one,
@@ -1312,11 +1318,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const owner = await owned();
     await reserveWorker(lane, input);
     let directory: string | undefined, runtime: PersistentAppBackend | undefined;
-    const authorize = () => standing(input);
+    const authorize = () => {
+      lane.lifecycle.signal.throwIfAborted();
+      standing(input);
+    };
     const read = async (record: Parameters<DatasetJournal["exportBlob"]>[0]["record"]) => {
       const bytes = new Uint8Array(record.byteLength);
       for (let offset = 0; offset < bytes.byteLength;) {
         const chunk = options.journal.exportBlob({ scope: input.scope, record, offset, authorize });
+        if (!chunk.byteLength) throw new Error("This Collection's history is incomplete.");
         bytes.set(chunk, offset);
         offset += chunk.byteLength;
       }
@@ -1380,25 +1390,30 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         },
         options.runtime,
       );
-      for (let after = checkpoint.cursor.revision; after < through.revision;) {
+      const batch = createReplayBatch(runtime, authorize, read);
+      let cursor = checkpoint.cursor;
+      while (cursor.revision < through.revision) {
         const page = options.journal.exportPage({
           scope: input.scope,
           through,
-          afterRevision: after,
+          afterRevision: cursor.revision,
           authorize,
         });
+        if (!page.length) throw new Error("This Collection's history is incomplete.");
         for (const record of page) {
-          if (record.kind !== "event") throw new Error("This Collection's history is incomplete.");
-          await runtime.apply({
-            revision: record.cursor.revision,
-            digest: record.cursor.digest,
-            previousDigest: record.previousDigest,
-            changesetSha256: record.changesetSha256,
-            changeset: await read(record),
-          });
-          after = record.cursor.revision;
+          if (
+            record.kind !== "event" ||
+            !sameAuthority(record.cursor, cursor) ||
+            record.cursor.revision !== cursor.revision + 1 ||
+            record.previousDigest !== cursor.digest
+          )
+            throw new Error("This Collection's history is incomplete.");
+          await batch.add(record);
+          cursor = record.cursor;
         }
+        await batch.flush();
       }
+      if (!sameCursor(cursor, through)) throw new Error("This Collection's history is incomplete.");
       lane.worker = { runtime, directory, cursor: through, tables: [] };
       return lane.worker;
     } catch (error) {
@@ -1788,7 +1803,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const key = JSON.stringify(input.scope);
     let lane = lanes.get(key);
     if (!lane) {
-      lane = { scope: input.scope, lifecycle: new AbortController(), queue: [], active: false };
+      lane = {
+        scope: input.scope,
+        lifecycle: new AbortController(),
+        queue: [],
+        active: false,
+        lastUsed: 0,
+      };
       lanes.set(key, lane);
     }
     if (lane.queue.length + Number(lane.active) >= 64)
@@ -1839,6 +1860,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const job = lane.queue.shift();
     if (!job) {
       if (lane.worker) {
+        lane.lastUsed = ++useSequence;
         lane.idle = setTimeout(() => {
           lane.active = true;
           lane.idleWork = (async () => {
