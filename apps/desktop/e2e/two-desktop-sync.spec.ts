@@ -268,10 +268,14 @@ test("@second-desktop finds an owned home after reconnect with the first compute
     ).toBeVisible();
     await closeHomeFile(page);
     const history = await openHomeHistory(page);
-    await history
+    await history.getByTestId("engine-history-search").fill("shared.md");
+    const change = history
       .locator('[data-testid="engine-moment-open"][data-moment-path="shared.md"]')
-      .first()
-      .click();
+      .first();
+    const group = history.getByTestId("engine-moment-group-toggle");
+    await expect(change.or(group).first()).toBeVisible();
+    if (await group.isVisible()) await group.click();
+    await change.click();
     await expect(history.getByTestId("engine-diff-lines")).toContainText("Starting together.");
     await history.getByRole("button", { name: "Close", exact: true }).click();
     await desktop.close();
@@ -369,7 +373,16 @@ for (const interruption of ["lost connection", "process crash"] as const) {
         const exited = desktop.app.waitForEvent("close");
         await hardKillPid(await desktop.app.evaluate(() => process.pid));
         await exited;
-        await desktop.close();
+        // Flush the launcher's logs. Its normal teardown rejects a forced exit.
+        await desktop.close().catch((error: unknown) => {
+          if (
+            !(
+              error instanceof Error &&
+              /^Electron exited with (?:status 1|status 137|signal SIGKILL)\.$/u.test(error.message)
+            )
+          )
+            throw error;
+        });
         desktop = null;
         pull.destroy();
         await signIn("another-user");
