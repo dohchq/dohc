@@ -2437,8 +2437,9 @@ impl RealEnv {
             .or_else(|| {
                 crate::capture_file_ids::encode(&workspace_id, root_identity, &FileIds::default())
             });
-            // A failure here leaves the stat hints written: the next write
-            // tries the file ids again.
+            // A failure here leaves the stat hints written. The file ids are
+            // tried again at the next write: when the manifest next moves, or
+            // at shutdown.
             let file_ids_digest = match encoded_ids {
                 Some(encoded) => {
                     let file_ids_digest = digest_of(&encoded);
