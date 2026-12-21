@@ -582,7 +582,10 @@ export type WorkspaceMethodParamsMap = {
   [WORKSPACE_METHOD.automationsPress]: AutomationPressParams;
   [WORKSPACE_METHOD.automationsClaimSchedule]: AutomationClaimScheduleParams;
   [WORKSPACE_METHOD.automationsScheduleMarks]: WorkspaceEmptyParams;
-  [WORKSPACE_METHOD.syncRemoteChanges]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.syncRemoteChanges]: WorkspaceJsonObject & {
+    since?: number;
+    paths?: string[];
+  };
   [WORKSPACE_METHOD.syncCollectionsWaiting]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.syncFirstExportsHeldOpen]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.ydocHeldChange]: WorkspaceJsonObject & { path: string };
@@ -1653,11 +1656,14 @@ const WorkspaceResultSchemas = {
   }),
   /**
    * How many changes that did not originate on this computer the engine has
-   * applied to the workspace. Compare it for equality only: restoring a
-   * backup can lower it.
+   * applied to the workspace. Restoring a backup can lower the count.
+   * Only unrelatedSince matching the requested start proves an interval
+   * safe. With paths but no start, the engine checks the current count
+   * for writes already counted but still waiting to apply.
    */
   [WORKSPACE_METHOD.syncRemoteChanges]: mutableStruct({
     applied: Schema.Int,
+    unrelatedSince: Schema.optionalKey(Schema.Int),
   }),
   /** Collections updates wait for an ordinary pull to commit its last page. */
   [WORKSPACE_METHOD.syncCollectionsWaiting]: mutableStruct({

@@ -356,12 +356,18 @@ link, former editor, ended grant or ended link refuses it for an app when its
 paths cover the app's folder, a folder inside it, or any file the build reads,
 such as an input beside the folder. An ended chat grant reaches no files. A
 membership that can edit, and a grant whose listing names no paths, refuse it
-for every app. In addition, every live-reload build checks the engine's `remoteChangesApplied` counter before and after capturing source: on
-any synced or paused-sync home (including pre-migration stores whose counter
-starts at zero), live reload starts only when the app matches its approved
-source and latches `needs-review` if a pre-existing unreviewed diff exists or if
-any remote pull arrives during live reload, so only locally authored edits after
-approval rebuild automatically. Each clean build of the saved source
+for every app. On a synced or paused home, live reload starts only when the
+source matches the approved app, even if the home has no recorded remote changes.
+Each build checks the engine's remote change count before and after capture.
+A synced edit to the app folder or any selected input since the session began
+keeps the app waiting for review. Other edits can pass only when the engine
+can account for every change since the first capture. If it loses that path
+history, a change to the home-wide count requires review. Live reload
+cannot start while a counted page update or settlement still awaits a
+write. In an existing session, a settlement bound to the same file counts
+against that path. A deferred update that could create a recovery file
+elsewhere requires review for every app.
+Each clean build of the saved source
 then runs in that view in a new session,
 with its own origin and policy, bound to the approved publication: every request
 still checks that approval. A build that needs different capabilities, outside

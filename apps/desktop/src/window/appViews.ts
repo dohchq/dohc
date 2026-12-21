@@ -414,6 +414,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     automatic: boolean;
     after: string | undefined;
     baselineRemoteChanges: number | undefined;
+    previousInputs?: readonly string[] | undefined;
     onSelected(paths: readonly string[]): void;
   }): Promise<LiveLaunch>;
   /** Test builds only: a stand-in for DNS and for the connections the network guard opens. */
@@ -839,6 +840,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       automatic: !!entry.autoUpdate,
       after: live.revision,
       baselineRemoteChanges: live.remoteChangesBaseline,
+      previousInputs: [...live.inputs],
       // Watched from the moment the build picks them, so a save while it compiles rebuilds again.
       onSelected: (paths) =>
         paths.forEach((path) => {

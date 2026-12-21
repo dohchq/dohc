@@ -1198,6 +1198,36 @@ fn refused_message_log_cannot_export_local_derived_state_or_parent() {
     );
 }
 
+fn assert_read_mark_requires_review(engine: &mut EngineStore, mark: &ReplicationEnvelope) {
+    use dohc_engine_storage::remote_changes::{
+        count_remote_paths_in_tx, remote_changes_applied_in, remote_paths_since_in,
+    };
+    let count = |engine: &EngineStore| {
+        engine
+            .read_with(|conn| remote_changes_applied_in(conn, "ws"))
+            .unwrap()
+    };
+    let baseline = count(engine);
+    engine
+        .write_with(&NoFaults, |tx| {
+            count_remote_paths_in_tx(tx, "ws", &["other/Plan.md"])
+        })
+        .unwrap();
+    let paths = |engine: &EngineStore| {
+        let current = count(engine);
+        engine
+            .read_with(|conn| remote_paths_since_in(conn, "ws", baseline, current))
+            .unwrap()
+    };
+    assert_eq!(paths(engine).unwrap(), ["other/Plan.md"]);
+    assert_eq!(
+        apply_chat_envelope(engine, mark, &NoFaults).unwrap(),
+        ApplyOutcome::new(ApplyDisposition::Applied(Vec::new()))
+    );
+    assert_eq!(count(engine), baseline + 2);
+    assert_eq!(paths(engine), None, "{}", mark.op_kind);
+}
+
 #[test]
 fn imported_feed_read_rejects_an_invisible_coordinate_without_changing_unread_state() {
     let (_scratch, _path, mut engine) = open_store();
@@ -1253,14 +1283,17 @@ fn imported_feed_read_rejects_an_invisible_coordinate_without_changing_unread_st
             "atMs": 30
         }),
     );
-    assert!(matches!(
-        apply_chat_envelope(&mut engine, &visible, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    assert_read_mark_requires_review(&mut engine, &visible);
+    assert_read_mark_requires_review(
+        &mut engine,
+        &thread_read_op(
+            "thread-reader",
+            0,
+            "thread-imported",
+            20,
+            "message-imported",
+        ),
+    );
     let before: (i64, String, i64) = engine
         .read_with(|conn| {
             conn.query_row(

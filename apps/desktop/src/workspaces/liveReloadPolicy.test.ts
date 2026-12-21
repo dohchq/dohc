@@ -287,21 +287,39 @@ describe("checkLiveReloadSourceProvenance", () => {
       baselineRemoteChanges: undefined,
       beforeCaptureRemoteChanges: 0,
       afterCaptureRemoteChanges: 0,
+      unrelatedSince: input.afterCaptureRemoteChanges ?? 0,
       ...input,
     });
 
   it("allows local diffs on a never-synced home, approved source, and the first edit after a baseline", () => {
     expect(check({ syncedOrPaused: false })).toBe("allow");
     expect(
-      check({ matchesApproved: true, beforeCaptureRemoteChanges: 5, afterCaptureRemoteChanges: 5 }),
+      check({
+        matchesApproved: true,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+        unrelatedSince: 5,
+      }),
     ).toBe("allow");
     expect(
       check({
         baselineRemoteChanges: 5,
         beforeCaptureRemoteChanges: 5,
         afterCaptureRemoteChanges: 5,
+        unrelatedSince: 5,
       }),
     ).toBe("allow");
+  });
+
+  it("refuses to start between counting a remote update and writing its recovery copy", () => {
+    expect(
+      check({
+        matchesApproved: true,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 5,
+        unrelatedSince: undefined,
+      }),
+    ).toBe("needs-review-latched");
   });
 
   it("latches unreviewed diffs on a synced home, and remote changes mid-session, during capture, or unread", () => {
@@ -323,6 +341,32 @@ describe("checkLiveReloadSourceProvenance", () => {
     expect(check({ matchesApproved: true, beforeCaptureRemoteChanges: null })).toBe(
       "needs-review-latched",
     );
+  });
+
+  it("allows remote changes only with complete evidence back to the start of the session", () => {
+    const capture = {
+      baselineRemoteChanges: 4,
+      beforeCaptureRemoteChanges: 5,
+      afterCaptureRemoteChanges: 6,
+    };
+    expect(check({ ...capture, unrelatedSince: 4 })).toBe("allow");
+    expect(check({ ...capture, unrelatedSince: 5 })).toBe("needs-review-latched");
+    expect(check({ ...capture, unrelatedSince: 4, afterCaptureRemoteChanges: 4 })).toBe(
+      "needs-review-latched",
+    );
+    expect(check({ ...capture, unrelatedSince: 4, beforeCaptureRemoteChanges: null })).toBe(
+      "needs-review-latched",
+    );
+  });
+
+  it("still requires approved source when unrelated changes arrive during initial capture", () => {
+    const capture = {
+      beforeCaptureRemoteChanges: 4,
+      afterCaptureRemoteChanges: 5,
+      unrelatedSince: 4,
+    };
+    expect(check(capture)).toBe("needs-review-latched");
+    expect(check({ ...capture, matchesApproved: true })).toBe("allow");
   });
 });
 
@@ -354,6 +398,7 @@ describe("decideLiveBuild", () => {
       baselineRemoteChanges: undefined,
       beforeCaptureRemoteChanges: 0,
       afterCaptureRemoteChanges: 0,
+      unrelatedSince: rest.afterCaptureRemoteChanges ?? 0,
       history: () => [],
       soloAllowed,
       onMain,

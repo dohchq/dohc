@@ -1639,6 +1639,14 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return result.applied;
   }
 
+  /** Omit the start to ask whether the current count is a safe baseline. */
+  async remoteChangesForPaths(since: number | undefined, paths: readonly string[]) {
+    return this.workspaceRequest(WORKSPACE_METHOD.syncRemoteChanges, {
+      ...(since !== undefined && { since }),
+      paths: [...paths],
+    });
+  }
+
   /**
    * Collection updates wait for an ordinary pull that has not committed its
    * last page. The engine answers from the pull's durable token.

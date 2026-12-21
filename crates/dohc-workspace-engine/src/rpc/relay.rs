@@ -1927,22 +1927,37 @@ impl EngineService {
     /// this computer the engine has applied to the workspace. A caller
     /// records the count with a decision and compares it for equality later:
     /// an unchanged count proves no one else's change arrived in between.
-    /// Restoring a backup can lower it, so it is never compared for order.
+    /// Restoring a backup can lower it. Only an explicit `unrelatedSince`
+    /// proves the interval is safe for the requested build paths. With
+    /// paths but no start, check for changes already counted and queued.
     /// It needs no relay configuration and no finished initial capture.
     pub(super) async fn sync_remote_changes(
         &self,
         ctx: &RequestContext,
         handle: Option<WorkspaceHandle>,
+        params: Value,
     ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        struct Params {
+            since: Option<i64>,
+            #[serde(default)]
+            paths: Vec<String>,
+        }
+        let Params { since, paths } = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
-        let applied = Self::read_under_ctx(
+        let (applied, unrelated_since) = Self::read_under_ctx(
             &cancellation,
             "sync.remoteChanges",
-            open.actor.remote_changes_applied(open.workspace_id.clone()),
+            open.actor
+                .remote_changes_applied(open.workspace_id.clone(), since, paths),
         )
         .await?;
-        Ok(json!({ "applied": applied }))
+        let mut result = json!({ "applied": applied });
+        if let Some(start) = unrelated_since {
+            result["unrelatedSince"] = json!(start);
+        }
+        Ok(result)
     }
 
     /// `sync.firstExportsHeldOpen`: the paths whose first file record waits

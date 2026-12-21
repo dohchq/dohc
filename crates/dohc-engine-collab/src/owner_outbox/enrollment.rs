@@ -284,7 +284,11 @@ pub fn enroll_in_tx(
     // The host checkpoint holds changes this computer lacks when merging it
     // into the local state changes that state.
     if merged != local_bytes {
-        dohc_engine_storage::count_remote_change_in_tx(tx, workspace)?;
+        dohc_engine_storage::remote_changes::count_remote_paths_in_tx(
+            tx,
+            workspace,
+            &[&input.binding.current_path],
+        )?;
     }
     if pending && local_bytes.len() as i64 > limits.max_pending_bytes {
         return Err(OwnerOutboxError::Frozen);
@@ -348,7 +352,11 @@ fn recover_in_tx(
     let checkpoint_digest = hex_sha256(checkpoint);
     put_binary_blob_with_sha(tx, checkpoint, &checkpoint_digest)?;
     if checkpoint != local_bytes {
-        dohc_engine_storage::count_remote_change_in_tx(tx, workspace)?;
+        dohc_engine_storage::remote_changes::count_remote_paths_in_tx(
+            tx,
+            workspace,
+            &[&previous.binding.current_path, &input.binding.current_path],
+        )?;
     }
     let head = install_native_checkpoint_in_tx(
         tx,

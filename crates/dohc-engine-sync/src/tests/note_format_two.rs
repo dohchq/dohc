@@ -652,6 +652,101 @@ fn recorded(store: &EngineStore, moment_id: &str) -> bool {
 }
 
 #[test]
+fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
+    use crate::ydoc_apply::{
+        DrainReporting, InactiveScope, UnadmittedBases, apply_ydoc_envelope_in_batch,
+        drain_inactive_ydoc_updates,
+    };
+    use dohc_engine_storage::remote_changes::{remote_changes_applied_in, remote_paths_since_in};
+
+    let base = base_of(&[NOTE]);
+    let (_scratch, mut store, key, carrier) = converted_peer(&base);
+    // The note was in Orders at conversion. Both the active note and the
+    // offline peer's update now name doc.md outside the app.
+    exec(
+        &mut store,
+        "UPDATE ydoc_inactive_lineages SET path='Orders/doc.md' WHERE object_id='object-a'",
+    );
+    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let count = |store: &EngineStore| {
+        store
+            .read_with(|conn| remote_changes_applied_in(conn, "ws"))
+            .unwrap()
+    };
+    let paths = |store: &EngineStore, start| {
+        let applied = count(store);
+        store
+            .read_with(|conn| remote_paths_since_in(conn, "ws", start, applied))
+            .unwrap()
+    };
+    let before = count(&store);
+    let mut cache = WriterDocCache::new();
+    let apply = |store: &mut EngineStore, cache: &mut WriterDocCache| {
+        apply_ydoc_envelope_in_batch(
+            store,
+            cache,
+            &typed,
+            &NoFaults,
+            &NoLiveLeases,
+            true,
+            None,
+            &UnadmittedBases::new(),
+        )
+        .unwrap()
+        .primary
+    };
+    assert!(
+        matches!(apply(&mut store, &mut cache), ApplyDisposition::Applied(result) if result.deferred)
+    );
+    let parked = count(&store);
+    assert_eq!(parked, before + 1);
+    assert_eq!(
+        paths(&store, parked),
+        None,
+        "no safe baseline during the wait"
+    );
+    let tails = cache.released_tails(&store);
+    drain_inactive_ydoc_updates(
+        &mut store,
+        InactiveScope::Document(&key, &[]),
+        &tails,
+        &mut Vec::new(),
+        DrainReporting::Returned,
+        &NoFaults,
+    )
+    .unwrap();
+    let recovered: String = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT path FROM snapshots WHERE metadata_correlation_id GLOB 'ydoc-inactive-recovery:*'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert!(recovered.starts_with("Orders/"), "{recovered}");
+    assert_eq!(
+        paths(&store, before),
+        None,
+        "the earlier session must review"
+    );
+    assert_eq!(
+        paths(&store, parked),
+        Some(vec![]),
+        "safe to start after the drain"
+    );
+    assert!(matches!(
+        apply(&mut store, &mut cache),
+        ApplyDisposition::Skipped
+    ));
+    assert_eq!(
+        count(&store),
+        parked,
+        "neither drain nor redelivery recounts"
+    );
+}
+
+#[test]
 fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
     let base = base_of(&[NOTE]);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);

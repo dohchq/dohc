@@ -100,6 +100,7 @@ fn held_settlement_recovery(case: RecoveryBinding) {
         draft::append_draft_in_tx,
         enrollment::{OwnerEnrollmentInput, OwnerEnrollmentPreparation, enroll_in_tx, prepare_in},
     };
+    use dohc_engine_storage::remote_changes::{remote_changes_applied_in, remote_paths_since_in};
     let RestoreOwner {
         _scratch,
         mut store,
@@ -113,6 +114,18 @@ fn held_settlement_recovery(case: RecoveryBinding) {
     let id = format!("moment-ydoc-{}", "b".repeat(64));
     retain_restore_audit(&store, &observed.binding, "relay", &id, &text, 1);
     let settlement = restore_settlement("host", &id, &initial_text, &initial_moment, &text);
+    let count = |store: &EngineStore| {
+        store
+            .read_with(|conn| remote_changes_applied_in(conn, "ws"))
+            .unwrap()
+    };
+    let paths = |store: &EngineStore, start| {
+        let now = count(store);
+        store
+            .read_with(|conn| remote_paths_since_in(conn, "ws", start, now))
+            .unwrap()
+    };
+    let start = count(&store);
     assert_eq!(
         apply_moment_envelope(&mut store, &settlement, &NoFaults).unwrap(),
         ApplyOutcome::new(ApplyDisposition::Applied(0))
@@ -125,6 +138,12 @@ fn held_settlement_recovery(case: RecoveryBinding) {
         crate::moment_apply::pending::drain_to_end(&mut store, "ws", &NoFaults, &NoLiveLeases)
             .unwrap();
     assert!(waiting.report_id.is_none());
+    let parked = count(&store);
+    assert_eq!(parked, start + 1);
+    // Only the prior session may continue. Even if it selects this
+    // file for the first time while waiting, it must see this change.
+    assert_eq!(paths(&store, parked), None);
+    assert_eq!(paths(&store, start).unwrap(), ["owner.md"]);
 
     // Recovery requires a quarantined delivery parent. Use the real draft,
     // quarantine and enrollment APIs rather than rewriting binding_json.
@@ -206,12 +225,33 @@ fn held_settlement_recovery(case: RecoveryBinding) {
     }
     let mut next = observed.binding.clone();
     let before = snapshot(&store, "object");
+    let ready = count(&store);
+    assert_eq!(paths(&store, ready), None);
+    assert!(
+        paths(&store, start)
+            .unwrap()
+            .iter()
+            .any(|p| p == "owner.md")
+    );
     let mut report =
         crate::moment_apply::pending::drain_to_end(&mut store, "ws", &NoFaults, &NoLiveLeases)
             .unwrap();
     assert!(
         report.report_id.is_some(),
         "a stale binding must reach a final decision"
+    );
+    // An applied report remains until cursor release but owes no write.
+    assert_eq!(count(&store), ready);
+    assert_eq!(
+        store.table_row_count("owner_pending_settlements").unwrap(),
+        1
+    );
+    assert_eq!(paths(&store, ready), Some(vec![]));
+    assert!(
+        paths(&store, start)
+            .unwrap()
+            .iter()
+            .any(|p| p == "owner.md")
     );
     let applies = matches!(
         case,
@@ -2022,6 +2062,14 @@ fn moment_append_head_fast_forward_write_delete_and_rename_updates_alias_snapsho
         apply_moment_envelope(&mut rename_store, &rename, &NoFaults).expect("rename"),
         ApplyOutcome::new(ApplyDisposition::Applied(0))
     );
+    let mut touched = rename_store
+        .read_with(|conn| {
+            dohc_engine_storage::remote_changes::remote_paths_since_in(conn, "ws", 0, 1)
+        })
+        .unwrap()
+        .expect("scoped remote rename");
+    touched.sort();
+    assert_eq!(touched, ["new.md", "old.md", "peer-old.md"]);
     assert_eq!(
         aliases(&rename_store, "object-rename"),
         ["new.md"],

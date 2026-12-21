@@ -751,10 +751,9 @@ async function prepareAppSources(
   if (datasetBindings.length > 0) {
     if (!dependencies.resolveDatasetRevision && !dependencies.resolveDatasetCapability)
       throw new Error("This app's Collection is unavailable. Open the Collection and try again.");
-    assertSourcePathsNotDeferred(
-      dependencies.deferredWrites,
-      datasetBindings.map((entry) => entry.reference.datasetPath),
-    );
+    const descriptors = datasetBindings.map((entry) => entry.reference.datasetPath);
+    dependencies.onSelected?.(descriptors);
+    assertSourcePathsNotDeferred(dependencies.deferredWrites, descriptors);
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {
       const datasetId = dependencies.sharedDatasetId

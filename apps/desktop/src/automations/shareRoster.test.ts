@@ -6,6 +6,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { checkAutomationReach, type ReachStep } from "@dohc/automation-executor/automation-reach";
 import { readSyncHistory, recordNeverSynced, recordSynced } from "../workspaces/syncHistory";
 import { createTestScratch } from "../workspaces/testTemp";
+import { syncedLiveReloadRoster } from "../workspaces/liveReloadPolicy";
 import {
   listRosterGrants,
   lookupHistoryAccounts,
@@ -245,6 +246,7 @@ describe("keeping the roster current", () => {
     listRoster: (workspace: RegistryEntry) => Promise<RosterAnswer>,
     save = store.setShareRoster,
     markRosterPulled = store.markShareRosterPulled,
+    context = (): unknown => null,
   ) {
     const logError = vi.fn();
     const list = vi.fn(listRoster);
@@ -255,6 +257,7 @@ describe("keeping the roster current", () => {
       saveRoster,
       rosters: createShareRosters({
         findWorkspace: store.find,
+        context,
         saveRoster,
         markRosterPulled,
         listRoster: list,
@@ -266,6 +269,45 @@ describe("keeping the roster current", () => {
       }),
     };
   }
+
+  it("lets live reload wait for a current listing without accepting an answer for another attachment", async () => {
+    let generation = 1;
+    const context = () => generation;
+    const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
+    const { rosters: r, list } = rosters(
+      async () => ({ kind: "answered", listing }),
+      undefined,
+      undefined,
+      context,
+    );
+    const read = () => syncedLiveReloadRoster(WORKSPACE, r, context);
+    expect(await read()).toMatchObject({ kind: "owner" });
+    expect(await read()).toMatchObject({ kind: "owner" });
+    expect(list).toHaveBeenCalledTimes(1);
+    const finish = r.pullStarting(WORKSPACE);
+    const waiting = read();
+    await vi.advanceTimersByTimeAsync(1);
+    finish();
+    expect(await waiting).toMatchObject({ kind: "owner", grants: [{ grantId: ana.grantId }] });
+    expect(r.observation(WORKSPACE).freshness).toBe("fresh");
+
+    const end = r.pullStarting(WORKSPACE);
+    const retired = read();
+    await vi.advanceTimersByTimeAsync(1);
+    generation++;
+    end();
+    expect(await retired).toBeNull();
+    generation++;
+    expect(r.observation(WORKSPACE).freshness).toBe("stale");
+    expect(await read()).toMatchObject({ kind: "owner" });
+    expect(r.observation(WORKSPACE).freshness).toBe("fresh");
+
+    r.pullStarting(WORKSPACE);
+    const closing = read();
+    await vi.advanceTimersByTimeAsync(1);
+    r.close(WORKSPACE);
+    expect(await closing).toMatchObject({ kind: "unknown" });
+  });
 
   // A listing whose canvas list folders couldn't be read knows none, even
   // when the saved roster named some: a folder the server records later,

@@ -249,6 +249,95 @@ pub fn apply_envelope_with<T>(
     })
 }
 
+const MAX_DOCUMENT_PATHS: usize = 64;
+
+// A remote update can resolve to a different spelling here, or create a
+// recovery sibling that isn't in the materialization list. Include the
+// local object's paths on both sides and all moments this transaction adds.
+fn document_paths(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+) -> Result<Vec<String>, SyncError> {
+    let payload = &op.payload;
+    let mut stmt = tx.prepare_cached(
+        "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3
+         UNION ALL SELECT path FROM path_aliases WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3
+         UNION ALL SELECT path FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND path IS NOT NULL",
+    ).map_err(SyncError::corrupt)?;
+    stmt.query_map(
+        params![
+            op.workspace_id,
+            payload["versionId"].as_str(),
+            payload["objectId"].as_str()
+        ],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)?
+    .take(MAX_DOCUMENT_PATHS + 1)
+    .collect::<Result<_, _>>()
+    .map_err(SyncError::corrupt)
+}
+
+fn count_applied(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    before: Option<(i64, Vec<String>)>,
+) -> Result<(), SyncError> {
+    let ws = &op.workspace_id;
+    if let Some((order, mut paths)) = before {
+        paths.extend(document_paths(tx, op)?);
+        let mut stmt = tx
+            .prepare_cached("SELECT path FROM moments WHERE workspace_id=?1 AND moment_order>?2")
+            .map_err(SyncError::corrupt)?;
+        for path in stmt
+            .query_map(params![ws, order], |row| row.get::<_, String>(0))
+            .map_err(SyncError::corrupt)?
+            .take(MAX_DOCUMENT_PATHS + 1)
+        {
+            paths.push(path.map_err(SyncError::corrupt)?);
+        }
+        // A deferred Y.Doc can recover elsewhere. An owner settlement,
+        // however, binds the payload path on enqueue and refuses a changed
+        // binding on drain. The original session must keep that path.
+        let parked: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates
+                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3)",
+                params![ws, op.origin_id, op.origin_seq],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)?;
+        if parked || paths.len() > MAX_DOCUMENT_PATHS {
+            dohc_engine_storage::count_remote_change_in_tx(tx, ws)?;
+            return Ok(());
+        }
+        let mut touched: Vec<_> = paths.iter().map(String::as_str).collect();
+        for field in [
+            "path",
+            "beforePath",
+            "payloadBeforePath",
+            "payloadAfterPath",
+        ] {
+            touched.extend(op.payload[field].as_str());
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        if !touched.is_empty() {
+            return Ok(
+                dohc_engine_storage::remote_changes::count_remote_paths_in_tx(tx, ws, &touched)?,
+            );
+        }
+    }
+    // Only the historical audit rows are independent of file writes. Even
+    // a chat read mark can replay a parked message and claim an automation.
+    if op.op_kind == crate::live_audit::BASE_OP || crate::live_audit::is_audit(op) {
+        dohc_engine_storage::remote_changes::count_remote_paths_in_tx(tx, ws, &[])?;
+    } else {
+        dohc_engine_storage::count_remote_change_in_tx(tx, ws)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_envelope_with_mutation_outcome<T>(
     store: &mut EngineStore,
     envelope: &ReplicationEnvelope,
@@ -310,6 +399,15 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         // Refused audits a held audit waits on, held with it.
         let mut recovered = Vec::new();
         let server_refusal = crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        let before = if matches!(envelope.op_kind.as_str(), "moment.append" | "ydoc.update") {
+            let order = tx.query_row(
+                "SELECT COALESCE(MAX(moment_order), -1) FROM moments WHERE workspace_id=?1",
+                [&envelope.workspace_id], |row| row.get(0),
+            ).map_err(SyncError::corrupt)?;
+            Some((order, document_paths(tx, envelope)?))
+        } else {
+            None
+        };
         let mutation_result = match server_refusal {
             Some(refusal) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
             None => mutation(tx,envelope).map_err(|error| match error {
@@ -423,7 +521,11 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         // against their journal rows above. A parked op counts now, not
         // when a later drain applies it.
         if mutation_committed && !(kept && crate::kept_replay::counted_when_parked(tx, envelope)?) {
-            dohc_engine_storage::count_remote_change_in_tx(tx, &envelope.workspace_id)?;
+            if matches!(admission, Admission::Applied(_)) {
+                count_applied(tx, envelope, before)?;
+            } else {
+                dohc_engine_storage::count_remote_change_in_tx(tx, &envelope.workspace_id)?;
+            }
         }
         if let Admission::Refused(refusal) = &admission
             && envelope.op_kind == "moment.append"
