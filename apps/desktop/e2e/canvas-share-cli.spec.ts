@@ -29,9 +29,9 @@ const RECIPIENT = "e2e-cli-canvas-recipient";
 const OWNER_WS = "cli-canvas-share-owner";
 
 // The owner's agent shares a canvas from the command line: the canvas by its
-// title, the person by email, one list by its id. The person's own desktop
-// lists it in Sharing. The agent then changes the level and ends the share,
-// and the person's access follows.
+// title, the person by email, one list by its id. The agent then changes the
+// level, and the person's own desktop lists the canvas in Sharing at that
+// level. The share ends, and the person's access follows.
 test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level and ends it from the CLI", async () => {
   test.setTimeout(480_000);
   const ownerTemp = await createTempWorkspace();
@@ -162,40 +162,6 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     };
     expect(await recipientAccess()).toBe("view");
 
-    // The person's own desktop lists the canvas in Sharing, shared with them.
-    await seedWorkspaceManifest(recipientTemp, "cli-canvas-recipient-own");
-    await seedWorkspaceRegistry(recipientTemp, [
-      { workspaceId: "cli-canvas-recipient-own", rootPath: recipientTemp.rootPath },
-    ]);
-    await seedCloudCredentials(recipientTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${RECIPIENT}@dohc.test`,
-      userId: RECIPIENT,
-      token: `test:${RECIPIENT}`,
-    });
-    recipient = await launchDesktopApp({ workspace: recipientTemp });
-    const page = recipient.page;
-    await openWorkspaceFromFirstRun(page, recipientTemp);
-    // The canvas and its Room each list as a received share; this is the canvas.
-    const rows = page.getByTestId("canvas-sync-sheet").getByTestId("sharing-received-row");
-    const row = rows.and(page.locator(`[data-share-id="${shareId}"]`));
-    const levelShown = async () => {
-      await showReceivedShares(page);
-      const text = await row
-        .getByTestId("sharing-row-level")
-        .textContent({ timeout: 5_000 })
-        .catch(() => "");
-      await closeCanvasSyncSettings(page);
-      return text?.toLowerCase() ?? "";
-    };
-    await expect.poll(levelShown, { timeout: 60_000, intervals: [2_000] }).toContain("view");
-    await showReceivedShares(page);
-    await page
-      .getByTestId("canvas-sync-sheet")
-      .screenshot({ path: test.info().outputPath("shared-with-me.png") });
-    await closeCanvasSyncSettings(page);
-
     // An agent you run, set up in Settings › Agents, proves who it is with
     // the secret its config carries. Its id alone is refused.
     const agents = await openCanvasSettings(owner.page);
@@ -235,14 +201,50 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     );
     expect(await recipientAccess()).toBe("view");
 
-    // Edit, then the share ends: the relay stops serving the person.
     const raised = JSON.parse(
       (await asAgent(env, "share", "level", shareId, grantId, "edit")).stdout,
     ) as CliResultByVerb["shareLevel"];
     expect(raised).toMatchObject({ grantId, access: "edit", status: "active" });
     expect(await recipientAccess()).toBe("edit");
-    // Sharing checks again at most once a minute.
-    await expect.poll(levelShown, { timeout: 150_000, intervals: [5_000] }).toContain("edit");
+
+    // The person's own desktop lists the canvas in Sharing, at the level the
+    // agent set. It opens after the change, so the test waits for Sharing's
+    // once-a-minute check only once, after the share ends.
+    await seedWorkspaceManifest(recipientTemp, "cli-canvas-recipient-own");
+    await seedWorkspaceRegistry(recipientTemp, [
+      { workspaceId: "cli-canvas-recipient-own", rootPath: recipientTemp.rootPath },
+    ]);
+    await seedCloudCredentials(recipientTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${RECIPIENT}@dohc.test`,
+      userId: RECIPIENT,
+      token: `test:${RECIPIENT}`,
+    });
+    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    const page = recipient.page;
+    await openWorkspaceFromFirstRun(page, recipientTemp);
+    // The canvas and its Room each list as a received share; this is the canvas.
+    const rows = page.getByTestId("canvas-sync-sheet").getByTestId("sharing-received-row");
+    const row = rows.and(page.locator(`[data-share-id="${shareId}"]`));
+    const levelShown = async () => {
+      await showReceivedShares(page);
+      const text = await row
+        .getByTestId("sharing-row-level")
+        .textContent({ timeout: 5_000 })
+        .catch(() => "");
+      await closeCanvasSyncSettings(page);
+      return text?.toLowerCase() ?? "";
+    };
+    await expect.poll(levelShown, { timeout: 60_000, intervals: [2_000] }).toContain("edit");
+    await showReceivedShares(page);
+    await page
+      .getByTestId("canvas-sync-sheet")
+      .screenshot({ path: test.info().outputPath("shared-with-me.png") });
+    await closeCanvasSyncSettings(page);
+
+    // The share ends: the relay stops serving the person, and their open
+    // desktop lets the canvas go when Sharing checks again, at most once a minute.
     const ended = await cli<"shareEnd">("share", "end", shareId, grantId);
     expect(ended).toMatchObject({ grantId, status: "revoked" });
     await expect.poll(recipientLog, { timeout: 30_000 }).not.toBe(200);
