@@ -390,6 +390,22 @@ fn stage_empty_blob_if_deleting(
     Ok(())
 }
 
+fn verify_text_blob_in_conn(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
+    let row: Option<(i64, String)> = dohc_engine_storage::text::with_length(conn, sha)
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    if let Some((byte_length, text)) = row
+        && (usize::try_from(byte_length).ok() != Some(text.len())
+            || text.len() > dohc_engine_storage::MAX_BLOB_BYTES
+            || hex_sha256(text.as_bytes()) != sha)
+    {
+        return Err(StorageError::BlobIntegrity {
+            sha256: sha.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Verify the distinct text blobs referenced by scheduled write projections
 /// before committing any write/delete jobs or active-version updates, so a
 /// corrupt text payload can never let a paired delete commit and unlink the
@@ -407,20 +423,54 @@ fn verify_scheduled_text_blobs_in_tx(
         if !checked.insert(sha) {
             continue;
         }
-        let row: Option<(i64, String)> = dohc_engine_storage::text::with_length(tx, sha)
-            .optional()
-            .map_err(StorageError::corrupt_public)?;
-        if let Some((byte_length, text)) = row
-            && (byte_length as usize != text.len()
-                || text.len() > dohc_engine_storage::MAX_BLOB_BYTES
-                || hex_sha256(text.as_bytes()) != sha)
-        {
-            return Err(StorageError::BlobIntegrity {
-                sha256: sha.to_owned(),
-            });
-        }
+        verify_text_blob_in_conn(tx, sha)?;
     }
     Ok(())
+}
+
+/// Preflight the distinct text blobs referenced by writes in a sync page that
+/// also contains deletes, before any earlier delete batch commits and replays.
+/// This covers dependent cross-batch pairs such as case-only renames
+/// (`old.md` -> `Old.md`) and file/folder replacements while streaming one
+/// text payload at a time.
+fn preflight_relay_page_text_blobs(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    page: &[(
+        Vec<String>,
+        dohc_engine_sync::MomentMaterializationChange,
+        bool,
+    )],
+    token: &CancellationToken,
+) -> Result<(), RuntimeError> {
+    let has_delete = page.iter().any(|(_, _, has_head)| !has_head);
+    if !has_delete
+        || !page
+            .iter()
+            .any(|(_, change, has_head)| *has_head && change.content_kind == "text")
+    {
+        return Ok(());
+    }
+    store.read_with(|conn| {
+        let mut checked: HashSet<String> = HashSet::new();
+        for (_, change, has_head) in page {
+            if !*has_head || change.content_kind != "text" {
+                continue;
+            }
+            if token.is_cancelled() {
+                return Err(RuntimeError::Cancelled);
+            }
+            if let Some(sha) =
+                relay_text_head_sha_in_conn(conn, workspace_id, version_id, &change.path)?
+                && !checked.contains(&sha)
+            {
+                verify_text_blob_in_conn(conn, &sha)?;
+                checked.insert(sha);
+            }
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn projection_preimage(state: &ProjectionTargetState) -> Option<Preimage> {
@@ -1860,6 +1910,9 @@ fn materialize_page_on_store(
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a_head.cmp(b_head))
     });
+    if approved.is_none() {
+        preflight_relay_page_text_blobs(store, workspace_id, &active, &page, token)?;
+    }
     let mut projections: Vec<SwitchProjection> = Vec::new();
     let mut batch_aliases = HashSet::new();
     let mut deleted: Vec<String> = Vec::new();
@@ -2204,75 +2257,82 @@ impl RelayHead {
     }
 }
 
+fn relay_text_head_sha_in_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, DomainError> {
+    let path = validate_addressable_plaintext_path(path)?;
+    let exists: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2)",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id], |row| row.get(0))
+        .map_err(StorageError::corrupt_public)?;
+    if !exists {
+        return Err(DomainError::VersionNotFound);
+    }
+    let object_id: Option<String> = conn
+        .prepare_cached(
+            "SELECT object_id FROM path_aliases \
+             WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    let Some(object_id) = object_id else {
+        return Ok(None);
+    };
+    let row: Option<(String, Option<String>, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT COALESCE(s.content_kind, 'text'), b.sha256, bb.sha256 \
+             FROM snapshots s \
+             LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
+             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id, object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    let Some((content_kind, text_sha, binary_sha)) = row else {
+        return Ok(None);
+    };
+    match content_kind.as_str() {
+        "text" => {
+            let sha = text_sha.ok_or(DomainError::StateCorrupt {
+                reason: "text snapshot is missing its blob",
+            })?;
+            Ok(Some(sha))
+        }
+        "binary" => {
+            if binary_sha.is_none() {
+                Err(DomainError::StateCorrupt {
+                    reason: "binary snapshot is missing its blob",
+                })
+            } else {
+                Err(DomainError::BinaryHeadNotText)
+            }
+        }
+        _ => Err(DomainError::StateCorrupt {
+            reason: "snapshot has an unknown content kind",
+        }),
+    }
+}
+
 fn relay_text_head_sha(
     store: &EngineStore,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<String>, RuntimeError> {
-    let path = validate_addressable_plaintext_path(path)?;
     store
-        .read_with(|conn| {
-            let exists: bool = conn
-                .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2)",
-                )
-                .map_err(StorageError::corrupt_public)?
-                .query_row(params![workspace_id, version_id], |row| row.get(0))
-                .map_err(StorageError::corrupt_public)?;
-            if !exists {
-                return Err(DomainError::VersionNotFound);
-            }
-            let object_id: Option<String> = conn
-                .prepare_cached(
-                    "SELECT object_id FROM path_aliases \
-                     WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                )
-                .map_err(StorageError::corrupt_public)?
-                .query_row(params![workspace_id, version_id, path], |row| row.get(0))
-                .optional()
-                .map_err(StorageError::corrupt_public)?;
-            let Some(object_id) = object_id else {
-                return Ok(None);
-            };
-            let row: Option<(String, Option<String>, Option<String>)> = conn
-                .prepare_cached(
-                    "SELECT COALESCE(s.content_kind, 'text'), b.sha256, bb.sha256 \
-                     FROM snapshots s \
-                     LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
-                     LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-                     WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3",
-                )
-                .map_err(StorageError::corrupt_public)?
-                .query_row(params![workspace_id, version_id, object_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .optional()
-                .map_err(StorageError::corrupt_public)?;
-            let Some((content_kind, text_sha, binary_sha)) = row else {
-                return Ok(None);
-            };
-            match content_kind.as_str() {
-                "text" => {
-                    let sha = text_sha.ok_or(DomainError::StateCorrupt {
-                        reason: "text snapshot is missing its blob",
-                    })?;
-                    Ok(Some(sha))
-                }
-                "binary" => {
-                    if binary_sha.is_none() {
-                        Err(DomainError::StateCorrupt {
-                            reason: "binary snapshot is missing its blob",
-                        })
-                    } else {
-                        Err(DomainError::BinaryHeadNotText)
-                    }
-                }
-                _ => Err(DomainError::StateCorrupt {
-                    reason: "snapshot has an unknown content kind",
-                }),
-            }
-        })
+        .read_with(|conn| relay_text_head_sha_in_conn(conn, workspace_id, version_id, path))
         .map_err(RuntimeError::from)
 }
 
@@ -2846,9 +2906,19 @@ pub(super) mod tests {
         let body = "precious content\n";
         let sha = dohc_engine_storage::hex_sha256(body.as_bytes());
         write_head(&mut store, "doc-1", "new.md", body, 2);
-        // Simulate on-disk rename source still intact at old.md while DB head moved to new.md,
-        // and corrupt the stored text bytes under the digest.
+        write_head(&mut store, "doc-case", "Case-Old.md", body, 3);
+        write_head(
+            &mut store,
+            "doc-main-only",
+            "main-only.md",
+            "stay intact\n",
+            4,
+        );
+        // Simulate on-disk rename sources still intact while DB heads moved,
+        // and corrupt the stored text bytes under the destination digest.
         std::fs::write(scratch.join("old.md"), body).unwrap();
+        std::fs::write(scratch.join("case-old.md"), body).unwrap();
+        std::fs::write(scratch.join("main-only.md"), "stay intact\n").unwrap();
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -2899,8 +2969,57 @@ pub(super) mod tests {
                 .is_empty()
         );
 
+        // Case-only rename spans two dependent relay batches (delete batch flushed
+        // before colliding write); preflight must detect destination corruption
+        // before replaying the source delete.
+        let case_err = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            vec![
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "case-old.md".into(),
+                    operation: "delete",
+                    content_kind: "text",
+                },
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "Case-Old.md".into(),
+                    operation: "write",
+                    content_kind: "text",
+                },
+            ],
+            &(),
+            25,
+            &CancellationToken::new(),
+        )
+        .expect_err(
+            "corrupt case-only rename destination must abort before flushing source delete",
+        );
+        assert!(matches!(
+            case_err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("case-old.md")).unwrap(),
+            body
+        );
+        let root_names: std::collections::HashSet<String> = std::fs::read_dir(&scratch)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        assert!(root_names.contains("case-old.md"));
+        assert!(!root_names.contains("Case-Old.md"));
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+
         // Same invariant on active version switch: corrupt target blob aborts before
-        // switching active_versions or committing deletes for previous version files.
+        // switching active_versions or committing paired deletes for main-only.md.
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -2947,6 +3066,10 @@ pub(super) mod tests {
                 .unwrap()
                 .version_id,
             "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("main-only.md")).unwrap(),
+            "stay intact\n"
         );
         assert_eq!(
             std::fs::read_to_string(scratch.join("old.md")).unwrap(),

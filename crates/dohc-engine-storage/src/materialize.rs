@@ -136,12 +136,6 @@ pub fn enqueue_delete_job(
     enqueue_operation(tx, spec, MaterializationOperation::Delete)
 }
 
-/// Cancel pending write jobs targeting `path` in the same transaction as the
-/// delete that removes the path from `path_aliases`. Preserve a prior
-/// pending DELETE for the same path. After the prior delete clears the target,
-/// the replay ladder's "target already absent" short-circuit makes a later
-/// delete idempotent even if its preimage is stale. An empty `workspace_id` is
-/// the legacy global sentinel and matches every workspace's jobs for the path.
 const CANCEL_PENDING_JOBS_SCOPED_SQL: &str = "\
 UPDATE materialization_jobs SET status = 'cancelled', completed_at_ms = ?3 \
 WHERE workspace_id IN (?1, '') AND target_path = ?2 \
@@ -157,6 +151,12 @@ WHERE workspace_id IN (?1, '') \
   AND target_path = ?2 AND status = 'complete' \
   AND job_id NOT LIKE 'version-switch-%'";
 
+/// Cancel pending write jobs targeting `path` in the same transaction as the
+/// delete that removes the path from `path_aliases`. Preserve a prior
+/// pending DELETE for the same path. After the prior delete clears the target,
+/// the replay ladder's "target already absent" short-circuit makes a later
+/// delete idempotent even if its preimage is stale. An empty `workspace_id` is
+/// the legacy global sentinel and matches every workspace's jobs for the path.
 pub fn cancel_pending_jobs_for_path(
     tx: &Transaction<'_>,
     workspace_id: &str,
