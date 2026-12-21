@@ -12,7 +12,7 @@ import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
 import { useDatasetAutomations } from "./collections/useDatasetAutomations";
-import type { AutomationFocus } from "./collections/AutomationsPanel";
+import { hasKeptAutomationDraft, type AutomationFocus } from "./collections/AutomationsPanel";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type {
   DatasetApproval,
@@ -26,6 +26,7 @@ import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { dirnameOf } from "./path";
 import {
+  hasKeptRecordDraft,
   TransactionalCollectionPage,
   type TransactionalCollectionPageProps,
   type TransactionalButtons,
@@ -65,7 +66,13 @@ import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
-import { handleOfflineWriteSessionChange } from "./transactionalWriteQueue";
+import type { CanvasContext } from "./canvas/types";
+import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
+import { removeUnusedField } from "./collections/removeUnusedField";
+import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
+import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
+import { collectionFieldDelivery } from "./collections/recordFieldWrites";
+import { handleOfflineWriteSessionChange, tableDelivery } from "./transactionalWriteQueue";
 import { pastedRecords, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
@@ -86,6 +93,7 @@ export interface ConnectedTransactionalCollectionProps {
   workspaceId: string;
   datasetPath: string;
   expectedDatasetId?: string;
+  directFieldRemoval?: boolean;
   placementView?: TransactionalCollectionPageProps["placementView"];
   tableId: string;
   onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
@@ -102,7 +110,7 @@ export interface ConnectedTransactionalCollectionProps {
   /** The table's name, once the page reads it. The tab shows it even when no list names the Collection, as when it is archived. */
   onTitle?(title: string): void;
   /** A success notice; the ⚡ panel's can carry an Undo. */
-  onNotice?(message: string, undo?: () => void): void;
+  onNotice?: CanvasContext["notice"];
   /** Asks the page to open its ⚡ panel on one automation, as a notice's Open does. */
   automationFocus?: AutomationFocus | null;
   /** The page took the ask; the asker clears it. */
@@ -205,6 +213,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const [viewingPending, setViewingPending] = useState(false);
   // True, or the type of the new field the dialog opens on.
   const [editingFields, setEditingFields] = useState<boolean | "date">(false);
+  const session = useWorkspaceSession();
+  const [removingFrom, setRemovingFrom] = useState<DatasetDescription | null>(null);
   const [refreshingFields, setRefreshingFields] = useState(false);
   // A failed field change that Try again prepares once the page read the Collection again.
   const [fieldRetry, setFieldRetry] = useState<{ change: DatasetSchemaChange } | null>(null);
@@ -373,6 +383,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       onNotice?.("Reversed the edit");
     },
   });
+  useFieldRemovalBlocker(() =>
+    Boolean(
+      historyUndo.busy || historyUndo.pending || transferringCsv || creatingForm || customAction,
+    ),
+  );
+  const clean = () =>
+    canRemoveField(session) &&
+    !hasPendingEditorDrafts() &&
+    !tableDelivery(workspaceId) &&
+    !collectionFieldDelivery(workspaceId) &&
+    !retainedOrphanedDraftPaths(workspaceId).length &&
+    !hasKeptRecordDraft(workspaceId) &&
+    !hasKeptAutomationDraft(workspaceId);
+  const directRemoval = props.directFieldRemoval && owner && !copy && onNotice;
   // Button fields: what each shows, and presses in flight from this window.
   // A table with none asks main nothing.
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
@@ -419,7 +443,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // Reads the Collection again without the loading line, and says nothing when
   // the read fails. A read the page started meanwhile wins.
   const quietRecords = useRef(false);
-  const quiet = useWorkspaceQuery(useWorkspaceSession(), {
+  const quiet = useWorkspaceQuery(session, {
     key: `${datasetPath}\0${owner ? "owner" : "reader"}`,
     manual: true,
     load: async () => ({
@@ -473,7 +497,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     [retryQuietly],
   );
   const approvalIdentity = `collection-approval:${datasetPath}`;
-  const approval = useWorkspaceQuery(useWorkspaceSession(), {
+  const approval = useWorkspaceQuery(session, {
     key: `${datasetPath}\0${datasetId}`,
     manual: true,
     load: async (): Promise<DatasetApproval | null> => {
@@ -491,7 +515,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const approvalRead = approval.value;
   const [sessionGen, setSessionGen] = useState(0);
   const offlineWritesIdentity = `collection-offline-read:${datasetPath}:${tableId}`;
-  const offlineWrites = useWorkspaceQuery(useWorkspaceSession(), {
+  const offlineWrites = useWorkspaceQuery(session, {
     key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}\0${sessionGen}`,
     load: async (): Promise<OfflineCollectionWritesRead | null> => {
       if (!owner || !datasetId || copy === undefined) return null;
@@ -1349,10 +1373,34 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         <CollectionFieldsDialog
           canvas={!!props.placementView}
           workspaceId={workspaceId}
-          dataset={dataset}
+          dataset={removingFrom ?? dataset}
           tableId={tableId}
           onError={onError}
           onNotice={(message) => onNotice?.(message)}
+          onRemoveUnused={
+            directRemoval
+              ? async (prepared, name) => {
+                  // Main can announce a revision change before the approval reply.
+                  // Keep this dialog busy on its original revision until it answers.
+                  setRemovingFrom(dataset);
+                  try {
+                    const result = await removeUnusedField(bridge(), {
+                      workspaceId,
+                      datasetPath,
+                      prepared,
+                      name,
+                      clean,
+                      notice: directRemoval,
+                      report: onError,
+                    });
+                    if (result === "done" && pageOpen.current) setEditingFields(false);
+                    return result;
+                  } finally {
+                    if (pageOpen.current) setRemovingFrom(null);
+                  }
+                }
+              : undefined
+          }
           addType={editingFields === "date" ? "date" : undefined}
           reviewer={reviewer}
           buttonStates={buttonStates}
@@ -1372,11 +1420,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             setFieldRetry(null);
             setReviewingSchema(true);
           }}
-          onPrepare={async (change, signal) => {
+          onPrepare={async (change, signal, checkUnused) => {
             setFieldRetry(null);
             signal.throwIfAborted();
             const result = await bridge().dataset({
               action: "prepareSchemaChange",
+              ...(checkUnused && directRemoval && clean() ? { checkUnused: true as const } : {}),
               workspaceId,
               datasetPath,
               expectedDatasetId: datasetId,

@@ -47,7 +47,11 @@ export interface CanvasContext {
     match?: { path: string; line: number; nonce: number },
   ) => void;
   report: Report;
-  notice: (message: string, undo?: () => void) => void;
+  notice: (
+    message: string,
+    undo?: () => void,
+    options?: { identity: string; warning?: true },
+  ) => void;
   refresh: () => void;
   appEdits?: {
     live: { readonly current: boolean };

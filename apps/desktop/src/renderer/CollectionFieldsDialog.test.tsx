@@ -7,6 +7,8 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
+import { removeUnusedField } from "./collections/removeUnusedField";
+import { FieldReviewRequiredError, ipcWireError } from "../ipc/errorWords";
 import { CollectionFieldsDialog, type CollectionFieldsDialogProps } from "./CollectionFieldsDialog";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -207,6 +209,148 @@ it("still opens review for destructive field removal and non-owner safe changes"
   );
   expect(removed.props.onApprove).not.toHaveBeenCalled();
 });
+
+it("offers Try again for a removal that failed before approval", async () => {
+  const onRetry = vi.fn();
+  const { props } = setup({
+    dataset: { ...dataset, tables: [{ ...dataset.tables[0]!, primaryKeyFieldId: id(7) }] },
+    onRetry,
+    onPrepare: vi.fn(async () => {
+      throw new Error("Read failed");
+    }),
+  });
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
+  fireEvent.click(screen.getByRole("button", { name: "Remove field" }));
+  await waitFor(() =>
+    expect(props.onError).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Error),
+      expect.any(Function),
+    ),
+  );
+  vi.mocked(props.onError).mock.calls[0]![2]?.();
+  expect(onRetry).toHaveBeenCalledWith({ kind: "removeField", tableId: id(2), fieldId: id(3) });
+  expect(props.onApprove).not.toHaveBeenCalled();
+});
+
+it("keeps Undo available for each list while edits are saving and sends it once", async () => {
+  let saving = false;
+  const notice = vi.fn();
+  const report = vi.fn();
+  const send = vi.fn();
+  for (const [index, name] of ["Orders", "Customers"].entries()) {
+    const prepared = preparation();
+    const datasetId = id(10 + index);
+    prepared.previousRevision.definition.tables[0]!.name = name;
+    const cursor = { ...prepared.expected, datasetId };
+    send.mockResolvedValueOnce({ kind: "migrated", cursor, revision: prepared.revision });
+    await removeUnusedField(
+      { dataset: send },
+      {
+        workspaceId: "w",
+        datasetPath: name + "/dataset.json",
+        name: "Delivery",
+        prepared,
+        clean: () => !saving,
+        notice,
+        report,
+      },
+    );
+  }
+  const [orders, customers] = notice.mock.calls;
+  expect(orders![0]).toBe("Removed Delivery from Orders");
+  expect(customers![0]).toBe("Removed Delivery from Customers");
+  expect(orders![2].identity).not.toBe(customers![2].identity);
+  saving = true;
+  orders![1]();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(notice).toHaveBeenLastCalledWith(
+    expect.stringContaining("saving"),
+    expect.any(Function),
+    orders![2],
+  );
+  saving = false;
+  send.mockRejectedValue(new FieldReviewRequiredError("Expired"));
+  const again = notice.mock.calls.at(-1)![1];
+  again();
+  again();
+  customers![1]();
+  expect(send).toHaveBeenCalledTimes(4);
+  for (const [index, name] of ["Orders", "Customers"].entries()) {
+    expect(send).toHaveBeenNthCalledWith(
+      3 + index,
+      expect.objectContaining({
+        action: "prepareHistoryRestore",
+        datasetPath: name + "/dataset.json",
+        expectedDatasetId: id(10 + index),
+      }),
+    );
+  }
+  await waitFor(() => expect(notice).toHaveBeenCalledTimes(5));
+  expect(report).not.toHaveBeenCalled();
+});
+
+it.each(["refused", "unknown"] as const)(
+  "a %s guarded removal never automatically submits another approval",
+  async (outcome) => {
+    const first = { ...preparation(), unusedField: id(3) };
+    const onPrepare = vi.fn(async () => first);
+    const error =
+      outcome === "refused"
+        ? new FieldReviewRequiredError("Review the removal")
+        : new Error("Lost reply");
+    const send = vi.fn(async () => {
+      throw Error("Error invoking remote method 'desktop:dataset': " + String(ipcWireError(error)));
+    });
+    const report = vi.fn();
+    const notice = vi.fn();
+    const { props } = setup({
+      dataset: { ...dataset, tables: [{ ...dataset.tables[0]!, primaryKeyFieldId: id(7) }] },
+      canvas: true,
+      reviewer: "owner",
+      onPrepare,
+      onRemoveUnused: (prepared, name) =>
+        removeUnusedField(
+          { dataset: send },
+          {
+            prepared,
+            name,
+            workspaceId: "w",
+            datasetPath: "people/dataset.json",
+            notice,
+            report,
+            clean: () => true,
+          },
+        ),
+    });
+    fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove field" }));
+    if (outcome === "refused") {
+      await screen.findByRole("dialog", { name: "Review list change" });
+      expect(onPrepare).toHaveBeenCalledTimes(2);
+      expect(onPrepare).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "removeField" }),
+        expect.any(AbortSignal),
+      );
+      expect(report).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() =>
+        expect(report).toHaveBeenCalledWith(
+          expect.stringContaining("History"),
+          expect.any(Error),
+          null,
+        ),
+      );
+      expect(onPrepare).toHaveBeenCalledTimes(1);
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "approveMigration", onlyIfUnused: true }),
+    );
+    expect(props.onApprove).not.toHaveBeenCalled();
+    expect(notice).not.toHaveBeenCalled();
+  },
+);
 
 it("applies a safe change at once beside a working form, and reviews a form that would stop or an app it couldn't check", async () => {
   const form = {

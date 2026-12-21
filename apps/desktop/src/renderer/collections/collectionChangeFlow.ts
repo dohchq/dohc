@@ -4,7 +4,7 @@ import {
   parseDatasetDefinition,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
-import type { DatasetMigrationPreparation, DatasetRequest } from "@dohc/cli/dataset";
+import type { DatasetMigrationPreparation, DesktopDatasetRequest } from "@dohc/cli/dataset";
 import type { DohcDesktopBridge, EngineMomentRecord } from "../../ipc/bridgeContract";
 import {
   attributeCollectionChangeRows,
@@ -327,11 +327,12 @@ async function changeState(
  */
 export async function approveCollectionChange(
   api: Pick<Api, "dataset">,
-  approval: Omit<Extract<DatasetRequest, { action: "approveMigration" }>, "action">,
+  approval: Omit<Extract<DesktopDatasetRequest, { action: "approveMigration" }>, "action">,
   failure = "dohc could not confirm this change. Refresh the Collection.",
-): Promise<void> {
+) {
   const result = await api.dataset({ ...approval, action: "approveMigration" });
   if (result.kind !== "migrated") throw new Error(failure);
+  return result;
 }
 
 /** Discards a prepared change. Throws unless main confirms it. */

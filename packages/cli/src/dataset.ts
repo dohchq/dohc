@@ -632,6 +632,12 @@ const uploadFields = {
 };
 const uploadRequest = datasetAction({ ...uploadFields, bytesBase64: fileBytes });
 export const DatasetUploadMetadata = uploadRequest.omit({ bytesBase64: true });
+const historyRestoreRequest = datasetAction({
+  ...pinned,
+  action: z.literal("prepareHistoryRestore"),
+  targetRevisionSha256: sha256,
+  changedRevisionSha256: sha256,
+});
 const DATASET_REQUEST_OPTIONS = [
   datasetAction({
     ...workspace,
@@ -765,12 +771,7 @@ const DATASET_REQUEST_OPTIONS = [
   datasetAction({ ...workspace, action: z.literal("discard"), preparationId: identity }),
   datasetAction({ ...selection, action: z.literal("confirmApproval"), revisionSha256: sha256 }),
   datasetAction({ ...selection, action: z.literal("historyRevision"), revisionSha256: sha256 }),
-  datasetAction({
-    ...pinned,
-    action: z.literal("prepareHistoryRestore"),
-    targetRevisionSha256: sha256,
-    changedRevisionSha256: sha256,
-  }),
+  historyRestoreRequest,
   DATASET_RULE_OPTIONS.prepareMigration,
   datasetAction({
     ...selection,
@@ -834,15 +835,18 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
+    historyRestoreRequest.extend({ undoRemoval: identity.optional() }),
     ...DATASET_REQUEST_OPTIONS.filter(
       (
         option,
       ): option is Exclude<
         (typeof DATASET_REQUEST_OPTIONS)[number],
+        | typeof historyRestoreRequest
         | typeof uploadRequest
         | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
         | typeof DATASET_RULE_OPTIONS.approveMigration
       > =>
+        option !== historyRestoreRequest &&
         option !== uploadRequest &&
         option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
         option !== DATASET_RULE_OPTIONS.approveMigration,

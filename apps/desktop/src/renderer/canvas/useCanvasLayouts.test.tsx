@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 import { deferred } from "../../testing/deferred";
 import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
 import { clearStoredDrafts, loadDraftFiles } from "../orphanedDraftStorage";
-import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { canRemoveField } from "../fieldRemoval";
+import { WorkspaceSessionProvider, useWorkspaceSession } from "../workspace/workspaceSession";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { canvasFolder, newCanvas, type CanvasRecord, type Layout } from "./canvasStore";
 import { useCanvasLayouts } from "./useCanvasLayouts";
@@ -54,8 +55,9 @@ function fixture() {
   const clear = vi.fn();
   const open = (running: { key: string }[] = [], missing = false) =>
     renderHook(
-      () =>
-        useCanvasLayouts(
+      () => ({
+        session: useWorkspaceSession(),
+        ...useCanvasLayouts(
           "home",
           "home",
           missing ? [] : [{ layout: desk.disk, hash: JSON.stringify(desk.disk), channel }],
@@ -64,6 +66,7 @@ function fixture() {
           running,
           clear,
         ),
+      }),
       {
         wrapper: ({ children }: { children: ReactNode }) => (
           <WorkspaceSessionProvider workspaceId="home">{children}</WorkspaceSessionProvider>
@@ -78,6 +81,31 @@ function fixture() {
   };
   return { desk, report, clear, id, marker, key, open, card, layout, store };
 }
+
+it("keeps field review for a legacy recovery, active writes, hidden editors and a retired home", async () => {
+  const { open, layout, key, id } = fixture();
+  localStorage.setItem(key, JSON.stringify({ ...layout, title: "Unpublished" }));
+  const { result, unmount } = open();
+  const session = result.current.session;
+  expect(canRemoveField(session)).toBe(false);
+  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  await waitFor(() => expect(canRemoveField(session)).toBe(true));
+  act(() => result.current.edit(id, (l) => ({ ...l, title: "Updated" })));
+  expect(canRemoveField(session)).toBe(false);
+  await waitFor(() => expect(canRemoveField(session)).toBe(true));
+  const editor = document.createElement("input");
+  editor.hidden = true;
+  editor.setAttribute("data-cell-editor", "");
+  document.body.append(editor);
+  try {
+    expect(canRemoveField(session)).toBe(false);
+  } finally {
+    editor.remove();
+  }
+  expect(canRemoveField(session)).toBe(true);
+  unmount();
+  expect(canRemoveField(session)).toBe(false);
+});
 
 it("deletes and restores the exact saved layout and refuses a stale deletion", async () => {
   const { desk, open, card, layout, id } = fixture();

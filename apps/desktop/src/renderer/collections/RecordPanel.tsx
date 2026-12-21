@@ -185,6 +185,7 @@ function PanelName(
           ref={input}
           autoFocus
           type="text"
+          data-record-name-editor=""
           aria-label={props.nameLabel ?? "Name"}
           // What the heading says of a record with no name, in the same place.
           placeholder="Untitled"

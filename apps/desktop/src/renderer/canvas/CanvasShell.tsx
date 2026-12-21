@@ -76,6 +76,7 @@ import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { useDismiss } from "../ui/useDismiss";
@@ -423,6 +424,14 @@ const HomeContent = memo(function HomeContent(
 ) {
   const { opened, blocked, homeError, retryHome, runtime } = props;
   const { notices } = runtime;
+  const notice = useCallback<CanvasContext["notice"]>(
+    (message, undo, options) => {
+      if (options?.warning)
+        notices.showWarning(message, { identity: options.identity, change: true });
+      else notices.showSuccess(message, undo, undefined, undefined, undefined, options?.identity);
+    },
+    [notices.showWarning, notices.showSuccess],
+  );
   // History reloads Desk, but the same home's Undo notices survive that reload.
   const live = useRef(false);
   useLayoutEffect(() => {
@@ -481,7 +490,7 @@ const HomeContent = memo(function HomeContent(
           key={opened.generation}
           {...props}
           initial={opened}
-          notice={notices.showSuccess}
+          notice={notice}
           appEdits={appEdits}
           runtime={runtime}
         />
@@ -856,6 +865,7 @@ function Desk({
   const stage = useRef<CanvasStageHandle | null>(null);
   const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
+  useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
   selected.current = id;
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.

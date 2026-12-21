@@ -1,3 +1,4 @@
+import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { automationReachCopy } from "../automationReachCopy";
 import {
   AlertTriangle,
@@ -80,6 +81,9 @@ const nextSession = () => (sessions += 1);
 // Drafts with changes a panel held when it went away without asking, by
 // workspace and Collection. The panel opens the draft again.
 const keptDrafts = new Map<string, Editing>();
+export function hasKeptAutomationDraft(workspaceId: string) {
+  return [...keptDrafts.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
+}
 
 /** Tests start without drafts an earlier test's panel kept. */
 export function resetKeptAutomationDraftsForTests(): void {
@@ -736,6 +740,7 @@ function OwnerAutomationsPanel(props: {
       setSwitchOf({ automationId });
     });
   const [saving, setSaving] = useState(false);
+  useFieldRemovalBlocker(() => !!editingRef.current || saving);
   const [reformat, setReformat] = useState<(() => void) | null>(null);
   // Rises when the workspace or Collection changes, or the panel closes: a
   // save or Allow that answers after that changes nothing here.

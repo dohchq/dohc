@@ -42,7 +42,12 @@ export interface CollectionFieldsDialogProps {
   workspaceId: string;
   dataset: DatasetDescription;
   tableId: string;
-  onPrepare(change: DatasetSchemaChange, signal: AbortSignal): Promise<DatasetMigrationPreparation>;
+  onPrepare(
+    change: DatasetSchemaChange,
+    signal: AbortSignal,
+    checkUnused?: true,
+  ): Promise<DatasetMigrationPreparation>;
+  onRemoveUnused?(prepared: DatasetMigrationPreparation, name: string): Promise<"review" | "done">;
   onApprove: CollectionMigrationReviewDialogProps["onApprove"];
   onDiscard: CollectionMigrationReviewDialogProps["onDiscard"];
   onLoadPreview: CollectionMigrationReviewDialogProps["onLoadPreview"];
@@ -477,20 +482,42 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         .onDiscard({ workspaceId: props.workspaceId, preparationId }, new AbortController().signal)
         .catch(() => undefined);
     try {
-      const preparation = await props.onPrepare(change, abort.signal);
-      if (!active.current || abort.signal.aborted) {
-        discardPrepared(preparation.preparationId);
-        return;
+      async function prepare(checkUnused = false) {
+        const result = checkUnused
+          ? await props.onPrepare(change, abort.signal, true)
+          : await props.onPrepare(change, abort.signal);
+        if (!active.current || abort.signal.aborted) {
+          discardPrepared(result.preparationId);
+          return null;
+        }
+        if (
+          result.expected.workspaceId !== props.workspaceId ||
+          result.expected.datasetId !== props.dataset.datasetId ||
+          result.revision.datasetId !== props.dataset.datasetId ||
+          result.previousRevision.revisionSha256 !== props.dataset.revisionSha256
+        ) {
+          discardPrepared(result.preparationId);
+          throw new Error(
+            "This review belongs to another Collection revision. Refresh the Collection.",
+          );
+        }
+        return result;
       }
+      const remove =
+        props.canvas && props.reviewer === "owner" && !props.retry && props.onRemoveUnused;
+      let preparation = await prepare(!!remove && change.kind === "removeField");
+      if (!preparation) return;
       if (
-        preparation.expected.workspaceId !== props.workspaceId ||
-        preparation.revision.datasetId !== props.dataset.datasetId ||
-        preparation.previousRevision.revisionSha256 !== props.dataset.revisionSha256
+        remove &&
+        change.kind === "removeField" &&
+        preparation.unusedField === change.fieldId &&
+        selectedRemovableField?.fieldId === change.fieldId
       ) {
-        discardPrepared(preparation.preparationId);
-        throw new Error(
-          "This review belongs to another Collection revision. Refresh the Collection.",
-        );
+        if ((await remove(preparation, selectedRemovableField.name)) === "done") return;
+        // A refused approval consumed its preparation. Only show a new review.
+        if (!active.current || abort.signal.aborted) return;
+        preparation = await prepare();
+        if (!preparation) return;
       }
       const canDirectApply =
         change.kind !== "removeField" &&
@@ -868,7 +895,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <p className="m-0 text-[12px] text-muted">
             {selectedRemovableField.type === "button"
               ? `Removing ${selectedRemovableField.name} removes the button from this ${props.canvas ? "list" : "table"}. You'll review this change before applying.`
-              : `Removing ${selectedRemovableField.name} also removes any values saved in it. You’ll see what changes before you decide.`}
+              : `Removing ${selectedRemovableField.name} also removes any values saved in it. ${props.onRemoveUnused ? "You’ll review the change unless dohc confirms the field is empty and unused. If it’s removed right away, use Undo before the list changes again." : "You’ll see what changes before you decide."}`}
           </p>
         )}
         {kind === "addField" && (
