@@ -1574,6 +1574,46 @@ pub(super) fn materialize_relay_page_on_store(
     record_page_on_disk(store, workspace_id, root_dir, &page, now_ms)
 }
 
+/// Threads that look at a page's files at once. Each holds one file at a time.
+const PAGE_DISK_READERS: usize = 8;
+
+/// Each of `paths` that the disk holds under exactly that spelling, with the
+/// hash of its bytes. A look is a few opens and a read, so a large page looks
+/// on several threads.
+fn heads_on_disk<'a>(
+    root_dir: &std::path::Path,
+    paths: &[&'a String],
+) -> Vec<(&'a String, String)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let look = || {
+        let mut seen = Vec::new();
+        while let Some(&path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if matches!(disk_spelling(root_dir, path), Ok(Some(stored)) if stored == *path)
+                && let Ok(Some(sha)) =
+                    dohc_engine_files::materialize::write_precondition_sha256(root_dir, path)
+            {
+                seen.push((path, sha));
+            }
+        }
+        seen
+    };
+    std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..PAGE_DISK_READERS.min(paths.len()))
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, look).ok())
+            .collect();
+        let mut seen = look();
+        for helper in helpers {
+            seen.extend(
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        seen
+    })
+}
+
 /// Record each file the page wrote for the version on disk when the disk now
 /// holds its head under exactly its path, so capture tracks it from the next
 /// start. This looks at the disk, never at job status: a held or stale
@@ -1591,18 +1631,12 @@ fn record_page_on_disk(
     let version = VersionedTextStore::new(store)
         .get_active_version(workspace_id)?
         .version_id;
-    let seen: Vec<(&String, String)> = changes
+    let written: Vec<&String> = changes
         .iter()
         .filter(|change| change.version_id == version && change.operation == "write")
         .map(|change| &change.path)
-        .filter(
-            |path| matches!(disk_spelling(root_dir, path), Ok(Some(stored)) if stored == **path),
-        )
-        .filter_map(|path| {
-            let sha = dohc_engine_files::materialize::write_precondition_sha256(root_dir, path);
-            Some((path, sha.ok().flatten()?))
-        })
         .collect();
+    let seen = heads_on_disk(root_dir, &written);
     if seen.is_empty() {
         return Ok(());
     }
