@@ -144,7 +144,7 @@ export const LINKS_DECLARATIONS = {
       levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
       description:
-        "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a Data Collection, use dohc_dataset describe and the approved read action. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
+        "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
     },
   },
 } as const satisfies OperationFamily;

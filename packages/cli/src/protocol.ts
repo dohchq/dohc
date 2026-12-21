@@ -50,7 +50,7 @@ import { CreationPartial } from "./creation";
 import {
   DATASET_CAPABILITIES,
   DATASET_CLI_BASE64_CHARS,
-  DatasetRequest,
+  CliDatasetRequest,
   DatasetResult,
   DatasetUploadMetadata,
 } from "./dataset";
@@ -1137,7 +1137,7 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     .object({
       ...requestBase,
       verb: z.literal("dataset"),
-      args: z.object({ ...argsBase, request: DatasetRequest }).strict(),
+      args: z.object({ ...argsBase, request: CliDatasetRequest }).strict(),
     })
     .strict(),
   z

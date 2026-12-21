@@ -30,7 +30,12 @@ import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { AgentMembersRequest } from "@dohc/cli/members";
-import { DATASET_CLI_BASE64_CHARS, DatasetAdminRequest, DatasetRequest } from "@dohc/cli/dataset";
+import {
+  DATASET_CLI_BASE64_CHARS,
+  DatasetAdminRequest,
+  DatasetRequest,
+  ReceivedListRequest,
+} from "@dohc/cli/dataset";
 import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
   chatWorkReportSchema,
@@ -615,8 +620,13 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_collection_access",
     {
       description:
-        "As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
-      inputSchema: { request: forServedWorkspace(DatasetAdminRequest) },
+        "In a received canvas, use describe or invoke with datasetId from dohc_links_work. Invoke takes operationId, revision, revisionSha256, input and a stable idempotencyKey. Changes require Edit and the granted operation. As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
+      inputSchema: {
+        request: z.union([
+          ...forServedWorkspace(DatasetAdminRequest).options,
+          ...forServedWorkspace(ReceivedListRequest).options,
+        ]),
+      },
       annotations: CHANGE_SERVER,
     },
     async ({ request }) =>

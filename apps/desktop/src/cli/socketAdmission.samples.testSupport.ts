@@ -145,6 +145,19 @@ export const SOCKET_SAMPLES: {
   automationButtons: [{ collectionPath: "people" }],
   dataset: [
     { request: { action: "list", workspaceId: WORKSPACE } },
+    { request: { action: "describe", workspaceId: WORKSPACE, datasetId: ID(1) } },
+    {
+      request: {
+        action: "invoke",
+        workspaceId: WORKSPACE,
+        datasetId: ID(1),
+        operationId: ID(4),
+        revision: 1,
+        revisionSha256: "a".repeat(64),
+        input: {},
+        idempotencyKey: "read",
+      },
+    },
     {
       request: {
         action: "describe",

@@ -13,6 +13,8 @@ import {
 } from "../workspaces/datasetSourceCreation";
 import {
   DATASET_ADMIN_ACTIONS,
+  isReceivedListRequest,
+  type ReceivedListRequest,
   DesktopDatasetRequest,
   DatasetHistoryRevision,
   DatasetInvocationResult,
@@ -182,6 +184,7 @@ export function createDatasetHandler<
   /** Resolves the dataset's current authority. Remote failures must never fall back to local writes. */
   dataForWorkspace?(workspace: W, signal: AbortSignal): Promise<OwnerDatasetData>;
   currentCredentialGeneration?(): number;
+  receivedListData?(operation: O, request: ReceivedListRequest): Promise<NamedDatasetData>;
   namedDataForWorkspace?(workspace: W, signal: AbortSignal): Promise<NamedDatasetData>;
   /** Where the Owner approves a Collection's rules on its server, or null where this computer keeps them. */
   governanceForWorkspace?(
@@ -460,10 +463,10 @@ export function createDatasetHandler<
           if (shareViewIsPresent(operation.workspace.shareView) && !governs) {
             if (!dependencies.namedDataForWorkspace || !NAMED_ACTIONS.includes(input.action))
               throw datasetOwnerOnlyError();
-            const data = await dependencies.namedDataForWorkspace(
-              operation.workspace,
-              operation.signal,
-            );
+            const data =
+              dependencies.receivedListData && isReceivedListRequest(request)
+                ? await dependencies.receivedListData(operation, request)
+                : await dependencies.namedDataForWorkspace(operation.workspace, operation.signal);
             current();
             if (input.action === "permissions") {
               const result = await data.permissions(input);

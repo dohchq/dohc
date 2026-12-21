@@ -26,7 +26,7 @@ import type {
   InboxSource,
 } from "@dohc/workspace-contracts/inbox";
 import { creationPartialMessage } from "@dohc/cli/creation";
-import { DATASET_ADMIN_ACTIONS } from "@dohc/cli/dataset";
+import { DATASET_ADMIN_ACTIONS, isReceivedListRequest } from "@dohc/cli/dataset";
 import type { AgentNotice } from "../notices/agentNotices";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
@@ -671,7 +671,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   };
   // `agent` is the agent this socket's write is, or null for the person.
   dataset?(
-    request: import("@dohc/cli/dataset").DatasetRequest,
+    request: import("@dohc/cli/dataset").CliDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `origin` is the agent this socket's removal is, or null for the person.
@@ -3009,9 +3009,12 @@ async function dispatchWorkspace(
       // another person's workspace is too.
       if (context.readOnly && (action === "approve" || action === "approveMigration"))
         refuseOwnerOnlyIn(context, options);
+      const byId = isReceivedListRequest(request.args.request);
       if (
         !context.dataset ||
+        (byId && (!context.readOnly || context.joined)) ||
         (context.readOnly &&
+          !byId &&
           !(
             context.joined &&
             (ADMIN_READS.has(action)

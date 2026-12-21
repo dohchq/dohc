@@ -71,6 +71,7 @@ import {
   DATASET_ADMIN_ACTIONS,
   DATASET_CAPABILITIES,
   DatasetAdminRequest,
+  ReceivedListRequest,
   DatasetRequest,
 } from "@dohc/cli/dataset";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "@dohc/cli/browser";
@@ -2582,9 +2583,13 @@ export async function members(ctx: ToolContext, input: unknown) {
 
 /** Dataset authority comes from the owning desktop attachment. A joined workspace sends only an Admin's grants and defaults, which the relay checks. */
 export async function dataset(ctx: ToolContext, input: unknown, signal?: AbortSignal) {
-  const parsed = (ctx.shareAccess === undefined ? DatasetRequest : DatasetAdminRequest).safeParse(
-    input,
-  );
+  const parsed = (
+    ctx.shareAccess === undefined
+      ? DatasetRequest
+      : input && typeof input === "object" && "datasetId" in input
+        ? ReceivedListRequest
+        : DatasetAdminRequest
+  ).safeParse(input);
   if (!parsed.success) {
     const datasetPathIssue = parsed.error.issues.find(
       (issue) => issue.path[0] === "datasetPath" && issue.code === "custom",

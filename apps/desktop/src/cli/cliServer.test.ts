@@ -1859,7 +1859,8 @@ describe("CLI socket server", () => {
     const described = (tables: { tableId: string }[]) =>
       ({ kind: "description", dataset: { datasetId, tables } }) as unknown as DatasetResult;
     context.dataset = async (request) => {
-      if (request.action !== "describe") throw new Error("unexpected");
+      if (request.action !== "describe" || !("datasetPath" in request))
+        throw new Error("unexpected");
       if (request.datasetPath === "Workout log/dataset.json") return described([{ tableId }]);
       if (request.datasetPath === "Two/dataset.json")
         return described([{ tableId }, { tableId: "c7a0f0c1-5b2e-4f7a-9d3e-1f2a3b4c5d6e" }]);

@@ -298,7 +298,7 @@ interface DesktopCliServerDependencies<State> {
   // call was admitted to.
   dataset?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-    request: import("@dohc/cli/dataset").DatasetRequest,
+    request: import("@dohc/cli/dataset").CliDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `author` is the agent a removal is, or undefined for the person.
@@ -830,7 +830,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.dataset
         ? {
             dataset: (
-              request: import("@dohc/cli/dataset").DatasetRequest,
+              request: import("@dohc/cli/dataset").CliDatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
               withAttachment((operation) => {

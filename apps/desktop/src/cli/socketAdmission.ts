@@ -34,6 +34,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isInside } from "../security/pathContainment";
+import { isReceivedListRequest } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
@@ -298,7 +299,11 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   automationButtons: { share: "anywhere" },
   dataset: {
     share: (request) =>
-      DATASET_PATH_FIELDS.some((field) => field in request.args.request) ? "anywhere" : "owner",
+      isReceivedListRequest(request.args.request)
+        ? "standalone"
+        : DATASET_PATH_FIELDS.some((field) => field in request.args.request)
+          ? "anywhere"
+          : "owner",
     ownerOnly: (request) => OWNER_ONLY_DATASET.has(request.args.request.action),
   },
   appPublication: {

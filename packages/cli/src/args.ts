@@ -85,7 +85,13 @@ import { AgentMembersRequest } from "./members";
 import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { OwnerAppResponsesRequest } from "./appResponses";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "./browser";
-import { DATASET_CAPABILITIES, DatasetRequest, DatasetSchemaChange } from "./dataset";
+import {
+  DATASET_CAPABILITIES,
+  type CliDatasetRequest,
+  DatasetRequest,
+  ReceivedListRequest,
+  DatasetSchemaChange,
+} from "./dataset";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { AccessObjectRef } from "@dohc/workspace-contracts/access";
 
@@ -104,7 +110,7 @@ type ExportScope =
   | { kind: "thread"; thread: string };
 
 type JsonRequestCommand =
-  | { verb: "dataset"; request: DatasetRequest }
+  | { verb: "dataset"; request: CliDatasetRequest }
   | { verb: "appPublication"; request: OwnerAppPublicationRequest }
   | { verb: "ownerAppResponses"; request: OwnerAppResponsesRequest }
   | { verb: "browser"; request: BrowserRequest };
@@ -2176,7 +2182,9 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
   list: { summary: "List Data Collections." },
   describe: {
     summary: "Show a Collection's tables, fields, and operations.",
-    notes: ["Use describe to find approved operation IDs."],
+    notes: [
+      "Use describe to find approved operation IDs. In a received canvas, pass the datasetId from links work in place of datasetPath.",
+    ],
   },
   types: {
     summary: "Write TypeScript types for a Collection's tables and operations.",
@@ -2378,6 +2386,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     notes: [
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
       "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
+      "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
       "Retry an uncertain write with the same input and idempotencyKey.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
     ],
@@ -2615,7 +2624,7 @@ const DATASET_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
           DATASET_HELP[action],
           (value) => ({
             verb: "dataset",
-            request: DatasetRequest.parse(value),
+            request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
           }),
         ),
       ] as const;

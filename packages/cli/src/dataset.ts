@@ -805,6 +805,18 @@ const rawBytes = z.custom<Uint8Array>(
   "Invalid Collection file bytes.",
 );
 const byId = { datasetPath: true, expectedDatasetId: true } as const;
+export const ReceivedListRequest = z.discriminatedUnion("action", [
+  DATASET_RULE_OPTIONS.describe.omit(byId).extend({ datasetId: identity }),
+  DATASET_RULE_OPTIONS.invoke.omit(byId).extend({ datasetId: identity }),
+]);
+export type ReceivedListRequest = z.infer<typeof ReceivedListRequest>;
+export const CliDatasetRequest = z.union([DatasetRequest, ReceivedListRequest]);
+export type CliDatasetRequest = z.infer<typeof CliDatasetRequest>;
+export function isReceivedListRequest(
+  request: DesktopDatasetRequest | CliDatasetRequest,
+): request is ReceivedListRequest {
+  return (request.action === "describe" || request.action === "invoke") && "datasetId" in request;
+}
 /**
  * The desktop window's requests, which carry a file's bytes rather than base64.
  * A received share holds no dataset.json for a list its owner granted, so its
@@ -818,10 +830,7 @@ export const DesktopDatasetRequest = z.union([
         option !== uploadRequest,
     ),
   ]),
-  z.discriminatedUnion("action", [
-    DATASET_RULE_OPTIONS.describe.omit(byId).extend({ datasetId: identity }),
-    DATASET_RULE_OPTIONS.invoke.omit(byId).extend({ datasetId: identity }),
-  ]),
+  ReceivedListRequest,
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();
@@ -1219,10 +1228,10 @@ export const DesktopDatasetResult = z.discriminatedUnion("kind", [
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
 /** Runs a CLI request through the desktop's handler, converting a file's base64 to bytes and back once. */
 export async function runDesktopDataset(
-  input: DatasetRequest,
+  input: CliDatasetRequest,
   run: (request: DesktopDatasetRequest) => Promise<DesktopDatasetResult>,
 ): Promise<DatasetResult> {
-  let request: DesktopDatasetRequest = input as Exclude<DatasetRequest, { action: "upload" }>;
+  let request: DesktopDatasetRequest = input as Exclude<CliDatasetRequest, { action: "upload" }>;
   if (input.action === "upload") {
     const { bytesBase64, ...rest } = input;
     request = { ...rest, bytes: Buffer.from(bytesBase64, "base64") };

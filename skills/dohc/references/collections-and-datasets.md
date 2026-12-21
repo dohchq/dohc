@@ -96,6 +96,8 @@ globalThis.operations = {
 
 ### Follow a link from chat
 
+In a received canvas, resolve widget references with `dohc_links_work`. For a list, use `dohc_collection_access` with `action: "describe"` and its `datasetId`, then `action: "invoke"` with the same ID, a granted operation, revision, revisionSha256, input and a stable idempotencyKey. The CLI takes the same fields with `workspaceId` for `dohc dataset describe` and `dohc dataset invoke`. Only Edit can change records, and only through granted operations. The relay records the recipient account.
+
 In the owning workspace, pass the 43 characters inside `@[work:REF]` to `dohc_links_work` as `{ "references": ["REF"] }`, or run `dohc links work --json -- REF`. Read each `links[].open` in order. An app opens by folder. A Data Collection opens by `datasetPath`, `datasetId` and `tableId`. A record also has a `recordId`. If `open` is null, ask the sender to check the link and your access.
 
 1. Use `describe` with that path and `expectedDatasetId` set to the returned `datasetId`. Carry both into each invocation.
