@@ -758,10 +758,11 @@ pub struct ReconcileController {
     folder_collision_counts: BTreeMap<String, usize>,
     /// Tracked non-marker manifest paths with `mtime_ms == 0`, mapped to the
     /// earliest timestamp (`ms`) when their own 2 s racy-write fence expires
-    /// (`0` for rehydrated entries). Entries whose observed raw mtime is `0`
-    /// (unstable read) or future-dated (`> scan_started_ms`), or that land in
-    /// `listing.skipped` (evicted/over-cap), are removed so they never loop
-    /// full scans.
+    /// (`raw_mtime + MTIME_GRANULARITY_MARGIN_MS`, or `0` for rehydrated
+    /// entries). Entries with unstable reads (`raw == 0`) or that land in
+    /// `listing.skipped` (evicted/over-cap) are removed so they never loop
+    /// full scans; future-dated entries stay quiescent until their own
+    /// `raw_mtime + 2 s` actually arrives.
     unpaired_paths: BTreeMap<String, i64>,
     /// Observed per-path fence-expiry deadlines for the currently outstanding
     /// plan's clamped (`mtime_ms == 0`) files, preserved across acknowledgement
@@ -1271,11 +1272,14 @@ impl ReconcileController {
             file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
             if file.mtime_ms == 0 {
                 if !is_access_marker(&file.path) {
-                    let deadline = if raw > 0 && raw <= scan_started_ms {
+                    let deadline = if raw > 0 {
+                        // Exact dual of `recordable_mtime_ms`: eligible as soon as
+                        // `raw + MTIME_GRANULARITY_MARGIN_MS <= now`, handling both
+                        // recent writes and slightly future-dated mtimes while
+                        // keeping far-future mtimes quiescent until they settle.
                         Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
                     } else {
-                        // Unstable read (`raw == 0`) or future-dated (`raw > scan_started_ms`):
-                        // waiting 2 s will not pair it, so do not schedule automatic refresh.
+                        // Unstable read (`raw == 0`): waiting 2 s will not pair it.
                         None
                     };
                     pending_unpaired_deadlines.insert(file.path.clone(), deadline);
@@ -1499,7 +1503,7 @@ impl ReconcileController {
             file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
             if file.mtime_ms == 0 {
                 if !is_access_marker(&file.path) {
-                    let deadline = if raw > 0 && raw <= scan_started_ms {
+                    let deadline = if raw > 0 {
                         Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
                     } else {
                         None
@@ -3003,8 +3007,9 @@ mod scoped_reconcile_tests {
             .acknowledge_capture(&p_post_fence, &ack_all_applied(&p_post_fence))
             .unwrap();
 
-        // Future-dated files whose mtime > scan_started_ms are retired from
-        // `unpaired_paths` on that full scan so subsequent edits stay scoped.
+        // Far-future-dated files (`raw + 2 s > scan_started_ms`) stay quiescent
+        // until their fence actually arrives, so subsequent edits stay scoped
+        // instead of looping full scans.
         let future_time = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         for idx in 1..70 {
             let file = std::fs::OpenOptions::new()
@@ -3355,5 +3360,87 @@ mod scoped_reconcile_tests {
         controller
             .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
             .unwrap();
+    }
+
+    #[test]
+    fn slightly_future_dated_file_refreshes_and_pairs_move_once_settled() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-slight-future").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let a_path = root.join("notes/a.md");
+        let b_path = root.join("notes/b.md");
+        std::fs::write(&a_path, b"alpha-future").unwrap();
+        std::fs::write(&b_path, b"beta-body").unwrap();
+        // Set `notes/a.md` 500 ms ahead of the local clock (slight clock skew).
+        let slight_future = std::time::SystemTime::now() + std::time::Duration::from_millis(500);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&a_path)
+            .unwrap()
+            .set_modified(slight_future)
+            .unwrap();
+
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut controller = ReconcileController::new();
+
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("baseline");
+        };
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        assert_eq!(controller.manifest.get("notes/a.md").unwrap().mtime_ms, 0);
+        let recorded_deadline = controller
+            .unpaired_paths
+            .get("notes/a.md")
+            .copied()
+            .expect("slightly future-dated file must retain its raw + 2 s refresh deadline");
+        assert!(recorded_deadline > now_ms());
+
+        // Wait past `slight_future + 2 s` (~2.6 s), then edit only `notes/b.md`.
+        std::thread::sleep(std::time::Duration::from_millis(2700));
+        std::fs::write(b_path, b"beta-body-edited").unwrap();
+        controller.mark_paths_dirty(["notes/b.md".to_owned()]);
+        let ReconcileRun::Completed(scoped_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("scoped refresh");
+        };
+        assert_eq!(controller.scoped_scan_count(), 1);
+        controller
+            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
+            .unwrap();
+        assert!(
+            controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
+            "slightly future-dated file must acquire mtime pairing once settled"
+        );
+        assert!(
+            controller
+                .manifest
+                .get("notes/a.md")
+                .unwrap()
+                .file_identity
+                .is_some()
+        );
+
+        std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
+        controller.mark_dirty();
+        let ReconcileRun::Completed(move_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("move plan");
+        };
+        assert_eq!(
+            move_plan.moves.get("notes/a-moved.md").map(String::as_str),
+            Some("notes/a.md"),
+            "expected #5978 move pairing for settled future-dated file, got {:?}",
+            move_plan.moves
+        );
     }
 }
