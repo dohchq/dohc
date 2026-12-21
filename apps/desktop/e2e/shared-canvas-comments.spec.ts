@@ -39,6 +39,7 @@ async function withSharedComment(
     >;
     // Kai comes back to the window, which pulls the share again.
     refocus: () => Promise<void>;
+    shared: { shareId: string; grantId: string };
   }) => Promise<void>,
 ) {
   const ownerTemp = await createTempWorkspace();
@@ -162,7 +163,7 @@ async function withSharedComment(
     // the account instead.
     await expect(card.getByTestId("file-comment-message").first()).toContainText(OWNER);
 
-    await run({ owner: ownerPage, page, pagePath, threadId, ownerComments, refocus });
+    await run({ owner: ownerPage, page, pagePath, threadId, ownerComments, refocus, shared });
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
@@ -243,5 +244,52 @@ test("an Edit recipient starts a comment on a shared canvas page and the owner s
         timeout: 60_000,
       })
       .toEqual(["Let's add prices to the plan."]);
+  });
+});
+
+test("a comment posted as the owner lowers the share to View stays with Kai, who learns it was not sent", async () => {
+  test.setTimeout(300_000);
+  await withSharedComment("comment", async ({ owner, page, ownerComments, refocus, shared }) => {
+    const late = "Posted as the level dropped.";
+    await page.getByTestId("file-comment-new").click();
+    const draft = page.getByTestId("file-comment-draft-composer");
+    await draft.fill(late);
+    await owner.evaluate(
+      (input) => (window as unknown as ApiWindow).dohcDesktop.retuneRelayShareGrant(input),
+      {
+        workspaceId: OWNER_WS,
+        shareId: shared.shareId,
+        grantId: shared.grantId,
+        access: "view" as const,
+      },
+    );
+    // Kai's window has not heard yet, so the comment goes to a relay that
+    // no longer takes it.
+    await draft.press("Enter");
+    const notSent = async () => {
+      await refocus();
+      const { notices } = await page.evaluate(() =>
+        (window as unknown as ApiWindow).dohcDesktop.listNotices({}),
+      );
+      return notices.filter((notice) => notice.title === "Your comment was not sent").length;
+    };
+    await expect.poll(notSent, { timeout: 120_000, intervals: [2_000] }).toBe(1);
+    await expect(page.getByText("read-only. Ask")).toBeVisible();
+    await expect(page.getByTestId("file-comment-new")).toHaveCount(0);
+    // Kai keeps the words, and Sam never receives them.
+    await expect(page.getByTestId("file-comment").filter({ hasText: late })).toBeVisible();
+    expect((await ownerComments()).flatMap((each) => each.messages)).not.toContain(late);
+  });
+});
+
+test("a signed-out Comment recipient is told to sign in to comment", async () => {
+  test.setTimeout(240_000);
+  await withSharedComment("comment", async ({ page }) => {
+    await page.evaluate(() => (window as unknown as ApiWindow).dohcDesktop.cloudLogout());
+    await expect(page.getByTestId("file-comments-blocked")).toHaveText(
+      "Sign in to the account that received this share to comment.",
+      { timeout: 30_000 },
+    );
+    await expect(page.getByTestId("file-comment-new")).toHaveCount(0);
   });
 });

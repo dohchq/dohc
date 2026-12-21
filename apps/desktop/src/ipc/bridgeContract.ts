@@ -3386,11 +3386,17 @@ export const FileCommentRecord = z.object({
 });
 export type FileCommentRecord = z.infer<typeof FileCommentRecord>;
 
+// What alone stops this viewer's comment when the share's level takes
+// comments: no account signed in, or another account than the one invited.
+export const CommentBlockedBy = z.enum(["signed-out", "another-account"]);
+export type CommentBlockedBy = z.infer<typeof CommentBlockedBy>;
+
 export const ListFileCommentsResult = z.object({
   fileObjectId: OPAQUE_ID.nullable(),
   // Whether this viewer's comment on the file would be admitted now, which
   // also decides reply and resolve. Main and the relay check every write.
   canComment: z.boolean(),
+  commentBlockedBy: CommentBlockedBy.optional(),
   comments: z.array(FileCommentRecord),
 });
 export type ListFileCommentsResult = z.infer<typeof ListFileCommentsResult>;

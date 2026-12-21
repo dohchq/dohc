@@ -1457,6 +1457,43 @@ describe("CanvasRuntimeHost", () => {
     await screen.findByTestId("file-comment-new");
   });
 
+  it("tells a signed-out reader to sign in to comment, in place of No comments", async () => {
+    const sessions = new Set<(event: { phase: "changing" | "ready" }) => void>();
+    let signedIn = false;
+    setupBridge({
+      onCloudSessionChanged: vi.fn((listener: (event: { phase: "changing" | "ready" }) => void) => {
+        sessions.add(listener);
+        return () => sessions.delete(listener);
+      }),
+      listFileComments: vi.fn(async () =>
+        signedIn
+          ? { fileObjectId: "object-1", canComment: true, comments: [] }
+          : {
+              fileObjectId: "object-1",
+              canComment: false,
+              commentBlockedBy: "signed-out" as const,
+              comments: [],
+            },
+      ),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comments-toggle"));
+    expect((await screen.findByTestId("file-comments-blocked")).textContent).toBe(
+      "Sign in to the account that received this share to comment.",
+    );
+    expect(screen.queryByTestId("file-comments-empty")).toBeNull();
+
+    signedIn = true;
+    act(() => {
+      for (const listener of sessions) listener({ phase: "ready" });
+    });
+    await screen.findByTestId("file-comment-new");
+    expect(screen.queryByTestId("file-comments-blocked")).toBeNull();
+  });
+
   it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
     let started!: (value: { thread: { id: string } }) => void;
     const sendChatMessage = vi.fn(async () => ({}));

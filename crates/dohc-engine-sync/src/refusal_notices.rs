@@ -201,7 +201,8 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
                     doc.object_id,
                     doc.lineage_claim_id
                 ])
-            } else if reason == crate::SHARE_CHAT_REFUSED
+            } else if (reason == crate::SHARE_CHAT_REFUSED
+                || reason == crate::SHARE_COMMENT_LEVEL_LOWERED)
                 && let Some(thread) = payload["threadId"].as_str()
             {
                 // A refused comment is its thread's create and its first

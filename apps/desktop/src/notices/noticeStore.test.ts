@@ -17,6 +17,7 @@ import {
   type NoticeReach,
 } from "@dohc/workspace-contracts/relay";
 import { switcherNameFor } from "../automations/automationNotices";
+import { SHARE_CHAT_REFUSED, SHARE_COMMENT_LEVEL_LOWERED } from "./settlementRefusal";
 import {
   createAutomationWakeConsumer,
   createAutomationWakeIntents,
@@ -407,6 +408,38 @@ it("says a note still needs saving beside held and other refusals", async () => 
   await store.mark([byId.get("pending")!], "dismissed", null);
   expect(dismissRefusal).toHaveBeenCalledWith(WORKSPACE, "pending", [local]);
   expect((await store.list()).notices.map((row) => row.noticeId).sort()).toEqual(["held", "other"]);
+});
+
+it("says a received canvas's comment was not sent once the share went to View", async () => {
+  const coordinate = { originId: "view-origin", originSeq: 4, reasonSha256: REASON_SHA256 };
+  const chat = (noticeId: string, reason: string) => ({
+    noticeId,
+    originId: "view-origin",
+    originSeq: 4,
+    refusalCoordinates: [coordinate],
+    reason,
+    document: null,
+  });
+  const { store } = await computer(null, {
+    refusalNotices: async () => [
+      {
+        workspaceId: WORKSPACE,
+        notices: [
+          chat("lowered", SHARE_COMMENT_LEVEL_LOWERED),
+          chat("refused", SHARE_CHAT_REFUSED),
+        ],
+      },
+    ],
+  });
+  const byId = new Map((await store.list()).notices.map((row) => [row.noticeId, row]));
+  expect(byId.get("lowered")).toMatchObject({
+    kind: "sync-refusal",
+    title: "Your comment was not sent",
+    body: "The owner changed this share to View before your comment reached them. dohc kept it beside the file. Ask the owner for Comment access, then comment again.",
+  });
+  expect(byId.get("refused")).toMatchObject({
+    title: "The server did not accept a chat message",
+  });
 });
 
 it("rejects a refusal dismissal without shown coordinates", async () => {

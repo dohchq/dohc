@@ -8088,7 +8088,9 @@ const localDatasetHostFor = async (
 // Sends a received share's own posts to the owner at Comment or Edit, for the
 // account that received it: a joined workspace's Group posts and file
 // comments, a live path share's file comments. The engine and relay check each
-// one's own level. A version share and anything else send nothing.
+// one's own level. A version share and anything else send nothing. A live path
+// share at View sends nothing too: the engine sets its unsent comments aside,
+// so Notices says they were not sent.
 function shareViewChatPush(
   workspace: RegistryEntry & { attachmentId?: symbol },
   relay: { baseUrl: string; token: string },
@@ -8102,7 +8104,7 @@ function shareViewChatPush(
     pin === null ||
     pin.versionId !== null ||
     scope === null ||
-    !shareViewTakesPosts(scope)
+    (!shareViewTakesPosts(scope) && (scope.membership || scope.ended))
   )
     return null;
   return receivedShareEngine

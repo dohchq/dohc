@@ -508,7 +508,9 @@ describe("chat writes", () => {
       async (access) => {
         const test = canvas(access);
         onFile(test);
-        await expect(test.writes.mayComment(test.place, "object")).resolves.toBe(true);
+        await expect(test.writes.mayComment(test.place, "object")).resolves.toEqual({
+          canComment: true,
+        });
         await test.writes.createFileThread(test.place, { title: "Food", linkedFile });
         await test.writeEach.send();
         await test.writes.setReaction(test.place, {
@@ -542,21 +544,34 @@ describe("chat writes", () => {
       expectNothingWritten(test);
     });
 
-    it("takes no comment at View, through a version share, or from another account", async () => {
-      for (const [test, refusal] of [
-        [canvas("view"), "Chats are read-only in this shared view."],
-        [canvas("comment", "version-1"), "Chats are read-only in this shared view."],
+    it("takes no comment at View, through a version share, signed out or from another account", async () => {
+      const as = (access: "view" | "comment", credentials: CloudCredentials | null) => {
+        const test = canvas(access);
+        test.setCredentials(credentials);
+        return test;
+      };
+      for (const [test, refusal, admission] of [
+        [canvas("view"), "Chats are read-only in this shared view.", { canComment: false }],
         [
-          (() => {
-            const other = canvas("comment");
-            other.setCredentials(signedIn("user-2"));
-            return other;
-          })(),
+          canvas("comment", "version-1"),
+          "Chats are read-only in this shared view.",
+          { canComment: false },
+        ],
+        // At View the banner already says why; signing in would not help.
+        [as("view", null), "Chats are read-only in this shared view.", { canComment: false }],
+        [
+          as("comment", null),
           "This computer is signed in to a different",
+          { canComment: false, blockedBy: "signed-out" },
+        ],
+        [
+          as("comment", signedIn("user-2")),
+          "This computer is signed in to a different",
+          { canComment: false, blockedBy: "another-account" },
         ],
       ] as const) {
         onFile(test);
-        await expect(test.writes.mayComment(test.place, "object")).resolves.toBe(false);
+        await expect(test.writes.mayComment(test.place, "object")).resolves.toEqual(admission);
         await expect(
           test.writes.createFileThread(test.place, { title: "Food", linkedFile }),
         ).rejects.toThrow(refusal);

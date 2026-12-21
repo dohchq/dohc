@@ -813,7 +813,9 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
 /// A received canvas is a path share. At Comment or Edit it sends its own
 /// Comments on the files it holds, naming each new Comment's file by its path
 /// here, and never a post in a channel: the canvas's Room has its own share.
-/// View and a version share send nothing.
+/// A version share sends nothing. At View it sends nothing and sets aside the
+/// Comments it has not sent, so Notices tells of each. So does a push the
+/// relay refuses as read-only because the share went to View first.
 #[test]
 fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     let (_scratch, _path, mut engine) = open_store();
@@ -940,10 +942,6 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         .expect("journal a local chat op");
     }
     assert!(
-        push(&mut engine, &grant(ShareAccess::View, None)).is_err(),
-        "View sends nothing"
-    );
-    assert!(
         push(&mut engine, &grant(ShareAccess::Comment, Some("v1"))).is_err(),
         "a version share sends nothing"
     );
@@ -981,4 +979,117 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     let create = &pushes[0].ops[0].payload;
     assert_eq!(create["linkedPath"], "canvas-1/Plan.md");
     assert!(create.get("linkedObjectId").is_none() && create.get("linkedPathHint").is_none());
+    drop(pushes);
+
+    // The owner lowers the share to View just as this view comments again,
+    // beside a Room post, which a path share never sends or sets aside.
+    let journal_late = |engine: &mut EngineStore, posts: &[(&str, &str)], at: i64| {
+        for (index, (thread, message)) in posts.iter().enumerate() {
+            journal_local_replication_op(
+                engine,
+                "ws",
+                "local",
+                "epoch-1",
+                "stream-1",
+                "chat.message.append",
+                &json!({"threadId": thread, "messageId": message}),
+                at + i64::try_from(index).expect("index"),
+                &NoFaults,
+            )
+            .expect("journal a late post");
+        }
+    };
+    journal_late(
+        &mut engine,
+        &[("t-plan", "m-late"), ("t-room", "m-room-late")],
+        2_000,
+    );
+    let lowered = push(&mut engine, &grant(ShareAccess::View, None))
+        .expect("View sets the unsent comments aside");
+    assert_eq!((lowered.pushed, lowered.set_aside), (0, 1));
+    // The relay hears of View before this view does: it refuses the push as
+    // read-only, and the comment is set aside the same way.
+    journal_late(&mut engine, &[("t-plan", "m-later")], 2_100);
+    client
+        .transport()
+        .read_only
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = push(&mut engine, &grant(ShareAccess::Comment, None))
+        .expect("a read-only refusal sets the unsent comment aside");
+    assert_eq!((refused.pushed, refused.set_aside), (0, 1));
+    client
+        .transport()
+        .read_only
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        client
+            .transport()
+            .shared_pushes
+            .lock()
+            .expect("shared push calls")
+            .len(),
+        1,
+        "View sends nothing"
+    );
+    let reasons: Vec<String> = engine
+        .read_with(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT reason_message FROM replication_pending_refusals \
+                     WHERE workspace_id='ws' ORDER BY origin_seq",
+                )
+                .map_err(SyncError::corrupt)?;
+            let rows = statement
+                .query_map([], |row| row.get(0))
+                .map_err(SyncError::corrupt)?
+                .collect::<Result<Vec<String>, _>>()
+                .map_err(SyncError::corrupt)?;
+            Ok::<_, SyncError>(rows)
+        })
+        .expect("read the set-aside comments");
+    assert_eq!(reasons, [crate::SHARE_COMMENT_LEVEL_LOWERED; 2]);
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::View, None))
+            .expect("a second look at View")
+            .set_aside,
+        0,
+        "each comment is set aside once"
+    );
+    // Back at Comment, the set-aside comments stay set aside, and the next
+    // comment takes the relay sequence after the last one sent.
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::Comment, None))
+            .expect("Comment again")
+            .pushed,
+        0
+    );
+    journal_local_replication_op(
+        &mut engine,
+        "ws",
+        "local",
+        "epoch-1",
+        "stream-1",
+        "chat.message.append",
+        &json!({"threadId": "t-plan", "messageId": "m-after"}),
+        3_000,
+        &NoFaults,
+    )
+    .expect("journal a comment at Comment again");
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::Comment, None))
+            .expect("Comment sends the new comment")
+            .pushed,
+        1
+    );
+    let pushes = client
+        .transport()
+        .shared_pushes
+        .lock()
+        .expect("shared push calls");
+    let after: Vec<_> = pushes[1..]
+        .iter()
+        .flat_map(|push| push.ops.iter())
+        .map(|op| (op.origin_seq, op.payload.get("messageId").cloned()))
+        .collect();
+    assert_eq!(after, [(3, Some(json!("m-after")))]);
 }

@@ -31,6 +31,7 @@ import {
   type ShareViewWritePlace,
 } from "./shareWriteGate";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import type { CommentBlockedBy } from "../ipc/bridgeContract";
 import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
 import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
@@ -107,6 +108,11 @@ export type ChatWriteStore = ChatRelayIdentityStore &
     | "listThreadDecisions"
     | "listChannels"
   >;
+
+export interface CommentAdmission {
+  canComment: boolean;
+  blockedBy?: CommentBlockedBy;
+}
 
 export interface ChatWritePlace {
   workspaceId: string;
@@ -1160,17 +1166,30 @@ export function createChatWrites(dependencies: {
 
   // Whether a comment on this file would be admitted now: the checks
   // `createFileThread` makes, without writing. A reply and a ✅ on the file's
-  // comments take the same level.
-  async function mayComment(place: ChatWritePlace, objectId: string): Promise<boolean> {
+  // comments take the same level. When the level takes comments and only the
+  // account stops them, it says which, so the person knows what to do.
+  async function mayComment(place: ChatWritePlace, objectId: string): Promise<CommentAdmission> {
     try {
-      if (!shareViewIsPresent(chatWorkspace(place.workspaceId).shareView)) return true;
+      const shareView = chatWorkspace(place.workspaceId).shareView;
+      if (!shareViewIsPresent(shareView)) return { canComment: true };
       await warmCredentials();
       const generation = currentCredentialGeneration();
       const at = await levelPlaceOf(place.workspaceId, { objectId });
-      check(place, undefined, generation, takesPostsAt(place.workspaceId, at));
-      return true;
+      const inReach = takesPostsAt(place.workspaceId, at);
+      try {
+        check(place, undefined, generation, inReach);
+        return { canComment: true };
+      } catch (error) {
+        if (!inReach) return { canComment: false };
+        const credentials = currentCredentials();
+        if (credentials === null) return { canComment: false, blockedBy: "signed-out" };
+        if (!joinedByAccount(shareView, credentials)) {
+          return { canComment: false, blockedBy: "another-account" };
+        }
+        throw error;
+      }
     } catch {
-      return false;
+      return { canComment: false };
     }
   }
 
