@@ -29,6 +29,7 @@ import {
   type IncomingWebhookAllowedContentType,
 } from "@dohc/workspace-contracts/incoming-webhooks";
 import { APP_BACKEND_INPUT_BYTES, appBackendLimit } from "@dohc/security-contract/app-backend";
+import { INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX } from "@dohc/workspace-contracts/relay";
 import type { RelayDatasetHost } from "./datasetHost";
 import { postIncomingWebhookNotice } from "./incomingWebhookDrain";
 import type { AutomationServer } from "./storage/automationHosts";
@@ -363,7 +364,7 @@ export function createIncomingWebhookRoutes(options: {
         })
       )
         postIncomingWebhookNotice(options.storage, {
-          noticeId: `incoming-webhook-paused:${webhookId}:${now}`,
+          noticeId: `${INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX}${webhookId}:${now}`,
           ownerUserId: resolved.ownerUserId,
           workspaceId,
           title: `Incoming webhook "${resolved.name}" paused`,

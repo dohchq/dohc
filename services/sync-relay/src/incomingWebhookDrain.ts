@@ -12,6 +12,7 @@ import {
 import { cutText } from "@dohc/workspace-contracts/names";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
+  INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX,
   NOTICE_BODY_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
 } from "@dohc/workspace-contracts/relay";
@@ -196,7 +197,9 @@ export async function drainIncomingWebhooksForWorkspace(
       noticeId:
         kind === "refused"
           ? `incoming-webhook-refused:${claimed.webhookId}:${new Date(nowMs).toISOString().slice(0, 10)}`
-          : `incoming-webhook-${kind}:${claimed.deliveryId}`,
+          : kind === "paused"
+            ? `${INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX}${claimed.deliveryId}`
+            : `incoming-webhook-failed:${claimed.deliveryId}`,
       ownerUserId: context.ownerUserId,
       workspaceId: context.workspaceId,
       title: `Incoming webhook "${sanitizeNoticeText(claimed.webhookName) || "Webhook"}" ${kind === "paused" ? "paused" : "failed to deliver"}`,

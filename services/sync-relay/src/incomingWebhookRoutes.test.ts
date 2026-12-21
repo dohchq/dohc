@@ -1052,16 +1052,18 @@ describe("incoming webhooks relay routes and drain", () => {
       const [listed] = storage.incomingWebhooks.list("ws-1");
       expect(listed?.paused).toBe(true);
       expect(listed?.pauseReason).toBe(reason);
-      // One Notice for the pause, not one per dropped delivery.
+      // One Notice for the pause, not one per dropped delivery. Its id says
+      // it is a pause, so the owner's Open goes to Settings › Automations.
       const notices = inspect(storagePath(storage), (db) =>
         db
           .prepare(
-            "SELECT title, body, target_json FROM sync_relay_notices WHERE workspace_id = ? AND recipient_user_id = ?",
+            "SELECT notice_id, title, body, target_json FROM sync_relay_notices WHERE workspace_id = ? AND recipient_user_id = ?",
           )
           .all("ws-1", "owner"),
-      ) as Array<{ title: string; body: string; target_json: string }>;
+      ) as Array<{ notice_id: string; title: string; body: string; target_json: string }>;
       expect(notices).toEqual([
         {
+          notice_id: expect.stringMatching(/^incoming-webhook-paused:/),
           title: 'Incoming webhook "Shortcut" paused',
           body,
           target_json: JSON.stringify({ path: "Leads" }),

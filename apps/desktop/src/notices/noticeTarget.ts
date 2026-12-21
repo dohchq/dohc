@@ -1,4 +1,5 @@
 import {
+  INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX,
   isAutomationControlsTarget,
   SERVER_UPDATE_REFUSED_NOTICE_PREFIX,
 } from "@dohc/workspace-contracts/relay";
@@ -35,7 +36,9 @@ export type NoticeTarget =
   | { to: "privacy-settings" }
   // Settings › Agents, with the account's personal agents. `agent` is the id
   // of the personal agent whose page opens, when the notice names one.
-  | { to: "agents-settings"; agent?: string };
+  | { to: "agents-settings"; agent?: string }
+  // Settings › Automations, where a paused incoming webhook is resumed.
+  | { to: "automations-settings" };
 
 // A Group invitation or message request is joined on the web or the phone.
 export const CHATS_INVITATION_NOTE =
@@ -84,10 +87,13 @@ export const AUTOMATION_NOTICE_KINDS: ReadonlySet<string> = new Set([
 export const opensControls = (notice: NoticeRow) =>
   notice.target !== null && isAutomationControlsTarget(notice.target);
 
-// The places a sent notice can open, which an agent's list carries too.
+// The places a sent notice can open. An agent's list carries all but a
+// settings page.
 export type SentNoticeTarget = Extract<
   NoticeTarget,
-  { to: "file" | "folder" | "chat" | "automation" | "automation-controls" }
+  {
+    to: "file" | "folder" | "chat" | "automation" | "automation-controls" | "automations-settings";
+  }
 >;
 
 /**
@@ -117,6 +123,15 @@ export function sentNoticeTarget(
     : undefined;
   const shared = place.mount !== null || place.workspace.shareView !== undefined;
   const sharedFile = shared ? (place.path ?? undefined) : undefined;
+  // The server paused one of this workspace's incoming webhooks. Its List may
+  // be gone, and only Settings › Automations resumes it.
+  if (
+    !shared &&
+    notice.store === "account" &&
+    notice.kind === "automation-failed" &&
+    notice.noticeId.startsWith(INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX)
+  )
+    return { to: "automations-settings" };
   if (controls && automation !== undefined && (!shared || sharedFile !== undefined)) {
     return {
       to: "automation-controls",

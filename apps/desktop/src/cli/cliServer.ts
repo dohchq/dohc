@@ -40,7 +40,7 @@ import type {
   IncomingWebhooksState,
 } from "@dohc/workspace-contracts/incoming-webhooks";
 import type { WorkspaceSecretMetadataResult } from "@dohc/workspace-contracts/workspace-secrets";
-import type { SentNoticeTarget } from "../notices/noticeTarget";
+import type { AgentNoticeOpens } from "../notices/agentNotices";
 import { atomicReplaceFileSync } from "../atomicReplaceFile";
 import {
   cliCapabilityId,
@@ -966,7 +966,7 @@ function cliErrorLine(error: unknown): string {
 }
 
 // A conversation a notice opens, under the ids `show` takes.
-function cliNoticeOpens(opens: SentNoticeTarget): CliNoticeOpens {
+function cliNoticeOpens(opens: AgentNoticeOpens): CliNoticeOpens {
   if (opens.to !== "chat") return opens;
   const { message, ...chat } = opens;
   return {

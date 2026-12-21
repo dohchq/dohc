@@ -504,6 +504,9 @@ export type NoticeKind = keyof typeof NOTICE_KINDS;
 export const SERVER_RUN_FAILED_NOTICE_PREFIX = "server-automation-failed:";
 export const SERVER_UPDATE_REFUSED_NOTICE_PREFIX = "server-update-refused:";
 export const SERVER_HOLD_NOTICE_PREFIX = "automation-held:";
+// The server posts its owner one when it pauses an incoming webhook, such as
+// one whose List is gone. Only Settings › Automations resumes it.
+export const INCOMING_WEBHOOK_PAUSED_NOTICE_PREFIX = "incoming-webhook-paused:";
 export type PostableNoticeKind = {
   [Kind in NoticeKind]: (typeof NOTICE_KINDS)[Kind]["recipients"] extends "relay" ? never : Kind;
 }[NoticeKind];

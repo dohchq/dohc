@@ -732,6 +732,10 @@ export function CanvasRuntimeHost(props: {
         deskRef.current?.openAgentSettings(target.agent);
         return Promise.resolve(null);
       }
+      if (target.to === "automations-settings") {
+        deskRef.current?.openCanvasSettings("automations");
+        return Promise.resolve(null);
+      }
       if (target.to === "sharing-declined") {
         return openSharingDeclined(target.versionId, target.objectId, signal);
       }
