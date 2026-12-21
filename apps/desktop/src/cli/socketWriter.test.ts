@@ -96,4 +96,36 @@ describe("admitWriter", () => {
       agentName: "Helper",
     });
   });
+
+  it("keeps another agent writing during a Room's run out of that run", () => {
+    const room = slot(
+      { dispatch: "run", room: { wireId: "wire-1", folder: "canvas-1" } },
+      "secret",
+    );
+    for (const claim of ["agent", "human"] as const) {
+      const writer = admitWriter({
+        claim,
+        connected: undefined,
+        run: undefined,
+        slot: room,
+        personId: PERSON,
+      });
+      expect(writer.actor).toBe(claim);
+      expect(writer.agent).toMatchObject({ kind: "unnamed", id: UNNAMED_AGENT_ID, runId: null });
+      expect(editOrigin(writer, "Helper")).toEqual({
+        actorOriginId: UNNAMED_AGENT_ID,
+        agentName: "Helper",
+        attribution: { actorKind: "agent", onBehalfOf: PERSON, depth: 0 },
+      });
+    }
+    // The Room's own agent proves its run and still names it.
+    const own = admitWriter({
+      claim: "agent",
+      connected: undefined,
+      run: { agentId: "codex", runId: "run-1" },
+      slot: room,
+      personId: PERSON,
+    });
+    expect(own.agent).toMatchObject({ kind: "run", id: "codex", runId: "run-1" });
+  });
 });
