@@ -930,5 +930,81 @@ describe("narrow file invalidation, reconciliation, and read coalescing", () => 
     expect(calls2).toBe(2);
     expect(d2.state(views.chats).value![0]!.unreadCount).toBe(0);
     d2.stop();
+
+    // Ordering 3: feed echo's reread ALREADY finished before markRead POST resolves.
+    const server3 = testServer();
+    const markPost3 = deferred<Answer>();
+    let calls3 = 0;
+    server3.on("POST", "/sync/ws-m3/ops/groupsFull", () => {
+      calls3 += 1;
+      return ops(calls3 === 1 ? unreadGroups : clearedGroups, calls3 === 1 ? "0.10.0" : "0.11.0");
+    });
+    server3.on("POST", "/sync/ws-m3/ops/markRead", () => markPost3.promise);
+    const feed3 = deferred<Answer>();
+    server3.on("GET", feedPath("ws-m3", "0.10.0"), () => feed3.promise);
+    server3.on("GET", feedPath("ws-m3", "0.11.0"), held);
+
+    const { data: d3 } = open(server3, "ws-m3");
+    d3.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(d3.state(views.chats).value).not.toBeNull());
+
+    const marking3 = d3.markRead("t-1", "m-2", true);
+    feed3.resolve(feed({ cursor: "0.11.0", changed: { chats: ["t-1"] } }));
+    await vi.waitFor(() => expect(calls3).toBe(2));
+    await settled();
+    markPost3.resolve(ops({ ok: true }, "0.10.0"));
+    await marking3;
+    await settled();
+    expect(calls3).toBe(2);
+    expect(d3.state(views.chats).value![0]!.unreadCount).toBe(0);
+    d3.stop();
+  });
+
+  it("refreshes an open page on journal-only live edit for its replaced objectId even while views.files is stale", async () => {
+    const server = testServer();
+    let now = "0.10.0";
+    let pageCalls = 0;
+    server.on("POST", "/sync/ws-live/ops/listFiles", ops(files(["a.md", "obj-1"]), "0.10.0"));
+    server.on("POST", "/sync/ws-live/ops/documentRead", () => {
+      pageCalls += 1;
+      if (pageCalls === 1)
+        return ops({ ok: true, path: "a.md", markdown: "# V1", objectId: "obj-1" }, now);
+      if (pageCalls === 2)
+        return ops({ ok: true, path: "a.md", markdown: "# V2", objectId: "obj-2" }, now);
+      return ops({ ok: true, path: "a.md", markdown: "# V2 Live", objectId: "obj-2" }, now);
+    });
+    const f1 = deferred<Answer>();
+    const f2 = deferred<Answer>();
+    server.on("GET", feedPath("ws-live", "0.10.0"), () => f1.promise);
+    server.on("GET", feedPath("ws-live", "0.11.0"), () => f2.promise);
+    server.on("GET", feedPath("ws-live", "0.12.1"), held);
+
+    const { data } = open(server, "ws-live");
+    const closeFiles = data.subscribe(views.files, () => {});
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# V1" }),
+    );
+    // Unsubscribe files so views.files stays stale with obj-1 while page:a.md refreshes to obj-2.
+    closeFiles();
+
+    now = "0.11.0";
+    f1.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1", "obj-2"] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({
+        markdown: "# V2",
+        objectId: "obj-2",
+      }),
+    );
+
+    // Journal-only live edit on obj-2 must refresh page:a.md even though stale views.files still lists obj-1.
+    now = "0.12.1";
+    f2.resolve(feed({ cursor: "0.12.1", changed: { pages: ["obj-2"] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# V2 Live" }),
+    );
+    expect(pageCalls).toBe(3);
+    data.stop();
   });
 });

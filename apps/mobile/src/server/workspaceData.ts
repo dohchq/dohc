@@ -108,7 +108,6 @@ export interface Known {
   readonly groupsByThread?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Object IDs changed in the feed since `files` was read, or null when conservative full invalidation is required. */
   readonly changedFileIdsSinceFiles?: ReadonlySet<string> | null;
-  readonly changedFilesSet?: ReadonlySet<string>;
   readonly changedPagesSet?: ReadonlySet<string>;
   readonly changedChatsSet?: ReadonlySet<string>;
 }
@@ -531,10 +530,14 @@ export const views = {
           if (changedSince.has(file.objectId)) return true;
         }
         if (changes.pages !== undefined) {
-          if (changes.pages.length === 0 || !file) return true;
+          if (changes.pages.length === 0) return true;
+          const objectId =
+            value?.kind === "page" && value.objectId !== undefined
+              ? value.objectId
+              : file?.objectId;
+          if (!objectId) return true;
           const pagesSet = known.changedPagesSet;
-          if (pagesSet ? pagesSet.has(file.objectId) : changes.pages.includes(file.objectId))
-            return true;
+          if (pagesSet ? pagesSet.has(objectId) : changes.pages.includes(objectId)) return true;
         }
         return false;
       },
@@ -609,6 +612,8 @@ export interface LazyCached {
 export interface ReadCache {
   entries(scope: string): readonly Cached[];
   lazyEntries?(scope: string): readonly LazyCached[];
+  /** Whether `viewId` still has lazy metadata tracked on disk for `scope`. */
+  hasLazy?(scope: string, viewId: string): boolean;
   /** The scope's persisted/in-memory feed watermark, or null when none is safe to use. */
   watermark?(scope: string): string | null;
   /** Updates the scope's feed watermark atomically with any queued cache invalidations/saves. */
@@ -778,6 +783,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
   const cache: ReadCache = {
     entries: (scope) => [...(scopes.get(scope)?.values() ?? [])],
     lazyEntries: (scope) => [...(lazyScopes.get(scope)?.values() ?? [])],
+    hasLazy: (scope, viewId) => lazyScopes.get(scope)?.has(viewId) ?? false,
     watermark: (scope) => watermarks.get(scope) ?? null,
     setWatermark(scope, nextCursor) {
       if (files && !watermarkEligible.has(scope)) return;
@@ -1263,6 +1269,13 @@ export function createWorkspaceData(options: {
     const found = clearing.get(threadId);
     if (found?.messageId !== messageId) return;
     found.taken = true;
+    const stillUnreadNow =
+      chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0) ?? true;
+    if (!stillUnreadNow) {
+      clearing.delete(threadId);
+      showChats();
+      return;
+    }
     const chatsEntry = entries.get(views.chats.id);
     const inFlight = chatsEntry?.inFlight;
     if (inFlight) {
@@ -1306,14 +1319,16 @@ export function createWorkspaceData(options: {
       const target = entries.get(cached.view.id);
       const value = received(cached.view, cached.value);
       if (target) {
+        const stale = target.stale || cached.stale;
         target.onDisk = false;
         target.state = {
           ...target.state,
           value,
           fromCache: true,
-          ...(cached.stale ? { stale: true } : {}),
+          ...(stale ? { stale: true } : {}),
         };
-        target.stale = cached.stale;
+        target.stale = stale;
+        if (stale && !cached.stale) cache.markStale?.(scope, cached.view.id);
         target.cursor = cached.cursor;
         target.prefetched = cached.prefetched;
         shown(target);
@@ -1342,8 +1357,10 @@ export function createWorkspaceData(options: {
       const target = entries.get(meta.view.id);
       if (target) {
         if (target.state.value === null) {
+          const stale = target.stale || meta.stale;
           target.onDisk = true;
-          target.stale = meta.stale;
+          target.stale = stale;
+          if (stale && !meta.stale) cache.markStale?.(scope, meta.view.id);
           target.cursor = meta.cursor;
           target.prefetched = meta.prefetched;
         }
@@ -1393,7 +1410,7 @@ export function createWorkspaceData(options: {
   seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? [], cache.watermark?.(scope) ?? null);
 
   function hydrateTarget(target: Entry): boolean {
-    if (!target.onDisk || target.hydrating) return Boolean(target.hydrating);
+    if (!target.onDisk || target.hydrating || target.inFlight) return Boolean(target.hydrating);
     const pending = cache.hydrate?.(scope, target.view.id);
     if (!pending) {
       target.onDisk = false;
@@ -1407,8 +1424,8 @@ export function createWorkspaceData(options: {
       if (stopped) return;
       // A newer network read, replace, or drop already superseded this disk hydration.
       if (!target.onDisk || target.state.value !== null) return;
-      target.onDisk = false;
       if (hydrated) {
+        target.onDisk = false;
         target.stale = target.stale || hydrated.stale;
         target.cursor = hydrated.cursor;
         target.prefetched = hydrated.prefetched;
@@ -1430,6 +1447,8 @@ export function createWorkspaceData(options: {
           void read(target);
         return;
       }
+      // Preserve onDisk when lazy metadata survived a transient SQLite read failure so feed guards still apply.
+      target.onDisk = cache.hasLazy?.(scope, target.view.id) ?? false;
       if (
         target.listeners.size > 0 &&
         live() &&
@@ -1446,6 +1465,7 @@ export function createWorkspaceData(options: {
   // every view shows as loading and nothing reads from the server; then each open view without a fresh value reads
   // (hydrating from disk first if present), and the feed starts from the cursors of what the file held.
   let restoring = false;
+  const pendingInvalidations = new Map<string, { readonly view: View<unknown>; drop: boolean }>();
   const restored = cache.restore(scope);
   if (restored) {
     restoring = true;
@@ -1458,6 +1478,30 @@ export function createWorkspaceData(options: {
         cache.lazyEntries?.(scope) ?? [],
         cache.watermark?.(scope) ?? null,
       );
+      if (pendingInvalidations.size > 0) {
+        const queuedInvalidations = [...pendingInvalidations.values()];
+        pendingInvalidations.clear();
+        for (const { view, drop } of queuedInvalidations) {
+          if (cache.markStale) cache.markStale(scope, view.id);
+          else {
+            const cached = cache.get(scope, view.id);
+            if (cached) cache.set(scope, { ...cached, stale: true });
+          }
+          const target = entries.get(view.id);
+          if (!target) continue;
+          if (drop) {
+            target.onDisk = false;
+            target.hydrating = false;
+            if (target.listeners.size === 0) {
+              forget(target);
+              entries.delete(view.id);
+              continue;
+            }
+          }
+          target.stale = true;
+          if (!target.state.stale) target.state = { ...target.state, stale: true };
+        }
+      }
       for (const target of entries.values()) {
         if (target.listeners.size > 0 && target.onDisk && hydrateTarget(target)) continue;
         if (
@@ -1614,7 +1658,6 @@ export function createWorkspaceData(options: {
         if (clearing.get(threadId) === found) clearing.delete(threadId);
     };
     if (!isAhead) {
-      target.onDisk = false;
       target.hydrating = false;
       set(target, { ...target.state, loading: true });
     }
@@ -2002,7 +2045,6 @@ export function createWorkspaceData(options: {
       ...(filesValue ? { filesByPath: filesByPathOf(filesValue) } : {}),
       ...(chatsValue ? { groupsByThread: groupsByThreadOf(chatsValue) } : {}),
       changedFileIdsSinceFiles: filesChangedSinceRead,
-      ...(answer.changed.files ? { changedFilesSet: new Set(answer.changed.files) } : {}),
       ...(answer.changed.pages ? { changedPagesSet: new Set(answer.changed.pages) } : {}),
       ...(answer.changed.chats ? { changedChatsSet: new Set(answer.changed.chats) } : {}),
     };
@@ -2106,6 +2148,10 @@ export function createWorkspaceData(options: {
     },
     invalidate(view, drop = false) {
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));
+      if (restoring) {
+        const prior = pendingInvalidations.get(view.id);
+        pendingInvalidations.set(view.id, { view, drop: drop || Boolean(prior?.drop) });
+      }
       const target = entries.get(view.id);
       if (cache.markStale) cache.markStale(scope, view.id);
       else {

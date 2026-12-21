@@ -141,7 +141,10 @@ export function createCacheRows(
 
   /** The last change asked for, which settles after every one before it. */
   let last: Promise<void> = Promise.resolve();
-  const runChange = (body: (sql: Sql) => Promise<unknown>): Promise<boolean> => {
+  const runChange = (
+    body: (sql: Sql) => Promise<unknown>,
+    onFailure?: () => void,
+  ): Promise<boolean> => {
     const ok = store
       .transaction(async (sql) => {
         try {
@@ -155,6 +158,7 @@ export function createCacheRows(
         () => true,
         () => {
           forget();
+          onFailure?.();
           return false;
         },
       );
@@ -311,79 +315,81 @@ export function createCacheRows(
     if (batch.length === 0) return last;
     const committed = new Set<string>();
     const rollbacks: (() => void)[] = [];
-    return runChange(async (sql) => {
-      await flushTouched(sql);
-      // Allocate each new order strictly above the persisted maximum only when at least one scope upserts views.
-      let seq: number | null = top;
-      const batchViews = new Set<string>();
-      let hadViews = false;
-      for (const { scope, job } of batch) {
-        const usedAt = now();
-        const { views, staleIds = [], watermark, onRollback } = job.dirty();
-        if (onRollback) rollbacks.push(onRollback);
-        const onDisk = views.length > 0 ? await storedViews(sql, scope) : null;
-        if (views.length > 0) {
-          hadViews = true;
-          seq ??= await topOrder(sql);
-        }
-        for (const view of views) {
-          batchViews.add(view.id);
-          const part = jsonOf(view, scopeMaxBytes, known);
-          if (!part || part.bytes > scopeMaxBytes) {
-            await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [
-              scope,
-              view.id,
-            ]);
-            onDisk?.delete(view.id);
-            continue;
+    return runChange(
+      async (sql) => {
+        await flushTouched(sql);
+        // Allocate each new order strictly above the persisted maximum only when at least one scope upserts views.
+        let seq: number | null = top;
+        const batchViews = new Set<string>();
+        let hadViews = false;
+        for (const { scope, job } of batch) {
+          const usedAt = now();
+          const { views, staleIds = [], watermark, onRollback } = job.dirty();
+          if (onRollback) rollbacks.push(onRollback);
+          const onDisk = views.length > 0 ? await storedViews(sql, scope) : null;
+          if (views.length > 0) {
+            hadViews = true;
+            seq ??= await topOrder(sql);
           }
-          await upsertViewRow(sql, scope, view, part, ++seq!);
-          onDisk?.set(view.id, {
-            bytes: part.bytes,
-            listing: LISTING_VIEW_IDS.has(view.id),
-            order: seq!,
-          });
-        }
-        if (staleIds.length === 1) {
-          await sql.run(
-            "UPDATE view_rows SET stale = 1 WHERE scope = ? AND view_id = ? AND stale = 0",
-            [scope, staleIds[0]!],
-          );
-        } else if (staleIds.length > 1) {
-          await sql.run(
-            "UPDATE view_rows SET stale = 1 WHERE scope = ? AND stale = 0 AND view_id IN (SELECT value FROM json_each(?))",
-            [scope, JSON.stringify(staleIds)],
-          );
-        }
-        let scopeHasRows: boolean | null = null;
-        if (onDisk) {
-          await trimScope(sql, scope, usedAt, onDisk);
-          scopeHasRows = onDisk.size > 0;
-        }
-        if (watermark === null) {
-          await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
-        } else if (watermark !== undefined) {
-          const hasScope =
-            scopeHasRows ??
-            (await sql.all("SELECT 1 FROM scopes WHERE scope = ?", [scope])).length > 0;
-          if (hasScope) {
+          for (const view of views) {
+            batchViews.add(view.id);
+            const part = jsonOf(view, scopeMaxBytes, known);
+            if (!part || part.bytes > scopeMaxBytes) {
+              await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [
+                scope,
+                view.id,
+              ]);
+              onDisk?.delete(view.id);
+              continue;
+            }
+            await upsertViewRow(sql, scope, view, part, ++seq!);
+            onDisk?.set(view.id, {
+              bytes: part.bytes,
+              listing: LISTING_VIEW_IDS.has(view.id),
+              order: seq!,
+            });
+          }
+          if (staleIds.length === 1) {
             await sql.run(
-              "INSERT INTO lists (scope, value) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET value = excluded.value",
-              [watermarkKey(scope), watermark],
+              "UPDATE view_rows SET stale = 1 WHERE scope = ? AND view_id = ? AND stale = 0",
+              [scope, staleIds[0]!],
             );
-          } else {
+          } else if (staleIds.length > 1) {
+            await sql.run(
+              "UPDATE view_rows SET stale = 1 WHERE scope = ? AND stale = 0 AND view_id IN (SELECT value FROM json_each(?))",
+              [scope, JSON.stringify(staleIds)],
+            );
+          }
+          let scopeHasRows: boolean | null = null;
+          if (onDisk) {
+            await trimScope(sql, scope, usedAt, onDisk);
+            scopeHasRows = onDisk.size > 0;
+          }
+          if (watermark === null) {
             await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+          } else if (watermark !== undefined) {
+            const hasScope =
+              scopeHasRows ??
+              (await sql.all("SELECT 1 FROM scopes WHERE scope = ?", [scope])).length > 0;
+            if (hasScope) {
+              await sql.run(
+                "INSERT INTO lists (scope, value) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET value = excluded.value",
+                [watermarkKey(scope), watermark],
+              );
+            } else {
+              await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+            }
           }
         }
-      }
-      if (seq !== null) top = seq;
-      if (hadViews) await trimTotal(sql);
-      for (const id of batchViews) committed.add(id);
-    }).then((ok) => {
-      if (!ok) {
+        if (seq !== null) top = seq;
+        if (hadViews) await trimTotal(sql);
+        for (const id of batchViews) committed.add(id);
+      },
+      () => {
         for (const rollback of rollbacks) rollback();
-        return;
-      }
+      },
+    ).then((ok) => {
+      if (!ok) return;
       for (const viewId of committed) {
         const set = writeListeners.get(viewId);
         if (set) for (const listener of [...set]) listener();
@@ -413,6 +419,20 @@ export function createCacheRows(
         const deleted = await runChange(async (sql) => {
           await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [scope, viewId]);
           stored.get(scope)?.delete(viewId);
+          const [summary] = await sql.all(
+            "SELECT COUNT(*) AS cnt, COALESCE(SUM(bytes), 0) AS bytes FROM view_rows WHERE scope = ?",
+            [scope],
+          );
+          if (Number(summary?.cnt ?? 0) === 0) {
+            await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+            await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+            stored.delete(scope);
+          } else {
+            await sql.run("UPDATE scopes SET bytes = ? WHERE scope = ?", [
+              Number(summary?.bytes ?? 0),
+              scope,
+            ]);
+          }
         });
         return deleted ? { status: "corrupt" } : { status: "error" };
       }
