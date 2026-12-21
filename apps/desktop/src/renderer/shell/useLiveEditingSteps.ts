@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from "react";
-import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import type { OwnerLiveQuarantine, SyncStatusResult } from "../../ipc/bridgeContract";
 import { namedList } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { queueHoldsNote } from "../fileViewHost";
@@ -86,10 +86,11 @@ export function useLiveEditingSteps(input: {
       });
   }, [workspaceId]);
   retryLiveDeliveryRef.current = retryLiveDelivery;
-  // Each workspace's live-editing steps, with the last status read started
-  // before each ended. A click is dropped while its step runs and until a
-  // status read started after it is answered, so it cannot act on rows the
-  // step already changed.
+  // Each workspace's live-editing steps and the pages they act on, with the
+  // last status read started before each ended. A click is dropped while its
+  // step, or another step on one of its pages, runs, and until a status read
+  // started after it is answered, so it cannot act on rows a step already
+  // changed.
   const liveSteps = useRef(new Map<string, number>());
   const tryLiveAgain = useCallback(
     (
@@ -98,16 +99,25 @@ export function useLiveEditingSteps(input: {
       none: string,
       again: () => void,
       couldNot = "dohc could not start live editing for",
+      rows: readonly OwnerLiveQuarantine[] = [],
     ) => {
-      const running = `${workspaceId}\0${step}`;
-      const ended = liveSteps.current.get(running);
-      if (ended !== undefined && latest.current.statusReads.counts.answered <= ended) return;
-      liveSteps.current.set(running, Infinity);
+      const running = [step, ...rows.map((row) => `page:${row.objectId}`)].map(
+        (held) => `${workspaceId}\0${held}`,
+      );
+      const answered = latest.current.statusReads.counts.answered;
+      if (
+        running.some((held) => {
+          const ended = liveSteps.current.get(held);
+          return ended !== undefined && answered <= ended;
+        })
+      )
+        return;
+      for (const held of running) liveSteps.current.set(held, Infinity);
       const reportHere = () => (latest.current.workspaceId === workspaceId ? latest.current : null);
       void run(workspaceId)
         .finally(() => {
           const reads = latest.current.statusReads;
-          liveSteps.current.set(running, reads.counts.started);
+          for (const held of running) liveSteps.current.set(held, reads.counts.started);
           return reads.readAgain();
         })
         .then(
@@ -135,19 +145,19 @@ export function useLiveEditingSteps(input: {
     [workspaceId],
   );
   const retryRefused = useCallback(
-    (path?: string) =>
+    (path?: string) => {
+      const rows = refusedRef.current.filter((row) => path === undefined || row.path === path);
       tryLiveAgain(
         `retry:${path ?? ""}`,
-        (id) =>
-          retryRefusedEdits(
-            id,
-            refusedRef.current.filter((row) => path === undefined || row.path === path),
-          ),
+        (id) => retryRefusedEdits(id, rows),
         path === undefined
           ? "No page in this workspace can try live editing again now."
           : "This page has no edits to retry right now.",
         () => retryRefused(path),
-      ),
+        undefined,
+        rows,
+      );
+    },
     [tryLiveAgain],
   );
   const retryAllRefused = useCallback(() => retryRefused(), [retryRefused]);
@@ -160,6 +170,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace can stop live editing now.",
         () => stopRefused(),
         "dohc could not stop live editing for",
+        refusedRef.current,
       ),
     [tryLiveAgain],
   );
@@ -171,6 +182,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace has kept edits to write now.",
         () => writeUnwritten(),
         "dohc could not write the kept edits for",
+        unwrittenRef.current,
       ),
     [tryLiveAgain],
   );
@@ -182,6 +194,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace has kept edits to save now.",
         () => copyUnwritten(),
         "dohc could not save a copy of the kept edits for",
+        unwrittenRef.current,
       ),
     [tryLiveAgain],
   );
