@@ -1077,3 +1077,58 @@ describe("shareViewIdentitySelector", () => {
     }
   });
 });
+
+describe("incremental refresh and batched pending recovery", () => {
+  it("skips store.readTextFile on unchanged tracked files and clears multiple pending paths in one batch", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-batch-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    const paths = ["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"];
+    for (const path of paths) relay.addWrite(path, `body of ${path}\n`);
+    await refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+
+    const baseStore = harness.openStore({ workspaceId: WORKSPACE, rootPath: rootDir });
+    const readTextFileSpy = vi.spyOn(baseStore, "readTextFile");
+    try {
+      // Unchanged tracked-ordinary files match listTextFileMetadata sha256 without invoking store.readTextFile.
+      const unchanged = await captureStandaloneShareViewRefresh({
+        rootDir,
+        workspaceId: WORKSPACE,
+        store: baseStore,
+        pinnedSelector: { paths: ["docs"], versionId: null, access: "view" },
+        shareId: SHARE_ID,
+        ended: false,
+      });
+      expect(unchanged).toMatchObject({
+        ok: true,
+        captured: { capturedPaths: 0, repairedPaths: 0 },
+      });
+      expect(readTextFileSpy).not.toHaveBeenCalled();
+
+      // Mark all 4 paths pending and verify all 4 clear in a single batched write/remove.
+      const recDir = join(rootDir, ".dohc", "local", "share-refresh");
+      await mkdir(recDir, { recursive: true, mode: 0o700 });
+      await chmod(recDir, 0o700);
+      await writeFile(
+        join(recDir, "pending-materialization.json"),
+        JSON.stringify({ counts: Object.fromEntries(paths.map((p) => [p, 1])) }),
+        { mode: 0o600 },
+      );
+
+      const recovered = await captureStandaloneShareViewRefresh({
+        rootDir,
+        workspaceId: WORKSPACE,
+        store: baseStore,
+        pinnedSelector: { paths: ["docs"], versionId: null, access: "view" },
+        shareId: SHARE_ID,
+        ended: false,
+      });
+      expect(recovered).toMatchObject({ ok: true, captured: { repairedPaths: 4 } });
+      await expect(lstat(join(recDir, "pending-materialization.json"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await baseStore.close();
+    }
+  });
+});

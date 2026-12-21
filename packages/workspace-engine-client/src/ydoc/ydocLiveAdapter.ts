@@ -282,6 +282,68 @@ export interface LargeSeedReading {
   maxBytes: number;
 }
 
+const DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL = Symbol.for(
+  "dohc.workspaceEngineClient.defaultRichdocSeedBuilder",
+);
+// Notes below ~32 KiB seed in under one frame (~15 ms) synchronously on main,
+// avoiding cold worker startup and FIFO queue head-of-line delay while holding
+// the daemon lease.
+export const DEFAULT_RICHDOC_WORKER_SEED_MIN_CHARS = 32_768;
+
+type RichdocSeedWorkerError = {
+  readonly seedError: "note-does-not-fit" | "response-mismatch";
+  readonly message: string;
+};
+
+type DefaultRichdocSeedBuilder = (
+  markdown: string,
+  clients: SeedClients,
+) => Promise<Uint8Array | RichdocSeedWorkerError>;
+
+type GlobalSeedSlot = typeof globalThis & {
+  [DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL]?: DefaultRichdocSeedBuilder;
+};
+
+/**
+ * Registers the process-wide off-main-thread richdoc seed builder used for
+ * large local note opens (`>= DEFAULT_RICHDOC_WORKER_SEED_MIN_CHARS`) when
+ * `buildExactRichdocSeed` is not passed. Returns an identity-safe disposer.
+ */
+export function registerDefaultRichdocSeedBuilder(builder: DefaultRichdocSeedBuilder): () => void {
+  const slot = globalThis as GlobalSeedSlot;
+  if (
+    slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] !== undefined &&
+    slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] !== builder
+  ) {
+    throw new Error("A default richdoc seed builder is already registered.");
+  }
+  slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] = builder;
+  return () => {
+    if (slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] === builder) {
+      delete slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL];
+    }
+  };
+}
+
+async function resolveDefaultRichdocSeed(
+  markdown: string,
+  clients: SeedClients,
+): Promise<Uint8Array> {
+  if (markdown.length < DEFAULT_RICHDOC_WORKER_SEED_MIN_CHARS) {
+    return buildRichdocSeed(markdown, clients);
+  }
+  const builder = (globalThis as GlobalSeedSlot)[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL];
+  if (!builder) {
+    return buildRichdocSeed(markdown, clients);
+  }
+  const result = await builder(markdown, clients);
+  if (result instanceof Uint8Array) return result;
+  if (result.seedError === "note-does-not-fit") {
+    throw new NoteDoesNotFitError();
+  }
+  throw new YdocAdapterError("response-mismatch", result.message);
+}
+
 /**
  * A file's seed keeps its short links and escaped punctuation, under the client for the shape it
  * takes. Reading the file to choose is part of the build, so a relay that builds seeds in an
@@ -629,6 +691,13 @@ export class YdocAdapterSession {
   applySeedUpdate(update: Uint8Array): Promise<YdocRecordUpdateResult | undefined> {
     if (this.lineage !== "absent" || this.seedReserved) {
       throw new YdocAdapterError("seed-not-permitted", "The session already has existing lineage.");
+    }
+    this.assertOpen();
+    if (this.installs !== 0) {
+      throw new YdocAdapterError(
+        "seed-not-permitted",
+        "The session received remote state while preparing its seed.",
+      );
     }
     this.seedReserved = true;
     try {
@@ -1661,7 +1730,9 @@ export class YdocLiveAdapter {
             seedClientId: result.seedClientId,
             reshapedSeedClientId: result.reshapedSeedClientId,
           };
-          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clients);
+          update = input.buildExactRichdocSeed
+            ? await input.buildExactRichdocSeed(seedContent, clients)
+            : await resolveDefaultRichdocSeed(seedContent, clients);
         }
         await session.applySeedUpdate(update);
         session.initialUpdate = Y.encodeStateAsUpdate(session.doc);

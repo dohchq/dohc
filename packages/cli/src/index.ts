@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { enableCompileCache } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+try {
+  enableCompileCache?.();
+} catch {
+  // Best-effort compile cache; ignore restricted cache directories.
+}
 import { parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
@@ -21,7 +28,7 @@ import {
   type DeclaredWriteVerb,
 } from "./protocol";
 import { renderCliResult } from "./render";
-import { renderLocalResult, runLocalCommand, type LocalCommand } from "./local";
+import type { LocalCommand } from "./local";
 import { MEMBERS_REFUSED, membersWordsForCli } from "./members";
 import { readPassword, readStdinText } from "./stdin";
 import {
@@ -826,6 +833,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       parsedCommand.verb === "automationValidate" ||
       parsedCommand.verb === "workspaceInfo"
     ) {
+      const { renderLocalResult, runLocalCommand } = await import("./local");
       const result = await runLocalCommand(parsedCommand, options.cwd ?? process.cwd(), {
         ...options.client,
         env,

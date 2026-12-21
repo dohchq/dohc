@@ -12,8 +12,11 @@ import {
 } from "../live/daemonLiveAdapter";
 import type { JsonValue, Request, Response } from "../protocol";
 import {
+  buildRichdocSeed,
+  DEFAULT_RICHDOC_WORKER_SEED_MIN_CHARS,
   ENGINE_DELIVERED_ORIGIN,
   IllFormedUtf16EditError,
+  registerDefaultRichdocSeedBuilder,
   RemoteYdocApplyError,
   YDOC_OPEN_DEADLINE_MS,
   YdocOpenTimedOutError,
@@ -2872,5 +2875,160 @@ describe("a keyed write the busy engine refused", () => {
     await provider.close({ settle: false });
     expect(keys).toEqual(["claim/1/0", "claim/1/0", "claim/1/1"]);
     expect(engine.recordedUpdates.length - before).toBe(1);
+  });
+});
+
+describe("off-main-thread default richdoc seed builder", () => {
+  const LARGE_NOTE =
+    "# Large Note\n\n" +
+    Array.from(
+      { length: 500 },
+      (_, i) => `Paragraph ${i} keeps the document well past the worker offload threshold.`,
+    ).join("\n\n") +
+    "\n";
+
+  it("offloads large notes without setting requireExactSeed, and keeps small notes synchronous", async () => {
+    expect(LARGE_NOTE.length).toBeGreaterThanOrEqual(DEFAULT_RICHDOC_WORKER_SEED_MIN_CHARS);
+    const engine = new YdocLoopbackEngine();
+    const openParams: Array<Record<string, unknown>> = [];
+    const transport: EngineTransport = {
+      ...forwardYdocBlobEgress(engine),
+      onEvent: (handler) => engine.onEvent(handler),
+      sendRequest(request) {
+        if (request.method === YDOC_METHOD.open) {
+          openParams.push(request.params as Record<string, unknown>);
+        }
+        return engine.sendRequest(request);
+      },
+    };
+    const builder = vi.fn(
+      async (markdown: string, clients: Parameters<typeof buildRichdocSeed>[1]) =>
+        buildRichdocSeed(markdown, clients),
+    );
+    const disposeBuilder = registerDefaultRichdocSeedBuilder(builder);
+    try {
+      // Refuses a second live registration while one is active.
+      expect(() => registerDefaultRichdocSeedBuilder(async () => new Uint8Array())).toThrow(
+        /already registered/,
+      );
+
+      const adapter = new YdocLiveAdapter(transport);
+      try {
+        engine.seedFile({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "small.md",
+          content: "# Small\n\nUnder threshold.\n",
+          contentKind: "richdoc",
+        });
+        const small = await adapter.openSession({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "small.md",
+          contentKind: "richdoc",
+        });
+        expect(builder).not.toHaveBeenCalled();
+        expect(openParams.at(-1)?.requireExactSeed).toBeUndefined();
+        await small.close({ settle: false });
+
+        engine.seedFile({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "large.md",
+          content: LARGE_NOTE,
+          contentKind: "richdoc",
+        });
+        const large = await adapter.openSession({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "large.md",
+          contentKind: "richdoc",
+        });
+        expect(builder).toHaveBeenCalledTimes(1);
+        expect(openParams.at(-1)?.requireExactSeed).toBeUndefined();
+        expect(ydocProjection.yDocToMarkdown(large.doc)).toBe(LARGE_NOTE);
+        await large.close({ settle: false });
+      } finally {
+        adapter.dispose();
+      }
+    } finally {
+      disposeBuilder();
+    }
+  });
+
+  it("maps typed worker seed errors, releases the session lease, and rejects interleaved remote invalidation", async () => {
+    const engine = new YdocLoopbackEngine();
+    engine.seedFile({
+      workspace: WORKSPACE,
+      versionId: VERSION,
+      path: "unfit.md",
+      content: LARGE_NOTE,
+      contentKind: "richdoc",
+    });
+
+    // 1. note-does-not-fit error maps to YdocAdapterError("note-does-not-fit") and releases lease.
+    let disposeBuilder = registerDefaultRichdocSeedBuilder(async () => ({
+      seedError: "note-does-not-fit",
+      message: "note-does-not-fit",
+    }));
+    const adapter = new YdocLiveAdapter(engine);
+    try {
+      await expect(
+        adapter.openSession({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "unfit.md",
+          contentKind: "richdoc",
+        }),
+      ).rejects.toMatchObject({ name: "YdocAdapterError", code: "note-does-not-fit" });
+      disposeBuilder();
+
+      // Lease was released: a subsequent open succeeds.
+      disposeBuilder = registerDefaultRichdocSeedBuilder(async () => {
+        throw new Error("worker timed out");
+      });
+      await expect(
+        adapter.openSession({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: "unfit.md",
+          contentKind: "richdoc",
+        }),
+      ).rejects.toThrow("worker timed out");
+      disposeBuilder();
+
+      // 2. Async interleaving: remote invalidation arriving while worker seed runs stops seed application.
+      let releaseSeed!: (update: Uint8Array) => void;
+      const seedStarted = new Promise<void>((resolve) => {
+        disposeBuilder = registerDefaultRichdocSeedBuilder(async (markdown, clients) => {
+          resolve();
+          return await new Promise<Uint8Array>((done) => {
+            releaseSeed = () => done(buildRichdocSeed(markdown, clients));
+          });
+        });
+      });
+
+      const opening = adapter.openSession({
+        workspace: WORKSPACE,
+        versionId: VERSION,
+        path: "unfit.md",
+        contentKind: "richdoc",
+      });
+      await seedStarted;
+      // Deliver a resyncRequired event on the active open session before the seed returns.
+      const sessionId = [...engine.activeSessionIds()][0]!;
+      engine.emitEvent({
+        name: YDOC_EVENT.remoteUpdate,
+        seq: 1,
+        sessionGeneration: 1,
+        payload: { sessionId, resyncRequired: true },
+      });
+      releaseSeed(new Uint8Array());
+      await expect(opening).rejects.toBeInstanceOf(YdocResyncNeededError);
+      expect(engine.activeSessionIds()).toEqual([]);
+    } finally {
+      disposeBuilder();
+      adapter.dispose();
+    }
   });
 });

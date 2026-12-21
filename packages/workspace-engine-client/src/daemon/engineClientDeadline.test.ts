@@ -28,6 +28,7 @@ process.stdin.on("data", bytes => {
       const release = net.createServer(socket => {socket.destroy(); release.close(); process.stdin.resume();});
       release.listen(0, "127.0.0.1", () => send({type: "response", id: envelope.id, result: {port: release.address().port}}));
     }
+    else if (envelope.type === "request" && envelope.method === "echo") send({type: "response", id: envelope.id, result: {deadlineMs: envelope.deadlineMs, params: envelope.params}});
     else if (envelope.type === "request") send({type: "response", id: envelope.id, result: {answered: true}});
   }
 });`;
@@ -114,4 +115,33 @@ it("fails a sent request with no reply as sent", async () => {
     name: "EngineRequestDeadlineError",
     unsent: false,
   });
+});
+
+it("snapshots params before queueing and adjusts remaining deadlineMs without reparsing", async () => {
+  const client = await engine();
+  const held = await ask(client, "hold", 10_000);
+  const { port } = held.result as { port: number };
+  const large = client.sendRequest({
+    id: ++id,
+    method: "answer",
+    params: { filler: "x".repeat(4_000_000) },
+    deadlineMs: 10_000,
+  });
+  large.catch(() => {});
+  const mutableParams = { tag: "before-mutation" };
+  const queued = client.sendRequest({
+    id: ++id,
+    method: "echo",
+    params: mutableParams,
+    deadlineMs: 10_000,
+  });
+  mutableParams.tag = "mutated-after-send";
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await once(connect(port, "127.0.0.1"), "close");
+  await expect(large).resolves.toMatchObject({ result: { answered: true } });
+  const reply = await queued;
+  const echoed = reply.result as { deadlineMs: number; params: { tag: string } };
+  expect(echoed.params.tag).toBe("before-mutation");
+  expect(echoed.deadlineMs).toBeGreaterThan(0);
+  expect(echoed.deadlineMs).toBeLessThan(10_000);
 });

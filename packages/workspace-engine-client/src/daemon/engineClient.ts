@@ -2208,7 +2208,18 @@ export class EngineClient implements EngineTransport {
     // nothing; the engine would ignore the flag anyway.
     const progress = onProgress !== undefined && this.reportsProgress();
     const envelope = requestEnvelope(request, wireId, progress);
-    const serializedEnvelope = JSON.stringify(envelope);
+    let serializedPrefix: string | null = null;
+    let serializedEnvelope: string;
+    if (ordinary && expiresAt !== null) {
+      const { deadlineMs: _deadlineMs, ...withoutDeadline } = envelope as Request & {
+        type: "request";
+        deadlineMs: number | null;
+      };
+      serializedPrefix = JSON.stringify(withoutDeadline).slice(0, -1);
+      serializedEnvelope = `${serializedPrefix},"deadlineMs":${JSON.stringify(deadlineMs)}}`;
+    } else {
+      serializedEnvelope = JSON.stringify(envelope);
+    }
     const encodedRequest = Buffer.byteLength(serializedEnvelope, "utf8");
     if (encodedRequest > this.maxFrameBytes) {
       return Promise.reject(
@@ -2347,10 +2358,11 @@ export class EngineClient implements EngineTransport {
             expire(true);
             throw new EngineRequestDeadlineError(wireId, request.method, deadlineMs!, true);
           }
-          if (ordinary) {
-            const captured = JSON.parse(serializedEnvelope) as Request;
-            captured.deadlineMs = Math.min(deadlineMs!, remaining);
-            payload = JSON.stringify(captured);
+          if (ordinary && serializedPrefix !== null) {
+            const effectiveDeadline = Math.min(deadlineMs!, remaining);
+            if (effectiveDeadline !== deadlineMs!) {
+              payload = `${serializedPrefix},"deadlineMs":${effectiveDeadline}}`;
+            }
           }
         }
         const frame = encodeFrame(

@@ -238,6 +238,7 @@ function containedTarget(rootDir: string, relativePath: string): string {
 async function healTamperedProjectionPath(
   realRoot: string,
   relativePath: string,
+  verifiedDirs?: Set<string>,
 ): Promise<string | null> {
   if (classifyEngineFilePath(relativePath).kind !== "tracked") return null;
   const containedRoot = resolve(realRoot);
@@ -245,6 +246,8 @@ async function healTamperedProjectionPath(
   const segments = relativePath.split("/");
   for (let index = 0; index < segments.length; index += 1) {
     current = resolve(current, segments[index]!);
+    const isAncestor = index < segments.length - 1;
+    if (isAncestor && verifiedDirs?.has(current)) continue;
     if (!isInside(containedRoot, current)) return null;
     const stat = await lstat(current).catch(() => null);
     if (stat === null) return null;
@@ -252,9 +255,9 @@ async function healTamperedProjectionPath(
       await rm(current, { force: true });
       return null;
     }
-    const isAncestor = index < segments.length - 1;
-    if (isAncestor && !stat.isDirectory()) {
-      return relativePath;
+    if (isAncestor) {
+      if (!stat.isDirectory()) return relativePath;
+      verifiedDirs?.add(current);
     }
   }
   return null;
@@ -447,6 +450,11 @@ async function materializeSharedViewPaths(
     return null;
   }
   const main = await store.ensureMainVersion({ workspaceId });
+  for (const change of changedPaths) {
+    trackedDiskFingerprints.delete(
+      trackedFingerprintKey(realRoot, workspaceId, main.id, change.path),
+    );
+  }
   // The view's live paths, grouped by how a disk that ignores case or Unicode
   // normalization names them. Read once, at the first delete that needs them.
   let aliases: Map<string, string[]> | undefined;
@@ -1346,15 +1354,75 @@ export async function readSharedViewProjectionDebt(
 
 type IncomingPathState = "absent" | "file" | "non-file";
 
-async function inspectIncomingPath(resolvedTarget: string): Promise<IncomingPathState> {
+// Bounded stat-fingerprint cache for unchanged tracked-ordinary files. Only
+// entries whose mtime and ctime are at least RACY_STAT_WINDOW_NS older than
+// verification time are cached, so same-tick in-place writes always miss.
+const TRACKED_DISK_CACHE_MAX_ENTRIES = 8_192;
+const RACY_STAT_WINDOW_NS = 100_000_000n;
+
+interface TrackedDiskFingerprint {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly sha256: string;
+  readonly latestMomentId: string;
+  readonly contentKind: "text" | "binary";
+}
+
+const trackedDiskFingerprints = new Map<string, TrackedDiskFingerprint>();
+
+function trackedFingerprintKey(
+  realRoot: string,
+  workspaceId: string,
+  versionId: string,
+  path: string,
+): string {
+  return `${realRoot}\0${workspaceId}\0${versionId}\0${path}`;
+}
+
+function fingerprintMatchesStat(fp: TrackedDiskFingerprint, info: BigIntStats): boolean {
+  return (
+    fp.dev === info.dev &&
+    fp.ino === info.ino &&
+    fp.size === info.size &&
+    fp.mtimeNs === info.mtimeNs &&
+    fp.ctimeNs === info.ctimeNs
+  );
+}
+
+function rememberTrackedFingerprint(key: string, fp: TrackedDiskFingerprint): void {
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  if (nowNs - fp.mtimeNs < RACY_STAT_WINDOW_NS || nowNs - fp.ctimeNs < RACY_STAT_WINDOW_NS) {
+    return;
+  }
+  trackedDiskFingerprints.delete(key);
+  trackedDiskFingerprints.set(key, fp);
+  while (trackedDiskFingerprints.size > TRACKED_DISK_CACHE_MAX_ENTRIES) {
+    const oldest = trackedDiskFingerprints.keys().next().value;
+    if (oldest === undefined) break;
+    trackedDiskFingerprints.delete(oldest);
+  }
+}
+
+async function inspectIncomingPathWithStat(
+  resolvedTarget: string,
+): Promise<{ state: "absent" | "non-file" } | { state: "file"; stat: BigIntStats }> {
   try {
-    const stat = await lstat(resolvedTarget);
-    return !stat.isSymbolicLink() && stat.isFile() ? "file" : "non-file";
+    const info = await lstat(resolvedTarget, { bigint: true });
+    return !info.isSymbolicLink() && info.isFile()
+      ? { state: "file", stat: info }
+      : { state: "non-file" };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return "absent";
+    if (code === "ENOENT" || code === "ENOTDIR") return { state: "absent" };
     throw error;
   }
+}
+
+async function inspectIncomingPath(resolvedTarget: string): Promise<IncomingPathState> {
+  return (await inspectIncomingPathWithStat(resolvedTarget)).state;
 }
 
 async function inspectIncomingPullPath(resolvedTarget: string): Promise<IncomingPathState> {
@@ -1391,26 +1459,6 @@ async function latestMomentForPath(
     if (page.nextBeforeMomentOrder === null) return null;
     beforeMomentOrder = page.nextBeforeMomentOrder;
   }
-}
-
-// The only rule this function's markers ever follow: unjournalable content is
-// never resolved, so its marker must survive to protect it on the next pass.
-// Everything else (captured, repaired, unchanged) is resolved, so its marker
-// clears — but only if it was actually recorded, not merely swept in by a
-// verify-everything pass that found nothing to clear in the first place.
-async function clearCapturePendingMarker(
-  records: ShareViewRecords,
-  path: string,
-  resultKind: "captured" | "repaired" | "unchanged" | "unjournalable",
-  pendingState: {
-    canClearRecord: boolean;
-    recordedPaths: ReadonlySet<string>;
-  },
-): Promise<void> {
-  if (resultKind === "unjournalable") return;
-  if (!pendingState.canClearRecord) return;
-  if (!pendingState.recordedPaths.has(path)) return;
-  await clearPendingMaterializationPaths(records, [path]);
 }
 
 type CaptureWorkItem = {
@@ -1903,6 +1951,8 @@ async function captureSharedViewLocalDivergence(
       collisionRecordQuarantined: true,
     };
   }
+  const verifiedHealDirs = new Set<string>();
+  const verifiedTargetParents = new Set<string>();
   {
     // Keep blocked paths apart before capture or pull can write them.
     const blocked: string[] = [];
@@ -1913,7 +1963,7 @@ async function captureSharedViewLocalDivergence(
         collisionRecordedPaths.has(entry.path)
       )
         continue;
-      const blockedPath = await healTamperedProjectionPath(realRoot, entry.path);
+      const blockedPath = await healTamperedProjectionPath(realRoot, entry.path, verifiedHealDirs);
       if (blockedPath === null) continue;
       blocked.push(blockedPath);
     }
@@ -1966,6 +2016,7 @@ async function captureSharedViewLocalDivergence(
     repairedPaths: 0,
     unjournalablePaths: [] as UnjournalablePath[],
     resolvedCollisionPaths: [] as string[],
+    clearedPendingPaths: [] as string[],
     failedPaths: [] as string[],
   };
   // The paths capture keeps its hands off so far: preserved ones, and ones it
@@ -2102,7 +2153,12 @@ async function captureSharedViewLocalDivergence(
             }
           }
         }
-        const needsCurrent = disk.kind === "text" || disk.kind === "binary";
+        const diskMatchesTracked =
+          (disk.kind === "text" || disk.kind === "binary") &&
+          work.tracked !== null &&
+          diskMatchesSnapshot(disk, work.tracked);
+        const needsCurrent =
+          (disk.kind === "text" || disk.kind === "binary") && !diskMatchesTracked;
         return {
           row,
           path: work.path,
@@ -2277,17 +2333,49 @@ async function captureSharedViewLocalDivergence(
       });
     }
     const row = captureWorkRow(work);
+    const fpKey = trackedFingerprintKey(realRoot, workspaceId, main.id, work.path);
     let ordinaryPreLock: IncomingPathState | undefined;
+    let ordinaryPreLockStat: BigIntStats | undefined;
     if (row === "tracked-ordinary") {
       // On Windows, keep this pre-lock check: target resolution must not turn
       // an unreadable ancestor into a journaled delete.
+      const expectedTarget = resolve(realRoot, work.path);
       try {
-        ordinaryPreLock = await inspectIncomingPath(resolve(realRoot, work.path));
+        const inspected = await inspectIncomingPathWithStat(expectedTarget);
+        ordinaryPreLock = inspected.state;
+        if (inspected.state === "file") ordinaryPreLockStat = inspected.stat;
       } catch {
         return unjournalableVerdict(work.path, "unreadable");
       }
       if (ordinaryPreLock === "non-file") {
+        trackedDiskFingerprints.delete(fpKey);
         return unjournalableVerdict(work.path, "non-file-replacement");
+      }
+      if (ordinaryPreLockStat !== undefined && work.tracked?.sha256) {
+        const cached = trackedDiskFingerprints.get(fpKey);
+        if (
+          cached !== undefined &&
+          fingerprintMatchesStat(cached, ordinaryPreLockStat) &&
+          cached.sha256 === work.tracked.sha256 &&
+          cached.latestMomentId === work.tracked.latestMomentId &&
+          cached.contentKind === work.tracked.contentKind
+        ) {
+          const parentDir = dirname(expectedTarget);
+          let parentSafe = verifiedTargetParents.has(parentDir);
+          if (!parentSafe) {
+            const realParent = await realpath(parentDir).catch(() => null);
+            if (realParent === parentDir && isInside(realRoot, realParent)) {
+              verifiedTargetParents.add(parentDir);
+              parentSafe = true;
+            }
+          }
+          if (parentSafe) {
+            // Touch LRU and skip full disk read + SHA-256 + engine readTextFile.
+            trackedDiskFingerprints.delete(fpKey);
+            trackedDiskFingerprints.set(fpKey, cached);
+            return { kind: "unchanged", action: { kind: "none" }, resolveCollision: false };
+          }
+        }
       }
     }
     try {
@@ -2305,6 +2393,39 @@ async function captureSharedViewLocalDivergence(
             );
           }
           await applyAction(work.path, verdict.action);
+          if (verdict.action.kind !== "none") {
+            trackedDiskFingerprints.delete(fpKey);
+          } else if (
+            row === "tracked-ordinary" &&
+            verdict.kind === "unchanged" &&
+            ordinaryPreLockStat !== undefined &&
+            work.tracked?.sha256 &&
+            resolvedTarget === resolve(realRoot, work.path)
+          ) {
+            verifiedTargetParents.add(dirname(resolvedTarget));
+            const afterStat = await lstat(resolvedTarget, { bigint: true }).catch(() => null);
+            if (
+              afterStat !== null &&
+              !afterStat.isSymbolicLink() &&
+              afterStat.isFile() &&
+              afterStat.dev === ordinaryPreLockStat.dev &&
+              afterStat.ino === ordinaryPreLockStat.ino &&
+              afterStat.size === ordinaryPreLockStat.size &&
+              afterStat.mtimeNs === ordinaryPreLockStat.mtimeNs &&
+              afterStat.ctimeNs === ordinaryPreLockStat.ctimeNs
+            ) {
+              rememberTrackedFingerprint(fpKey, {
+                dev: afterStat.dev,
+                ino: afterStat.ino,
+                size: afterStat.size,
+                mtimeNs: afterStat.mtimeNs,
+                ctimeNs: afterStat.ctimeNs,
+                sha256: work.tracked.sha256,
+                latestMomentId: work.tracked.latestMomentId,
+                contentKind: work.tracked.contentKind,
+              });
+            }
+          }
           return verdict;
         },
       );
@@ -2346,7 +2467,13 @@ async function captureSharedViewLocalDivergence(
       return;
     }
     if (work.pending && !work.collision) {
-      await clearCapturePendingMarker(records, work.path, verdict.kind, pendingState);
+      if (
+        verdict.kind !== "unjournalable" &&
+        pendingState.canClearRecord &&
+        pendingState.recordedPaths.has(work.path)
+      ) {
+        settlement.clearedPendingPaths.push(work.path);
+      }
     }
   };
 
@@ -2365,6 +2492,12 @@ async function captureSharedViewLocalDivergence(
         if (!bestEffort) throw error;
         settlement.failedPaths.push(work.path);
       }
+    }
+
+    if (settlement.clearedPendingPaths.length > 0) {
+      failurePath = settlement.clearedPendingPaths[0]!;
+      const toClear = settlement.clearedPendingPaths.splice(0);
+      await clearPendingMaterializationPaths(records, toClear);
     }
 
     if (settlement.resolvedCollisionPaths.length > 0) {
@@ -2387,6 +2520,10 @@ async function captureSharedViewLocalDivergence(
       await clearPullInFlightMarker(records);
     }
   } catch (error) {
+    if (settlement.clearedPendingPaths.length > 0) {
+      const toClear = settlement.clearedPendingPaths.splice(0);
+      await clearPendingMaterializationPaths(records, toClear).catch(() => {});
+    }
     throw new CapturePartialFailureError(
       settlement.capturedPaths,
       settlement.repairedPaths,

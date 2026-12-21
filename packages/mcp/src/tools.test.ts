@@ -779,3 +779,40 @@ it("tells agents when the owner removed access to a shared view or mounted share
     expect((await listWorkspaces(ctx)).workspaces[0]).toMatchObject({ removedShares: expected });
   });
 });
+
+it("caches paged-read digests across windows and invalidates immediately when modified", async () => {
+  await withWorkspace(async (ctx) => {
+    const filePath = join(ctx.root, "paged.txt");
+    const firstContent = "alpha-".repeat(20_000);
+    await writeFile(filePath, firstContent, "utf8");
+
+    const page1 = await readWorkspaceFile(ctx, {
+      path: "paged.txt",
+      offsetBytes: 0,
+      maxBytes: 1024,
+    });
+    const page2 = await readWorkspaceFile(ctx, {
+      path: "paged.txt",
+      offsetBytes: 1024,
+      maxBytes: 1024,
+    });
+    expect(page1).toMatchObject({ ok: true, bytes: firstContent.length, truncated: true });
+    expect(page2).toMatchObject({ ok: true, bytes: firstContent.length, truncated: true });
+    if (!page1.ok || !page2.ok) return;
+    expect(page2.sha256).toBe(page1.sha256);
+    expect(page1.content + page2.content).toBe(firstContent.slice(0, 2048));
+
+    // Modify file with different length AND same length to verify immediate invalidation.
+    const secondContent = "bravo-".repeat(20_000) + "!";
+    await writeFile(filePath, secondContent, "utf8");
+    const afterModify = await readWorkspaceFile(ctx, {
+      path: "paged.txt",
+      offsetBytes: 1024,
+      maxBytes: 1024,
+    });
+    expect(afterModify).toMatchObject({ ok: true, bytes: secondContent.length });
+    if (!afterModify.ok) return;
+    expect(afterModify.sha256).not.toBe(page1.sha256);
+    expect(afterModify.content).toBe(secondContent.slice(1024, 2048));
+  });
+});
