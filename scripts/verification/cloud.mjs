@@ -37,6 +37,7 @@ import {
 import { runBounded } from "./js-tests.mjs";
 import { plannedTask } from "./slow-tasks.mjs";
 import { waitForPreparation } from "./wait-preparation.mjs";
+import { receivePostgresImage } from "./postgres-image.mjs";
 import { git, pnpm, readJson, repoRoot, run } from "./process.mjs";
 import {
   nodeTestFailures,
@@ -400,6 +401,9 @@ export async function cloudJavascript(part, index = 0) {
       process.env.DOHC_REQUIRE_POSTGRES = "1";
       process.env.DOHC_TEST_ENGINE_BINARY = stagedEnginePath;
       process.env.DOHC_TEST_RELAY_MAIN = resolve(repoRoot, "services/sync-relay/dist/main.js");
+      // Loading the image overlaps the inventory. It never rejects: a worker that gets no image
+      // pulls it when PostgreSQL starts, and one without PostgreSQL tests just waits for it below.
+      const postgresImage = receivePostgresImage(output, { wait: waitForPreparation });
       const tasks = await step("test inventory", cloudPlan);
       record.planned = tasks.map((task) => task.id);
       const shard = partitionJavascript(javascriptGroups(tasks))[index];
@@ -471,7 +475,10 @@ export async function cloudJavascript(part, index = 0) {
               ["desktop", "accounts", "self-host-native"].includes(group.kind),
           )
         ) {
-          database = await step("postgres", () => postgres(output));
+          database = await step("postgres", async () => {
+            await postgresImage;
+            return postgres(output);
+          });
           process.env.POSTGRES_URL = database.url;
         }
         await runJavascript(shard, record, save, {
@@ -481,7 +488,7 @@ export async function cloudJavascript(part, index = 0) {
       } catch (error) {
         workFailure = error;
       }
-      const [prepared] = await Promise.allSettled([preparation]);
+      const [prepared] = await Promise.allSettled([preparation, postgresImage]);
       if (workFailure) throw workFailure;
       if (prepared.status === "rejected") throw prepared.reason;
     }

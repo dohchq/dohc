@@ -718,6 +718,33 @@ for (const [name, bodyMs, recovers] of [
   });
 }
 
+test("a worker waits for the Postgres image under its own name and shorter cap", async (t) => {
+  t.mock.method(console, "log", () => {});
+  let clock = 0;
+  const names = new Set();
+  const waiting = waitForPreparation("js", {
+    env: apiEnv,
+    artifact: "postgres-image",
+    minutes: 3,
+    now: () => clock,
+    pause: async (ms) => {
+      clock += ms;
+    },
+    request: async (url) => {
+      if (url.includes("/jobs?"))
+        return apiResponse({ jobs: [{ name: "shared preparation", status: "in_progress" }] });
+      names.add(new URL(url).searchParams.get("name"));
+      return apiResponse({ artifacts: [] });
+    },
+  });
+  await assert.rejects(
+    waiting,
+    /exceeded its 3-minute wait cap; shared preparation still running/u,
+  );
+  assert.deepEqual([...names], ["postgres-image-1"]);
+  assert.ok(clock >= 180_000 && clock < 240_000, `waited ${clock} ms`);
+});
+
 for (const [scope, jobName, artifact] of [["js", "shared preparation", "javascript-prepared"]]) {
   test(`${scope} preparation polls artifacts conditionally before reading jobs`, async (t) => {
     let clock = 0,

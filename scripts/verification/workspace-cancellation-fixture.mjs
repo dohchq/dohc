@@ -30,6 +30,7 @@ export async function runCanonicalCancellationFixture(root, sourceRoot) {
     "process.mjs",
     "cancellation.mjs",
     "timing.mjs",
+    "postgres-image.mjs",
   ])
     put(
       `scripts/verification/${file}`,

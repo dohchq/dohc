@@ -5,10 +5,18 @@ import { carriedOver, cloudApi, QUEUED_STATUSES, WorkflowAllowanceError } from "
 
 export async function waitForPreparation(
   scope,
-  { env = process.env, request = fetch, pause = setTimeout, now = Date.now, download = false } = {},
+  {
+    env = process.env,
+    request = fetch,
+    pause = setTimeout,
+    now = Date.now,
+    download = false,
+    artifact = "javascript-prepared",
+    minutes = 15,
+  } = {},
 ) {
   if (scope !== "js") throw new Error("Only JavaScript workers wait for shared preparation.");
-  const preparation = { job: "shared preparation", artifact: "javascript-prepared", minutes: 15 };
+  const preparation = { job: "shared preparation", artifact, minutes };
   for (const key of [
     "GITHUB_API_URL",
     "GITHUB_REPOSITORY",

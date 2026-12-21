@@ -150,6 +150,7 @@ function createVerificationFixtures(directory) {
     "scripts/verification/js-tests.mjs",
     "scripts/verification/selection.mjs",
     "scripts/verification/timing.mjs",
+    "scripts/verification/postgres-image.mjs",
     "tools/rust-engine-program/tree-provenance.mjs",
     "tools/rust-engine-program/git-read.mjs",
     "tools/rust-engine-program/gate-commands.mjs",

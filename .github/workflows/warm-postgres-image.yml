@@ -1,0 +1,56 @@
+name: Warm Postgres image
+
+# Keeps the PostgreSQL image the JavaScript workers use in GitHub's cache, so a pull request's
+# checks need no pull from the registry. Only this workflow saves it, and only on main. It runs
+# daily, so a new release of the same tag reaches the checks within a day. Each entry is named by
+# ISO week and image ID; checks use only this week's or last week's, so if this stops running they
+# go back to pulling within two weeks.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/warm-postgres-image.yml"
+      - "scripts/verification/postgres-image.mjs"
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-postgres-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Warm Postgres image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - id: week
+        run: echo "this=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - id: pulled
+        name: Pull the current image
+        run: node scripts/verification/postgres-image.mjs pull /tmp/postgres-image
+      - id: cached
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: /tmp/postgres-image/postgres-image.tar.zst
+          key: postgres-image-17-alpine-${{ steps.week.outputs.this }}-${{ steps.pulled.outputs.id }}
+          lookup-only: true
+      - name: Pack the new image
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: node scripts/verification/postgres-image.mjs save /tmp/postgres-image
+      - if: steps.cached.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: /tmp/postgres-image/postgres-image.tar.zst
+          key: postgres-image-17-alpine-${{ steps.week.outputs.this }}-${{ steps.pulled.outputs.id }}

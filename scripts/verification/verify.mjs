@@ -36,6 +36,7 @@ import {
 } from "./build.mjs";
 import { doctor } from "./doctor.mjs";
 import { git, pnpm, repoRoot, run } from "./process.mjs";
+import { POSTGRES_IMAGE, retryRateLimitedPull } from "./postgres-image.mjs";
 import { cancellationScope } from "./cancellation.mjs";
 import { startTiming, timed } from "./timing.mjs";
 import { testWorkspace } from "./js-tests.mjs";
@@ -294,14 +295,6 @@ export function readSelfHostDeliveryProof(output, executable, sha256) {
   return { path, executable, sha256 };
 }
 
-// ECR Public allows one unauthenticated image pull a second from each runner address, and other
-// pulls from that address count too. Of 29 sampled workers it limited, a retry 3 to 10 s later
-// pulled in 17; the other 12 were still limited. The waits grow, each scaled at random to between
-// half and all of its value so concurrent workers spread out, and add at most a minute to a job
-// that may take 25. A runner whose address used ECR Public's 500 GB a month ("Data limit
-// exceeded") cannot pull until the month ends, so that fails at once.
-export const POSTGRES_PULL_WAITS_SECONDS = [5, 10, 15, 30];
-
 export async function postgres(
   output,
   command = run,
@@ -392,40 +385,15 @@ export async function postgres(
           "90s",
           "--health-start-interval",
           "1s",
-          // Pull the Docker Official Image from ECR so parallel workers don't share Docker Hub limits.
-          "public.ecr.aws/docker/library/postgres:17-alpine",
+          POSTGRES_IMAGE,
         ],
         { log: join(output, log), timeoutMs: 300_000 },
       );
-    const tries = POSTGRES_PULL_WAITS_SECONDS.length + 1;
-    let result;
-    let waited = 0;
-    for (let attempt = 1; !result; attempt++) {
-      try {
-        result = await start(
-          attempt === 1 ? "postgres-start.log" : `postgres-retry-${attempt - 1}.log`,
-        );
-      } catch (error) {
-        if (
-          !error.commandExitFailure ||
-          error.exitCode !== 125 ||
-          !error.stderr?.includes("toomanyrequests: Rate exceeded")
-        )
-          throw error;
-        if (attempt === tries) {
-          console.warn(
-            `Postgres image pull still rate limited after ${tries} tries over ${Math.round(waited)} s.`,
-          );
-          throw error;
-        }
-        const seconds = POSTGRES_PULL_WAITS_SECONDS[attempt - 1] * (0.5 + Math.random() / 2);
-        console.warn(
-          `Postgres image pull rate limited: the registry allows 1 unauthenticated pull a second. Try ${attempt} of ${tries} failed; trying again in ${seconds.toFixed(1)} s.`,
-        );
-        await wait(seconds * 1000);
-        waited += seconds;
-      }
-    }
+    const result = await retryRateLimitedPull(
+      (attempt) =>
+        start(attempt === 1 ? "postgres-start.log" : `postgres-retry-${attempt - 1}.log`),
+      wait,
+    );
     const returnedId = result.stdout.trim();
     if (!/^[a-f0-9]{64}$/.test(returnedId))
       throw new Error(`Docker returned no container ID. Inspect container ${name}.`);

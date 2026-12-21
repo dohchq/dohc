@@ -23,6 +23,7 @@ export function runOwnerCancellationFixture(root, sourceRoot, kind, signal, clea
     "selection.mjs",
     "cancellation.mjs",
     "timing.mjs",
+    "postgres-image.mjs",
   ]) {
     const path = `scripts/verification/${file}`;
     if (existsSync(join(sourceRoot, path))) copy(path);
