@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod dacl;
 #[cfg(windows)]
+mod file_id;
+#[cfg(windows)]
 pub mod in_place;
 #[cfg(windows)]
 mod private_dir;
@@ -10,6 +12,8 @@ mod private_dir;
 mod staged;
 #[cfg(windows)]
 pub use dacl::{Dacl, change_time_at, create_new_with_dacl};
+#[cfg(windows)]
+pub use file_id::volume_and_file_id;
 #[cfg(windows)]
 pub use private_dir::{
     NotPrivate, NotPrivateReason, ensure_private_dir, ensure_private_dir_leaving,

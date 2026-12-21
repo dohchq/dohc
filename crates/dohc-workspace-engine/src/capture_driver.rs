@@ -1705,6 +1705,9 @@ async fn manifest_seed(
                 size,
                 sha256,
                 mtime_ms,
+                // A seed knows no file identities. A scan that reads a file
+                // records its identity.
+                file_identity: None,
             },
         )
     }));

@@ -151,6 +151,7 @@ async fn conflicted_rename_rollback_terminates_delete_and_capture_sees_survivor(
                 size: entry.size,
                 sha256: entry.sha256,
                 mtime_ms: 0,
+                file_identity: None,
             },
         )
     }));

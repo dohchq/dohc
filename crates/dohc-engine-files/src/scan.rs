@@ -19,6 +19,7 @@ use crate::floor;
 use crate::hash::{
     HashInput, HashOutcome, HashPool, HashRun, PostHashExpectation, PostHashProbe, mtime_ms,
 };
+use crate::identity::FileIdentity;
 use crate::media::media_type_for_path;
 use crate::search_policy::{
     PathFloor, SearchPolicySnapshot, classify_engine_file_path, read_engine_search_policy,
@@ -48,6 +49,11 @@ pub struct FileEntry {
     pub mtime_ms: i64,
     pub sha256: String,
     pub media_type: &'static str,
+    /// Which file the path named when this size, mtime and hash were read,
+    /// or `None` without a non-zero mtime or when the system gives none.
+    /// A reused hash keeps the identity this walk read on Unix and the one
+    /// recorded with that hash on Windows, whose walk reads no file IDs.
+    pub file_identity: Option<FileIdentity>,
 }
 
 /// Why a seen file was excluded from the tracked listing (bounded, reported —
@@ -277,7 +283,8 @@ impl Scanner {
         // other candidate becomes a hash input. Inputs stay in candidate
         // order, so `outcomes` (indexed by input) can be consumed sequentially
         // against the non-reused candidates below.
-        let mut reused: Vec<Option<String>> = Vec::with_capacity(candidates.files.len());
+        let mut reused: Vec<Option<(String, Option<FileIdentity>)>> =
+            Vec::with_capacity(candidates.files.len());
         let mut inputs: Vec<HashInput> = Vec::new();
         let mut post_hash: Vec<PostHashExpectation> = Vec::new();
         for candidate in &candidates.files {
@@ -285,7 +292,14 @@ impl Scanner {
                 (candidate.mtime_ms != 0
                     && entry.mtime_ms == candidate.mtime_ms
                     && entry.size == candidate.size)
-                    .then(|| entry.sha256.clone())
+                    .then(|| {
+                        let file_identity = if cfg!(windows) {
+                            entry.file_identity
+                        } else {
+                            candidate.file_identity
+                        };
+                        (entry.sha256.clone(), file_identity)
+                    })
             });
             if hash.is_none() {
                 inputs.push(HashInput {
@@ -327,13 +341,14 @@ impl Scanner {
         let mut files = Vec::with_capacity(candidate_files.len());
         let mut outcomes = outcomes.into_iter();
         for (index, candidate) in candidate_files.into_iter().enumerate() {
-            if let Some(sha256) = reused[index].take() {
+            if let Some((sha256, file_identity)) = reused[index].take() {
                 files.push(FileEntry {
                     media_type: media_type_for_path(&candidate.rel),
                     path: candidate.rel,
                     size: candidate.size,
                     mtime_ms: candidate.mtime_ms,
                     sha256,
+                    file_identity,
                 });
                 continue;
             }
@@ -349,6 +364,7 @@ impl Scanner {
                     sha256,
                     bytes,
                     stable_mtime_ms,
+                    file_identity,
                 } => {
                     // The candidate mtime comes from the enumerate-time stat,
                     // but the hashed bytes come from a later read. A same-size
@@ -372,6 +388,7 @@ impl Scanner {
                         size: bytes,
                         mtime_ms: stable_mtime_ms,
                         sha256,
+                        file_identity,
                     })
                 }
                 // Vanished between enumeration and hashing: benign race, skip.
@@ -603,6 +620,7 @@ impl Scanner {
                 }
                 files.push(Candidate {
                     evicted: self.evicted(&rel, &metadata),
+                    file_identity: walk_identity(&metadata),
                     rel,
                     abs: path,
                     size,
@@ -695,6 +713,7 @@ impl Scanner {
                         size,
                         mtime_ms: mtime_ms(&m),
                         evicted: self.evicted(rel, &m),
+                        file_identity: walk_identity(&m),
                     });
                 }
             }
@@ -770,6 +789,21 @@ struct Candidate {
     mtime_ms: i64,
     /// A cloud provider such as iCloud Drive evicted the content.
     evicted: bool,
+    /// The identity in the walk's own stat, read with its size and mtime.
+    /// Always `None` on Windows, whose directory listing has no file IDs.
+    file_identity: Option<FileIdentity>,
+}
+
+fn walk_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        FileIdentity::of_metadata(metadata)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
 }
 
 struct Enumerated {
@@ -850,6 +884,7 @@ mod traversal_tests {
                     size: file.size,
                     sha256: file.sha256.clone(),
                     mtime_ms: file.mtime_ms,
+                    file_identity: file.file_identity,
                 },
             )
         }));

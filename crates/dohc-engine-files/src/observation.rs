@@ -1157,6 +1157,7 @@ mod tests {
                     size: e.size,
                     sha256: e.sha256,
                     mtime_ms: e.mtime_ms,
+                    file_identity: None,
                 },
             )
         }));

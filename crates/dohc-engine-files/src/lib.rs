@@ -31,6 +31,7 @@ pub mod diff;
 pub mod error;
 pub mod floor;
 pub mod hash;
+pub mod identity;
 pub mod materialize;
 pub mod media;
 pub mod observation;
@@ -53,6 +54,7 @@ pub use capture::{
 pub use diff::{ManifestEntry, ScanDiff, ScanManifest, diff_scans};
 pub use error::{FilesError, PRIVACY_DENIED, privacy_denied};
 pub use hash::{HashOutcome, HashPool, PoolGauge};
+pub use identity::FileIdentity;
 pub use materialize::{
     AtomicReplacer, CheckThenRenameFailed, DurabilityPolicy, JobOutcome, JobResult, KeptCopySave,
     MaterializeError, MaterializeOptions, NoBackoff, Placement, PlacementHolds, ProjectionProbe,

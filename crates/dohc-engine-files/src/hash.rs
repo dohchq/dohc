@@ -17,6 +17,7 @@
 //! no durable step to tear).
 
 use crate::error::FilesError;
+use crate::identity::FileIdentity;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::PathBuf;
@@ -55,6 +56,9 @@ pub enum HashOutcome {
         /// expected size and mtime after the byte stream is hashed. Zero when
         /// the caller did not request a fence or the path drifted.
         stable_mtime_ms: i64,
+        /// The identity of the hashed file, kept only beside a non-zero
+        /// `stable_mtime_ms`: the fence proved the path still names it.
+        file_identity: Option<FileIdentity>,
     },
     /// The token tripped while streaming this file; nothing durable produced.
     Cancelled,
@@ -443,10 +447,16 @@ fn hash_one(job: &Job, buffer: &mut [u8], max_file_bytes: u64) -> HashOutcome {
             }
         }
     };
+    let file_identity = if stable_mtime_ms == 0 {
+        None
+    } else {
+        FileIdentity::of_file(&file)
+    };
     HashOutcome::Hashed {
         sha256: dohc_engine_storage::hex(&hasher.finalize()),
         bytes,
         stable_mtime_ms,
+        file_identity,
     }
 }
 

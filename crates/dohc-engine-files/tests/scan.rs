@@ -184,6 +184,7 @@ fn mid_scan_write_voids_the_mtime_pairing_and_the_next_scan_rehashes() {
             size: raced.files[0].size,
             sha256: raced.files[0].sha256.clone(),
             mtime_ms: raced.files[0].mtime_ms,
+            file_identity: None,
         },
     )]);
     let hashed_before = scanner.pool().gauge().hashed();

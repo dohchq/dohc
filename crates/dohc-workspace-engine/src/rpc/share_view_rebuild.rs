@@ -721,6 +721,7 @@ impl EngineService {
                             // The store keeps no mtime, so every file that is
                             // present is read.
                             mtime_ms: 0,
+                            file_identity: None,
                         },
                     )
                 }),

@@ -90,6 +90,7 @@ fn reconcile_settles_deferred_and_raced_paths_without_degrading() {
         unconfirmed_removed: Vec::new(),
         respelled_retires: Default::default(),
         removed_sha256: Default::default(),
+        file_identities: Default::default(),
         degraded: false,
         degraded_paths: Vec::new(),
         prepared_from_dirty: true,

@@ -192,6 +192,7 @@ fn reconcile_matches_kernel_golden() {
                 // moments ago), and the golden classifications are
                 // hash-decided — so record none.
                 mtime_ms: 0,
+                file_identity: None,
             },
         )
     }));

@@ -25,9 +25,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, FileRemoteProtocolInfo,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileRemoteProtocolInfo, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -420,28 +420,9 @@ impl Records {
 /// The item's volume and file ID, as `{volume}-{file id}` in lowercase
 /// hex: the same for every name of one file, and for no other file.
 pub(crate) fn file_id(item: &File) -> io::Result<String> {
-    let mut id = FILE_ID_INFO::default();
-    // SAFETY: The handle is open and `id` is writable for this synchronous
-    // call, which retains neither.
-    #[allow(unsafe_code)]
-    let read = unsafe {
-        GetFileInformationByHandleEx(
-            item.as_raw_handle() as HANDLE,
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    if read == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let file_id: String = id
-        .FileId
-        .Identifier
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("{:016x}-{file_id}", id.VolumeSerialNumber))
+    let (volume, file) = crate::file_id::volume_and_file_id(item)?;
+    let file_id: String = file.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("{volume:016x}-{file_id}"))
 }
 
 /// [`file_id`] as `system` answers it: `None` on a volume that keeps no

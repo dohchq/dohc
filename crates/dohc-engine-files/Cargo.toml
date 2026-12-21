@@ -73,7 +73,7 @@ rustix = { version = "1.1.6", features = ["fs"] }
 [target.'cfg(windows)'.dependencies]
 # Read identity from the pinned restoration handle without unsafe code.
 winapi-util = "0.1"
-# Safe exclusive Windows rename wrapper.
+# Safe exclusive Windows rename and file ID wrappers.
 dohc-windows-files = { path = "../dohc-windows-files" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

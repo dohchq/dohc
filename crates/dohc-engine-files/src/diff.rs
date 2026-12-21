@@ -25,6 +25,9 @@ pub struct ManifestEntry {
     /// authorizes the scanner's hash-reuse short-circuit (see
     /// [`crate::scan::FileEntry`]); `0` always re-hashes.
     pub mtime_ms: i64,
+    /// Which file the path named when that scan read it, recorded only
+    /// beside a non-zero `mtime_ms`. A hint, never part of the diff.
+    pub file_identity: Option<crate::identity::FileIdentity>,
 }
 
 /// A prior scan generation as a path → (size, hash) manifest. `BTreeMap` keeps
@@ -292,6 +295,7 @@ mod tests {
             mtime_ms: 0,
             sha256: sha.to_owned(),
             media_type: "text/markdown",
+            file_identity: None,
         }
     }
 
@@ -305,6 +309,7 @@ mod tests {
                         size: *s,
                         sha256: (*h).to_owned(),
                         mtime_ms: 0,
+                        file_identity: None,
                     },
                 )
             })
