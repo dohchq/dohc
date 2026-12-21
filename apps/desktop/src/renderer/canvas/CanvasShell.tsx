@@ -1590,6 +1590,14 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
+  function headingFor(source: Source, key: string) {
+    if (source.kind === "file") return fileDisplayName(source.path);
+    const paused =
+      (source.kind === "app" || source.kind === "browser") && !running.some((v) => v.key === key);
+    // A paused app may never have mounted to report a title. Its folder identifies it before Open.
+    if (paused && source.kind === "app") return names[key] || sourceName(source);
+    return widgetHeading(source, paused ? undefined : names[key]);
+  }
   // Compare the links already in the layouts. Opening Connections shouldn't
   // open or resolve the widgets on every other canvas in the home.
   function otherPlacements(layout: Layout) {
@@ -1597,13 +1605,7 @@ function Desk({
     for (const card of layout.cards) {
       const source = sourceFor(card);
       if (!source || source.kind === "room" || source.kind === "browser") continue;
-      const key = appKey(layout.id, card.id);
-      // A paused app hasn't mounted to report its title. Its folder still identifies it.
-      const paused = source.kind === "app" && !running.some((view) => view.key === key);
-      const name =
-        source.kind === "file"
-          ? fileDisplayName(source.path)
-          : widgetHeading(source, names[key]) || (paused ? sourceName(source) : "");
+      const name = headingFor(source, appKey(layout.id, card.id));
       if (name) alsoOn.set(card.reference, { name, canvases: [] });
     }
     if (!alsoOn.size) return [];
@@ -2354,15 +2356,7 @@ function Desk({
                       : source.kind === "browser"
                         ? Globe
                         : Table2;
-                const name =
-                  source.kind === "file"
-                    ? fileDisplayName(source.path)
-                    : widgetHeading(
-                        source,
-                        source.kind !== "browser" || running.some((v) => v.key === keyOf(p))
-                          ? names[keyOf(p)]
-                          : undefined,
-                      );
+                const name = headingFor(source, keyOf(p));
                 return (
                   <span className="cv-heading">
                     {source.kind === "file" ? (
