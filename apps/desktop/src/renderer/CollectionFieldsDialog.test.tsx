@@ -224,8 +224,9 @@ it("waits for the calendar layout and submits only once across two placements", 
     expect.any(Function),
     expect.objectContaining({ onDismiss: expect.any(Function) }),
   );
+  send.mockResolvedValueOnce({ kind: "description", dataset });
   input.notice.mock.calls[0]![2].onDismiss();
-  expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
+  await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
 });
 
 it.each(["no proof", "new draft", "left calendar"])(
@@ -250,27 +251,75 @@ it.each(["no proof", "new draft", "left calendar"])(
   },
 );
 
-it("keeps the calendar choice when a new dependency prevents Undo", async () => {
+it.each([
+  ["refused", true],
+  ["failed preparation", true],
+  ["removed", false],
+  ["hidden", false],
+  ["dismissed after removal", false],
+] as const)("saves only a still-readable calendar date when Undo is %s", async (reason, keep) => {
   const { input, prepared, send } = calendar();
+  send.mockResolvedValueOnce(prepared).mockResolvedValueOnce({
+    kind: "migrated",
+    cursor: prepared.expected,
+    revision: prepared.revision,
+  });
+  const dismiss = reason === "dismissed after removal";
+  if (!dismiss)
+    send.mockRejectedValueOnce(
+      reason === "failed preparation" ? Error("Offline") : new FieldReviewRequiredError("In use"),
+    );
+  const { tables, operations } = structuredClone(prepared.revision.definition);
+  if (reason === "hidden") operations[0]!.fieldIds = [id(3)];
+  send.mockResolvedValueOnce({
+    kind: "description",
+    dataset: reason === "removed" || dismiss ? dataset : { ...dataset, tables, operations },
+  });
+  await addCalendarDate(input);
+  const choice = calendarDate(input.session, dataset.datasetId);
+  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
+  const save = vi.fn();
+  choice.placements.set("calendar/orders", { reference: "orders", save });
+  if (dismiss) input.notice.mock.calls[0]![2].onDismiss();
+  else input.notice.mock.calls[0]![1]();
+  await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
+  expect(save).toHaveBeenCalledTimes(keep ? 1 : 0);
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "approveMigration",
+    ...(dismiss ? [] : ["prepareHistoryRestore"]),
+    "describe",
+  ]);
+});
+
+it("does not save a calendar choice or retry when Undo approval has an unknown outcome", async () => {
+  const { input, prepared, send } = calendar();
+  const cursor = prepared.expected;
+  const lost = Error("Lost reply");
   send
     .mockResolvedValueOnce(prepared)
+    .mockResolvedValueOnce({ kind: "migrated", cursor, revision: prepared.revision })
     .mockResolvedValueOnce({
-      kind: "migrated",
-      cursor: prepared.expected,
-      revision: prepared.revision,
+      ...prepared,
+      candidate: { ...prepared.candidate, restore: { revision: cursor.revision - 1 } },
     })
-    .mockRejectedValueOnce(new FieldReviewRequiredError("In use"));
+    .mockRejectedValueOnce(lost);
   await addCalendarDate(input);
   const choice = calendarDate(input.session, dataset.datasetId);
   if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
   const save = vi.fn();
   choice.placements.set("calendar/orders", { reference: "orders", save });
   input.notice.mock.calls[0]![1]();
-  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  await waitFor(() =>
+    expect(input.report).toHaveBeenCalledWith(expect.stringContaining("History"), lost, null),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
   expect(send.mock.calls.map(([request]) => request.action)).toEqual([
     "prepareSchemaChange",
     "approveMigration",
     "prepareHistoryRestore",
+    "approveMigration",
   ]);
 });
 

@@ -68,7 +68,7 @@ import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWrites
 import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
-import { addCalendarDate } from "./collections/calendarDate";
+import { addCalendarDate, readableCalendarDate } from "./collections/calendarDate";
 import { finishDate, retiredDate, useCalendarDate } from "./collections/calendarDateChoice";
 import { listDefaults } from "./collections/datasetDefinitionFromDrafts";
 import { changeEmptyField } from "./collections/changeEmptyField";
@@ -446,9 +446,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
   useLayoutEffect(() => {
     if (!date || !dataset || dataset.revision <= date.revision) return;
-    const kept = table?.fields.some((f) => f.type === "date" && f.fieldId === date.fieldId);
-    finishDate(session, datasetId, date, !!kept);
-  }, [date, dataset, table, session, datasetId]);
+    finishDate(session, datasetId, date, readableCalendarDate(dataset, date));
+  }, [date, dataset, session, datasetId]);
   const buttonFields = useMemo(
     () => table?.fields.flatMap((field) => (field.type === "button" ? [field.name] : [])) ?? [],
     [table],

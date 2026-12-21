@@ -88,13 +88,9 @@ export async function changeEmptyField(
       return;
     }
     used = true;
-    void undo().catch((error) => {
-      addition?.cancel();
-      list.report("Couldn’t confirm Undo. Check the list and History.", error, null);
-    });
+    void undo();
   }
   function unavailable() {
-    // A definite refusal leaves the addition in place, just like dismissing Undo.
     addition?.finish();
     list.notice(
       table +
@@ -107,6 +103,7 @@ export async function changeEmptyField(
     );
   }
   async function undo() {
+    let submitted = false;
     try {
       const result = await api.dataset(request);
       if (result.kind !== "migration-prepared") throw Error("Couldn’t prepare Undo.");
@@ -122,14 +119,17 @@ export async function changeEmptyField(
         }).catch(() => {});
         return unavailable();
       }
+      submitted = true;
       await apply(api, workspaceId, result);
       addition?.cancel();
       list.notice(
         addition ? "Removed " + name + " from " + table : "Restored " + name + " to " + table,
       );
     } catch (error) {
-      if (!fieldReviewRequired(error)) throw error;
-      unavailable();
+      if (fieldReviewRequired(error)) return unavailable();
+      if (submitted) addition?.cancel();
+      else addition?.finish();
+      list.report("Couldn’t confirm Undo. Check the list and History.", error, null);
     }
   }
   return "done";

@@ -2,12 +2,22 @@ import { calendarDate, setCalendarDate, finishDate, type DateChoice } from "./ca
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { bridge } from "../bridge";
+import { tableRead } from "../transactionalCollectionModel";
 import { pendingCanvasSave } from "../fieldRemoval";
 import { isSafeDirectSchemaChange } from "../CollectionMigrationReviewDialog";
 import { listDefaults } from "./datasetDefinitionFromDrafts";
 import { changeEmptyField } from "./changeEmptyField";
 import { discardCollectionChange } from "./collectionChangeFlow";
 import type { CanvasContext } from "../canvas/types";
+
+export function readableCalendarDate(dataset: DatasetDescription, choice: DateChoice) {
+  return !!(
+    dataset.tables
+      .find((table) => table.tableId === choice.tableId)
+      ?.fields.some((field) => field.fieldId === choice.fieldId && field.type === "date") &&
+    tableRead(dataset.operations, choice.tableId)?.fieldIds.includes(choice.fieldId)
+  );
+}
 
 export async function addCalendarDate(input: {
   session: WorkspaceSession;
@@ -80,7 +90,27 @@ export async function addCalendarDate(input: {
       revision: prepared.revision.revision,
     };
     setCalendarDate(session, datasetId, choice);
-    const finish = () => finishDate(session, datasetId, choice);
+    // The notice can outlive every mounted calendar and its last rules refresh.
+    const available = () => calendarDate(session, datasetId) === choice;
+    async function finish() {
+      if (!available()) return;
+      let keep = false;
+      try {
+        const result = await api.dataset({
+          action: "describe",
+          workspaceId,
+          datasetPath,
+          expectedDatasetId: datasetId,
+        });
+        keep =
+          result.kind === "description" &&
+          result.dataset.datasetId === datasetId &&
+          readableCalendarDate(result.dataset, choice);
+      } catch {
+        // An unavailable list cannot confirm a saved calendar selection.
+      }
+      finishDate(session, datasetId, choice, keep);
+    }
     const cancel = () => finishDate(session, datasetId, choice, false);
     const outcome = await changeEmptyField(api, {
       workspaceId,
@@ -90,7 +120,7 @@ export async function addCalendarDate(input: {
       clean,
       notice,
       report,
-      addition: { finish, cancel, available: () => calendarDate(session, datasetId) === choice },
+      addition: { finish, cancel, available },
     });
     if (outcome === "review") {
       cancel();
