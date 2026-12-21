@@ -494,6 +494,10 @@ const LISTED_CAPABILITIES = {
     "Make a new secret for an agent you run, which its MCP config carries.",
   ),
   "agent.secret.read": capability("Read which agents you run have a secret on this computer."),
+  "agent.thread.canvas.manage": capability("Connect, move, or disconnect a thread on this device."),
+  "agent.thread.canvas.open": capability("Open a linked canvas thread in T3 Code."),
+  "agent.thread.canvas.read": capability("Read your linked canvas threads and their questions."),
+  "agent.thread.canvas.send": capability("Send a message or answer to your linked canvas thread."),
   "agent.thread.connect": capability(
     "Connect one of your agents to its own thread in another tool.",
   ),

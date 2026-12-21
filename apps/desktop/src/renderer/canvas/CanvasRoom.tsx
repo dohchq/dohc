@@ -1,14 +1,5 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { Bot, ChevronDown, FileText, FileUp, MessageCircle, Settings2, Table2 } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import {
@@ -32,7 +23,7 @@ import { basenameOf } from "../path";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { AgentToolSymbol } from "../ui/KindGlyph";
 import { CopyButton } from "../ui/CopyButton";
-import { Menu, MENU_SEPARATOR } from "../ui/Menu";
+
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
@@ -48,8 +39,7 @@ import {
 import type { TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
-import { createMarkdown } from "./CanvasFooter";
-import { importCanvasFiles } from "./canvasImport";
+
 import { PrivateAsk } from "./PrivateAsk";
 import "./room.css";
 
@@ -179,9 +169,6 @@ export function appendRoomDraft(
   ctx.open({ kind: "room" });
 }
 
-// Only a newly created Room can await first setup. No key means no agent,
-// including Rooms that predate automatic selection.
-const awaitingSetup = ":setup";
 const agentChoice = (agent: Agent) =>
   agent.memory
     ? JSON.stringify([agent.id, agent.memory])
@@ -191,37 +178,11 @@ const agentChoice = (agent: Agent) =>
         agent.launch && "tool" in agent.launch ? agent.launch.tool : null,
       ]);
 
-function initialChoice(settings: CanvasContext["settings"]) {
-  if (!settings) return awaitingSetup;
-  const runnable = runnableAgents(settings.settings)[0];
-  if (runnable) return agentChoice(runnable);
-  if (listAgents(settings.settings).length === 0 && !settings.agentProblems?.length)
-    return awaitingSetup;
-  return "";
-}
-
-const activeAgentChoices = new Map<string, Set<() => void>>();
-function saveAgentChoice(key: string, value: string, report: Report) {
-  save(key, value, report);
-  for (const listener of activeAgentChoices.get(key) ?? []) listener();
-}
-
-function subscribeAgentChoice(key: string | null, listener: () => void) {
-  if (!key) return () => {};
-  const listeners = activeAgentChoices.get(key) ?? new Set();
-  listeners.add(listener);
-  activeAgentChoices.set(key, listeners);
-  return () => {
-    listeners.delete(listener);
-    if (!listeners.size) activeAgentChoices.delete(key);
-  };
-}
-
 function resolveChoiceAgentId(
   choice: string,
   settings: CanvasContext["settings"],
 ): string | undefined {
-  if (!choice || choice === awaitingSetup || !settings) return undefined;
+  if (!choice || !settings) return undefined;
   return listAgents(settings.settings).find(
     (agent) => agentChoice(agent) === choice || agent.id === choice,
   )?.id;
@@ -238,98 +199,10 @@ export function useRoomAgentId(
   settings: CanvasContext["settings"] | undefined,
 ): string | undefined {
   const key = channel && !agentOff(channel) ? roomScope(workspaceId, channel) + ":agent" : null;
-  const choice = useSyncExternalStore(
-    useCallback((listener) => subscribeAgentChoice(key, listener), [key]),
-    () => (key ? read(key) : ""),
-    () => "",
-  );
+  // Earlier releases saved this app preference along with Room routing.
+  // A one-message request in Room must never change future app requests.
+  const choice = key ? read(key) : "";
   return useMemo(() => resolveChoiceAgentId(choice, settings ?? null), [choice, settings]);
-}
-
-export function initializeRoomAgent(
-  workspaceId: string,
-  channel: CanvasContext["channel"],
-  settings: CanvasContext["settings"],
-  report: Report,
-  when: "creating" | "awaiting setup" = "creating",
-) {
-  if (agentOff(channel)) return;
-  const key = roomScope(workspaceId, channel) + ":agent";
-  const stored = read(key);
-  if (when === "creating" ? stored !== "" : stored !== awaitingSetup) return;
-  const next = initialChoice(settings);
-  if (next !== stored) saveAgentChoice(key, next, report);
-}
-
-function RoomAgent(props: {
-  agents: readonly Agent[];
-  selected?: Agent;
-  choose: (id: string) => void;
-  setup: boolean;
-  settings: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const { selected, agents, choose } = props;
-  return (
-    <Menu
-      label="Room agent"
-      menuTestId="room-agents"
-      topLayer
-      width={252}
-      open={open}
-      onOpenChange={setOpen}
-      align="start"
-      items={[
-        {
-          id: "none",
-          label: "No agent",
-          description: agents.length ? "Only mentions and replies ask agents." : undefined,
-          icon: <MessageCircle size={15} aria-hidden />,
-          checked: !selected,
-          onSelect: () => choose(""),
-        },
-        ...agents.map((agent) => ({
-          id: "agent:" + agent.id,
-          label: agent.name,
-          checked: agent.id === selected?.id,
-          icon: <AgentSymbol agent={agent} />,
-          onSelect: () => choose(agentChoice(agent)),
-        })),
-        MENU_SEPARATOR,
-        {
-          id: "settings",
-          label: props.setup ? "Set up an agent…" : "Agent settings",
-          icon: <Settings2 size={15} aria-hidden />,
-          onSelect: props.settings,
-        },
-      ]}
-      trigger={(trigger) => (
-        <button
-          {...trigger}
-          type="button"
-          className="cv-room-agent"
-          data-selected={!!selected}
-          aria-label={`Room agent, ${selected?.name ?? "No agent"}`}
-          title={
-            selected
-              ? `Every message asks ${selected.name}. This agent can work across your workspace.`
-              : "Choose an agent"
-          }
-        >
-          {selected ? <AgentSymbol agent={selected} /> : <Bot size={15} aria-hidden />}
-          <span className="truncate">{selected?.name ?? "No agent"}</span>
-          <ChevronDown size={12} aria-hidden />
-        </button>
-      )}
-    >
-      {agents.length > 0 && (
-        <p className="border-t border-line px-2 py-1.5 text-xs text-muted">
-          Your agent receives every message you send in this room and can work across this
-          workspace.
-        </p>
-      )}
-    </Menu>
-  );
 }
 
 // Both sides of a share ask through their own window. A read-only Room has no draft.
@@ -386,7 +259,6 @@ function useRoomQuestion({
 
 type RoomProps = {
   ctx: CanvasContext;
-  onNewList: () => void;
   focusComposer?: () => void;
   focusMessageId?: string;
   focusThreadId?: string;
@@ -401,7 +273,6 @@ export function CanvasRoom(props: RoomProps) {
   if (!sameFields(held.current, props.ctx)) held.current = props.ctx;
   const latest = useRef(props);
   latest.current = props;
-  const onNewList = useCallback(() => latest.current.onNewList(), []);
   const onFocusLanded = useCallback(
     (messageId: string) => latest.current.onFocusLanded?.(messageId),
     [],
@@ -411,7 +282,6 @@ export function CanvasRoom(props: RoomProps) {
       key={scope}
       scope={scope}
       ctx={held.current}
-      onNewList={onNewList}
       focusComposer={props.focusComposer}
       focusMessageId={props.focusMessageId}
       focusThreadId={props.focusThreadId}
@@ -427,7 +297,6 @@ function sameFields(a: CanvasContext, b: CanvasContext) {
 
 const Room = memo(function Room({
   ctx,
-  onNewList,
   scope,
   focusComposer,
   focusMessageId,
@@ -460,30 +329,18 @@ const Room = memo(function Room({
     [undoAgentRun],
   );
   const [poll, setPoll] = useState(() => readPoll(scope + ":poll"));
-  const [choice, setChoice] = useState(() => read(scope + ":agent"));
-  const choose = useCallback(
-    (value: string) => {
-      setChoice(value);
-      saveAgentChoice(scope + ":agent", value, report);
-    },
-    [scope, report],
-  );
+  // Old saved choices include automatic defaults. Only app widgets use that preference.
+  const [choice, setChoice] = useState("");
   const paused = useChatDispatchPaused((error) =>
     report("Could not check if agents are paused.", error),
   );
   const agents = useMemo(() => (settings ? listAgents(settings.settings) : []), [settings]);
   const local = useMemo(() => (settings ? runnableAgents(settings.settings) : []), [settings]);
   const shared = agentOff(channel);
-  const awaiting = !shared && choice === awaitingSetup;
+  const selected = shared ? undefined : local.find((agent) => agentChoice(agent) === choice);
   useLayoutEffect(() => {
-    if (!awaiting) return;
-    const next = initialChoice(settings);
-    if (next !== awaitingSetup) choose(next);
-  }, [awaiting, settings, choose]);
-  const selected = shared
-    ? undefined
-    : local.find((agent) => agentChoice(agent) === choice || agent.id === choice);
-  const resolving = !shared && !!choice && !settings;
+    if (!selected) setChoice("");
+  }, [selected]);
   const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(local)), [local, shared]);
   const files = useMemo(
     () =>
@@ -512,7 +369,7 @@ const Room = memo(function Room({
   const question = useRoomQuestion({
     workspaceId,
     folder,
-    draft: shared ? text : null,
+    draft: text,
     setup: openAgents,
     focusComposer,
   });
@@ -529,49 +386,50 @@ const Room = memo(function Room({
       ),
     [openWidget],
   );
-  const picker = shared ? null : (
-    <RoomAgent
-      agents={local}
-      selected={selected}
-      setup={setup}
-      settings={openAgents}
-      choose={choose}
-    />
+  const picker = selected && (
+    <button
+      className="cv-room-agent"
+      data-selected="true"
+      type="button"
+      aria-label={`Remove ${selected.name} from this message`}
+      onClick={() => setChoice("")}
+    >
+      <AgentSymbol agent={selected} />
+      <span className="truncate">{selected.name} will reply</span>
+      <X size={13} />
+    </button>
   );
 
   return (
     <div className="cv-room" data-canvas-room>
+      <div className="cv-room-audience">
+        Canvas chat · Everyone invited to this canvas can read its history
+      </div>
       <WorkReferences.Provider value={links}>
         <ChatLane
           asking={!!question.panel}
-          onAskAgent={question.onAskAgent}
+          onAskAgent={(message, reveal) => {
+            setChoice("");
+            question.onAskAgent(message, reveal);
+          }}
           room={{
             focusComposer,
-            resolving,
-            onLocalPost: awaiting ? () => choose("") : undefined,
+            onLocalPost: () => setChoice(""),
+            agentActions: shared
+              ? []
+              : local.map((agent) => ({
+                  id: "ask-" + agent.id,
+                  label: `Ask ${agent.name} in Room`,
+                  icon: <AgentSymbol agent={agent} />,
+                  description: "This message only. Can work across your workspace.",
+                  onSelect: () => setChoice(agentChoice(agent)),
+                })),
             title: ctx.title,
             canvasTitles: ctx.canvasTitles,
             picker,
             replyDraft,
-            emptyAction: !shared && (
-              <div className="cv-room-setup">
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    // The new editor takes focus only if the person hasn't moved elsewhere.
-                    event.currentTarget.blur();
-                    void createMarkdown(ctx);
-                  }}
-                >
-                  <FileText size={15} /> New note
-                </button>
-                <button type="button" onClick={onNewList}>
-                  <Table2 size={15} /> New list
-                </button>
-                <button type="button" onClick={() => void importCanvasFiles(ctx)}>
-                  <FileUp size={15} /> Import files
-                </button>
-              </div>
+            emptyAction: (
+              <p className="cv-room-intro">Share updates, questions and decisions here.</p>
             ),
             picture: (
               <svg
@@ -596,20 +454,6 @@ const Room = memo(function Room({
                 Your agent is off in this Room while the canvas is shared, or while dohc can't check
                 its sharing.
               </p>
-            ) : // Once the person picks No agent or posts, only the Room agent menu offers setup.
-            !local.length && (resolving || (awaiting && setup)) ? (
-              <div className="cv-room-setup">
-                {resolving ? (
-                  <button type="button" onClick={() => choose("")}>
-                    Continue without an agent
-                  </button>
-                ) : (
-                  <button type="button" onClick={openAgents} data-setup="true">
-                    <Bot size={15} aria-hidden />
-                    Set up an agent
-                  </button>
-                )}
-              </div>
             ) : undefined
           }
           workspaceId={workspaceId}

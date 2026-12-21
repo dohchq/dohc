@@ -1,3 +1,4 @@
+import { askInRoom } from "./helpers/agentTools";
 import { expect, test, type Page } from "@playwright/test";
 import { writeFile, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, join, resolve, relative } from "node:path";
@@ -16,12 +17,7 @@ const composer = (page: Page) => currentRoom(page).getByTestId("chats-lane-compo
 async function ask(page: Page, name: string, prompt: string) {
   const box = composer(page);
   await expect(box).toBeFocused();
-  const agent = currentRoom(page).getByRole("button", { name: "Room agent, Nova", exact: true });
-  await expect(agent).toBeVisible();
-  if (name !== "Nova") {
-    await agent.click();
-    await page.getByTestId("room-agents").getByText(name, { exact: true }).click();
-  }
+  await askInRoom(currentRoom(page), name);
   await box.fill(prompt);
   await box.press("Enter");
   await expect(box).toHaveValue("");
@@ -77,6 +73,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
       /^(?:\.\.|[a-z]:)/i,
     );
     const active = (p: Page) => p.locator(".cv-tabs [aria-current=page] span");
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     await ask(page, "Nova", first);
     const box = composer(page);
     await box.fill("Hold this thought");

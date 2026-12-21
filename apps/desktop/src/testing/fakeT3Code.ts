@@ -184,7 +184,7 @@ export async function startFakeT3Code(): Promise<FakeT3Code & { close(): Promise
           else if (!answer) result = refuse(`No thread tool named ${name}.`);
           else
             try {
-              result = { structuredContent: answer(args) };
+              result = { structuredContent: await answer(args) };
             } catch (error) {
               result = refuse(error instanceof Error ? error.message : String(error));
             }

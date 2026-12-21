@@ -1,3 +1,4 @@
+import { askInRoom } from "./helpers/agentTools";
 import { expect, test, type Page } from "@playwright/test";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
@@ -39,6 +40,7 @@ const room = (page: Page) => page.locator("[data-current-canvas] [data-canvas-ro
 
 async function say(page: Page, prompt: string, answer: string) {
   const box = room(page).getByTestId("chats-lane-composer");
+  await askInRoom(room(page));
   await box.fill(prompt);
   await box.press("Enter");
   await expect(box).toHaveValue("");
@@ -123,6 +125,8 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
     await expect(runDohcCli(workspace, ["browser", "status", "{}", "--json"])).rejects.toThrow(
       ROOM_ONLY,
     );
+    // Opening the page can pan the Room's composer off screen.
+    await page.getByRole("button", { name: "Fit to canvas" }).click();
     await say(page, "Close the shop page.", "Closed the shop page");
     await expect(card).toHaveCount(1);
     await expect(card.getByTestId("browser-open")).toBeVisible();

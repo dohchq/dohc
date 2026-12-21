@@ -820,10 +820,11 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
-import { T3CodeError } from "./agentThreads/t3Code";
+import { readT3CodeAddress, T3CodeError } from "./agentThreads/t3Code";
 import { createAgentThreadChanges } from "./agentThreads/threadChanges";
 import { createT3CodeCodeMaker } from "./agentThreads/t3CodeCli";
 import { createT3CodeConnection, type T3CodeConnection } from "./agentThreads/t3CodeConnection";
@@ -1649,6 +1650,8 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
+  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json")))
+    cachedAgentThreads?.canvasLinksChanged();
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -1965,12 +1968,34 @@ function agentThreadLinesOf(workspaceId: string): AgentThreadLinesEvent {
   };
 }
 
+let cachedCanvasThreads: ReturnType<typeof createCanvasThreads> | undefined;
+function canvasThreads() {
+  return (cachedCanvasThreads ??= createCanvasThreads({
+    file: join(stateDir(), "canvas-threads.json"),
+    connection: t3Code(),
+    owns: localPersonOwns,
+    async canvasExists({ workspaceId, canvasId }) {
+      const workspace = findWorkspace(workspaceId);
+      if (!workspace || workspace.shareView) return false;
+      try {
+        const record = await readCanvasLayout(workspace.rootPath, "canvas-" + canvasId);
+        return !!record && !record.layout.deleted;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      }
+    },
+    open: (url) => shell.openExternal(url),
+    changed: () => agentThreads().canvasLinksChanged(),
+  }));
+}
 function agentThreads(): ReturnType<typeof createAgentThreads> {
   const chats = <Result>(
     workspaceId: string,
     read: (store: DesktopLinkedChatStore) => Promise<Result>,
   ) => withWorkspaceAttachmentAsync({ workspaceId }, (lease) => read(linkedChatStoreFor(lease)));
   cachedAgentThreads ??= createAgentThreads({
+    hasCanvasThreads: () => canvasThreads().hasLinks(),
     cli: {
       ...cliForThread(
         join(
@@ -3167,6 +3192,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     // Every removal comes through here, a forgotten workspace and a join that
     // was undone alike. Forwarding lets the workspace go and files nothing after.
     cachedAgentThreads?.unwatch(workspaceId);
+    cachedAgentThreads?.canvasLinksChanged();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
   },
@@ -14437,6 +14463,7 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
   const t3CodeConnectionState = async () => ({
+    available: !!(await readT3CodeAddress(join(homedir(), ".t3")).catch(() => null)),
     canKeep: t3Code().canKeep(),
     signedInUntilMs: await t3Code().signedInUntil(),
     access: await t3Code().access(),
@@ -14460,6 +14487,7 @@ function registerIpcHandlers(): AgentDoors {
     return { ...agent, thread: agent.thread };
   };
   registerOperations(operationBoundary, agentThreadOperations, {
+    ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {

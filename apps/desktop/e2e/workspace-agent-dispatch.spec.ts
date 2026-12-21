@@ -6,7 +6,12 @@ import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
-import { installFakeAgentTools, installPrivateAgent, openAgentRoom } from "./helpers/agentTools";
+import {
+  installFakeAgentTools,
+  installPrivateAgent,
+  askInRoom,
+  openAgentRoom,
+} from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -27,7 +32,7 @@ import {
 const REPORT = "done: checked the exports";
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
 
-test("Set up an agent in the Room opens the Settings sheet, each installed tool replies to Check, and a mention dispatches", async () => {
+test("Agents in Settings leaves Room posts untargeted, each installed tool replies to Check, and a mention dispatches", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -62,9 +67,6 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
     desktop = await launchDesktopApp({ workspace: temp, env });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
-    // No runner is set up yet, so the Room offers to set one up. Its Set up
-    // an agent opens Settings › Agents with the Add agent sheet; later agents
-    // come from Settings › Agents.
     await createCanvas(page);
     const room = page.locator("[data-current-canvas] [data-canvas-room]");
     const settings = page.getByRole("dialog", { name: "Agents", exact: true });
@@ -73,11 +75,8 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
       ["claude", "Ada"],
       ["codex", "Nova"],
     ] as const) {
-      if (tool === "claude") await room.getByRole("button", { name: "Set up an agent" }).click();
-      else {
-        await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
-        await settings.getByTestId("agent-add").click();
-      }
+      await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
+      await settings.getByTestId("agent-add").click();
       await expect(sheet).toBeVisible();
       await sheet.getByTestId(`agent-runs-with-${tool}`).click();
       await sheet.getByTestId("agent-add-name").fill(name);
@@ -88,12 +87,6 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
       else await expect(sheet.getByTestId("tool-threads-empty")).toBeVisible();
       await sheet.getByTestId("agent-add-confirm").click();
       await expect(sheet).toHaveCount(0);
-      if (tool === "claude") {
-        // Set up from the Room goes back to the Room, with Ada as its agent.
-        await expect(settings).toHaveCount(0);
-        await expect(room).toContainText("Ask Ada to work on");
-        await (await openCanvasSettings(page)).getByRole("button", { name: "Agents" }).click();
-      }
       // Adding an agent dohc starts checks it at once. A second check started
       // before this one's runner exits would find the workspace busy.
       await settings.locator(`[data-testid="agent-row"][aria-label="${name}"]`).click();
@@ -101,8 +94,6 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
         tool === "claude" ? "Hello app plan" : "Starts with the next message",
       );
       const checkState = settings.getByTestId("agent-check-state");
-      // Settings closed while Ada's first check ran. Her page still shows that
-      // check, running or answered, and nobody has to send another.
       await expect(checkState).toContainText(/Checking…|Replied in \d+ s/u);
       await expect(checkState).toContainText(/Replied in \d+ s/u);
       // Close on the Agents page goes back to Settings, which closes in turn.
@@ -111,7 +102,6 @@ test("Set up an agent in the Room opens the Settings sheet, each installed tool 
       await closeSettingsIfOpen(page);
     }
     // With no Room agent, only a mention asks an agent, as in a group.
-    await chooseRoomAgent(page, room, "No agent");
     const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("@Nova check the exports");
     await composer.press("Enter");
@@ -199,8 +189,7 @@ test("picking the agent in a Room message says it runs when you send, and the of
     await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
     // With no Room agent, only a mention asks an agent, as in a group.
-    const room = await openAgentRoom(page);
-    await chooseRoomAgent(page, room, "No agent");
+    const room = await openAgentRoom(page, null);
 
     const composer = room.getByTestId("chats-lane-composer");
     await composer.pressSequentially("@Nova");
@@ -254,6 +243,7 @@ test("the agent dispatches a fresh successful run for each human message", async
     // A second committed human message is a second ledger trigger. The same
     // report arriving again, in the same conversation, proves the first
     // trigger was durably acked rather than accidentally replayed.
+    await askInRoom(room);
     await composer.fill("also audit the export totals");
     await composer.press("Enter");
     await expect(agentReplies).toHaveCount(2);
@@ -911,6 +901,7 @@ test("multiple polls batch into one paginated dock with free-form answers, notes
     await shoot("multi-poll-answered");
 
     // Trigger a second batch and decline it so polls do not stay hanging.
+    await askInRoom(page.locator("[data-current-canvas] [data-canvas-room]"));
     await page.getByTestId("chats-lane-composer").fill("decline money");
     await page.getByTestId("chats-lane-composer").press("Enter");
     await expect(dock).toBeVisible();
@@ -1065,6 +1056,7 @@ test("a runner that exits silently says why under the message and posts a notice
     const current = page.locator("[data-current-canvas]");
     const asked = (await current.getAttribute("data-current-canvas"))!;
     await setDispatchPaused(page, true);
+    await askInRoom(current.locator("[data-canvas-room]"));
     await page.getByTestId("chats-lane-composer").fill("check the exports");
     await page.getByTestId("chats-lane-composer").press("Enter");
     const second = messages.filter({ hasText: "check the exports" });
@@ -1134,15 +1126,6 @@ test("a runner that exits silently says why under the message and posts a notice
     await cleanupDesktopWorkspace(desktop, temp);
   }
 });
-
-// Picks who every message in this Room asks.
-async function chooseRoomAgent(page: Page, room: Locator, name: string): Promise<void> {
-  await room.getByRole("button", { name: /^Room agent, /u }).click();
-  await page.getByTestId("room-agents").getByText(name, { exact: true }).click();
-  await expect(
-    room.getByRole("button", { name: `Room agent, ${name}`, exact: true }),
-  ).toBeVisible();
-}
 
 // Opens Run details from a Room message's More menu.
 async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
@@ -1294,8 +1277,7 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
-    const room = await openAgentRoom(page);
-    await chooseRoomAgent(page, room, "No agent");
+    const room = await openAgentRoom(page, null);
     const composer = room.getByTestId("chats-lane-composer");
     await composer.fill("We need 20 posters by Friday.");
     await composer.press("Enter");

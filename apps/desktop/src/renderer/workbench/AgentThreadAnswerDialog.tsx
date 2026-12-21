@@ -61,21 +61,28 @@ const ENDED: Record<"already-answered" | "closed", string> = {
 // Answers the question an agent's thread waits on, without leaving the chat.
 // The question and what the person types live in this dialog alone: its read
 // is its own, and closing it drops both.
-export function AgentThreadAnswerDialog(props: {
-  workspaceId: string;
-  agentId: string;
-  agentName: string;
-  tool: string;
-  requestId: string;
-  // False once no line carries this question, as when someone answered it in the tool.
-  asked: boolean;
-  onOpenInTool: () => void;
-  onClose: () => void;
-}) {
+export function AgentThreadAnswerDialog(
+  props: (
+    | { agentId: string; canvasTarget?: never }
+    | { agentId?: never; canvasTarget: { canvasId: string; linkId: string; childId?: string } }
+  ) & {
+    workspaceId: string;
+    agentName: string;
+    tool: string;
+    requestId: string;
+    // False once no line carries this question, as when someone answered it in the tool.
+    asked: boolean;
+    onOpenInTool: () => void;
+    onClose: () => void;
+  },
+) {
   const { workspaceId, agentId, requestId, asked } = props;
   const read = useWorkspaceQuery<AgentThreadQuestionBox>(useWorkspaceSession(), {
-    key: `agent-thread-question:${agentId}:${requestId}`,
-    load: () => bridge().readAgentThreadQuestion({ workspaceId, agentId, requestId }),
+    key: JSON.stringify(["agent-thread-question", agentId, props.canvasTarget, requestId]),
+    load: () =>
+      props.canvasTarget
+        ? bridge().readCanvasThreadQuestion({ workspaceId, ...props.canvasTarget, requestId })
+        : bridge().readAgentThreadQuestion({ workspaceId, agentId: props.agentId, requestId }),
   });
   // By question id. A tool may give a question any id, such as "constructor", so this is a Map.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map());
@@ -148,12 +155,19 @@ export function AgentThreadAnswerDialog(props: {
     setBusy(true);
     setFailure(null);
     try {
-      const { status } = await bridge().answerAgentThreadQuestion({
-        workspaceId,
-        agentId,
-        requestId: box.requestId,
-        answers,
-      });
+      const { status } = props.canvasTarget
+        ? await bridge().answerCanvasThreadQuestion({
+            workspaceId,
+            ...props.canvasTarget,
+            requestId: box.requestId,
+            answers,
+          })
+        : await bridge().answerAgentThreadQuestion({
+            workspaceId,
+            agentId: props.agentId,
+            requestId: box.requestId,
+            answers,
+          });
       if (!sends.isCurrent(token)) return;
       // The line changes when main next looks at the thread.
       if (status === "answered") return props.onClose();

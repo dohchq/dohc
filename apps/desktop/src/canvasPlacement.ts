@@ -17,7 +17,10 @@ import {
 export { sameWidget, nextZ, widgetSize };
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
-export type Placement = Pick<Card, "id" | "bounds" | "z"> & { source: Source | null };
+export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
+  source: Source | null;
+  privateThread?: boolean;
+};
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {
   if (!source) return { ...card, source: null };

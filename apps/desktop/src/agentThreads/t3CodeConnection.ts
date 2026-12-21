@@ -2,6 +2,8 @@ import type { AgentThreadTool } from "./forwarding";
 import {
   T3CodeError,
   answerT3CodeQuestion,
+  canvasConversation,
+  canvasChildren,
   listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
@@ -59,6 +61,12 @@ export interface T3CodeConnection extends AgentThreadTool {
     titleContains?: string;
     cursor?: number;
   }): Promise<{ threads: T3CodeThread[]; nextCursor: number | null }>;
+  conversation(threadId: string, signal?: AbortSignal): ReturnType<typeof canvasConversation>;
+  children(
+    projectId: string,
+    parent: string,
+    signal?: AbortSignal,
+  ): ReturnType<typeof canvasChildren>;
   startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
   thread(threadId: string, signal?: AbortSignal): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
@@ -185,6 +193,9 @@ export function createT3CodeConnection(dependencies: {
     projects: () => use(listT3CodeProjects),
     models: () => use(listT3CodeModels),
     threads: (input) => use((session) => listT3CodeThreads(session, input)),
+    conversation: (id, signal) => use((session) => canvasConversation(session, id, signal)),
+    children: (projectId, parent, signal) =>
+      use((session) => canvasChildren(session, projectId, parent, signal)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
     thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
     run: (threadId, runId, signal) =>

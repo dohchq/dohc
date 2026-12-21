@@ -29,15 +29,20 @@ export async function installFakeAgentTools(
   return { PATH: path, Path: path };
 }
 
-// Opens a new canvas and returns its Room, where every message asks the
-// agent the settings list first.
-export async function openAgentRoom(page: Page, name = "Nova"): Promise<Locator> {
+export async function askInRoom(room: Locator, name = "Nova") {
+  await room.getByRole("button", { name: "Add to message" }).click();
+  await room
+    .page()
+    .getByTestId("canvas-attachment-menu")
+    .getByText(`Ask ${name} in Room`, { exact: true })
+    .click();
+  await expect(room.getByText(`${name} will reply`, { exact: true })).toBeVisible();
+}
+
+export async function openAgentRoom(page: Page, name: string | null = "Nova"): Promise<Locator> {
   await createCanvas(page);
   const room = page.locator("[data-current-canvas] [data-canvas-room]");
-  await expect(
-    room.getByRole("button", { name: `Room agent, ${name}`, exact: true }),
-  ).toBeVisible();
-  await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
+  if (name) await askInRoom(room, name);
   return room;
 }
 

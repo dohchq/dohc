@@ -1,3 +1,4 @@
+import { askInRoom } from "./helpers/agentTools";
 import { expect, test } from "@playwright/test";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -18,6 +19,7 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Open an existing folder").click();
     await button("New canvas").click();
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     const composer = page.getByTestId("chats-lane-composer");
     await expect(composer).toBeFocused();
     await page.keyboard.type("Check the next step");
@@ -103,7 +105,13 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     ).toHaveCount(2);
     await expect(tools).toBeHidden();
     const drawing = (await readdir(dir)).find((p) => p.endsWith(".excalidraw"))!;
-    await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain("Sketch");
+    // A save can replace the drawing between listing it and reading it on Windows.
+    const readDrawing = () =>
+      readFile(join(dir, drawing), "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
+    await expect.poll(readDrawing).toContain("Sketch");
     await button("Workspace menu").click();
     await page.getByRole("menuitem", { name: "New canvas" }).click();
     await expect(marks).toHaveCount(0);
@@ -132,7 +140,7 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect(resumed.locator("[data-current-canvas] [data-mark]")).toHaveCount(5);
     await toolbar.getByRole("button", { name: "Select", exact: true }).click();
     await expect(toolbar.getByRole("button", { name: "Ask in Room" })).toHaveCount(0);
-    await expect.poll(() => readFile(join(dir, drawing), "utf8")).toContain('"ellipse"');
+    await expect.poll(readDrawing).toContain('"ellipse"');
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
@@ -165,9 +173,9 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     const { page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Create folder and canvas").click();
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     const composer = page.getByTestId("chats-lane-composer");
     await expect(composer).toBeFocused();
-    await expect(button("Room agent, Nova")).toBeVisible();
     await page.evaluate(async () => {
       const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
       const { workspaces } = await api.getWorkspaceRegistry();
@@ -218,6 +226,7 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     ).toHaveCount(2);
     await expect(composer).not.toHaveValue(/"widgets"/);
     await page.keyboard.type("Sketch a connection to the garden plan.");
+    await askInRoom(page.locator("[data-current-canvas] [data-canvas-room]"));
     await composer.press("Enter");
     await expect(composer).toHaveValue("");
     const transcript = page.locator("[data-current-canvas] [data-canvas-room]");
@@ -270,6 +279,7 @@ test("@canvas-ink arrows follow a file widget through pan, zoom, move and restor
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Open an existing folder").click();
     await button("New canvas").click();
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     await button("Add").click();
     await page.getByLabel("Search library").fill("Garden.md");

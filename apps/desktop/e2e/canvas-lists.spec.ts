@@ -106,6 +106,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     desktop = await launch(workspace);
     let { page } = desktop;
     await button(page, "Create folder and canvas").click();
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     await expect(page.locator(".cv-tabs button")).toHaveCount(1);
     const firstTab = (await page.locator("[data-current-canvas]").getAttribute("aria-label"))!;

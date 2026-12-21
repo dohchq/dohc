@@ -1,0 +1,255 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+import { atomicWriteFile } from "../atomicReplaceFile";
+import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
+import type { OperationHandlers } from "../ipc/operationTable";
+import { T3CodeError } from "./t3Code";
+import type { T3CodeConnection } from "./t3CodeConnection";
+
+type Scope = { workspaceId: string; canvasId: string };
+type Target = Scope & { linkId: string; childId?: string };
+type Operation = { assertCurrent(): void; signal: AbortSignal };
+type Handlers = OperationHandlers<typeof canvasThreadOperations, unknown, Operation>;
+const LocalLink = CanvasThreadLink.extend({
+  workspaceId: z.string(),
+  canvasId: z.uuid(),
+  threadId: z.string().min(1),
+});
+type LocalLink = z.infer<typeof LocalLink>;
+const here = (scope: Scope, row: LocalLink) =>
+  scope.workspaceId === row.workspaceId && scope.canvasId === row.canvasId;
+const placement = ({ id, title, bounds }: LocalLink) => ({ id, title, bounds });
+
+// Only main holds the mapping from a local placement to a T3 thread. A synced
+// canvas (including one edited on another computer) cannot name these links.
+export function createCanvasThreads(deps: {
+  file: string;
+  connection: Pick<
+    T3CodeConnection,
+    | "startThread"
+    | "thread"
+    | "children"
+    | "conversation"
+    | "question"
+    | "answer"
+    | "forward"
+    | "threadLink"
+  >;
+  owns(workspaceId: string): Promise<boolean>;
+  canvasExists(scope: Scope): Promise<boolean>;
+  open(url: string): Promise<void>;
+  changed(): void;
+}) {
+  const t3 = deps.connection;
+  let queue = Promise.resolve();
+  const removed = new Map<string, { row: LocalLink; until: number }>();
+  async function load() {
+    try {
+      return z.array(LocalLink).parse(JSON.parse(await readFile(deps.file, "utf8")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  }
+  async function owns(scope: Scope, op: Operation) {
+    op.assertCurrent();
+    const owner = await deps.owns(scope.workspaceId);
+    op.assertCurrent();
+    return owner;
+  }
+  async function check(scope: Scope, op: Operation) {
+    if (!(await owns(scope, op))) throw new Error("Open your own home to use agent threads.");
+  }
+  function edit<T>(scope: Scope, op: Operation, update: (links: LocalLink[]) => T) {
+    const next = queue.then(async () => {
+      const rows = await load();
+      await check(scope, op);
+      const result = update(rows);
+      await atomicWriteFile(deps.file, JSON.stringify(rows) + "\n");
+      deps.changed();
+      return result;
+    });
+    queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+  function find(rows: LocalLink[], target: Target) {
+    const row = rows.find((r) => here(target, r) && r.id === target.linkId);
+    if (!row) throw new Error("This thread is no longer linked to this canvas.");
+    return row;
+  }
+  async function resolve(target: Target, op: Operation) {
+    const link = find(await load(), target);
+    await check(target, op);
+    if (!target.childId) return link.threadId;
+    // A child id is a selection, never authority to read an unrelated thread.
+    const { thread } = await t3.conversation(link.threadId, op.signal);
+    const page = await t3.children(thread.projectId, link.threadId, op.signal);
+    if (!page.children.some((c) => c.id === target.childId))
+      throw new Error("This child thread is no longer listed. Return to the main thread.");
+    await current(target, op);
+    return target.childId;
+  }
+  async function current(target: Target, op: Operation) {
+    const link = find(await load(), target);
+    await check(target, op);
+    return link;
+  }
+  async function question(target: Target & { requestId: string }, op: Operation) {
+    const id = await resolve(target, op);
+    const state = await t3.thread(id, op.signal);
+    await current(target, op);
+    return state.questionId === target.requestId && !state.closed ? id : null;
+  }
+  const handlers: Handlers = {
+    async listCanvasThreads(scope, { operation }) {
+      const rows = await load();
+      if (!(await owns(scope, operation))) return null;
+      return rows.filter((row) => here(scope, row)).map(placement);
+    },
+    async linkCanvasThread({ source, bounds, ...scope }, { operation }) {
+      await check(scope, operation);
+      let row: LocalLink;
+      if (source.kind === "undo") {
+        const undo = removed.get(source.linkId);
+        if (!undo || !here(scope, undo.row) || undo.until <= Date.now())
+          throw new Error("Use Link thread to add this thread again.");
+        row = undo.row;
+      } else {
+        const threadId =
+          source.kind === "existing"
+            ? source.threadId
+            : (
+                await t3.startThread({
+                  projectId: source.projectId,
+                  title: source.title,
+                  message: source.message,
+                  requestId: source.requestId,
+                  model: source.model && {
+                    ...source.model,
+                    ...(source.effort
+                      ? { options: { [source.effort.id]: source.effort.value } }
+                      : {}),
+                  },
+                })
+              ).id;
+        const title =
+          source.kind === "new"
+            ? source.title
+            : (await t3.thread(threadId, operation.signal)).title;
+        row = { ...scope, id: randomUUID(), bounds, threadId, title };
+      }
+      return edit(scope, operation, (rows) => {
+        const exists = rows.find((r) => here(scope, r) && r.threadId === row.threadId);
+        if (exists) return placement(exists);
+        rows.push(row);
+        return placement(row);
+      });
+    },
+    moveCanvasThread(target, { operation }) {
+      return edit(target, operation, (rows) => {
+        find(rows, target).bounds = target.bounds;
+      });
+    },
+    unlinkCanvasThread(target, { operation }) {
+      return edit(target, operation, (rows) => {
+        const row = find(rows, target);
+        rows.splice(rows.indexOf(row), 1);
+        const undoUntil = Date.now() + 60_000;
+        removed.set(row.id, { row, until: undoUntil });
+        setTimeout(() => {
+          if (removed.get(row.id)?.until === undoUntil) {
+            removed.delete(row.id);
+            deps.changed();
+          }
+        }, 60_000).unref();
+        return { undoUntil };
+      });
+    },
+    async readCanvasThread(target, { operation }) {
+      const link = await current(target, operation);
+      try {
+        const parent = await t3.conversation(link.threadId, operation.signal);
+        const page = await t3.children(parent.thread.projectId, link.threadId, operation.signal);
+        if (target.childId && !page.children.some((c) => c.id === target.childId))
+          throw new Error("Return to the main thread to see current children.");
+        const { thread, messages } = target.childId
+          ? await t3.conversation(target.childId, operation.signal)
+          : parent;
+        // A private prompt can pause an active run without increasing the question count.
+        const state =
+          thread.activeRunId ||
+          thread.status === "running" ||
+          thread.status === "waiting" ||
+          thread.pendingRequestCount ||
+          thread.waitingForInput
+            ? await t3.thread(thread.threadId, operation.signal)
+            : null;
+        const readOnly = !!thread.readOnly || thread.archived || thread.settled || !!state?.closed;
+        const waiting = state?.waitingOnPerson ?? false;
+        const questionId = readOnly ? null : (state?.questionId ?? null);
+        await current(target, operation);
+        return {
+          ...page,
+          title: thread.title,
+          status: thread.status,
+          model: thread.model,
+          readOnly,
+          questionId,
+          waiting,
+          messages,
+        };
+      } catch (error) {
+        if (
+          error instanceof T3CodeError &&
+          (error.problem === "not-allowed" || error.problem === "needs-more-access")
+        ) {
+          await current(target, operation);
+          return { accessProblem: error.message };
+        }
+        throw error;
+      }
+    },
+    async sendCanvasThread(target, { operation }) {
+      const threadId = await resolve(target, operation);
+      const state = await t3.thread(threadId, operation.signal);
+      if (state.closed || state.waitingOnPerson)
+        throw new Error("Check this thread in T3 Code before sending.");
+      await current(target, operation);
+      await t3.forward({
+        threadId,
+        message: target.message,
+        how: "steer",
+        forwardId: target.requestId,
+      });
+    },
+    async openCanvasThread(target, { operation }) {
+      const url = await t3.threadLink(await resolve(target, operation));
+      await current(target, operation);
+      await deps.open(url);
+    },
+    async readCanvasThreadQuestion(target, { operation }) {
+      const id = await question(target, operation);
+      if (!id) return { status: "closed" };
+      const result = await t3.question(id, target.requestId);
+      await current(target, operation);
+      return result;
+    },
+    async answerCanvasThreadQuestion(target, { operation }) {
+      const id = await question(target, operation);
+      return { status: id ? await t3.answer(id, target.requestId, target.answers) : "closed" };
+    },
+  };
+  return {
+    handlers,
+    async hasLinks() {
+      const rows = await load();
+      for (const { row, until } of removed.values()) if (until > Date.now()) rows.push(row);
+      for (const row of rows) if (await deps.canvasExists(row)) return true;
+      return false;
+    },
+  };
+}

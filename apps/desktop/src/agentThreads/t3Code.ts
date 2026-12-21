@@ -713,7 +713,7 @@ export async function listT3CodeThreads(
 export interface T3CodeProvider {
   instanceId: string;
   name: string;
-  models: Array<{ id: string; name: string }>;
+  models: Array<{ id: string; name: string; effort?: { id: string; values: string[] } }>;
 }
 
 const Capabilities = z.object({
@@ -721,7 +721,17 @@ const Capabilities = z.object({
     z.object({
       providerInstanceId: z.string().min(1),
       displayName: z.string().nullable(),
-      models: z.array(z.object({ id: z.string().min(1), label: z.string().optional() })),
+      models: z.array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string().nullish(),
+          options: z
+            .array(
+              z.object({ id: z.string(), values: z.array(z.union([z.string(), z.boolean()])) }),
+            )
+            .nullish(),
+        }),
+      ),
       constraints: z.array(z.string()),
     }),
   ),
@@ -735,10 +745,17 @@ export async function listT3CodeModels(session: T3CodeSession): Promise<T3CodePr
     .map((provider) => ({
       instanceId: provider.providerInstanceId,
       name: provider.displayName?.trim() || provider.providerInstanceId,
-      models: provider.models.map((model) => ({
-        id: model.id,
-        name: model.label?.trim() || model.id,
-      })),
+      models: provider.models.map((model) => {
+        const effort = model.options?.find((o) =>
+          ["effort", "reasoningEffort", "reasoning_effort", "thought_level"].includes(o.id),
+        );
+        const values = effort?.values.filter((v) => typeof v === "string");
+        return {
+          ...(effort && values?.length ? { effort: { id: effort.id, values } } : {}),
+          id: model.id,
+          name: model.label?.trim() || model.id,
+        };
+      }),
     }));
 }
 
@@ -750,7 +767,8 @@ export async function startT3CodeThread(
     projectId: string;
     title: string;
     requestId: string;
-    model?: { instanceId: string; model: string };
+    model?: { instanceId: string; model: string; options?: Record<string, string> };
+    message?: string;
   },
 ): Promise<{ id: string }> {
   const launched = shaped(
@@ -759,6 +777,7 @@ export async function startT3CodeThread(
       projectId: input.projectId,
       title: input.title,
       generateTitle: false,
+      ...(input.message ? { message: input.message } : {}),
       clientRequestId: input.requestId,
       ...(input.model ? { modelSelection: input.model } : {}),
     }),
@@ -793,7 +812,10 @@ export async function sendToT3CodeThread(
 
 const Environment = z.object({ environmentId: z.string() });
 // What an id may hold where dohc writes it into a link the system opens.
-const LINK_PART = /^[A-Za-z0-9._:~-]{1,512}$/u;
+// Delegated ids contain literal percent escapes. T3 Code decodes one URL
+// segment before matching the original id, including its percent signs.
+const linkPart = (value: string) =>
+  /^[A-Za-z0-9%._:~-]{1,512}$/u.test(value) && value !== "." && value !== "..";
 
 /**
  * The link that opens a thread in T3 Code's own window. T3 Code names this
@@ -813,9 +835,9 @@ export async function t3CodeThreadLink(input: {
   if (!response.ok)
     await refuse(response, new T3CodeError("refused", `T3 Code answered ${response.status}.`));
   const { environmentId } = shaped(Environment, await jsonOf(response));
-  if (!LINK_PART.test(environmentId) || !LINK_PART.test(input.threadId))
+  if (!linkPart(environmentId) || !linkPart(input.threadId))
     throw new T3CodeError("unexpected", "dohc cannot write a link to this thread.");
-  return `t3code://threads/${environmentId}/${input.threadId}`;
+  return `t3code://threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
 export interface T3CodeThreadState {
@@ -1123,5 +1145,116 @@ export async function readT3CodeThread(
       startedAtMs: run.startedAt,
       endedAtMs: run.completedAt,
     })),
+  };
+}
+
+// One short window on the conversation. Never read tool output or a private box
+// as a message, and do not persist the transcript on the dohc side.
+const CanvasMessages = z.object({
+  thread: z.object({
+    threadId: z.string(),
+    title: z.string(),
+    projectId: z.string(),
+    model: z.string(),
+    status: z.string(),
+    readOnly: z.boolean().nullish(),
+    archived: z.boolean(),
+    settled: z.boolean(),
+    parentThreadId: z.string().nullish(),
+    relationshipToParent: z.string().nullish(),
+    activeRunId: z.string().nullish(),
+    pendingRequestCount: z.number(),
+    waitingForInput: z.boolean().nullish(),
+  }),
+  items: z.array(
+    z.object({
+      itemId: z.string(),
+      position: z.number(),
+      createdBy: z.string().nullable(),
+      text: z.string().nullable(),
+      textTruncated: z.boolean(),
+    }),
+  ),
+});
+export async function canvasConversation(
+  session: T3CodeSession,
+  threadId: string,
+  signal?: AbortSignal,
+) {
+  const { thread, items } = shaped(
+    CanvasMessages,
+    await session.call(
+      "t3_thread_read",
+      {
+        threadId,
+        view: "messages",
+        limit: 10,
+        maxCharsPerItem: 3000,
+        runLimit: 1,
+      },
+      signal,
+    ),
+  );
+  if (thread.threadId !== threadId)
+    throw new T3CodeError("unexpected", "T3 Code returned another thread.");
+  const messages = items
+    .sort((a, b) => a.position - b.position)
+    .flatMap((item) => {
+      const author = item.createdBy;
+      if ((author !== "agent" && author !== "user") || !item.text) return [];
+      return [
+        {
+          id: item.itemId,
+          author: author as "agent" | "user",
+          text: item.text,
+          truncated: item.textTruncated,
+        },
+      ];
+    });
+  return { thread, messages };
+}
+const ChildPage = z.object({
+  threads: z.array(
+    z.object({
+      threadId: z.string(),
+      title: z.string(),
+      parentThreadId: z.string().nullish(),
+      relationshipToParent: z.string().nullish(),
+      status: z.string(),
+      waitingForInput: z.boolean().nullish(),
+    }),
+  ),
+  nextCursor: z.number().nullable(),
+});
+// T3 lists newest first. One page for the whole group rather than polling each worker.
+export async function canvasChildren(
+  session: T3CodeSession,
+  projectId: string,
+  parent: string,
+  signal?: AbortSignal,
+) {
+  const page = shaped(
+    ChildPage,
+    await session.call(
+      "t3_thread_list",
+      {
+        projectId,
+        includeSubagents: true,
+        limit: 100,
+        settled: false,
+      },
+      signal,
+    ),
+  );
+  return {
+    children: page.threads
+      .filter((t) => t.parentThreadId === parent && t.relationshipToParent === "subagent")
+      .map((t) => ({
+        id: t.threadId,
+        title: t.title,
+        status: t.status,
+        waiting: t.waitingForInput === true || t.status === "waiting",
+      })),
+    more: page.nextCursor !== null,
   };
 }

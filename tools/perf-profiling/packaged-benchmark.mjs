@@ -957,7 +957,12 @@ try {
         await page.getByRole("button", { name: "New canvas" }).click();
       }
       await page.getByRole("region", { name: title, exact: true }).locator(".cv-stage").waitFor();
-      await page.locator("[data-current-canvas] [data-canvas-room] textarea:focus").waitFor();
+      const canvas = page.locator("[data-current-canvas]");
+      await canvas
+        .locator(".cv-welcome")
+        .getByRole("button", { name: "Room", exact: true })
+        .click();
+      await canvas.locator("[data-canvas-room] textarea:focus").waitFor();
       const id = await current(page);
       if (!id) throw Error(`Missing canvas ID for ${title}`);
       return id;

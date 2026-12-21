@@ -24,6 +24,8 @@ import {
   type Ref,
 } from "react";
 import {
+  chatMentionTokens,
+  normalizeHandle,
   activeMentionQuery,
   applyMentionCompletion,
   extractChatFileReferences,
@@ -246,6 +248,9 @@ export function MentionComposer(props: {
   // Bars on a stream composer's top edge, such as Replying to.
   above?: ReactNode;
   agentPicker?: ReactNode;
+  replyAgentId?: string;
+  pickedAgentId?: string;
+  agentActions?: MenuItem[];
   // Where a chat's box sits: under a stream, in a thread's panel, or in a
   // narrow pane. Each keeps its own margins.
   inset?: "stream" | "thread" | "narrow";
@@ -915,8 +920,21 @@ export function MentionComposer(props: {
     props.onAddFiles?.destination ??
     (attachInto === undefined ? null : chatFolderWords(attachInto));
   const room = props.backgroundDraft !== undefined;
+  const handles = room
+    ? new Set(chatMentionTokens(text).map((token) => normalizeHandle(token.handle)))
+    : null;
+  const addressed = handles
+    ? props.candidates.filter(
+        (candidate) =>
+          candidate.kind === "agent" &&
+          candidate.id !== "agent:" + props.pickedAgentId &&
+          (candidate.id === "agent:" + props.replyAgentId ||
+            handles.has(normalizeHandle(candidate.handle))),
+      )
+    : [];
   const combine = room && destination !== null;
   const addItems: MenuItem[] = [
+    ...(props.agentActions ?? []),
     ...(room && !props.noMentions && props.candidates.length
       ? [
           {
@@ -1238,6 +1256,11 @@ export function MentionComposer(props: {
       <label className="sr-only" htmlFor={props.composerId}>
         Message
       </label>
+      {addressed.length > 0 && (
+        <p className="px-3 pt-2 text-xs text-muted">
+          Asking {addressed.map((a) => a.label).join(", ")} in Room
+        </p>
+      )}
       <textarea
         ref={textareaRef}
         id={props.composerId}

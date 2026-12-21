@@ -1,4 +1,4 @@
-import { Bot, MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
+import { LockKeyhole, MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -89,7 +89,6 @@ export function ThreadedChat(props: {
   onSendReply: (rootId: string, body: string, answers?: string) => boolean | Promise<boolean>;
   replyDisabled?: boolean;
   replyDraftStore?: (messageId: string) => TextDraft;
-  replyPicker?: ReactNode;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
@@ -415,11 +414,11 @@ export function ThreadedChat(props: {
         <button
           type="button"
           aria-label="Ask my agent"
-          title="Ask my agent"
+          title="Ask my agent privately"
           onClick={() => onAskAgent(message, closeThread)}
           className={TOOLBAR_BUTTON}
         >
-          <Bot size={15} aria-hidden />
+          <LockKeyhole size={15} aria-hidden />
         </button>
       ) : null,
     [onAskAgent, closeThread],
@@ -591,6 +590,7 @@ export function ThreadedChat(props: {
                   pinned
                   testIdPrefix={`${prefix}-thread`}
                   composerId={`${prefix}-thread-composer`}
+                  replyAgentId={openRoot?.authorAgentId}
                   value={replyDraft}
                   sending={replying}
                   disabled={props.replyDisabled === true}
@@ -600,7 +600,6 @@ export function ThreadedChat(props: {
                   fileCandidates={props.fileCandidates}
                   loadFileHeadings={props.loadFileHeadings}
                   onAddFiles={props.onAddFiles}
-                  agentPicker={props.replyPicker}
                   backgroundDraft={storedReply}
                   onChange={storedReply?.set ?? setReplyDraft}
                   onSend={() => void sendReply()}

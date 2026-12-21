@@ -1,3 +1,4 @@
+import type { MenuItem } from "../ui/Menu";
 import {
   useCallback,
   useEffect,
@@ -111,7 +112,7 @@ export function ChatLane(props: {
   selectedAgent?: Agent;
   room: {
     focusComposer?: () => void;
-    resolving: boolean;
+    agentActions?: MenuItem[];
     onLocalPost?: () => void;
     title: string;
     canvasTitles?: ReadonlyMap<string, string>;
@@ -175,10 +176,9 @@ export function ChatLane(props: {
     }),
     [targetAgentId, modelTool, pickedModel],
   );
-  const answer = useCallback<typeof sendAnswer>(
-    (send, words) => sendAnswer({ ...send, ...routing }, words),
-    [sendAnswer, routing],
-  );
+  // Only the main composer can explicitly target an agent. Replies and poll answers
+  // keep their own recipients, including direct replies to an agent.
+  const answer = sendAnswer;
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
@@ -318,12 +318,11 @@ export function ChatLane(props: {
         ...(root !== undefined && postThreadIds.includes(root) ? {} : { parentMessageId: rootId }),
         body,
         ...(references.length > 0 ? { fileReferences: references } : {}),
-        ...routing,
         target: { to: "chat", thread: target, channel: channelId },
       });
       return true;
     },
-    [routing, answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId],
+    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId],
   );
 
   const sendPollAnswers = useCallback(
@@ -772,7 +771,6 @@ export function ChatLane(props: {
         onAskAgent={props.asking ? undefined : props.onAskAgent}
         replyNotice={props.asking ? <></> : undefined}
         replyDraftStore={room.replyDraft}
-        replyPicker={roomPicker}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
@@ -781,15 +779,7 @@ export function ChatLane(props: {
         loading={loading}
         emptyPicture={room.picture}
         emptyAction={room.emptyAction}
-        emptyLabel={
-          props.selectedAgent
-            ? `Ask ${props.selectedAgent.name} to work on ${room.title}`
-            : room.resolving
-              ? "Checking your agent…"
-              : room.emptyAction || props.notice
-                ? "Send a message to the Room"
-                : "Send a message or choose an agent"
-        }
+        emptyLabel="Send a message to the Room"
         failed={
           failed ? (
             <RetryRow testId="chats-lane-retry" onRetry={readAgain}>
@@ -861,17 +851,19 @@ export function ChatLane(props: {
                 <MentionComposer
                   pinned
                   backgroundDraft={text}
+                  pickedAgentId={targetAgentId}
                   agentPicker={roomPicker}
+                  agentActions={room.agentActions}
                   testIdPrefix="chats-lane"
                   composerId="chats-lane-composer"
                   value={value}
                   sending={false}
                   placeholder={
                     props.selectedAgent
-                      ? `Message ${props.selectedAgent.name}…`
+                      ? `Ask ${props.selectedAgent.name} in Room…`
                       : "Message the room…"
                   }
-                  sendDisabled={Boolean(loading || failed || room.resolving)}
+                  sendDisabled={Boolean(loading || failed)}
                   sendLabel="Send message"
                   candidates={props.mentionCandidates}
                   fileCandidates={props.fileCandidates}

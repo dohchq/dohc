@@ -327,7 +327,7 @@ export function CanvasStage(props: Props) {
   }
 
   function tabAt(g: Gesture, point: Point) {
-    if (!props.onReuse || !g.placement || g.edge) return;
+    if (!props.onReuse || !g.placement || g.placement.privateThread || g.edge) return;
     return (
       document.elementFromPoint?.(point.x, point.y)?.closest<HTMLElement>("[data-cv-tab]") ??
       undefined
@@ -830,7 +830,7 @@ export function CanvasStage(props: Props) {
               }}
               className="cv-card"
               data-cv-id={p.id}
-              data-cv-kind={p.source?.kind ?? "unavailable"}
+              data-cv-kind={p.privateThread ? "thread" : (p.source?.kind ?? "unavailable")}
               aria-labelledby={`cv-title-${p.id}`}
               tabIndex={-1}
               inert={!!expandedId && !expanded}
@@ -899,7 +899,7 @@ export function CanvasStage(props: Props) {
         <InkOverlay
           ink={props.ink}
           boundsRef={drawingBounds}
-          placements={placements}
+          placements={placements.filter((p) => !p.privateThread)}
           subscribeDraft={subscribeCardDraft}
           getDraft={getCardDraft}
         />

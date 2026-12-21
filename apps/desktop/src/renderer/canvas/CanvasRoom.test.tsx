@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Profiler, useLayoutEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
+import { settingsWithAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
 import { deferred } from "../../testing/deferred";
@@ -18,13 +18,7 @@ import {
   extractChatWorkReferenceTokens,
   scanChatLinks,
 } from "@dohc/workspace-contracts/chat-mentions";
-import {
-  appendDrawingDraft,
-  appendRoomDraft,
-  CanvasRoom,
-  EarlierChats,
-  initializeRoomAgent,
-} from "./CanvasRoom";
+import { appendDrawingDraft, appendRoomDraft, CanvasRoom, EarlierChats } from "./CanvasRoom";
 
 const nova = {
   settings: settingsWithAgent({
@@ -36,8 +30,11 @@ const nova = {
 let chat = inMemoryChat("home");
 const started = () => chat.calls("startChannelThread");
 const empty = { settings: DEFAULT_USER_SETTINGS, source: "default" as const };
-function start(id: string, settings: CanvasContext["settings"]) {
-  initializeRoomAgent("home", channel({ id, type: "chat" }), settings, vi.fn());
+async function askNova() {
+  fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+  fireEvent.click(
+    within(await screen.findByTestId("canvas-attachment-menu")).getByText("Ask Nova in Room"),
+  );
 }
 
 function room(
@@ -54,7 +51,6 @@ function room(
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <CanvasRoom
-            onNewList={vi.fn()}
             focusComposer={focusComposer}
             ctx={{
               workspaceId: "home",
@@ -162,233 +158,94 @@ it("keeps a web page from naming people, agents, files or work in the Room draft
   expect(text.replace(/\u2060/g, "")).toContain("> @dave\n> (@[Notes.md#Plan]\n> [@erin");
 });
 
-it("starts a new Room with the chosen agent, sends only on Enter, and never follows a replacement", async () => {
-  const configured = {
-    ...nova,
-    settings: {
-      ...nova.settings,
-      agents: { first: testAgent({ name: "Jules" }), ...nova.settings.agents },
-    },
-  };
-  start("Shop", configured);
-  const focus = vi.fn();
-  const view = render(room("Shop", configured, focus));
-  await screen.findByText(/Ask Jules/);
-  expect(document.activeElement).toBe(input());
-  expect(focus).toHaveBeenCalledOnce();
-  expect(started()).toEqual([]);
-  write("Take stock");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() =>
-    expect(started()).toEqual([
-      expect.objectContaining({ targetAgentId: "first", body: "Take stock" }),
-    ]),
-  );
-  view.rerender(
-    room("Shop", {
-      ...nova,
-      settings: { ...nova.settings, agents: { first: testAgent({ name: "Someone else" }) } },
-    }),
-  );
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
-});
-
-it("keeps typing through setup, including a delayed settings read, without changing an explicit choice", async () => {
-  start("Shop", null);
-  const view = render(room("Shop", null));
-  write("Design my flyer");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  expect(started()).toEqual([]);
-  view.rerender(room("Shop", empty));
-  expect(screen.getByRole("button", { name: "Set up an agent" })).toBeTruthy();
-  view.rerender(room("Shop"));
-  await screen.findByText(/Ask Nova/);
-  expect(input().value).toBe("Design my flyer");
-  start("Fair", empty);
-  view.rerender(room("Fair", empty));
-  await choose(/^Room agent/, "room-agents", "No agent");
-  view.rerender(room("Shop"));
-  view.rerender(room("Fair"));
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
-});
-
-it("turns the owner's agent off in a Room while the canvas is shared, and back on after", async () => {
-  start("Shop", nova);
-  const view = render(room("Shop", nova, undefined, "canvas"));
-  expect(
-    screen.getByText(
-      "Your agent is off in this Room while the canvas is shared, or while dohc can't check its sharing.",
-    ),
-  ).toBeTruthy();
+it("never routes a normal post through an automatically selected or legacy agent", async () => {
+  localStorage.setItem('dohc:room:["home","Shop"]:agent', "default");
+  render(room("Shop"));
+  await waitFor(() => expect(input().disabled).toBe(false));
   expect(screen.queryByRole("button", { name: /^Room agent/ })).toBeNull();
-  await screen.findByText(/Send a message/);
+  write("Taking stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(started()[0]).not.toHaveProperty("targetAgentId");
+});
+
+it("leaves the app agent alone after choosing, cancelling or sending a one-message request", async () => {
+  const key = 'dohc:room:["home","Shop"]:agent';
+  localStorage.setItem(key, "another-agent");
+  render(room("Shop"));
+  await askNova();
+  fireEvent.click(screen.getByRole("button", { name: "Remove Nova from this message" }));
+  expect(localStorage.getItem(key)).toBe("another-agent");
+  await askNova();
   write("Take stock");
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() => expect(started()).toHaveLength(1));
-  expect(started()[0]).not.toHaveProperty("targetAgentId");
-  view.rerender(room("Shop"));
-  expect(screen.queryByText(/Your agent is off/)).toBeNull();
-  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
+  expect(localStorage.getItem(key)).toBe("another-agent");
 });
-
-it("offers agent settings in the Room agent menu, not a prompt, when the only agent is off", async () => {
-  const settings = { ...nova, settings: settingsWithAgent({ enabled: false }) };
-  render(room("Shop", settings));
-  expect(screen.queryByRole("button", { name: "Agent settings" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /^Room agent/ }));
-  expect(within(await screen.findByTestId("room-agents")).getByText("Agent settings")).toBeTruthy();
-});
-
-it("keeps direct actions in an empty Room after choosing No agent and clears them on posting", async () => {
-  start("Shop", empty);
-  render(room("Shop", empty));
-  const note = () => screen.queryByRole("button", { name: "New note" });
-  await screen.findByRole("button", { name: "New note" });
-  await choose(/^Room agent/, "room-agents", "No agent");
-  expect(note()).toBeTruthy();
-  expect(screen.getByRole("button", { name: "New list" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Import files" })).toBeTruthy();
-  write("One idea");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() => expect(started()).toHaveLength(1));
-  await waitFor(() => expect(note()).toBeNull());
-});
-
-it("stops prompting for setup once the person picks No agent or posts, keeping the Room agent menu", async () => {
-  const prompt = () => screen.queryByRole("button", { name: "Set up an agent" });
-  start("Shop", empty);
-  const view = render(room("Shop", empty));
-  expect(prompt()).toBeTruthy();
-  await choose(/^Room agent/, "room-agents", "No agent");
-  expect(prompt()).toBeNull();
-  start("Fair", empty);
-  view.rerender(room("Fair", empty));
-  await screen.findByText(/Send a message/);
-  expect(prompt()).toBeTruthy();
-  write("One idea");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() => expect(started()).toHaveLength(1));
-  await waitFor(() => expect(prompt()).toBeNull());
-  fireEvent.click(screen.getByRole("button", { name: "Room agent, No agent" }));
-  expect(
-    within(await screen.findByTestId("room-agents")).getByText("Set up an agent…"),
-  ).toBeTruthy();
-});
-
-it("remembers first setup in hidden Rooms through reordering and a change of tool", () => {
-  const memory = crypto.randomUUID();
-  const first = { ...nova, settings: settingsWithAgent({ name: "Nova", memory }) };
-  const reordered = {
-    ...nova,
-    settings: {
-      ...nova.settings,
-      agents: {
-        jules: testAgent({ name: "Jules" }),
-        default: testAgent({
-          name: "Nova",
-          memory,
-          launch: { tool: "codex", executable: "/bin/codex" },
-        }),
-      },
-    },
-  };
-  start("Shop", empty);
-  const view = render(room("Shop", empty));
-  write("Draft for Nova");
-  view.rerender(room("Fair", empty));
-  for (const settings of [first, reordered])
-    initializeRoomAgent(
-      "home",
-      channel({ id: "Shop", type: "chat" }),
-      settings,
-      vi.fn(),
-      "awaiting setup",
-    );
-  view.rerender(room("Shop", reordered));
-  expect(input().value).toBe("Draft for Nova");
-  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
-  start("New", reordered);
-  view.rerender(room("New", reordered));
-  expect(screen.getByRole("button", { name: "Room agent, Jules" })).toBeTruthy();
-});
-
-it("keeps local conversations local after the first local message", async () => {
-  start("Shop", empty);
-  const view = render(room("Shop", empty));
-  await screen.findByText(/Send a message/);
-  write("One idea");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() => expect(started()).toHaveLength(1));
-  expect(started()[0]).not.toHaveProperty("targetAgentId");
-  view.rerender(room("Shop"));
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
-});
-
-it("falls back to the first runnable agent when an earlier entry is disabled, external, or broken", () => {
-  const settings = {
-    ...nova,
-    settings: {
-      ...nova.settings,
-      agents: { first: testAgent({ enabled: false }), ...nova.settings.agents },
-    },
-  };
-  start("Shop", settings);
-  const view = render(room("Shop", settings));
-  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
-  const remote = testAgent({ launch: undefined, thread: { tool: "t3-code", id: "other" } });
-  const linked = {
-    ...nova,
-    settings: { ...nova.settings, agents: { first: remote, ...nova.settings.agents } },
-  };
-  start("Fair", linked);
-  view.rerender(room("Fair", linked));
-  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
-  const broken = { ...nova, agentProblems: [{ id: "first", position: 0, problem: "Invalid" }] };
-  start("Plans", broken);
-  view.rerender(room("Plans", broken));
-  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
-  const noneRunnable = {
-    ...nova,
-    settings: { ...nova.settings, agents: { first: testAgent({ enabled: false }) } },
-  };
-  start("Empty", noneRunnable);
-  view.rerender(room("Empty", noneRunnable));
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
-});
-
-it("preserves an existing Room's initial No agent, unsent text, agent and model", async () => {
+it("names a mentioned agent before sending only where agents can reply", async () => {
   const view = render(room("Shop"));
   await screen.findByText("Send a message to the Room");
-  await choose(/^Room agent/, "room-agents", "Nova");
+  write("@Nova take stock");
+  expect(screen.getByText("Asking Nova in Room")).toBeTruthy();
+  view.rerender(room("Shop", nova, undefined, "canvas"));
+  expect(screen.queryByText("Asking Nova in Room")).toBeNull();
+});
+it("lets people post without setup before and after settings arrive", async () => {
+  localStorage.setItem('dohc:room:["home","Shop"]:agent', ":setup");
+  const view = render(room("Shop", null));
+  await screen.findByText("Send a message to the Room");
+  write("Take stock");
+  view.rerender(room("Shop", empty));
+  expect(screen.queryByText("Set up an agent")).toBeNull();
+  expect(screen.queryByText("New note")).toBeNull();
+  view.rerender(room("Shop"));
+  expect(input().value).toBe("Take stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(started()[0]).not.toHaveProperty("targetAgentId");
+});
+
+it("drops an explicit request when sharing changes and never restores it", async () => {
+  const view = render(room("Shop"));
+  await askNova();
+  expect(screen.getByText("Nova will reply")).toBeTruthy();
+  view.rerender(room("Shop", nova, undefined, "canvas"));
+  expect(screen.getByText(/Your agent is off/)).toBeTruthy();
+  expect(screen.queryByText("Nova will reply")).toBeNull();
+  view.rerender(room("Shop"));
+  expect(screen.queryByText("Nova will reply")).toBeNull();
+  write("Take stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(started()[0]).not.toHaveProperty("targetAgentId");
+});
+
+it("chooses a local agent for just one post and keeps the model per Room", async () => {
+  const view = render(room("Shop"));
+  await screen.findByText("Send a message to the Room");
+  await askNova();
   await choose(/^Model for Nova/, "model-picker", "Opus");
   write("Check stock");
   view.rerender(room("Fair"));
-  await screen.findByText("Send a message to the Room");
-  expect(input().value).toBe("");
-  expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
-  await choose(/^Room agent/, "room-agents", "Nova");
+  await askNova();
   expect(screen.getByRole("button", { name: /^Model for Nova/ }).textContent).toBe("Default");
-  write("New opening time");
   view.rerender(room("Shop"));
-  await screen.findByText(/Ask Nova/);
   expect(input().value).toBe("Check stock");
-  const answer = chat.hold("startChannelThread");
+  expect(screen.queryByText("Nova will reply")).toBeNull();
+  await askNova();
   fireEvent.keyDown(input(), { key: "Enter" });
   await waitFor(() =>
     expect(started()).toEqual([
       expect.objectContaining({
         channelId: "Shop",
         body: "Check stock",
-        lane: "chat",
         targetAgentId: "default",
         agentModel: { tool: "claude", id: "opus" },
       }),
     ]),
   );
-  view.rerender(room("Fair"));
-  await act(async () => answer());
-  expect(input().value).toBe("New opening time");
-  expect(screen.queryByText("Check stock")).toBeNull();
+  expect(screen.queryByText("Nova will reply")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Model for/ })).toBeNull();
 });
 
 it("offers one Add menu for copies, workspace files, polls and keyboard mentions", async () => {
@@ -517,14 +374,14 @@ it("keeps what it shows through activity that changed nothing in the chat", asyn
   await screen.findByRole("button", { name: "Stop agent run" });
 });
 
-it("keeps replies and the chosen agent with the room when switching", async () => {
+it("keeps reply drafts separate and does not route them to a top-level agent", async () => {
   for (const id of ["Shop", "Fair"]) {
     chat.addThread(`${id}-thread`, id);
     chat.post(`${id}-thread`, "message-1", "Opening");
   }
   const view = render(room("Shop"));
   await screen.findByText("Opening");
-  await choose(/^Room agent/, "room-agents", "Nova");
+  await askNova();
   const openReply = async () => {
     fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
     return screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
@@ -540,12 +397,12 @@ it("keeps replies and the chosen agent with the room when switching", async () =
   await waitFor(() =>
     expect(chat.calls("sendChatMessage")).toEqual([
       expect.objectContaining({
-        targetAgentId: "default",
         parentMessageId: "message-1",
         body: "Agreed",
       }),
     ]),
   );
+  expect(chat.calls("sendChatMessage")[0]).not.toHaveProperty("targetAgentId");
 });
 
 it("uses an accessible canvas title for the busy agent and keeps Stop in the active room", async () => {
@@ -590,58 +447,61 @@ it("reads a previous conversation without posting or marking it read", async () 
   expect(chat.calls("markChatThreadRead")).toEqual([]);
 });
 
-it("asks only on Send, keeps the answer private and appends an inert quote to the shared Room draft", async () => {
-  const preparePrivateAsk = vi.fn().mockResolvedValue({
-    preview: "Stock?",
-    evidence: "> Casey: Stock?",
-    work: [
-      { kind: "list", name: "Stock", canEdit: true },
-      { kind: "page", name: "Brief.md", canEdit: false },
-    ],
-    canEdit: true,
-    revision: "v1",
-    agents: [{ id: "nova", name: "Nova" }],
-  });
-  const askPrivately = vi.fn().mockResolvedValue({ answer: "18 copies\n@Nova @[Prices.md]" });
-  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, preparePrivateAsk, askPrivately });
-  chat.addThread("shop-thread", "Shop");
-  chat.post("shop-thread", "request", "Stock?");
-  render(room("Shop", nova, undefined, true));
-  await screen.findByText("Stock?");
-  write("I'll check.");
-  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
-  const question = await screen.findByRole("textbox", { name: "Question" });
-  const source = {
-    workspaceId: "home",
-    canvasFolder: "Shop",
-    origin: { kind: "message", messageId: "request", threadId: "shop-thread" },
-  };
-  expect(preparePrivateAsk).toHaveBeenCalledWith(source);
-  fireEvent.click(screen.getByText(/What your agent can read/));
-  expect(screen.getAllByText("Read only")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("checkbox"));
-  expect(screen.getByText("List · Stock").parentElement?.textContent).toContain("Can edit");
-  expect(screen.getByText("Page · Brief.md").parentElement?.textContent).toContain("Read only");
-  fireEvent.click(screen.getByRole("checkbox"));
-  expect(askPrivately).not.toHaveBeenCalled();
-  fireEvent.change(question, { target: { value: "How many?" } });
-  fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
-  const add = await screen.findByRole("button", { name: "Add to Room draft" });
-  expect(askPrivately).toHaveBeenCalledWith({
-    ...source,
-    revision: "v1",
-    requestId: expect.any(String),
-    question: "How many?",
-    allowEdits: false,
-    agentId: "nova",
-  });
-  expect(screen.queryByTestId("chats-lane-composer")).toBeNull();
-  fireEvent.click(add);
-  expect(input().value).toBe("I'll check.\n\n> 18 copies\n> @\u2060Nova @\u2060[Prices.md]");
-  expect(screen.queryByRole("region", { name: "Ask my agent" })).toBeNull();
-  expect(started()).toEqual([]);
-  expect(chat.calls("sendChatMessage")).toEqual([]);
-});
+it.each([true, false])(
+  "keeps private answers inert when added to a Room draft (shared %s)",
+  async (shared) => {
+    const preparePrivateAsk = vi.fn().mockResolvedValue({
+      preview: "Stock?",
+      evidence: "> Casey: Stock?",
+      work: [
+        { kind: "list", name: "Stock", canEdit: true },
+        { kind: "page", name: "Brief.md", canEdit: false },
+      ],
+      canEdit: true,
+      revision: "v1",
+      agents: [{ id: "nova", name: "Nova" }],
+    });
+    const askPrivately = vi.fn().mockResolvedValue({ answer: "18 copies\n@Nova @[Prices.md]" });
+    vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, preparePrivateAsk, askPrivately });
+    chat.addThread("shop-thread", "Shop");
+    chat.post("shop-thread", "request", "Stock?");
+    render(room("Shop", nova, undefined, shared));
+    await screen.findByText("Stock?");
+    write("I'll check.");
+    fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+    const question = await screen.findByRole("textbox", { name: "Question" });
+    const source = {
+      workspaceId: "home",
+      canvasFolder: "Shop",
+      origin: { kind: "message", messageId: "request", threadId: "shop-thread" },
+    };
+    expect(preparePrivateAsk).toHaveBeenCalledWith(source);
+    fireEvent.click(screen.getByText(/What your agent can read/));
+    expect(screen.getAllByText("Read only")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByText("List · Stock").parentElement?.textContent).toContain("Can edit");
+    expect(screen.getByText("Page · Brief.md").parentElement?.textContent).toContain("Read only");
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(askPrivately).not.toHaveBeenCalled();
+    fireEvent.change(question, { target: { value: "How many?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask Nova" }));
+    const add = await screen.findByRole("button", { name: "Add to Room draft" });
+    expect(askPrivately).toHaveBeenCalledWith({
+      ...source,
+      revision: "v1",
+      requestId: expect.any(String),
+      question: "How many?",
+      allowEdits: false,
+      agentId: "nova",
+    });
+    expect(screen.queryByTestId("chats-lane-composer")).toBeNull();
+    fireEvent.click(add);
+    expect(input().value).toBe("I'll check.\n\n> 18 copies\n> @\u2060Nova @\u2060[Prices.md]");
+    expect(screen.queryByRole("region", { name: "Ask my agent" })).toBeNull();
+    expect(started()).toEqual([]);
+    expect(chat.calls("sendChatMessage")).toEqual([]);
+  },
+);
 
 it("shows only the private editor while asking from a thread and restores the pending reply", async () => {
   vi.stubGlobal("dohcDesktop", {
