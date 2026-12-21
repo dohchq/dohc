@@ -318,6 +318,34 @@ describe("desktop shared-channel pass composition", () => {
       errorSpy.mockRestore();
     });
 
+    it("reports a target's failed row when an earlier target's rotation started first", async () => {
+      const h = harness([joined("one"), joined("two"), joined("three")]);
+      const started = deferred();
+      const held = deferred<typeof idle>();
+      h.pull
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          return await held.promise;
+        })
+        .mockRejectedValueOnce(new Error("ECONNRESET"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+      // Both are named before any rotation exists. The first one's rotation starts, the second one's does not.
+      const first = h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      await started.promise;
+      const second = h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      held.resolve(idle);
+      await expect(first).resolves.toBe(2);
+      await expect(second).resolves.toBe(3);
+      await settled(h);
+      expect(pulled(h)).toEqual(["one", "one", "two", "three"]);
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("covered 2 of 3 joined channels this pass"),
+      );
+      info.mockRestore();
+      errorSpy.mockRestore();
+    });
+
     it("runs one pass and keeps one waiting for a channel, however many targets name it meanwhile", async () => {
       const h = harness([joined("one")]);
       const started = deferred();

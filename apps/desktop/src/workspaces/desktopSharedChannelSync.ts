@@ -148,13 +148,14 @@ export function createDesktopSharedChannelSync<
 
   // Covers the rotation's rows after a chat target's own channel, without
   // its caller waiting. It holds the workspace's authority like any pass, so
-  // closing the workspace stops it at its next row and waits for it.
+  // closing the workspace stops it at its next row and waits for it. False
+  // when another target's rotation already waits or runs, and none starts.
   function continueRotationAfterTarget(
     workspaceId: string,
     coveredChannelWireId: string,
     targetFailedRows: number,
-  ): void {
-    if (rotationsAfterTarget.has(workspaceId)) return;
+  ): boolean {
+    if (rotationsAfterTarget.has(workspaceId)) return false;
     const rotation = (async () => {
       await runWorkspacePass(workspaceId, {
         rotationWithout: coveredChannelWireId,
@@ -167,6 +168,7 @@ export function createDesktopSharedChannelSync<
           rotationsAfterTarget.delete(workspaceId);
       });
     rotationsAfterTarget.set(workspaceId, rotation);
+    return true;
   }
 
   // A chat target's own pass that has not reached the lane's front yet, by
@@ -207,11 +209,14 @@ export function createDesktopSharedChannelSync<
   ): Promise<SharedChannelPassOutcome> {
     const rotationOwed = !rotationsAfterTarget.has(workspaceId);
     const pass = await run();
-    if (rotationOwed && !pass.outcome.failed && pass.uncovered > 0)
+    const rotationStarted =
+      rotationOwed &&
+      !pass.outcome.failed &&
+      pass.uncovered > 0 &&
       continueRotationAfterTarget(workspaceId, channelWireId, pass.failedRows);
-    // No rotation follows to report what this pass left behind: its own row,
-    // or nothing when the channel was the only row.
-    else if (pass.live > 0 && (pass.failedRows > 0 || pass.uncovered === 0))
+    // No rotation of this pass's own follows to report what it left behind:
+    // its own row, or nothing when the channel was the only row.
+    if (!rotationStarted && pass.live > 0 && (pass.failedRows > 0 || pass.uncovered === 0))
       reportSharedChannelPassCoverage({
         workspaceId,
         live: pass.live,
