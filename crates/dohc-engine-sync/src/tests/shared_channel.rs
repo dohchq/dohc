@@ -809,3 +809,176 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
         1
     );
 }
+
+/// A received canvas is a path share. At Comment or Edit it sends its own
+/// Comments on the files it holds, naming each new Comment's file by its path
+/// here, and never a post in a channel: the canvas's Room has its own share.
+/// View and a version share send nothing.
+#[test]
+fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
+    let (_scratch, _path, mut engine) = open_store();
+    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
+    let grant = |access, version_id: Option<&str>| ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Paths(vec!["canvas-1".to_owned()]),
+        version_id: version_id.map(str::to_owned),
+        access,
+    };
+    let push = |engine: &mut EngineStore, granted: &ShareGrant| {
+        client.push_share_view_groups(engine, "ws", "share", granted, &NoFaults)
+    };
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::Comment, None))
+            .expect("a view that never commented sends nothing")
+            .pushed,
+        0
+    );
+    seed_identity(&mut engine);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO versioned_workspaces (workspace_id,main_version_id) \
+                 VALUES ('ws','main')",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO versions (workspace_id,version_id,kind,name,created_at_ms) \
+                 SELECT workspace_id,main_version_id,'main','Main',1 FROM versioned_workspaces \
+                 WHERE workspace_id='ws'",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
+                 VALUES ('ws','object-plan',1)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
+                 SELECT 'ws',main_version_id,'canvas-1/Plan.md','object-plan' \
+                 FROM versioned_workspaces WHERE workspace_id='ws'",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            for (thread, object) in [("t-plan", "object-plan"), ("t-gone", "object-gone")] {
+                tx.execute(
+                    "INSERT INTO chat_threads \
+                     (workspace_id,thread_id,title,created_at_ms,updated_at_ms,linked_object_id,linked_at_ms) \
+                     VALUES ('ws',?1,'',1,1,?2,1)",
+                    params![thread, object],
+                )
+                .map_err(SyncError::persist)?;
+            }
+            tx.execute(
+                "INSERT INTO chat_channels \
+                 (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
+                 VALUES ('ws','room','room','room','channel',1,1)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO chat_channel_wire_ids (workspace_id,wire_id,channel_id) \
+                 VALUES ('ws','wire-room','room')",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO chat_threads \
+                 (workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id) \
+                 VALUES ('ws','t-room','',1,1,'room')",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("path share chat fixture");
+    let ops = [
+        (
+            "chat.thread.create",
+            json!({"threadId": "t-new", "linkedObjectId": "object-plan", "linkedPathHint": "Plan.md"}),
+        ),
+        (
+            "chat.thread.create",
+            json!({"threadId": "t-new-gone", "linkedObjectId": "object-gone"}),
+        ),
+        (
+            "chat.thread.create",
+            json!({"threadId": "t-new-room", "channelWireId": "wire-room"}),
+        ),
+        (
+            "chat.message.append",
+            json!({"threadId": "t-plan", "messageId": "m-plan"}),
+        ),
+        (
+            "chat.reaction.set",
+            json!({"threadId": "t-plan", "messageId": "m-plan"}),
+        ),
+        (
+            "chat.message.append",
+            json!({"threadId": "t-gone", "messageId": "m-gone"}),
+        ),
+        (
+            "chat.message.append",
+            json!({"threadId": "t-room", "messageId": "m-room"}),
+        ),
+        ("chat.channel.create", json!({"wireId": "wire-new"})),
+    ];
+    for (index, (kind, payload)) in ops.iter().enumerate() {
+        journal_local_replication_op(
+            &mut engine,
+            "ws",
+            "local",
+            "epoch-1",
+            "stream-1",
+            kind,
+            payload,
+            1_000 + i64::try_from(index).expect("index"),
+            &NoFaults,
+        )
+        .expect("journal a local chat op");
+    }
+    assert!(
+        push(&mut engine, &grant(ShareAccess::View, None)).is_err(),
+        "View sends nothing"
+    );
+    assert!(
+        push(&mut engine, &grant(ShareAccess::Comment, Some("v1"))).is_err(),
+        "a version share sends nothing"
+    );
+    assert_eq!(
+        push(&mut engine, &grant(ShareAccess::Comment, None))
+            .expect("Comment sends its Comments")
+            .pushed,
+        3
+    );
+    let pushes = client
+        .transport()
+        .shared_pushes
+        .lock()
+        .expect("shared push calls");
+    assert_eq!(pushes.len(), 1);
+    let sent: Vec<_> = pushes[0]
+        .ops
+        .iter()
+        .map(|op| {
+            (
+                op.op_kind.as_str(),
+                op.origin_seq,
+                op.payload.get("threadId").cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("chat.thread.create", 0, Some(json!("t-new"))),
+            ("chat.message.append", 1, Some(json!("t-plan"))),
+            ("chat.reaction.set", 2, Some(json!("t-plan"))),
+        ]
+    );
+    let create = &pushes[0].ops[0].payload;
+    assert_eq!(create["linkedPath"], "canvas-1/Plan.md");
+    assert!(create.get("linkedObjectId").is_none() && create.get("linkedPathHint").is_none());
+}

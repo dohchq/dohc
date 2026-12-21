@@ -2455,8 +2455,9 @@ impl EngineService {
         relay_outcome_json(outcome)
     }
 
-    /// Send a membership view's own posts in Groups. The engine refuses any
-    /// grant other than the whole workspace at Comment or Edit.
+    /// Send a share view's own posts: a membership's in its Groups and on its
+    /// files, a live path share's on its files. The engine refuses View and a
+    /// version share.
     pub(super) async fn share_view_push_chat(
         &self,
         ctx: &RequestContext,
