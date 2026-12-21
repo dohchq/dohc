@@ -357,14 +357,15 @@ export function ProposalReviewDialog(props: {
 
   // Stops live editing for each refused file, as `dohc document stop` does.
   // A file stopped before one fails is said to have stopped, and the refusal
-  // names only the rest.
+  // names only the rest. Files an earlier Stop stopped stay named, with their
+  // kept edits, until the review starts again.
   const stopLive = useCallback(async () => {
     if (!liveRefusal || liveRefusal.length === 0) return;
     const token = liveToken.current();
     setStoppingLive(true);
     setSettleError(null);
-    const stopped: string[] = [];
-    const kept: string[] = [];
+    const stopped = [...(liveStopped?.paths ?? [])];
+    const kept = [...(liveStopped?.kept ?? [])];
     for (const file of liveRefusal) {
       try {
         const result = await bridge().stopOwnerLiveDocument({
@@ -389,7 +390,7 @@ export function ProposalReviewDialog(props: {
     setLiveRefusal(null);
     setLiveStopped({ paths: stopped, kept });
     setStoppingLive(false);
-  }, [liveRefusal, liveToken, workspaceId]);
+  }, [liveRefusal, liveStopped, liveToken, workspaceId]);
 
   const busy = settling !== null || read.pending || stoppingLive;
 

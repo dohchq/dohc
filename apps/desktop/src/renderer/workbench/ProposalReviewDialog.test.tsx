@@ -267,6 +267,47 @@ describe("ProposalReviewDialog", () => {
     );
   });
 
+  it("keeps saying which files stopped, and whose kept edits wait, across another Stop", async () => {
+    const user = userEvent.setup();
+    bridgeMock.settleShareProposal.mockRejectedValueOnce(
+      liveRefusal([
+        { objectId: "object-plan", path: "docs/plan.md" },
+        { objectId: "object-notes", path: "docs/notes.md" },
+      ]),
+    );
+    bridgeMock.stopOwnerLiveDocument
+      .mockResolvedValueOnce({ keptEdits: "kept" })
+      .mockRejectedValueOnce(new Error("The server is not reachable."))
+      .mockRejectedValueOnce(new Error("The server is still not reachable."))
+      .mockResolvedValueOnce({ keptEdits: "none" });
+    renderDialog();
+
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    await user.click(await screen.findByTestId("proposal-review-stop-live"));
+    await screen.findByText("The server is not reachable.", { exact: false });
+    const stopped = () => screen.getByTestId("proposal-review-live-stopped").textContent;
+    const planOnly =
+      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.";
+    expect(stopped()).toBe(planOnly);
+
+    // Another Stop that fails still says plan.md stopped with its kept edits waiting.
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    await screen.findByText("The server is still not reachable.", { exact: false });
+    expect(stopped()).toBe(planOnly);
+
+    // One that works names both files, and plan.md's kept edits still wait.
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    await waitFor(() => expect(screen.queryByTestId("proposal-review-live")).toBeNull());
+    expect(stopped()).toBe(
+      "Live editing stopped for docs/plan.md and docs/notes.md. Accept the changes again. Others can't edit them live until you resume them with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
+    );
+    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1",
+      path: "docs/notes.md",
+      objectId: "object-notes",
+    });
+  });
+
   it("drops an answer that belongs to a replaced window", async () => {
     let releaseFirst: (() => void) | null = null;
     bridgeMock.readShareProposalChanges.mockImplementation(
