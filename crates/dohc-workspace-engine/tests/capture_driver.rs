@@ -1722,6 +1722,7 @@ async fn a_rename_made_in_dohc_takes_no_second_look() {
         }),
     )
     .await;
+    probe.pause_next_apply();
     call(
         &transport,
         &handle,
@@ -1730,6 +1731,10 @@ async fn a_rename_made_in_dohc_takes_no_second_look() {
         json!({ "holdId": hold }),
     )
     .await;
+    tokio::time::timeout(WAIT, probe.wait_until_paused())
+        .await
+        .expect("a scan sees the rename on disk");
+    probe.release();
     settle(&transport, &handle, 400).await;
 
     assert_eq!(probe.second_look_count(), 0);

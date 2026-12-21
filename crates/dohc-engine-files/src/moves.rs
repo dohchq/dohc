@@ -150,13 +150,13 @@ fn ruled_folders<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
         .collect()
 }
 
-/// The folders above `path` that hold an access marker, nearest last, by
-/// folded spelling.
-fn rules_above(path: &str, ruled: &BTreeSet<String>) -> Vec<String> {
+/// The folders above `path` that hold an access marker under any spelling,
+/// nearest last, as `path` spells them. Sharing finds a folder's rules under
+/// every spelling of it, but holds two spellings of a folder apart.
+fn rules_above<'a>(path: &'a str, ruled: &BTreeSet<String>) -> Vec<&'a str> {
     std::iter::once("")
         .chain(path.match_indices('/').map(|(at, _)| &path[..at]))
-        .map(folded_folder)
-        .filter(|folder| ruled.contains(folder))
+        .filter(|folder| ruled.contains(&folded_folder(folder)))
         .collect()
 }
 
@@ -403,6 +403,15 @@ mod tests {
             into_twin.pairs(),
             [],
             "into another spelling of a folder with rules"
+        );
+        let between_twins = Scan::new()
+            .kept("notes/.dohc-access", 9)
+            .gone("Notes/a.md", 1)
+            .came("notes/b.md", 1);
+        assert_eq!(
+            between_twins.pairs(),
+            [],
+            "between two spellings of a folder with rules"
         );
     }
 

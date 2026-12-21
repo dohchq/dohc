@@ -242,9 +242,11 @@ mod tests {
     /// made again at a freed inode has another birth time.
     fn wait_for_a_later_birth(folder: &std::path::Path, born: Option<std::time::SystemTime>) {
         let Some(born) = born else { return };
-        let probe = folder.join("birth-probe");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
+        // A fresh name each pass: Windows gives a file made where another was
+        // just removed that file's creation time.
+        for attempt in 0_u32.. {
+            let probe = folder.join(format!("birth-probe-{attempt}"));
             std::fs::write(&probe, b"").unwrap();
             let later = std::fs::metadata(&probe)
                 .and_then(|meta| meta.created())
