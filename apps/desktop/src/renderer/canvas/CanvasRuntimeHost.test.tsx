@@ -1384,6 +1384,31 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.getByTestId("canvas-file-modal")).toBeTruthy();
   });
 
+  it("asks again whether this viewer may comment once a sign-in settles", async () => {
+    const sessions = new Set<(event: { phase: "changing" | "ready" }) => void>();
+    let canComment = false;
+    setupBridge({
+      onCloudSessionChanged: vi.fn((listener: (event: { phase: "changing" | "ready" }) => void) => {
+        sessions.add(listener);
+        return () => sessions.delete(listener);
+      }),
+      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", canComment, comments: [] })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comments-toggle"));
+    await screen.findByTestId("file-comments-empty");
+    expect(screen.queryByTestId("file-comment-new")).toBeNull();
+
+    canComment = true;
+    act(() => {
+      for (const listener of sessions) listener({ phase: "ready" });
+    });
+    await screen.findByTestId("file-comment-new");
+  });
+
   it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
     let started!: (value: { thread: { id: string } }) => void;
     const sendChatMessage = vi.fn(async () => ({}));

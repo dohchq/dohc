@@ -102,6 +102,14 @@ export function useFileCommentThreads(props: {
       if (event.chatChanged || !event.paths || event.paths.includes(path)) void retry();
     });
   }, [enabled, path, retry, workspaceId]);
+  // Main decides who may comment by the account signed in, and a sign-in
+  // changes no file or chat.
+  useEffect(() => {
+    if (!enabled) return;
+    return bridge().onCloudSessionChanged(({ phase }) => {
+      if (phase === "ready") void retry();
+    });
+  }, [enabled, retry]);
   const updating = read.value?.kind === "updating";
   useEffect(() => {
     if (!updating) return;
