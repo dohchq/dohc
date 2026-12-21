@@ -35,6 +35,7 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
     workspaceFor: () => null,
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => [],
+    listRoomShares: async () => ({ kind: "owner", ownerUserId: null, grants: [] }),
     agentToolVersion: async () => null,
     chatStoreFor: () => {
       throw new Error("No workspace should be opened");

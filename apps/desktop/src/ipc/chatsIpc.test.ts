@@ -405,6 +405,7 @@ function fixture(
     ],
     findWorkspace: () => syncedHome,
     roomHome: () => testRoomHome(syncedHome),
+    listRoomShares: async () => undefined,
     currentPathOf: async () => null,
     warmCredentials: async () => undefined,
     currentCredentials: () => chatCredentials,
@@ -1145,5 +1146,9 @@ describe("listChatChannels Room sharing", () => {
     expect(await roomShared(h)).toBe(true);
     listed([pathGrant(["canvas-other"])]);
     expect(await roomShared(h)).toBeUndefined();
+    // A synced home that hasn't listed its shares can't tell, so its Room reads as shared.
+    delete (h.workspace as { shareRoster?: unknown }).shareRoster;
+    h.workspace.remote = { ownerUserId: "owner", serverUrl: "https://relay.test" };
+    expect(await roomShared(h)).toBe(true);
   });
 });

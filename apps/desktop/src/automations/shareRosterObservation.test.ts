@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createRegistryStore } from "../workspaces/registryStore";
 import { createTestScratch } from "../workspaces/testTemp";
 import { deferred } from "../testing/deferred";
+import { RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
 import { createShareRosters, SHARE_ROSTER_FRESH_MS, SHARE_ROSTER_REFRESH_MS } from "./shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 
@@ -30,12 +31,16 @@ function harness() {
     wall = 100;
   let context: unknown = Symbol("attachment and credential session");
   const list = vi.fn(async (): Promise<RosterAnswer> => answered);
-  const make = (saveRoster = store.setShareRoster, onUnanswered?: (id: string) => void) =>
+  const make = (
+    saveRoster = store.setShareRoster,
+    onUnanswered?: (id: string) => void,
+    markRosterPulled = store.markShareRosterPulled,
+  ) =>
     createShareRosters({
       onUnanswered,
       findWorkspace: store.find,
       saveRoster,
-      markRosterPulled: store.markShareRosterPulled,
+      markRosterPulled,
       listRoster: list,
       localUserId: async () => null,
       localPersonId: async () => null,
@@ -75,7 +80,10 @@ it("timestamps acquisition start, expires freshness and makes restart stale with
   const restart = h.make();
   expect(restart.observation("w").freshness).toBe("stale");
   expect(await restart.cached("w")).toMatchObject({ kind: "owner", grants: [] });
+  // The timer lists again before a listing's freshness lapses.
   await h.advance(SHARE_ROSTER_REFRESH_MS);
+  expect(r.observation("w").freshness).toBe("fresh");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
   expect(r.observation("w").freshness).toBe("stale");
 });
 
@@ -158,4 +166,125 @@ it("tells its owner when a listing gets no answer, so a run that relied on it ca
   await r.requestRefresh("w");
   expect(unanswered).toHaveBeenCalledWith("w");
   expect(r.observation("w").freshness).toBe("stale");
+});
+
+it("lists again for a Room once the relay answers, after a listing that got none", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
+  await r.requestRefresh("w");
+  expect(r.observation("w").freshness).toBe("stale");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(3);
+  expect(r.observation("w").freshness).toBe("fresh");
+});
+
+it("reads as stale while a pull runs, after one since the listing, and when a pull mark can't be saved", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  expect(r.observation("w").freshness).toBe("fresh");
+  const ended = r.pullStarting("w");
+  expect(r.observation("w").freshness).toBe("stale");
+  ended();
+  // The pull may have brought a share the listing didn't see.
+  expect(r.observation("w").freshness).toBe("stale");
+  await r.forRoom("w");
+  expect(r.observation("w").freshness).toBe("fresh");
+
+  const failing = harness();
+  const unsaved = failing.make(undefined, undefined, () => {
+    throw new Error("disk full");
+  });
+  await unsaved.requestRefresh("w");
+  expect(() => unsaved.pullStarting("w")).toThrow("pull mark");
+  expect(unsaved.observation("w").freshness).toBe("stale");
+});
+
+it("stays fresh until the timer's next listing answers, and a Room check waits for that listing", async () => {
+  const h = harness();
+  const r = h.make();
+  r.open("w");
+  await h.advance(0);
+  expect(h.list).toHaveBeenCalledTimes(1);
+  const next = deferred<RosterAnswer>();
+  h.list.mockImplementationOnce(() => next.promise);
+  await h.advance(SHARE_ROSTER_REFRESH_MS);
+  expect(h.list).toHaveBeenCalledTimes(2);
+  expect(r.observation("w").freshness).toBe("fresh");
+  let checked = false;
+  const check = r.forRoom("w").then(() => {
+    checked = true;
+  });
+  await h.advance(1_000);
+  expect(checked).toBe(false);
+  next.resolve(answered);
+  await check;
+  expect(r.observation("w")).toMatchObject({
+    freshness: "fresh",
+    checkedAtMs: 100 + SHARE_ROSTER_REFRESH_MS,
+  });
+  r.close("w");
+});
+
+it("waits for a listing under way no longer than the relay's timeout, then can't tell", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_REFRESH_MS + SHARE_ROSTER_FRESH_MS);
+  h.list.mockImplementationOnce(() => new Promise(() => {}));
+  void r.requestRefresh("w");
+  let checked = false;
+  const check = r.forRoom("w").then(() => {
+    checked = true;
+  });
+  await h.advance(RELAY_FETCH_TIMEOUT_MS - 1);
+  expect(checked).toBe(false);
+  await h.advance(1);
+  await check;
+  expect(r.observation("w").freshness).toBe("stale");
+});
+
+it("stops waiting for a listing when the Room check is called off", async () => {
+  const h = harness();
+  const r = h.make();
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  h.list.mockImplementationOnce(() => new Promise(() => {}));
+  const stop = new AbortController();
+  const check = r.forRoom("w", stop.signal);
+  stop.abort();
+  await expect(check).rejects.toThrow();
+});
+
+it("reads as stale while a pull that began before the listing still runs", async () => {
+  const h = harness();
+  const r = h.make();
+  const ended = r.pullStarting("w");
+  await r.requestRefresh("w");
+  expect(r.observation("w").freshness).toBe("stale");
+  ended();
+});
+
+it("lists again once a pull ends, so a Room can be checked without a send", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  r.pullStarting("w")();
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  await r.pulled("w", false);
+  expect(h.list).toHaveBeenCalledTimes(2);
+  expect(r.observation("w").freshness).toBe("fresh");
+});
+
+it("doesn't list again for a Room while the last listing is fresh", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  expect(r.observation("w").freshness).toBe("fresh");
+  await r.forRoom("w");
+  expect(h.list).toHaveBeenCalledTimes(1);
 });

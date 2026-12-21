@@ -117,6 +117,24 @@ it("picks up a Room's new sharing when its layout hasn't changed", async () => {
   expect(result.current.records[0]!.layout).toEqual(desk.disk);
 });
 
+it("picks up a Room's new sharing while the canvas waits for review", async () => {
+  const { desk, id, card, open } = fixture();
+  const app = { ...card, reference: "a".repeat(43) };
+  desk.disk = { ...desk.disk, cards: [app] };
+  const { result } = open([{ key: id + "/" + app.id }]);
+  desk.disk = { ...desk.disk, deleted: true };
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  const [listed] = (await desk.listChatChannels()).channels;
+  vi.spyOn(desk, "listChatChannels").mockResolvedValue({
+    channels: [{ ...listed!, roomShared: true }],
+  });
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(result.current.records[0]!.channel.roomShared).toBe(true));
+  expect(result.current.recoveries).toHaveLength(1);
+  expect(result.current.records[0]!.layout.deleted).toBeUndefined();
+});
+
 it("holds a remote deletion for review when it would close an open app", async () => {
   const { desk, id, card, open } = fixture();
   const app = { ...card, reference: "a".repeat(43) };

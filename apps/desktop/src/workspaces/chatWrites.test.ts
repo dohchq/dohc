@@ -200,7 +200,10 @@ function fixture() {
       objectId === "object" ? "plans/day-1.md" : null,
   );
   // How a Room's home reads, as the roster manager would give it.
-  const rooms = { home: testRoomHome };
+  const rooms = {
+    home: testRoomHome,
+    list: async (_workspaceId: string): Promise<unknown> => undefined,
+  };
   const writes = createChatWrites({
     readRoomAgents: async () => [
       { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
@@ -209,6 +212,7 @@ function fixture() {
     currentPathOf,
     findWorkspace: () => row,
     roomHome: () => rooms.home(row),
+    listRoomShares: (workspaceId) => rooms.list(workspaceId),
     warmCredentials,
     currentCredentials: () => credentials,
     currentCredentialGeneration: () => generation,
@@ -1091,7 +1095,7 @@ describe("chat writes", () => {
     await expect(ask("default")).rejects.toThrow("enabled");
     await expect(ask("codex", "claude")).rejects.toThrow("tool");
     sharedRow(test, [groupGrant(["Trip"])]);
-    await expect(ask("codex")).rejects.toThrow("private");
+    await expect(ask("codex")).rejects.toThrow("canvas is shared");
     expect(test.store.startChannelThread).not.toHaveBeenCalled();
   });
 
@@ -1128,6 +1132,30 @@ describe("chat writes", () => {
     expect(wakes()).toEqual([undefined, undefined, ["codex"], undefined, undefined, ["codex"]]);
   });
 
+  it("waits for the home's share listing before deciding a Room post wakes its agent", async () => {
+    const test = fixture();
+    inRoom(test);
+    sharedRow(test, []);
+    const listed = test.rooms.home;
+    // A listing is under way, so what the home last listed no longer holds.
+    test.rooms.home = (row) => {
+      const home = listed(row)!;
+      return { ...home, roster: { ...home.roster!, freshness: "stale" } };
+    };
+    test.rooms.list = async () => {
+      test.rooms.home = listed;
+    };
+    await test.writes.sendMessage(test.place, {
+      writer: PERSON,
+      threadId: "thread",
+      body: "Hello @codex",
+      resolveAttachments: test.attachments,
+    });
+    expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([
+      ["codex"],
+    ]);
+  });
+
   it("refuses a Room post that would wake an agent once the Room is shared, and wakes none on retry", async () => {
     const test = fixture();
     inRoom(test);
@@ -1146,7 +1174,7 @@ describe("chat writes", () => {
         body: "Hello @codex",
         resolveAttachments: test.attachments,
       });
-    await expect(send()).rejects.toThrow("private room");
+    await expect(send()).rejects.toThrow("canvas is shared");
     expect(test.store.sendMessage).not.toHaveBeenCalled();
     await send();
     expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([

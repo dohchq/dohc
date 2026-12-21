@@ -20,6 +20,7 @@ import {
   roomRunInstructions,
   roomSessionKey,
   roomSharing,
+  ROOM_OFF,
   type CanvasBuildHost,
   type RoomWorkspace,
 } from "./room";
@@ -135,9 +136,7 @@ describe("whether a Room is private", () => {
       },
     ],
   ])("refuses %s", (_, workspace) => {
-    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(
-      "You can only ask a local agent in a private room.",
-    );
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
   });
 
   // Any share that reaches the canvas makes its Room shared, not only one on its channel.
@@ -173,7 +172,7 @@ describe("whether a Room is private", () => {
     ],
   ])("counts the Room shared through %s", (_, workspace) => {
     expect(roomSharing(workspace, ROOM)).toBe("shared");
-    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow("private room");
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
   });
 
   it("counts a Room shared through a path grant on a folder that holds its canvas", () => {
@@ -236,7 +235,7 @@ describe("whether a Room is private", () => {
     ],
   ])("can't tell from %s", (_, workspace) => {
     expect(roomSharing(workspace, ROOM)).toBe("unknown");
-    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow("private room");
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
   });
 
   it("goes by the last copy in a home that doesn't sync", () => {
@@ -360,16 +359,15 @@ describe("whether a Room is private", () => {
     expect(synced(message(human))).toBe(true);
     expect(synced(message(human, "user-2"))).toBe(false);
     expect(synced(message(link))).toBe(false);
-    expect(ownRoomMessage({ pausedRemote: remote, roster: null })(message(human, "user-2"))).toBe(
-      false,
-    );
-    // A home that never synced knows no owner, so it reads no one's id as its own.
-    expect(ownRoomMessage({ roster: null })(message(human, "owner"))).toBe(false);
-    expect(ownRoomMessage({ roster: null })(message(human))).toBe(true);
-    // A home that stopped syncing still knows its owner from its last listing.
-    const disconnected = ownRoomMessage({ roster: roster([files(["notes"])]) });
-    expect(disconnected(message(human, "user-1"))).toBe(true);
-    expect(disconnected(message(human, "user-2"))).toBe(false);
+    // A home whose sync is off still knows its owner.
+    const paused = ownRoomMessage({ pausedRemote: remote, roster: null });
+    expect(paused(message(human, "owner"))).toBe(true);
+    expect(paused(message(human, "user-2"))).toBe(false);
+    // A home with no server connection knows no owner, so it reads no one's id as its own.
+    for (const home of [{ roster: null }, { roster: roster([files(["notes"])]) }]) {
+      expect(ownRoomMessage(home)(message(human, "user-1"))).toBe(false);
+      expect(ownRoomMessage(home)(message(human))).toBe(true);
+    }
   });
 });
 
@@ -442,7 +440,7 @@ describe("whether an agent may build on the canvas", () => {
         grant({ kind: "group", channelWireId: WIRE, paths: [FOLDER], versionId: null }),
       ]),
     };
-    expect(shared).toThrow("You can only ask a local agent in a private room.");
+    expect(shared).toThrow(ROOM_OFF);
   });
 });
 

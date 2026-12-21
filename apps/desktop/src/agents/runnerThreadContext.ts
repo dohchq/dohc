@@ -18,6 +18,8 @@ import {
 // of a size its agent can read at once.
 export const RUNNER_CONTEXT_MESSAGES = 40;
 export const RUNNER_CONTEXT_CHARS = 48_000;
+// The engine's largest page, for reading a whole thread a run may read only part of.
+const KEPT_SCAN_PAGE = 500;
 
 type RunnerThreadStore = Pick<
   LinkedChatStore,
@@ -78,23 +80,28 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   const { thread, channel, messageCount } =
     input.source ?? (await input.store.getThread({ workspaceId, threadId }));
   // The engine cuts a page at a byte budget, so long messages take more than one.
-  const read = async (after: number | null, limit: number): Promise<ChatMessage[]> => {
+  const read = async (
+    after: number | null,
+    limit: number,
+    keep: (message: ChatMessage) => boolean = () => true,
+    pageSize = RUNNER_CONTEXT_MESSAGES,
+  ): Promise<ChatMessage[]> => {
     const read: ChatMessage[] = [];
     do {
       const page = await input.store.listMessagesPage({
         workspaceId,
         threadId,
         ...(after === null ? {} : { afterMessageOrder: after }),
-        limit: Math.min(limit - read.length, RUNNER_CONTEXT_MESSAGES),
+        limit: Math.min(limit - read.length, pageSize),
       });
-      read.push(...page.messages);
+      read.push(...page.messages.filter(keep));
       after = page.messages.length > 0 ? page.nextAfterMessageOrder : null;
     } while (after !== null && read.length < limit);
     return read;
   };
   // A run that may read only some messages counts only those.
   const readable = input.keep
-    ? (await read(null, Number.POSITIVE_INFINITY)).filter(input.keep)
+    ? await read(null, Number.POSITIVE_INFINITY, input.keep, KEPT_SCAN_PAGE)
     : null;
   const total = readable?.length ?? messageCount;
   const [newestMessages, decisions, dispatch] = await Promise.all([
@@ -109,6 +116,10 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     input.store.listThreadDecisions(workspaceId, threadId),
     readThreadDispatchState(input.dispatchStore, workspaceId, threadId),
   ]);
+  const readableIds = readable && new Set(readable.map((message) => message.id));
+  const openDecisionCount = decisions.filter(
+    (decision) => decision.state === "open" && (readableIds?.has(decision.messageId) ?? true),
+  ).length;
   let messages = newestMessages;
   // A request asked in a thread of a conversation reads that thread: the
   // message it hangs from and every reply, wherever they sit in the stream.
@@ -153,7 +164,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
             }
           : FILES_GROUP,
         commentCount: Math.max(0, total - 1),
-        openDecisionCount: decisions.filter((decision) => decision.state === "open").length,
+        openDecisionCount,
       },
       messages: shown.map((message) => messageForMarkdown(message, decisionByMessage)),
     });

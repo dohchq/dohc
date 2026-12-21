@@ -132,10 +132,13 @@ export function roomSharing(
     : "private";
 }
 
+// What a person is told when their agent may not run in a Room. The composer says the same.
+export const ROOM_OFF =
+  "Your agent is off in this Room while the canvas is shared, or while dohc can't check its sharing.";
+
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {
-  if (roomSharing(workspace, room) !== "private")
-    throw new Error("You can only ask a local agent in a private room.");
+  if (roomSharing(workspace, room) !== "private") throw new Error(ROOM_OFF);
 }
 
 /**
@@ -158,29 +161,17 @@ export function roomSessionKey(
   };
 }
 
-// The owner's account: the home's server connection, or for a home that
-// stopped syncing, the account its last listing named as sharer.
-function roomOwner(workspace: RoomWorkspace | null): string | undefined {
-  const remote = (workspace?.remote ?? workspace?.pausedRemote)?.ownerUserId;
-  const listing = workspace?.roster?.listing;
-  if (remote || !listing || listing.grants === null) return remote;
-  return [
-    ...listing.grants,
-    ...listing.endedGrants,
-    ...listing.formerGrants.map((former) => former.grant),
-    ...listing.links.map((link) => link.grant),
-  ][0]?.granterUserId;
-}
-
 /**
  * Whether a Room run may read a message: the owner's own, by the user id the
  * relay checked on every message it carries. A message with none was written
- * on this home before it synced, unless it's a link's post.
+ * on this home before it synced, unless it's a link's post. The owner's
+ * account is the home's server connection, kept while sync is off. A home
+ * with none knows no owner, so it reads no one's id as its own.
  */
 export function ownRoomMessage(
   workspace: RoomWorkspace | null,
 ): (message: Pick<ChatMessage, "author" | "authorUserId">) => boolean {
-  const owner = roomOwner(workspace);
+  const owner = (workspace?.remote ?? workspace?.pausedRemote)?.ownerUserId;
   return (message) =>
     message.authorUserId === undefined
       ? message.author.kind !== "link"

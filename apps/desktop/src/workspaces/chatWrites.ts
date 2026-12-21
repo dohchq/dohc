@@ -218,6 +218,9 @@ export function createChatWrites(dependencies: {
   findWorkspace(workspaceId: string): ChatWorkspace | null;
   // A home as its Rooms are checked, with what this computer knows of its shares now.
   roomHome(workspaceId: string): RoomWorkspace | null;
+  // Lists the home's shares when what it last listed no longer holds, or
+  // waits for a listing under way, before a Room post that may wake an agent.
+  listRoomShares(workspaceId: string): Promise<unknown>;
   warmCredentials(): Promise<unknown>;
   currentCredentials(): CloudCredentials | null;
   // Changes whenever the credential cache sets, clears, or reloads a session.
@@ -694,6 +697,7 @@ export function createChatWrites(dependencies: {
       wakeAgentIds.length > 0 || (writer.via === "renderer" && writer.targetAgentId)
         ? await roomAt(place, admission, target, input)
         : null;
+    if (room) await dependencies.listRoomShares(place.workspaceId);
     // In a Room that anyone else may read, a post wakes no agent.
     if (room && roomSharing(dependencies.roomHome(place.workspaceId), room) !== "private")
       wakeAgentIds.length = 0;

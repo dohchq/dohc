@@ -261,6 +261,7 @@ function fixture(
   const chatWrites = createChatWrites({
     findWorkspace: (id) => rows.get(id) ?? null,
     roomHome: (id) => testRoomHome(rows.get(id) ?? null),
+    listRoomShares: async () => undefined,
     currentPathOf: async () => null,
     warmCredentials: async () => undefined,
     currentCredentialGeneration: () => 0,

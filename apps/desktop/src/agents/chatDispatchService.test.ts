@@ -1,6 +1,8 @@
 import { automationWakeMessageId } from "@dohc/automation-executor/automation-chat";
 import type { ChatDispatchNotice } from "../ipc/bridgeContract";
 import { testRoomHome } from "../workspaces/testRoomHome";
+import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
+import { deferred } from "../testing/deferred";
 import {
   APP_QUIT_KILL_GRACE_MS,
   RUNNER_KILL_GRACE_MS,
@@ -53,6 +55,7 @@ import { type AwaitableAgentDispatchStore } from "./awaitableAgentDispatchStore"
 import { createLiveAgentDispatchStore } from "./liveAgentDispatchStore";
 import { createLiveLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 
+const OWNER_ROSTER: ReachRoster = { kind: "owner", ownerUserId: "user_local", grants: [] };
 const WORKSPACE_ID = "workspace-chat-dispatch";
 const CHAT_START_MS = Date.parse("2026-07-10T04:05:06.000Z");
 
@@ -544,6 +547,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     listOpenWorkspaces: () => [],
     listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
     roomWorkspace: () => ({ roster: null }),
+    listRoomShares: async () => OWNER_ROSTER,
     canvasBuildCheck: createCanvasBuildCheck({
       home: (workspaceId) => serviceOptions.roomWorkspace?.(workspaceId) ?? null,
       activeVersionId: async () => "main",
@@ -1436,6 +1440,7 @@ describe("chatDispatchService", () => {
       fixture.serviceOptions.listRoomShares = async (workspaceId) => {
         listings.push(workspaceId);
         if (listings.length === 2) fixture.serviceOptions.roomWorkspace = () => listed([]);
+        return OWNER_ROSTER;
       };
       const first = await askGroup(fixture, "Shop", shopFolder);
       await fixture.service.scanWorkspace(WORKSPACE_ID);
@@ -1450,6 +1455,117 @@ describe("chatDispatchService", () => {
       await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
       expect(listings).toEqual([WORKSPACE_ID, WORKSPACE_ID]);
       expect(fixture.readDispatch(second.message.id, second.thread.id).state).not.toBe("failed");
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("starts no Room run in a synced home when its share listing can't tell who reads it", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      fixture.serviceOptions.listRoomShares = async () => ({
+        kind: "unknown",
+        problem: { kind: "unchecked", next: "Try again in a moment." },
+      });
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    it("reads nothing of a Room for a run while the Room can't be checked, even if it can be by its start", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      const attributions: unknown[] = [];
+      const attribute = fixture.serviceOptions.setRunAttribution;
+      fixture.serviceOptions.setRunAttribution = async (workspace, run) => {
+        attributions.push(run);
+        await attribute(workspace, run);
+      };
+      let reads = 0;
+      fixture.serviceOptions.roomWorkspace = () => (++reads <= 2 ? stale() : listed([]));
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(attributions.filter(Boolean)).toEqual([]);
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    it("stops a Room run at once while it waits on the share listing", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      const listing = deferred<ReachRoster>();
+      let asked = 0;
+      fixture.serviceOptions.listRoomShares = () => {
+        asked += 1;
+        return listing.promise;
+      };
+      const first = await askGroup(fixture, "Shop", shopFolder);
+      const scan = fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(asked).toBe(1));
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      let stopped: boolean | null = null;
+      const stop = fixture.service.stopAgentRun(WORKSPACE_ID, run.run.runId).then((result) => {
+        stopped = result;
+      });
+      await vi.waitFor(() => expect(stopped).toBe(true));
+      listing.resolve(OWNER_ROSTER);
+      await Promise.all([stop, scan]);
+      expect(fixture.spawnCalls).toHaveLength(0);
+      expect(await fixture.dispatch.getRunRecord(run.run.runId)).toMatchObject({
+        failureReason: "user-stop",
+      });
+      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
+    });
+
+    it("keeps a Room run going through one listing that got no answer, once the next one answers", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      fixture.serviceOptions.roomWorkspace = stale;
+      let relists = 0;
+      const answers = async () => {
+        relists += 1;
+        fixture.serviceOptions.roomWorkspace = () => listed([]);
+      };
+      expect(await fixture.service.roomSharesUnanswered(WORKSPACE_ID, answers)).toBe(false);
+      expect(relists).toBe(1);
+      expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
+      // The next listing gets no answer either, so the run stops.
+      fixture.serviceOptions.roomWorkspace = stale;
+      expect(
+        await fixture.service.roomSharesUnanswered(WORKSPACE_ID, async () => {
+          relists += 1;
+        }),
+      ).toBe(true);
+      expect(relists).toBe(2);
+      expect(await fixture.dispatch.getRunRecord(run.run.runId)).toMatchObject({
+        failureReason: "room-shared",
+      });
+      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
+    });
+
+    it("lists once for a Room run when the listing it asked for gets no answer either", async () => {
+      const fixture = await memoryFixture();
+      await activate(fixture);
+      fixture.serviceOptions.roomWorkspace = () => listed([]);
+      await askGroup(fixture, "Shop", shopFolder);
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+      fixture.serviceOptions.roomWorkspace = stale;
+      let relists = 0;
+      // The listing it asks for reports its own missing answer as it ends.
+      const unanswered = (): Promise<boolean> =>
+        fixture.service.roomSharesUnanswered(WORKSPACE_ID, async () => {
+          relists += 1;
+          if (relists < 3) await unanswered();
+        });
+      expect(await unanswered()).toBe(true);
+      expect(relists).toBe(1);
       fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
     });
 

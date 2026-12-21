@@ -597,7 +597,7 @@ const Room = memo(function Room({
                 its sharing.
               </p>
             ) : // Once the person picks No agent or posts, only the Room agent menu offers setup.
-            !shared && !local.length && (resolving || (awaiting && setup)) ? (
+            !local.length && (resolving || (awaiting && setup)) ? (
               <div className="cv-room-setup">
                 {resolving ? (
                   <button type="button" onClick={() => choose("")}>

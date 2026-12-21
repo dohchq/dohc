@@ -2686,7 +2686,15 @@ const shareRosters = createShareRosters({
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
   },
-  onUnanswered: roomSharingChanged,
+  // A Room run stops only if the listing it asks for next gets no answer either.
+  onUnanswered: (workspaceId) => {
+    notifyRenderer({ workspaceId });
+    void chatDispatchService
+      .roomSharesUnanswered(workspaceId, () => shareRosters.relist(workspaceId))
+      .catch((error) => {
+        console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
+      });
+  },
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -5093,7 +5101,7 @@ const canvasBuildCheck = createCanvasBuildCheck({
 });
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: roomHome,
-  listRoomShares: (workspaceId) => shareRosters.forRun(workspaceId),
+  listRoomShares: (workspaceId, signal) => shareRosters.forRoom(workspaceId, signal),
   canvasBuildCheck,
   onDispatchNotice: (workspace, notice) => {
     withWorkspaceAttachment(workspace, () =>
@@ -8152,6 +8160,7 @@ async function pushShareViewChat(workspaceId: string): Promise<unknown> {
 
 const chatWrites = createChatWrites({
   roomHome,
+  listRoomShares: (workspaceId) => shareRosters.forRoom(workspaceId),
   readRoomAgents: async () => listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   findWorkspace,
   warmCredentials: warmCredentialCache,

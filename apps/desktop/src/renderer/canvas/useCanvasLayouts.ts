@@ -288,7 +288,22 @@ export function useCanvasLayouts(
         continue;
       }
       setUnavailable((all) => (all.includes(id) ? all.filter((v) => v !== id) : all));
-      const local = latest.current.get(id)!;
+      // A share can reach the Room while its layout stays the same, has
+      // unsaved edits, or waits for review.
+      let local = latest.current.get(id)!;
+      if (sharing(local.channel) !== sharing(disk.channel)) {
+        const { roomShared: _roomShared, fileLinks: _fileLinks, ...channel } = local.channel;
+        const { roomShared, fileLinks } = disk.channel;
+        local = {
+          ...local,
+          channel: {
+            ...channel,
+            ...(roomShared === undefined ? {} : { roomShared }),
+            ...(fileLinks === undefined ? {} : { fileLinks }),
+          },
+        };
+        publish(local);
+      }
       const review = token.review;
       const dirty = local.layout !== before.layout || paused.current.has(id);
       if (review && review.disk.hash !== disk.hash)
@@ -311,12 +326,7 @@ export function useCanvasLayouts(
         setRecoveries((all) => all.filter((r) => r !== review));
         continue;
       }
-      if (before.hash === disk.hash && !dirty && !review) {
-        // A share can reach the Room while its layout stays the same.
-        if (sharing(local.channel) !== sharing(disk.channel))
-          publish({ ...local, channel: disk.channel });
-        continue;
-      }
+      if (before.hash === disk.hash && !dirty && !review) continue;
       const draft = local.layout;
       // A newly opened local app can be absent on disk but survive the merge.
       const proposed = { draft, disk, base: before.layout };

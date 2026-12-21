@@ -568,6 +568,7 @@ describe("CLI socket server", () => {
       chatWrites: createChatWrites({
         findWorkspace: () => chatRow,
         roomHome: () => testRoomHome(chatRow),
+        listRoomShares: async () => undefined,
         // The one file these tests comment on.
         currentPathOf: async () => "tracked.md",
         async warmCredentials() {
