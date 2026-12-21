@@ -265,6 +265,8 @@ interface BoardCardProps {
   fields: FieldDefinition[];
   groupBy: string;
   statuses: TableCellStatuses;
+  /** Bumped on every cell-status store notification so memoized cards repaint. */
+  statusVersion: number;
   onOpen?: (record: CollectionRecord) => void;
   onCellChange?: (change: CollectionCellChange) => void;
   personLabel?: PersonLabel;
@@ -277,7 +279,9 @@ interface BoardCardProps {
 
 function indexValues(values: readonly CollectionIndexedValue[]) {
   const byField = new Map<string, CollectionIndexedValue>();
-  for (const entry of values) byField.set(entry.field, entry);
+  for (const entry of values) {
+    if (!byField.has(entry.field)) byField.set(entry.field, entry);
+  }
   return byField;
 }
 
@@ -293,7 +297,7 @@ function BoardCardBody({
   fieldLabel,
   recordName,
   interactive,
-}: Omit<BoardCardProps, "canDrag" | "open"> & {
+}: Omit<BoardCardProps, "canDrag" | "open" | "statusVersion"> & {
   interactive: boolean;
   valuesByField?: ReadonlyMap<string, CollectionIndexedValue>;
 }) {
@@ -552,6 +556,7 @@ interface BoardColumnProps {
   fields: FieldDefinition[];
   groupBy: string;
   statuses: TableCellStatuses;
+  statusVersion: number;
   /** The record being dragged, so its source column keeps it mounted. */
   draggingId: string | null;
   onOpen?: (record: CollectionRecord) => void;
@@ -579,6 +584,7 @@ function BoardColumn({
   fields,
   groupBy,
   statuses,
+  statusVersion,
   draggingId,
   onOpen,
   onCellChange,
@@ -680,6 +686,7 @@ function BoardColumn({
                   fields={fields}
                   groupBy={groupBy}
                   statuses={statuses}
+                  statusVersion={statusVersion}
                   onOpen={onOpen}
                   onCellChange={onCellChange}
                   personLabel={personLabel}
@@ -799,6 +806,7 @@ export function BoardView({
               fields={fields}
               groupBy={groupBy}
               statuses={statuses}
+              statusVersion={changes}
               draggingId={draggingId}
               onOpen={onOpenRecord}
               onCellChange={onCellChange}

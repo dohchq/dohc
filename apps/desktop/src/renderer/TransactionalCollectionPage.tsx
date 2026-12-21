@@ -670,33 +670,54 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const canQueueOffline =
     offline && allowOfflineQueue && !props.copy?.signedOut && !props.copy?.updateFailed;
   const readOnlyOffline = offline && !canQueueOffline;
-  const table = dataset.tables.find((table) => table.tableId === tableId);
-  const operations = dataset.operations.filter(
-    (operation) =>
-      operation.tableId === tableId &&
-      (!offline ||
-        operation.readOnly ||
-        (canQueueOffline &&
-          (operation.kind === "create" ||
-            operation.kind === "edit" ||
-            operation.kind === "delete"))),
+  const table = useMemo(
+    () => dataset.tables.find((entry) => entry.tableId === tableId),
+    [dataset.tables, tableId],
   );
-  const read = tableRead(operations, tableId);
-  const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
-  const remove = operations.find((operation) => operation.kind === "delete" && !operation.readOnly);
-  const fields =
-    table?.fields.filter(
-      (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
-    ) ?? [];
+  const operations = useMemo(
+    () =>
+      dataset.operations.filter(
+        (operation) =>
+          operation.tableId === tableId &&
+          (!offline ||
+            operation.readOnly ||
+            (canQueueOffline &&
+              (operation.kind === "create" ||
+                operation.kind === "edit" ||
+                operation.kind === "delete"))),
+      ),
+    [dataset.operations, tableId, offline, canQueueOffline],
+  );
+  const read = useMemo(() => tableRead(operations, tableId), [operations, tableId]);
+  const create = useMemo(
+    () => operations.find((operation) => operation.kind === "create" && !operation.readOnly),
+    [operations],
+  );
+  const remove = useMemo(
+    () => operations.find((operation) => operation.kind === "delete" && !operation.readOnly),
+    [operations],
+  );
+  const fields = useMemo(
+    () =>
+      table?.fields.filter(
+        (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
+      ) ?? [],
+    [table, read],
+  );
   // A vector is written by an app or agent, never typed, and is never required.
-  const createFields =
-    table?.fields.filter(
-      (field) => create?.fieldIds.includes(field.fieldId) && field.type !== "vector",
-    ) ?? [];
+  const createFields = useMemo(
+    () =>
+      table?.fields.filter(
+        (field) => create?.fieldIds.includes(field.fieldId) && field.type !== "vector",
+      ) ?? [],
+    [table, create],
+  );
+  const hasUploadFile = Boolean(props.uploadFile);
+  const hasResolveRelation = Boolean(props.resolveRelation);
   const canInput = (field: TransactionalField) =>
     supportsInput(field) ||
-    (!offline && field.type === "attachment" && !!props.uploadFile) ||
-    (field.type === "relation" && !!field.relation && !!props.resolveRelation);
+    (!offline && field.type === "attachment" && hasUploadFile) ||
+    (field.type === "relation" && !!field.relation && hasResolveRelation);
   const canCreate = create && createFields.every(canInput);
   const scope: CollectionResourceScope = {
     workspaceId,
@@ -1912,7 +1933,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       .filter((field) => editOperation(field.fieldId) !== undefined && canInput(field))
       .map((field) => field.fieldId);
     return { editableIds: ids, editableKey: JSON.stringify(ids) };
-  }, [fields, operations, offline]);
+  }, [fields, operations, offline, hasUploadFile, hasResolveRelation]);
   const live = useRef<Live | null>(null);
   const names = useMemo(() => {
     const labels = new Map<string, string>([
@@ -2066,7 +2087,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   );
   // The table's new row, where every field the create operation needs can be typed in a cell: a required field
   // the table does not show, or one with no cell editor, takes the new record to the panel instead.
-  const shownIds = new Set(fields.map((field) => field.fieldId));
+  const shownIds = useMemo(() => new Set(fields.map((field) => field.fieldId)), [fields]);
   const rowTakes = (field: TransactionalField) =>
     shownIds.has(field.fieldId) && supportsInput(field);
   const needsPanel = createFields.some(
@@ -2199,7 +2220,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     () => JSON.stringify(populatedRelationTargets),
     [populatedRelationTargets],
   );
-  const hasResolveRelation = props.resolveRelation !== undefined;
   useEffect(() => {
     if (offline || !hasResolveRelation || populatedRelationTargets.length === 0) return;
     const resolve = resolveRelationRef.current;
@@ -2281,7 +2301,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     pageReadVersion,
     relationRetry,
   ]);
-  const hasUploadFile = props.uploadFile !== undefined;
   const hasReadFile = props.readFile !== undefined;
   const hasOpenRelatedTable = props.onOpenRelatedTable !== undefined;
   const relationLabelsVersion =

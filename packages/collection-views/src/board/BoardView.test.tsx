@@ -21,7 +21,7 @@ vi.hoisted(() => {
 });
 
 import { BoardView } from "./BoardView";
-import { indexedValue, makeGroup, makeRecord, makeSchema } from "../testSupport";
+import { indexedValue, makeGroup, makeRecord, makeSchema, statusStore } from "../testSupport";
 
 Element.prototype.scrollIntoView = () => {};
 Document.prototype.getAnimations = () => [];
@@ -294,5 +294,35 @@ describe("BoardView", () => {
       value: true,
     });
     expect(onOpenRecord).not.toHaveBeenCalled();
+  });
+
+  it("repaints memoized cards when mutable cell statuses update", () => {
+    const { store, set } = statusStore();
+    const groups = [
+      makeGroup("todo", [
+        makeRecord("rec-a", [
+          indexedValue("title", "Original title"),
+          indexedValue("status", "todo"),
+        ]),
+      ]),
+    ];
+    render(
+      <BoardView schema={makeSchema()} groups={groups} groupBy="status" cellStatuses={store} />,
+    );
+    expect(screen.getByText("Original title")).toBeTruthy();
+
+    set({ "rec-a:title": { state: "pending", value: "Optimistic title" } });
+    expect(screen.getByText("Optimistic title")).toBeTruthy();
+    expect(screen.getByText("Saving")).toBeTruthy();
+
+    set({
+      "rec-a:title": {
+        state: "unconfirmed",
+        value: "Optimistic title",
+        reason: "Save failed",
+        retry: vi.fn(),
+      },
+    });
+    expect(screen.getByText("Save failed")).toBeTruthy();
   });
 });

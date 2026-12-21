@@ -1,5 +1,13 @@
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import {
@@ -29,6 +37,48 @@ export const LazyExcalidrawCanvas = preloadableLazy<ExcalidrawCanvasProps>(() =>
   pointExcalidrawAtAppFonts();
   return import("./ExcalidrawCanvas").then((mod) => mod.default);
 });
+
+type DrawingPaneTracker = {
+  count: number;
+  listeners: Set<() => void>;
+};
+
+const drawingPanesByBuffer = new WeakMap<SharedLocalDocument, DrawingPaneTracker>();
+
+function trackerForBuffer(buffer: SharedLocalDocument): DrawingPaneTracker {
+  let tracker = drawingPanesByBuffer.get(buffer);
+  if (!tracker) {
+    tracker = { count: 0, listeners: new Set() };
+    drawingPanesByBuffer.set(buffer, tracker);
+  }
+  return tracker;
+}
+
+// Track how many DrawingView panes share a localBuffer so single-pane editing
+// stays lazy while multi-pane local views eagerly publish and adopt peer drafts.
+function useHasPeerDrawingPane(buffer: SharedLocalDocument): boolean {
+  useLayoutEffect(() => {
+    const tracker = trackerForBuffer(buffer);
+    tracker.count += 1;
+    for (const notify of tracker.listeners) notify();
+    return () => {
+      tracker.count = Math.max(0, tracker.count - 1);
+      for (const notify of tracker.listeners) notify();
+    };
+  }, [buffer]);
+
+  return useSyncExternalStore(
+    (listener) => {
+      const tracker = trackerForBuffer(buffer);
+      tracker.listeners.add(listener);
+      return () => {
+        tracker.listeners.delete(listener);
+      };
+    },
+    () => trackerForBuffer(buffer).count > 1,
+    () => false,
+  );
+}
 
 export function DrawingView({
   body,
@@ -81,6 +131,7 @@ export function DrawingView({
 }) {
   const engineMode = engine.available && engine.doc !== null;
   const engineReadOnly = !engine.engineMayEdit;
+  const hasPeerPane = useHasPeerDrawingPane(localBuffer);
   const editor = useAutosavedTextDraft({
     body,
     contentHash,
@@ -136,6 +187,15 @@ export function DrawingView({
 
   const canvasReadOnly = readOnly || engineReadOnly;
   const drawingReady = engineMode || document.value !== null;
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
+  useEffect(() => {
+    if (!hasPeerPane || canvasReadOnly || engineMode) return;
+    // Materialize this pane's pending lazy draft or adopt a peer's pending
+    // draft as soon as a second pane opens on the same local file.
+    editorRef.current.materializeDraft();
+    editorRef.current.takeSharedDraft();
+  }, [hasPeerPane, canvasReadOnly, engineMode]);
   // Two panes of one drawing share a session but must not share a relay
   // presence entry: entries are keyed by client id, so a shared id makes one
   // pane's leave erase the user while the other pane is still open. Each
@@ -344,7 +404,21 @@ export function DrawingView({
           title="This sketch is too large for dohc to open."
         />
       ) : drawingReady ? (
-        <div className="relative min-h-0 flex-1 overflow-hidden" data-testid="view-drawing">
+        <div
+          className="relative min-h-0 flex-1 overflow-hidden"
+          data-testid="view-drawing"
+          onFocusCapture={canvasReadOnly || engineMode ? undefined : editor.takeSharedDraft}
+          onPointerDownCapture={canvasReadOnly || engineMode ? undefined : editor.takeSharedDraft}
+          onBlurCapture={
+            canvasReadOnly || engineMode
+              ? undefined
+              : (event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    editor.materializeDraft();
+                  }
+                }
+          }
+        >
           <PreloadableFallback
             fallback={<PendingState layout="panel" label="Loading sketch…" className="h-full" />}
           >
@@ -358,7 +432,10 @@ export function DrawingView({
               receivedShare={receivedShare}
               autoFocus={autoFocus}
               onAssetRefusedChange={setAssetRefused}
-              onLazyChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
+              onChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
+              onLazyChange={
+                canvasReadOnly || engineMode || hasPeerPane ? undefined : editor.setDraft
+              }
             />
           </PreloadableFallback>
         </div>

@@ -1046,20 +1046,26 @@ function getCachedDateFormat(
   return formatter;
 }
 
-function numberFormatOptionsKey(options?: Intl.NumberFormatOptions): string {
+function numberFormatOptionsKey(options?: Intl.NumberFormatOptions): string | null {
   if (!options) return "num:";
+  const proto = Object.getPrototypeOf(options);
+  if (proto !== Object.prototype && proto !== null) return null;
   const keys = Object.keys(options).sort();
   let key = "num:";
   for (const k of keys) {
     const val = (options as Record<string, unknown>)[k];
-    if (val !== undefined) key += `${k}=${String(val)};`;
+    if (val === undefined) continue;
+    const kind = typeof val;
+    if (kind !== "string" && kind !== "number" && kind !== "boolean") return null;
+    key += `${k}:${kind}=${String(val)};`;
   }
   return key;
 }
 
 export function formatCurrency(amount: number, currency = "USD", locale?: string): string {
   const maxDigits = Math.abs(amount) >= 1000 ? 0 : 2;
-  const key = `cur:${locale ?? ""}\0${currency}\0${maxDigits}`;
+  const localeKey = locale === undefined ? "U" : `L:${locale}`;
+  const key = `cur:${localeKey}\0${currency}\0${maxDigits}`;
   return getCachedNumberFormat(key, locale, {
     style: "currency",
     currency,
@@ -1068,7 +1074,9 @@ export function formatCurrency(amount: number, currency = "USD", locale?: string
 }
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  return getCachedNumberFormat(numberFormatOptionsKey(options), undefined, options).format(value);
+  const key = numberFormatOptionsKey(options);
+  if (key === null) return new Intl.NumberFormat(undefined, options).format(value);
+  return getCachedNumberFormat(key, undefined, options).format(value);
 }
 
 export function formatPercent(ratio: number, digits = 0): string {
@@ -1109,14 +1117,11 @@ export function formatDate(
   value: string | number | Date,
   style: "short" | "medium" | "long" = "medium",
 ): string {
-  if (typeof value === "string") {
-    const match = DATE_ONLY_PATTERN.exec(value);
-    if (match) {
-      const day = utcDate(Number(match[1]), Number(match[2]), Number(match[3]));
-      return toIsoDate(day) === value
-        ? getCachedDateFormat(`utc:${style}`, { dateStyle: style, timeZone: "UTC" }).format(day)
-        : value;
-    }
+  if (typeof value === "string" && DATE_ONLY_PATTERN.test(value)) {
+    const day = parseIsoDate(value);
+    return day
+      ? getCachedDateFormat(`utc:${style}`, { dateStyle: style, timeZone: "UTC" }).format(day)
+      : value;
   }
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);

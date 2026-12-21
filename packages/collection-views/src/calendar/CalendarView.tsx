@@ -235,9 +235,21 @@ export function CalendarView({
       let dateEntry: CollectionRecord["values"][number] | undefined;
       let selectEntry: CollectionRecord["values"][number] | undefined;
       for (const entry of record.values) {
-        if (entry.field === dateField) dateEntry = entry;
-        if (titleFieldName !== undefined && entry.field === titleFieldName) titleEntry = entry;
-        if (selectFieldName !== undefined && entry.field === selectFieldName) selectEntry = entry;
+        if (dateEntry === undefined && entry.field === dateField) dateEntry = entry;
+        if (
+          titleEntry === undefined &&
+          titleFieldName !== undefined &&
+          entry.field === titleFieldName
+        ) {
+          titleEntry = entry;
+        }
+        if (
+          selectEntry === undefined &&
+          selectFieldName !== undefined &&
+          entry.field === selectFieldName
+        ) {
+          selectEntry = entry;
+        }
       }
       const title = titleField
         ? fieldDisplayText(

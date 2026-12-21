@@ -436,12 +436,20 @@ it("keeps a newer card type in recovery copies, restores and saves", async () =>
   await waitFor(() => expect(desk.disk.cards).toEqual([browser, syncedBrowser]));
 });
 
-it("skips a redundant mount refresh when initial canvases are already loaded and healthy", async () => {
+it("defers startup reconciliation when initial canvases are healthy, then reconciles load-gap edits", async () => {
   const { desk, open } = fixture();
   const listChannels = vi.spyOn(desk, "listChatChannels");
   const readText = vi.spyOn(desk, "readWorkspaceText");
-  open();
+  // Simulate a disk edit landing between loadHome and mount subscription.
+  desk.disk = { ...desk.disk, title: "Updated during launch" };
+  const { result } = open();
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(listChannels).not.toHaveBeenCalled();
   expect(readText).not.toHaveBeenCalled();
+  await waitFor(
+    () => expect(result.current.records[0]!.layout.title).toBe("Updated during launch"),
+    {
+      timeout: 3000,
+    },
+  );
 });

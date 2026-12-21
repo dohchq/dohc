@@ -7,7 +7,7 @@ import type {
   StopTarget,
 } from "../StopAndRestoreDialog";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
-import type { WorkspaceSession } from "../workspace/workspaceSession";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
 
 const keyOf = (target: StopAndRestoreTarget): string =>
   target.kind === "person" ? `person:${target.userId}` : `link:${target.grantId}`;
@@ -30,13 +30,13 @@ const otherKept = (result: Restored): number =>
   result.runChangesKept - result.keptFields.length - result.fieldsMissing;
 
 export function useStopAndRestore(
-  workspaceSession: WorkspaceSession,
   workspaceId: string,
   recovery?: {
     ready: boolean;
     onError(fallback: string, error: unknown, retry: (() => void) | null, identity: string): void;
   },
 ) {
+  const workspaceSession = useWorkspaceSession();
   const [session, setSession] = useState<StopAndRestoreSession | null>(null);
   const receipts = useRef(new Map<string, Receipt[]>());
   const runs = useRef(new Map<string, RunTotals>());

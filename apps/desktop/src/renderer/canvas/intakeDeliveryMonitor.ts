@@ -15,7 +15,10 @@ function useSessionRefresh(retry?: () => Promise<void>) {
 
 // One receiver for the home. On unsynced homes it polls while form links exist; on synced homes
 // it checks once and polls only if pre-sync local form links still remain to deliver or drain.
-function useIntakeDelivery({ workspaceId, sync }: Pick<WorkspaceSummary, "workspaceId" | "sync">) {
+export function useIntakeDelivery({
+  workspaceId,
+  sync,
+}: Pick<WorkspaceSummary, "workspaceId" | "sync">) {
   const enabled = sync !== "paused";
   const query = useWorkspaceQuery(useWorkspaceSession(), {
     key: `form-delivery:${sync ?? "local"}`,

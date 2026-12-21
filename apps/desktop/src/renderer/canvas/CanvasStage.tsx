@@ -166,6 +166,7 @@ function CanvasStageInner(props: Props) {
   const plane = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
   const movingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const movingDesk = useRef<Element | null>(null);
   const cachedRect = useRef<DOMRect | null>(null);
   const gesture = useRef<Gesture | null>(null);
   // Whether the wheel gesture under way zooms, and when its last event came.
@@ -224,14 +225,27 @@ function CanvasStageInner(props: Props) {
     },
     [expandedId, zoomLabel],
   );
+  const clearMoving = useCallback(() => {
+    if (movingTimer.current !== null) {
+      clearTimeout(movingTimer.current);
+      movingTimer.current = null;
+    }
+    movingDesk.current?.removeAttribute("data-cv-moving");
+    movingDesk.current = null;
+  }, []);
   const markMoving = useCallback(() => {
     const desk = stage.current?.closest(".cv-desk");
     if (!desk) return;
+    if (movingDesk.current && movingDesk.current !== desk) {
+      movingDesk.current.removeAttribute("data-cv-moving");
+    }
+    movingDesk.current = desk;
     if (!desk.hasAttribute("data-cv-moving")) desk.setAttribute("data-cv-moving", "");
     if (movingTimer.current !== null) clearTimeout(movingTimer.current);
     movingTimer.current = setTimeout(() => {
       movingTimer.current = null;
-      desk.removeAttribute("data-cv-moving");
+      movingDesk.current?.removeAttribute("data-cv-moving");
+      movingDesk.current = null;
     }, 120);
   }, []);
   useLayoutEffect(() => {
@@ -241,16 +255,10 @@ function CanvasStageInner(props: Props) {
       frame.current = null;
     };
   }, [camera, paint]);
-  useEffect(
-    () => () => {
-      if (movingTimer.current !== null) {
-        clearTimeout(movingTimer.current);
-        movingTimer.current = null;
-      }
-      stage.current?.closest(".cv-desk")?.removeAttribute("data-cv-moving");
-    },
-    [],
-  );
+  useEffect(() => {
+    if (props.visible === false) clearMoving();
+  }, [props.visible, clearMoving]);
+  useEffect(() => clearMoving, [clearMoving]);
 
   // Moving a webview node within the same parent still tears down its Electron guest.
   const [order, setOrder] = useState(() => new Map(placements.map((p, i) => [p.id, i])));

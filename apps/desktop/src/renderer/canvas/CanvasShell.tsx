@@ -125,7 +125,6 @@ import { cleanStartPageUrl } from "./browserUrl";
 import { addAnswerToRoom, agentOff, CanvasRoom, EarlierChats } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
-import { PreloadableFallback } from "../preloadableLazy";
 import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
 import { importCanvasFiles } from "./canvasImport";
@@ -868,7 +867,9 @@ function Desk({
   const launches = useRef(new Map<string, string>());
   const namesFor = useRef(new Map<string, (title: string) => void>());
   // Per-canvas actions keep one identity so memoized widgets skip unrelated desk renders.
-  const actionsFor = useRef(new Map<string, { latest: CanvasActions; stable: CanvasActions }>());
+  const actionsFor = useRef(
+    new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
+  );
   const stage = useRef<CanvasStageHandle | null>(null);
   const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
@@ -1977,20 +1978,10 @@ function Desk({
       openChat: (target) => openChatTarget(target),
       changeView: (key, view) => edit(canvas, (v) => changeView(v, key, view)),
     };
-    let actions = actionsFor.current.get(canvas);
-    if (!actions) {
-      const call = () => actionsFor.current.get(canvas)!.latest;
-      const stable: CanvasActions = {
-        open: (...args) => call().open(...args),
-        openSettings: (action) => call().openSettings(action),
-        openChat: (target) => call().openChat(target),
-        changeView: (key, view) => call().changeView(key, view),
-      };
-      actionsFor.current.set(canvas, (actions = { latest, stable }));
-    }
-    actions.latest = latest;
+    const stable = stableActionsFor(canvas);
+    actionsFor.current.get(canvas)!.latest = latest;
     return {
-      ...actions.stable,
+      ...stable,
       canvasTitles,
       workspaceId,
       channel,
@@ -2269,35 +2260,31 @@ function Desk({
     void refresh();
     void lookup.retry();
   }, [runtime.versionEpoch, refreshLayouts, refresh, lookup.retry]);
-  const stableActionsMap = useRef(new Map<string, CanvasActions>());
   const stableRunningKeys = useRef(new Map<string, ReadonlySet<string>>());
   const stableCanvasNames = useRef(new Map<string, Readonly<Record<string, string>>>());
   const stableCanvasChangedFiles = useRef(new Map<string, Readonly<Record<string, number>>>());
-  const getCanvasActions = (record: CanvasRecord): CanvasActions => {
-    const canvas = record.layout.id;
-    let stable = stableActionsMap.current.get(canvas);
-    if (!stable) {
-      stable = {
-        open: (...args) => {
-          const rec = layerDeskRef.current.recordsById.get(canvas);
-          return rec ? layerDeskRef.current.context(rec).open(...args) : Promise.resolve();
-        },
-        openSettings: (action) => {
-          const rec = layerDeskRef.current.recordsById.get(canvas);
-          if (rec?.layout) layerDeskRef.current.context(rec).openSettings(action);
-        },
-        openChat: (target) => {
-          const rec = layerDeskRef.current.recordsById.get(canvas);
-          if (rec?.layout) layerDeskRef.current.context(rec).openChat?.(target);
-        },
+  function stableActionsFor(canvas: string): CanvasActions {
+    let entry = actionsFor.current.get(canvas);
+    if (!entry) {
+      const refreshLatest = (): CanvasActions | null => {
+        const rec = layerDeskRef.current.recordsById.get(canvas);
+        if (!rec) return null;
+        layerDeskRef.current.context(rec);
+        return actionsFor.current.get(canvas)?.latest ?? null;
+      };
+      const stable: CanvasActions = {
+        open: (...args) => refreshLatest()?.open(...args) ?? Promise.resolve(),
+        openSettings: (action) => refreshLatest()?.openSettings(action),
+        openChat: (target) => refreshLatest()?.openChat?.(target),
         changeView: (key, view) => {
-          edit(canvas, (v) => changeView(v, key, view));
+          layerDeskRef.current.edit(canvas, (v) => changeView(v, key, view));
         },
       };
-      stableActionsMap.current.set(canvas, stable);
+      entry = { latest: null, stable };
+      actionsFor.current.set(canvas, entry);
     }
-    return stable;
-  };
+    return entry.stable;
+  }
   const runningKeysForCanvas = (canvas: string): ReadonlySet<string> => {
     const nextKeys: string[] = [];
     for (const v of running) if (v.canvas === canvas) nextKeys.push(v.key);
@@ -2346,48 +2333,8 @@ function Desk({
     stableCanvasChangedFiles.current.set(canvas, next);
     return next;
   };
-  const recordsById = useMemo(() => new Map(visited.map((r) => [r.layout.id, r])), [visited]);
-  const layerDeskRef = useRef({
-    recordsById,
-    context,
-    edit,
-    show,
-    setActive,
-    setExpanded,
-    setRunning,
-    setDrawing,
-    setFocusMode,
-    setRecordsFor,
-    setQuick,
-    setRelink,
-    setRoomFocus,
-    cameras,
-    position,
-    tabs,
-    notice,
-    report,
-    moveThread,
-    removeThread,
-    startRunning,
-    openApp,
-    showAppAccess,
-    showPublish,
-    retryThreads: threads.retry,
-    retryLookup: lookup.retry,
-    matchLanded,
-    focusCreatedFile,
-    focused,
-    cancelAppOpen,
-    openRequest,
-    namesFor,
-    launches,
-    threadDrafts,
-    localKey,
-    workspaceSync: !!workspace.sync,
-    stage,
-    setNames,
-  });
-  layerDeskRef.current = {
+  const recordsById = useMemo(() => new Map(records.map((r) => [r.layout.id, r])), [records]);
+  const layerDesk: LayerDeskBridge = {
     recordsById,
     context,
     edit,
@@ -2427,6 +2374,29 @@ function Desk({
     stage,
     setNames,
   };
+  const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
+  layerDeskRef.current = layerDesk;
+  // Warm the hot Library / Ctrl+K modal chunk after initial paint settles so
+  // first open stays immediate while keeping startup JS small.
+  useEffect(() => {
+    let idleId: number | null = null;
+    const timer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(() => {
+          idleId = null;
+          void LazyCanvasAdd.preload();
+        });
+      } else {
+        void LazyCanvasAdd.preload();
+      }
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+      if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, []);
   const deskCallbacks = {
     refresh,
     ctx,
@@ -2565,7 +2535,7 @@ function Desk({
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
             zoomLabel={visible ? zoomLabel : undefined}
-            actions={getCanvasActions(record)}
+            actions={stableActionsFor(record.layout.id)}
             deskRef={layerDeskRef}
           />
         );
@@ -2667,6 +2637,8 @@ function Desk({
                 className="cv-icon"
                 title="Search  Ctrl+K"
                 aria-label="Search"
+                onPointerEnter={() => void LazyCanvasAdd.preload()}
+                onFocus={() => void LazyCanvasAdd.preload()}
                 onClick={() => show("find")}
               >
                 <Search size={17} />
@@ -2798,33 +2770,31 @@ function Desk({
           )}
           {(sheet === "records" || sheet === "connections") && ctx && current && (
             <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
-              <PreloadableFallback fallback={null}>
-                <LazyCanvasData
-                  ctx={ctx}
-                  alsoOn={
-                    sheet === "connections" && !unreadable ? otherPlacements(current.layout) : []
-                  }
-                  connections={sheet === "connections"}
-                  sources={current.layout.cards.flatMap((c) =>
-                    sheet === "connections" || c.id === recordsFor ? (sourceFor(c) ?? []) : [],
-                  )}
-                  open={(source) => {
-                    close();
-                    const card = current.layout.cards.find((c) => {
-                      const s = sourceFor(c);
-                      return (
-                        isWorkCard(c) &&
-                        s?.kind === "table" &&
-                        s.datasetId === source.datasetId &&
-                        s.tableId === source.tableId &&
-                        (!c.view || c.view.kind === "table")
-                      );
-                    });
-                    if (card) setExpanded(card.id);
-                    else ctx.open(source);
-                  }}
-                />
-              </PreloadableFallback>
+              <LazyCanvasData
+                ctx={ctx}
+                alsoOn={
+                  sheet === "connections" && !unreadable ? otherPlacements(current.layout) : []
+                }
+                connections={sheet === "connections"}
+                sources={current.layout.cards.flatMap((c) =>
+                  sheet === "connections" || c.id === recordsFor ? (sourceFor(c) ?? []) : [],
+                )}
+                open={(source) => {
+                  close();
+                  const card = current.layout.cards.find((c) => {
+                    const s = sourceFor(c);
+                    return (
+                      isWorkCard(c) &&
+                      s?.kind === "table" &&
+                      s.datasetId === source.datasetId &&
+                      s.tableId === source.tableId &&
+                      (!c.view || c.view.kind === "table")
+                    );
+                  });
+                  if (card) setExpanded(card.id);
+                  else ctx.open(source);
+                }}
+              />
             </Panel>
           )}
           {targeted?.action === "rename" && targetLayout && (
@@ -2881,96 +2851,92 @@ function Desk({
             </Panel>
           )}
           {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
-            <PreloadableFallback fallback={null}>
-              <LazyCanvasAdd
-                onThread={relink || !localThreads ? undefined : show}
-                ctx={
-                  relink
-                    ? {
-                        ...ctx,
-                        // The first source chosen replaces the widget. Any more,
-                        // such as other files copied from the device, are placed.
-                        open: (chosen, at, intent) => {
-                          const [one, ...rest] = Array.isArray(chosen) ? chosen : [chosen];
-                          close();
-                          if (one) void pointWidgetAt(relink, one);
-                          if (rest.length) ctx.open(rest, at, intent);
-                        },
-                      }
-                    : ctx
+            <LazyCanvasAdd
+              onThread={relink || !localThreads ? undefined : show}
+              ctx={
+                relink
+                  ? {
+                      ...ctx,
+                      // The first source chosen replaces the widget. Any more,
+                      // such as other files copied from the device, are placed.
+                      open: (chosen, at, intent) => {
+                        const [one, ...rest] = Array.isArray(chosen) ? chosen : [chosen];
+                        close();
+                        if (one) void pointWidgetAt(relink, one);
+                        if (rest.length) ctx.open(rest, at, intent);
+                      },
+                    }
+                  : ctx
+              }
+              noRoom={!!relink}
+              close={close}
+              initialSection={quick}
+              search={sheet === "find"}
+              findCanvases={findCanvases}
+              onOpenConversation={({ thread, message, room }) => {
+                if (!room) {
+                  runtime.openNoticeTarget({ to: "chat", thread, message });
+                  return;
                 }
-                noRoom={!!relink}
-                close={close}
-                initialSection={quick}
-                search={sheet === "find"}
-                findCanvases={findCanvases}
-                onOpenConversation={({ thread, message, room }) => {
-                  if (!room) {
-                    runtime.openNoticeTarget({ to: "chat", thread, message });
-                    return;
-                  }
-                  const record = records.find((r) => r.layout.roomId === room);
-                  if (!record) return ctx.notice("This Room is no longer available.");
-                  const card = flushSync(() =>
-                    openChatTarget({
-                      channelId: record.channel.id,
-                      threadId: thread,
-                      messageId: message,
-                    }),
-                  );
-                  if (card) stage.current?.centerOn(card.bounds);
-                }}
-                onOpenWidget={({ canvas, card, reference }, match) => {
-                  const target = records
-                    .find((r) => r.layout.id === canvas)
-                    ?.layout.cards.find((c) => c.id === card && c.reference === reference);
-                  if (!target) {
-                    ctx.notice("That widget is no longer on the canvas.");
-                    return;
-                  }
-                  flushSync(() => {
-                    select(canvas);
-                    setActive(card);
-                    if (match) setLanding({ card, match });
-                  });
-                  stage.current?.centerOn(target.bounds);
-                }}
-                deletedFolders={deletedFolders}
-                onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
-                {...(relink ? {} : { onBrowseFiles: browseFiles })}
-                filePath={file || undefined}
-                preview={(path, match, landed) => (
-                  <CanvasFile
-                    ctx={ctx}
-                    path={path}
-                    {...(match ? { scrollTarget: match } : {})}
-                    {...(landed ? { onScrollConsumed: landed } : {})}
-                    revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
-                  />
-                )}
-              />
-            </PreloadableFallback>
+                const record = records.find((r) => r.layout.roomId === room);
+                if (!record) return ctx.notice("This Room is no longer available.");
+                const card = flushSync(() =>
+                  openChatTarget({
+                    channelId: record.channel.id,
+                    threadId: thread,
+                    messageId: message,
+                  }),
+                );
+                if (card) stage.current?.centerOn(card.bounds);
+              }}
+              onOpenWidget={({ canvas, card, reference }, match) => {
+                const target = records
+                  .find((r) => r.layout.id === canvas)
+                  ?.layout.cards.find((c) => c.id === card && c.reference === reference);
+                if (!target) {
+                  ctx.notice("That widget is no longer on the canvas.");
+                  return;
+                }
+                flushSync(() => {
+                  select(canvas);
+                  setActive(card);
+                  if (match) setLanding({ card, match });
+                });
+                stage.current?.centerOn(target.bounds);
+              }}
+              deletedFolders={deletedFolders}
+              onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
+              {...(relink ? {} : { onBrowseFiles: browseFiles })}
+              filePath={file || undefined}
+              preview={(path, match, landed) => (
+                <CanvasFile
+                  ctx={ctx}
+                  path={path}
+                  {...(match ? { scrollTarget: match } : {})}
+                  {...(landed ? { onScrollConsumed: landed } : {})}
+                  revision={(changedFiles[path] ?? 0) + (goneFiles[path] ?? 0)}
+                />
+              )}
+            />
           )}
           {sheet === "history" && ctx && (
-            <PreloadableFallback fallback={null}>
-              <LazyCanvasHistory
-                close={close}
-                openHomeHistory={showAllChanges}
-                addToDraft={(answer) => {
-                  close();
-                  addAnswerToRoom(ctx, answer);
-                }}
-                ctx={{
-                  ...ctx,
-                  open: (source) => {
-                    if (!Array.isArray(source) && source.kind === "file") {
-                      show("file");
-                      setFile(source.path);
-                    }
-                  },
-                }}
-              />
-            </PreloadableFallback>
+            <LazyCanvasHistory
+              close={close}
+              openHomeHistory={showAllChanges}
+              addToDraft={(answer) => {
+                close();
+                addAnswerToRoom(ctx, answer);
+              }}
+              ctx={{
+                ...ctx,
+                open: (source) => {
+                  if (!Array.isArray(source) && source.kind === "file") {
+                    show("file");
+                    setFile(source.path);
+                  }
+                },
+              }}
+            />
           )}
           {(sheet === "settings" || sectionTitle) && (
             <Panel
@@ -3148,74 +3114,63 @@ function Desk({
                   </button>
                 </div>
               )}
-              {section === "publish" && (
-                <PreloadableFallback fallback={null}>
-                  {deliveryEnabled ? (
-                    <LazyCanvasPublish
-                      workspaceId={workspaceId}
-                      appRoot={publishRoot}
-                      receive={async () => deliveryRetryRef.current?.()}
-                      onOpenSync={() => {
-                        show("settings");
-                        runtime.openSyncSettings();
-                      }}
-                    />
-                  ) : (
-                    <LazyCanvasSyncedPublishedApps
-                      workspaceId={workspaceId}
-                      onSelect={(root) => {
-                        close();
-                        setSyncedPublishRoot(root);
-                      }}
-                      onOpenSync={runtime.openSyncSettings}
-                      receive={
-                        workspace.sync === "paused"
-                          ? undefined
-                          : async () => deliveryRetryRef.current?.()
-                      }
-                    />
-                  )}
-                </PreloadableFallback>
-              )}
-              {showingAgents && ctx && (
-                <PreloadableFallback fallback={null}>
-                  <LazyCanvasAgents
-                    key={sheet === "add-agent" ? "add" : "agents"}
-                    ctx={ctx}
-                    name={workspaceName(workspace)}
-                    onBackToRoom={
-                      sheet === "add-agent"
-                        ? (added) => {
-                            close();
-                            if (added && id) setFocusRoom(id);
-                          }
-                        : undefined
-                    }
-                    openAgent={agentFocus ?? undefined}
+              {section === "publish" &&
+                (deliveryEnabled ? (
+                  <LazyCanvasPublish
+                    workspaceId={workspaceId}
+                    appRoot={publishRoot}
+                    receive={async () => deliveryRetryRef.current?.()}
+                    onOpenSync={() => {
+                      show("settings");
+                      runtime.openSyncSettings();
+                    }}
                   />
-                </PreloadableFallback>
+                ) : (
+                  <LazyCanvasSyncedPublishedApps
+                    workspaceId={workspaceId}
+                    onSelect={(root) => {
+                      close();
+                      setSyncedPublishRoot(root);
+                    }}
+                    onOpenSync={runtime.openSyncSettings}
+                    receive={
+                      workspace.sync === "paused"
+                        ? undefined
+                        : async () => deliveryRetryRef.current?.()
+                    }
+                  />
+                ))}
+              {showingAgents && ctx && (
+                <LazyCanvasAgents
+                  key={sheet === "add-agent" ? "add" : "agents"}
+                  ctx={ctx}
+                  name={workspaceName(workspace)}
+                  onBackToRoom={
+                    sheet === "add-agent"
+                      ? (added) => {
+                          close();
+                          if (added && id) setFocusRoom(id);
+                        }
+                      : undefined
+                  }
+                  openAgent={agentFocus ?? undefined}
+                />
               )}
               {section === "automations" && (
                 <div
                   className="flex flex-col gap-6"
                   data-testid="canvas-settings-automations-panel"
                 >
-                  <PreloadableFallback fallback={null}>
-                    <LazyScheduleHostRow workspaceId={workspaceId} onError={report} />
-                    <LazyWorkspaceWebhooksSettings workspaceId={workspaceId} onError={report} />
-                  </PreloadableFallback>
+                  <LazyScheduleHostRow workspaceId={workspaceId} onError={report} />
+                  <LazyWorkspaceWebhooksSettings workspaceId={workspaceId} onError={report} />
                 </div>
               )}
               {section === "secrets" && (
-                <PreloadableFallback fallback={null}>
-                  <LazyWorkspaceSecretsSettings workspaceId={workspaceId} onError={report} />
-                </PreloadableFallback>
+                <LazyWorkspaceSecretsSettings workspaceId={workspaceId} onError={report} />
               )}
               {section === "sync" && runtime.syncSettings?.content}
               {section === "privacy" && (
-                <PreloadableFallback fallback={null}>
-                  <LazyReportsPrivacyContent {...runtime.notices.privacySettings} />
-                </PreloadableFallback>
+                <LazyReportsPrivacyContent {...runtime.notices.privacySettings} />
               )}
               {section === "earlier" && (
                 <EarlierChats
@@ -3277,37 +3232,33 @@ function Desk({
             </Panel>
           )}
           {appAccessRoot && (
-            <PreloadableFallback fallback={null}>
-              <LazyOwnerAppReviewDialog
-                workspaceId={workspaceId}
-                appRoot={appAccessRoot}
-                title={basenameOf(appAccessRoot)}
-                reportError={report}
-                onCollectionsChange={refresh}
-                visible
-                onClose={() => setAppAccessRoot(null)}
-                onReopen={() => showAppAccess(appAccessRoot)}
-              />
-            </PreloadableFallback>
+            <LazyOwnerAppReviewDialog
+              workspaceId={workspaceId}
+              appRoot={appAccessRoot}
+              title={basenameOf(appAccessRoot)}
+              reportError={report}
+              onCollectionsChange={refresh}
+              visible
+              onClose={() => setAppAccessRoot(null)}
+              onReopen={() => showAppAccess(appAccessRoot)}
+            />
           )}
           {syncedPublishRoot && (
-            <PreloadableFallback fallback={null}>
-              <LazyOwnerAppReviewDialog
-                workspaceId={workspaceId}
-                appRoot={syncedPublishRoot}
-                title={basenameOf(syncedPublishRoot)}
-                publishOnly
-                access={{
-                  context: runtime.accessContext,
-                  server: runtime.accessContext.server ?? null,
-                }}
-                reportError={report}
-                onCollectionsChange={refresh}
-                visible
-                onClose={() => setSyncedPublishRoot(null)}
-                onReopen={() => setSyncedPublishRoot(syncedPublishRoot)}
-              />
-            </PreloadableFallback>
+            <LazyOwnerAppReviewDialog
+              workspaceId={workspaceId}
+              appRoot={syncedPublishRoot}
+              title={basenameOf(syncedPublishRoot)}
+              publishOnly
+              access={{
+                context: runtime.accessContext,
+                server: runtime.accessContext.server ?? null,
+              }}
+              reportError={report}
+              onCollectionsChange={refresh}
+              visible
+              onClose={() => setSyncedPublishRoot(null)}
+              onReopen={() => setSyncedPublishRoot(syncedPublishRoot)}
+            />
           )}
         </>
       )}

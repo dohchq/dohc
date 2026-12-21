@@ -59,7 +59,6 @@ export class ExcalidrawSceneBinding {
     elements: new Map(),
     appState: new Map(),
   };
-  private readonly cachedAppState = new Map<string, { raw: unknown; folded: JsonValue }>();
 
   constructor(private readonly doc: Y.Doc) {
     this.fold = createIncrementalSceneFold(doc);
@@ -74,13 +73,11 @@ export class ExcalidrawSceneBinding {
   }
 
   refresh(): FoldedScene {
-    this.cachedAppState.clear();
     this.fold.refresh();
     return this.current();
   }
 
   remote(transaction?: Y.Transaction): CanvasScene {
-    this.cachedAppState.clear();
     if (transaction) this.fold.update(transaction);
     const scene = this.fold.current();
     rememberRemoteScene(scene, this.remoteEchoes);
@@ -153,12 +150,6 @@ export class ExcalidrawSceneBinding {
       ) {
         continue;
       }
-      if (!hasRememberedRemote && currentValue !== undefined) {
-        const cached = this.cachedAppState.get(key);
-        if (cached && Object.is(cached.raw, value) && cached.folded === currentValue) {
-          continue;
-        }
-      }
       const jsonValue = jsonValueOf(value);
       const encoded = stableJson(jsonValue);
       const isRememberedRemote = rememberedRemote?.has(encoded) ?? false;
@@ -168,7 +159,6 @@ export class ExcalidrawSceneBinding {
         // now so a later intentional local reversion to the same value
         // cannot be mistaken for a replay.
         if (isRememberedRemote) rememberedRemote?.delete(encoded);
-        this.cachedAppState.set(key, { raw: value, folded: currentValue });
         continue;
       }
       // A delayed callback can replay a superseded remote render's app
@@ -180,7 +170,6 @@ export class ExcalidrawSceneBinding {
         rememberedRemote?.delete(encoded);
         continue;
       }
-      this.cachedAppState.delete(key);
       (appStateToSet ??= []).push([key, jsonValue]);
     }
 

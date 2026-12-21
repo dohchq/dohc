@@ -153,4 +153,30 @@ describe("cached Intl formatters", () => {
       ),
     );
   });
+
+  it("preserves option types, inherited options, and invalid locale validation", () => {
+    // Cache default locale first, then ensure empty locale still throws RangeError.
+    formatCurrency(10, "USD");
+    expect(() => formatCurrency(10, "USD", "")).toThrow(RangeError);
+
+    // Distinct option value types must not collide in the cache key.
+    expect(formatNumber(1234, { useGrouping: false })).toBe(
+      new Intl.NumberFormat(undefined, { useGrouping: false }).format(1234),
+    );
+    expect(
+      formatNumber(1234, {
+        useGrouping: "false" as unknown as Intl.NumberFormatOptions["useGrouping"],
+      }),
+    ).toBe(
+      new Intl.NumberFormat(undefined, {
+        useGrouping: "false" as unknown as Intl.NumberFormatOptions["useGrouping"],
+      }).format(1234),
+    );
+
+    // Inherited options bypass the plain-object cache and preserve native Intl behavior.
+    const inherited = Object.create({ style: "percent" }) as Intl.NumberFormatOptions;
+    expect(formatNumber(0.5, inherited)).toBe(
+      new Intl.NumberFormat(undefined, inherited).format(0.5),
+    );
+  });
 });

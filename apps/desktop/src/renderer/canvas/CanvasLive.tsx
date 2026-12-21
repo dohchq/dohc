@@ -514,19 +514,17 @@ function CanvasApp({
       )}
       {review &&
         createPortal(
-          <PreloadableFallback fallback={null}>
-            <LazyOwnerAppReviewDialog
-              workspaceId={workspaceId}
-              appRoot={appRoot}
-              title={title}
-              reportError={report}
-              onLocalChange={() => changed((count) => count + 1)}
-              onCollectionsChange={ctx.refresh}
-              visible={visible}
-              onClose={() => setReview(false)}
-              onReopen={showReview}
-            />
-          </PreloadableFallback>,
+          <LazyOwnerAppReviewDialog
+            workspaceId={workspaceId}
+            appRoot={appRoot}
+            title={title}
+            reportError={report}
+            onLocalChange={() => changed((count) => count + 1)}
+            onCollectionsChange={ctx.refresh}
+            visible={visible}
+            onClose={() => setReview(false)}
+            onReopen={showReview}
+          />,
           document.body,
         )}
     </div>
