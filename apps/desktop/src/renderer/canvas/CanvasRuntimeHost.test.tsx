@@ -112,6 +112,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     onCloudSessionChanged: vi.fn(() => () => undefined),
     cloudStatus: vi.fn(async () => ({
       connected: true,
+      settled: true,
       email: "me@example.com",
       serverUrl: "https://sync.example.com",
       relayUrl: "https://sync.example.com",
@@ -1617,7 +1618,7 @@ describe("CanvasRuntimeHost", () => {
 
   it("opens sync settings after reopening a paused home without a file sync time", async () => {
     setupBridge({
-      cloudStatus: async () => ({ connected: true, workspaceSynced: false }),
+      cloudStatus: async () => ({ connected: true, settled: true, workspaceSynced: false }),
       getSyncStatus: async (): Promise<SyncStatusResult> => ({
         ...SYNCED,
         lastSyncedAtMs: null,
