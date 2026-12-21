@@ -379,12 +379,29 @@ pub struct CollectionRelationCleanupCandidate {
 struct CollectionSnapshot {
     path: String,
     object_id: String,
+    blob_sha256: String,
     text: String,
+}
+
+struct CollectionSnapshotMeta {
+    path: String,
+    object_id: String,
+    blob_sha256: String,
+    latest_moment_id: String,
+}
+
+#[derive(Clone)]
+struct ExistingCollectionRow {
+    collection_path: String,
+    schema_path: String,
+    schema_status: String,
+    degradation_reasons_json: String,
 }
 
 #[derive(Clone)]
 struct ExistingRecordBinding {
     record_id: Option<String>,
+    collection_path: String,
     file_path: String,
     object_id: String,
     adoption_state: String,
@@ -2576,19 +2593,66 @@ fn load_collection_schema(
     workspace_id: &str,
     version_id: &str,
     collection_path: &str,
-) -> Result<CollectionSchema, crate::DomainError> {
-    let text: String = conn
-        .query_row(
+) -> Result<(CollectionSchema, String), crate::DomainError> {
+    let (schema_sha, text): (String, String) = conn
+        .prepare_cached(
             "SELECT b.sha256 FROM collections c \
              JOIN snapshots s ON s.workspace_id=c.workspace_id \
                AND s.version_id=c.version_id AND s.path=c.schema_path \
              JOIN blobs b ON b.sha256=s.blob_sha256 \
              WHERE c.workspace_id=?1 AND c.version_id=?2 AND c.collection_path=?3",
-            params![workspace_id, version_id, collection_path],
-            |row| text::from_row(conn, row, 0),
         )
+        .map_err(crate::DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id, collection_path], |row| {
+            let sha: String = row.get(0)?;
+            let text = text::from_row(conn, row, 0)?;
+            Ok((sha, text))
+        })
         .map_err(crate::DomainError::sql_corrupt)?;
-    Ok(parse_collection_schema(&text).schema)
+    Ok((parse_collection_schema(&text).schema, schema_sha))
+}
+
+/// Bump whenever Collection schema parsing, field validation, or reconciliation
+/// semantics change so persisted checkpoints self-invalidate on upgrade.
+const COLLECTION_RECONCILE_CHECKPOINT_VERSION: &str = "dohc-collection-reconcile-v1";
+
+fn collection_schema_digest_tag(schema_blob_sha256: &str) -> String {
+    format!("{COLLECTION_RECONCILE_CHECKPOINT_VERSION}:{schema_blob_sha256}")
+}
+
+fn invalidate_collection_reconcile_checkpoint(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    collection_path: &str,
+    schema_blob_sha256: &str,
+) -> Result<(), crate::DomainError> {
+    let Some((state_digest, schema_digests_json)) =
+        load_reconcile_state(conn, workspace_id, version_id)?
+    else {
+        return Ok(());
+    };
+    let mut schema_digests: BTreeMap<String, String> =
+        serde_json::from_str(&schema_digests_json).unwrap_or_default();
+    let expected = collection_schema_digest_tag(schema_blob_sha256);
+    let schema_changed = schema_digests.get(collection_path) != Some(&expected);
+    if !schema_changed && state_digest.is_none() {
+        return Ok(());
+    }
+    if schema_changed {
+        schema_digests.remove(collection_path);
+    }
+    let updated_json = serde_json::to_string(&schema_digests)
+        .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    conn.prepare_cached(
+        "UPDATE collection_reconcile_state \
+         SET state_digest=NULL, schema_digests_json=?3 \
+         WHERE workspace_id=?1 AND version_id=?2",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, updated_json])
+    .map_err(crate::DomainError::sql_persist)?;
+    Ok(())
 }
 
 fn validation_columns(
@@ -2672,20 +2736,21 @@ fn insert_relation_edges(
             .collect()
     };
     for target in targets {
-        conn.execute(
+        conn.prepare_cached(
             "INSERT OR IGNORE INTO collection_relation_edges \
              (workspace_id,version_id,source_record_id,field_name,target_record_id, \
               target_collection_path,many) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                workspace_id,
-                version_id,
-                source_record_id,
-                name,
-                target,
-                collection,
-                many
-            ],
         )
+        .map_err(crate::DomainError::sql_persist)?
+        .execute(params![
+            workspace_id,
+            version_id,
+            source_record_id,
+            name,
+            target,
+            collection,
+            many
+        ])
         .map_err(crate::DomainError::sql_persist)?;
     }
     Ok(())
@@ -2723,7 +2788,7 @@ fn replace_index_for_record(
     };
     if matches!(field_provenance, FieldProvenance::PreserveStored) {
         let mut statement = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT field_name,value_json,validation_reason_json \
                  FROM collection_record_fields \
                  WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3 \
@@ -2766,17 +2831,19 @@ fn replace_index_for_record(
             }
         }
     }
-    conn.execute(
+    conn.prepare_cached(
         "DELETE FROM collection_record_fields \
          WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3",
-        params![workspace_id, version_id, record_id],
     )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
     .map_err(crate::DomainError::sql_persist)?;
-    conn.execute(
+    conn.prepare_cached(
         "DELETE FROM collection_relation_edges \
          WHERE workspace_id=?1 AND version_id=?2 AND source_record_id=?3",
-        params![workspace_id, version_id, record_id],
     )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
     .map_err(crate::DomainError::sql_persist)?;
     let mut fields = HashMap::<&str, &FieldDefinition>::new();
     let mut colliding_fields = HashSet::<&str>::new();
@@ -2801,21 +2868,22 @@ fn replace_index_for_record(
                 non_finite_fields.contains(field_name),
                 unsupported_tag_fields.contains(field_name),
             )?;
-            conn.execute(
+            conn.prepare_cached(
                 "INSERT INTO collection_record_fields \
                  (workspace_id,version_id,record_id,field_name,value_json, \
                   validation_status,validation_reason_json) \
                  VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    workspace_id,
-                    version_id,
-                    record_id,
-                    field_name,
-                    json_text(value)?,
-                    validation_status,
-                    validation_reason_json,
-                ],
             )
+            .map_err(crate::DomainError::sql_persist)?
+            .execute(params![
+                workspace_id,
+                version_id,
+                record_id,
+                field_name,
+                json_text(value)?,
+                validation_status,
+                validation_reason_json,
+            ])
             .map_err(crate::DomainError::sql_persist)?;
             if let Some(field) = field
                 && !unsupported_tag_fields.contains(field_name)
@@ -2827,34 +2895,63 @@ fn replace_index_for_record(
     // Latched: a record that has announced itself (any field ever indexed)
     // stays initialized when its fields are cleared, so the next edit reads
     // as changed, never as a second creation.
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE collection_records SET index_initialized=index_initialized OR ?4 \
          WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3",
-        params![workspace_id, version_id, record_id, index_initialized],
     )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![
+        workspace_id,
+        version_id,
+        record_id,
+        index_initialized
+    ])
     .map_err(crate::DomainError::sql_persist)?;
     Ok(())
 }
 
-fn record_has_unsupported_tag_flag(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-    record_id: &str,
-) -> Result<bool, crate::DomainError> {
-    let reason = serde_json::to_string(&FieldValueReason {
+fn unsupported_tag_reason_json() -> Result<String, crate::DomainError> {
+    serde_json::to_string(&FieldValueReason {
         code: FieldValueReasonCode::UnsupportedTag,
         path: String::new(),
     })
-    .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
-    conn.query_row(
+    .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))
+}
+
+fn has_unsupported_tag_flag_in_version(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<bool, crate::DomainError> {
+    let reason = unsupported_tag_reason_json()?;
+    conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM collection_record_fields \
-         WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3 \
-           AND validation_status='flagged' AND validation_reason_json=?4)",
-        params![workspace_id, version_id, record_id, reason],
-        |row| row.get(0),
+         WHERE workspace_id=?1 AND version_id=?2 \
+           AND validation_status='flagged' AND validation_reason_json=?3)",
     )
+    .map_err(crate::DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id, reason], |row| row.get(0))
     .map_err(crate::DomainError::sql_corrupt)
+}
+
+fn load_unsupported_tag_records_in_version(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<HashSet<String>, crate::DomainError> {
+    let reason = unsupported_tag_reason_json()?;
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT DISTINCT record_id FROM collection_record_fields \
+             WHERE workspace_id=?1 AND version_id=?2 \
+               AND validation_status='flagged' AND validation_reason_json=?3",
+        )
+        .map_err(crate::DomainError::sql_corrupt)?;
+    statement
+        .query_map(params![workspace_id, version_id, reason], |row| row.get(0))
+        .map_err(crate::DomainError::sql_corrupt)?
+        .collect::<Result<HashSet<String>, _>>()
+        .map_err(crate::DomainError::sql_corrupt)
 }
 
 fn bound_record(
@@ -2947,7 +3044,15 @@ pub fn synchronize_collection_frontmatter_index_in_tx(
     else {
         return Ok(());
     };
-    let schema = load_collection_schema(conn, workspace_id, version_id, &collection_path)?;
+    let (schema, schema_blob_sha256) =
+        load_collection_schema(conn, workspace_id, version_id, &collection_path)?;
+    invalidate_collection_reconcile_checkpoint(
+        conn,
+        workspace_id,
+        version_id,
+        &collection_path,
+        &schema_blob_sha256,
+    )?;
     replace_index_for_record(
         conn,
         workspace_id,
@@ -3753,7 +3858,15 @@ fn index_frontmatter_apply_in_tx(
     {
         return Ok(None);
     }
-    let schema = load_collection_schema(conn, workspace_id, version_id, &collection_path)?;
+    let (schema, schema_blob_sha256) =
+        load_collection_schema(conn, workspace_id, version_id, &collection_path)?;
+    invalidate_collection_reconcile_checkpoint(
+        conn,
+        workspace_id,
+        version_id,
+        &collection_path,
+        &schema_blob_sha256,
+    )?;
     replace_index_for_record(
         conn,
         workspace_id,
@@ -3875,33 +3988,57 @@ fn revalidate_collection_index_in_tx(
     workspace_id: &str,
     version_id: &str,
     collection_schemas: &HashMap<&str, &CollectionSchema>,
+    changed_schema_collections: &HashSet<&str>,
+    moved_record_ids: &HashSet<&str>,
+    just_indexed: &HashSet<&str>,
 ) -> Result<(), crate::DomainError> {
+    if changed_schema_collections.is_empty() && moved_record_ids.is_empty() {
+        return Ok(());
+    }
+    let collections_json = serde_json::to_string(
+        &changed_schema_collections
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    let moved_json =
+        serde_json::to_string(&moved_record_ids.iter().copied().collect::<Vec<_>>())
+            .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
     let mut statement = conn
-        .prepare(
+        .prepare_cached(
             "SELECT r.record_id,r.collection_path,f.field_name,f.value_json \
              FROM collection_records r \
              LEFT JOIN collection_record_fields f \
                ON f.workspace_id=r.workspace_id AND f.version_id=r.version_id \
               AND f.record_id=r.record_id \
              WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.record_id IS NOT NULL \
+               AND (r.collection_path IN (SELECT value FROM json_each(?3)) \
+                 OR r.record_id IN (SELECT value FROM json_each(?4))) \
              ORDER BY r.record_id,f.field_name",
         )
         .map_err(crate::DomainError::sql_corrupt)?;
     let rows = statement
-        .query_map(params![workspace_id, version_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })
+        .query_map(
+            params![workspace_id, version_id, collections_json, moved_json],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
         .map_err(crate::DomainError::sql_corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::DomainError::sql_corrupt)?;
     drop(statement);
     let mut records: HashMap<(String, String), serde_json::Map<String, Value>> = HashMap::new();
     for (record_id, collection_path, field_name, value_json) in rows {
+        if just_indexed.contains(record_id.as_str()) {
+            continue;
+        }
         let values = records.entry((record_id, collection_path)).or_default();
         if let (Some(field_name), Some(value_json)) = (field_name, value_json) {
             let value = serde_json::from_str(&value_json).map_err(|error| {
@@ -4079,8 +4216,8 @@ fn unindexed_or_conflicted_relation_targets_still_present(
 /// `'0'` is the character after `'/'`, so the range holds exactly the paths
 /// under the folder. Matching every Markdown file against every folder took
 /// time proportional to files times folders.
-const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256) AS MATERIALIZED (\
-       SELECT s.path,s.object_id,s.blob_sha256 \
+const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256,latest_moment_id) AS MATERIALIZED (\
+       SELECT s.path,s.object_id,s.blob_sha256,s.latest_moment_id \
        FROM snapshots s INDEXED BY snapshots_by_path \
        WHERE s.workspace_id=?1 AND s.version_id=?2 \
          AND s.content_kind='text' \
@@ -4089,10 +4226,10 @@ const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256)
        SELECT DISTINCT substr(path,1,length(path)-length(?3)-1) \
        FROM schemas \
        WHERE path<>?3 AND length(path)>length(?3)+1\
-     ), collection_snapshots(path,object_id,blob_sha256) AS MATERIALIZED (\
-       SELECT path,object_id,blob_sha256 FROM schemas \
+     ), collection_snapshots(path,object_id,blob_sha256,latest_moment_id) AS MATERIALIZED (\
+       SELECT path,object_id,blob_sha256,latest_moment_id FROM schemas \
        UNION ALL \
-       SELECT s.path,s.object_id,s.blob_sha256 FROM collection_prefixes c \
+       SELECT s.path,s.object_id,s.blob_sha256,s.latest_moment_id FROM collection_prefixes c \
        CROSS JOIN snapshots s INDEXED BY snapshots_by_path \
        WHERE s.workspace_id=?1 AND s.version_id=?2 \
          AND s.path>=c.prefix||'/' AND s.path<c.prefix||'0' \
@@ -4100,49 +4237,90 @@ const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256)
          AND lower(substr(s.path,-3))='.md' \
          AND instr(substr(s.path,length(c.prefix)+2),'/')=0\
      ) \
-     SELECT s.path,s.object_id,b.sha256 FROM collection_snapshots s \
+     SELECT s.path,s.object_id,b.sha256,s.latest_moment_id FROM collection_snapshots s \
      JOIN blobs b ON b.sha256=s.blob_sha256 \
      ORDER BY s.path,s.object_id";
 
+fn load_collection_snapshot_metadata(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<CollectionSnapshotMeta>, crate::DomainError> {
+    let mut statement = conn
+        .prepare_cached(COLLECTION_SNAPSHOTS_SQL)
+        .map_err(crate::DomainError::sql_corrupt)?;
+    statement
+        .query_map(
+            params![workspace_id, version_id, COLLECTION_SCHEMA_FILENAME],
+            |row| {
+                Ok(CollectionSnapshotMeta {
+                    path: row.get(0)?,
+                    object_id: row.get(1)?,
+                    blob_sha256: row.get(2)?,
+                    latest_moment_id: row.get(3)?,
+                })
+            },
+        )
+        .map_err(crate::DomainError::sql_corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::DomainError::sql_corrupt)
+}
+
+fn hydrate_collection_snapshots(
+    conn: &Connection,
+    meta: &[CollectionSnapshotMeta],
+) -> Result<Vec<CollectionSnapshot>, crate::DomainError> {
+    let mut bodies = text::read_batch(conn, meta.iter().map(|row| row.blob_sha256.as_str()), None)
+        .map_err(crate::DomainError::sql_corrupt)?;
+    Ok(meta
+        .iter()
+        .map(|row| CollectionSnapshot {
+            path: row.path.clone(),
+            object_id: row.object_id.clone(),
+            blob_sha256: row.blob_sha256.clone(),
+            text: text::take(&mut bodies, &row.blob_sha256),
+        })
+        .collect())
+}
+
+#[cfg(test)]
 fn load_collection_snapshots(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<Vec<CollectionSnapshot>, crate::DomainError> {
     let snapshot = text::ReadSnapshot::new(conn).map_err(crate::DomainError::sql_corrupt)?;
-
-    let mut statement = conn
-        .prepare(COLLECTION_SNAPSHOTS_SQL)
-        .map_err(crate::DomainError::sql_corrupt)?;
-    let rows = statement
-        .query_map(
-            params![workspace_id, version_id, COLLECTION_SCHEMA_FILENAME],
-            |row| {
-                Ok((
-                    CollectionSnapshot {
-                        path: row.get(0)?,
-                        object_id: row.get(1)?,
-                        text: String::new(),
-                    },
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .map_err(crate::DomainError::sql_corrupt)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(crate::DomainError::sql_corrupt)?;
-    let mut bodies = text::read_batch(conn, rows.iter().map(|(_, key)| key.as_str()), None)
-        .map_err(crate::DomainError::sql_corrupt)?;
+    let meta = load_collection_snapshot_metadata(conn, workspace_id, version_id)?;
     snapshot.finish(
-        Ok(rows
-            .into_iter()
-            .map(|(mut snapshot, key)| {
-                snapshot.text = text::take(&mut bodies, &key);
-                snapshot
-            })
-            .collect()),
+        hydrate_collection_snapshots(conn, &meta),
         crate::DomainError::sql_corrupt,
     )
+}
+
+fn load_collections_rows(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<ExistingCollectionRow>, crate::DomainError> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT collection_path, schema_path, schema_status, degradation_reasons_json \
+             FROM collections WHERE workspace_id = ?1 AND version_id = ?2 \
+             ORDER BY collection_path",
+        )
+        .map_err(crate::DomainError::sql_corrupt)?;
+    statement
+        .query_map(params![workspace_id, version_id], |row| {
+            Ok(ExistingCollectionRow {
+                collection_path: row.get(0)?,
+                schema_path: row.get(1)?,
+                schema_status: row.get(2)?,
+                degradation_reasons_json: row.get(3)?,
+            })
+        })
+        .map_err(crate::DomainError::sql_corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(crate::DomainError::sql_corrupt)
 }
 
 fn load_record_bindings(
@@ -4151,8 +4329,8 @@ fn load_record_bindings(
     version_id: &str,
 ) -> Result<Vec<ExistingRecordBinding>, crate::DomainError> {
     let mut statement = conn
-        .prepare(
-            "SELECT record_id, file_path, object_id, adoption_state, index_initialized \
+        .prepare_cached(
+            "SELECT record_id, collection_path, file_path, object_id, adoption_state, index_initialized \
              FROM collection_records WHERE workspace_id = ?1 AND version_id = ?2 \
              ORDER BY file_path",
         )
@@ -4161,10 +4339,11 @@ fn load_record_bindings(
         .query_map(params![workspace_id, version_id], |row| {
             Ok(ExistingRecordBinding {
                 record_id: row.get(0)?,
-                file_path: row.get(1)?,
-                object_id: row.get(2)?,
-                adoption_state: row.get(3)?,
-                index_initialized: row.get(4)?,
+                collection_path: row.get(1)?,
+                file_path: row.get(2)?,
+                object_id: row.get(3)?,
+                adoption_state: row.get(4)?,
+                index_initialized: row.get(5)?,
             })
         })
         .map_err(crate::DomainError::sql_corrupt)?
@@ -4360,21 +4539,178 @@ fn latest_historical_record_id(
     .map_err(crate::DomainError::sql_corrupt)
 }
 
-fn has_open_file_conflict(
+fn load_open_conflicts_for_version(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
-    object_id: &str,
-    path: &str,
+) -> Result<(HashSet<String>, HashSet<String>), crate::DomainError> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT current_object_id, incoming_object_id, path FROM conflicts \
+             WHERE workspace_id = ?1 AND target_version_id = ?2 AND status = 'open'",
+        )
+        .map_err(crate::DomainError::sql_corrupt)?;
+    let rows = statement
+        .query_map(params![workspace_id, version_id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(crate::DomainError::sql_corrupt)?;
+    let mut objects = HashSet::new();
+    let mut paths = HashSet::new();
+    for row in rows {
+        let (current_object_id, incoming_object_id, path) =
+            row.map_err(crate::DomainError::sql_corrupt)?;
+        if let Some(id) = current_object_id {
+            objects.insert(id);
+        }
+        if let Some(id) = incoming_object_id {
+            objects.insert(id);
+        }
+        paths.insert(path);
+    }
+    Ok((objects, paths))
+}
+
+fn has_open_conflict_in_version(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
 ) -> Result<bool, crate::DomainError> {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM conflicts \
-         WHERE workspace_id = ?1 AND target_version_id = ?2 AND status = 'open' \
-           AND (current_object_id = ?3 OR incoming_object_id = ?3 OR path = ?4))",
-        params![workspace_id, version_id, object_id, path],
-        |row| row.get(0),
+         WHERE workspace_id = ?1 AND target_version_id = ?2 AND status = 'open')",
     )
+    .map_err(crate::DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id], |row| row.get(0))
     .map_err(crate::DomainError::sql_corrupt)
+}
+
+fn has_dangling_or_orphan_relation_edge(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<bool, crate::DomainError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM collection_relation_edges e \
+         WHERE e.workspace_id = ?1 AND e.version_id = ?2 \
+           AND (NOT EXISTS (SELECT 1 FROM collection_records src \
+                  WHERE src.workspace_id = e.workspace_id \
+                    AND src.version_id = e.version_id \
+                    AND src.record_id = e.source_record_id) \
+             OR NOT EXISTS (SELECT 1 FROM collection_records target \
+                  WHERE target.workspace_id = e.workspace_id \
+                    AND target.version_id = e.version_id \
+                    AND target.record_id = e.target_record_id \
+                    AND target.collection_path = e.target_collection_path)))",
+    )
+    .map_err(crate::DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id], |row| row.get(0))
+    .map_err(crate::DomainError::sql_corrupt)
+}
+
+fn push_framed_str(buf: &mut Vec<u8>, value: &str) {
+    buf.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    buf.extend_from_slice(value.as_bytes());
+}
+
+fn compute_reconcile_state_digest(
+    snapshot_meta: &[CollectionSnapshotMeta],
+    collections: &[ExistingCollectionRow],
+    records: &[ExistingRecordBinding],
+) -> String {
+    let mut buf = Vec::with_capacity(
+        64 + snapshot_meta.len() * 128 + collections.len() * 96 + records.len() * 128,
+    );
+    push_framed_str(&mut buf, COLLECTION_RECONCILE_CHECKPOINT_VERSION);
+    buf.extend_from_slice(&(snapshot_meta.len() as u64).to_le_bytes());
+    for row in snapshot_meta {
+        push_framed_str(&mut buf, &row.path);
+        push_framed_str(&mut buf, &row.object_id);
+        push_framed_str(&mut buf, &row.blob_sha256);
+        push_framed_str(&mut buf, &row.latest_moment_id);
+    }
+    buf.extend_from_slice(&(collections.len() as u64).to_le_bytes());
+    for row in collections {
+        push_framed_str(&mut buf, &row.collection_path);
+        push_framed_str(&mut buf, &row.schema_path);
+        push_framed_str(&mut buf, &row.schema_status);
+        push_framed_str(&mut buf, &row.degradation_reasons_json);
+    }
+    buf.extend_from_slice(&(records.len() as u64).to_le_bytes());
+    for row in records {
+        push_framed_str(&mut buf, &row.file_path);
+        push_framed_str(&mut buf, &row.object_id);
+        match &row.record_id {
+            Some(record_id) => {
+                buf.push(1);
+                push_framed_str(&mut buf, record_id);
+            }
+            None => buf.push(0),
+        }
+        push_framed_str(&mut buf, &row.collection_path);
+        push_framed_str(&mut buf, &row.adoption_state);
+        buf.push(u8::from(row.index_initialized));
+    }
+    dohc_engine_storage::hex_sha256(&buf)
+}
+
+fn load_reconcile_state(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Option<(Option<String>, String)>, crate::DomainError> {
+    conn.prepare_cached(
+        "SELECT state_digest, schema_digests_json FROM collection_reconcile_state \
+         WHERE workspace_id = ?1 AND version_id = ?2",
+    )
+    .map_err(crate::DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
+    .optional()
+    .map_err(crate::DomainError::sql_corrupt)
+}
+
+fn persist_reconcile_state(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    state_digest: Option<&str>,
+    schema_digests: &BTreeMap<String, String>,
+) -> Result<(), crate::DomainError> {
+    let version_exists: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
+        )
+        .map_err(crate::DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id], |row| row.get(0))
+        .map_err(crate::DomainError::sql_corrupt)?;
+    if !version_exists {
+        return Ok(());
+    }
+    let schema_digests_json = serde_json::to_string(schema_digests)
+        .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    conn.prepare_cached(
+        "INSERT INTO collection_reconcile_state \
+         (workspace_id, version_id, state_digest, schema_digests_json) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(workspace_id, version_id) DO UPDATE SET \
+           state_digest = excluded.state_digest, \
+           schema_digests_json = excluded.schema_digests_json",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![
+        workspace_id,
+        version_id,
+        state_digest,
+        schema_digests_json
+    ])
+    .map_err(crate::DomainError::sql_persist)?;
+    Ok(())
 }
 
 fn mint_unused_record_id(used: &mut HashSet<String>) -> Result<String, crate::DomainError> {
@@ -4396,10 +4732,49 @@ pub fn reconcile_collections_in_tx(
     workspace_id: &str,
     version_id: &str,
 ) -> Result<CollectionReconcileResult, crate::DomainError> {
-    let snapshots = load_collection_snapshots(tx, workspace_id, version_id)?;
+    let snapshot_meta = load_collection_snapshot_metadata(tx, workspace_id, version_id)?;
+    let existing_collections = load_collections_rows(tx, workspace_id, version_id)?;
     let existing = load_record_bindings(tx, workspace_id, version_id)?;
+    let stored_state = load_reconcile_state(tx, workspace_id, version_id)?;
+
+    // Fast-path clean-reopen skip. Any pending/deferred adoption, open
+    // conflict, UnsupportedTag flag, or dangling/orphan relation edge in the
+    // version intentionally disables the skip so the full pass runs.
+    if let Some((Some(stored_digest), _)) = stored_state.as_ref()
+        && existing
+            .iter()
+            .all(|binding| binding.adoption_state == "adopted")
+    {
+        let backfill_complete: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM collection_historical_record_owner_backfills \
+                 WHERE workspace_id=?1 AND version_id=?2 AND index_version=1)",
+            )
+            .map_err(crate::DomainError::sql_corrupt)?
+            .query_row(params![workspace_id, version_id], |row| row.get(0))
+            .map_err(crate::DomainError::sql_corrupt)?;
+        if backfill_complete {
+            let computed =
+                compute_reconcile_state_digest(&snapshot_meta, &existing_collections, &existing);
+            if computed == *stored_digest
+                && !has_open_conflict_in_version(tx, workspace_id, version_id)?
+                && !has_unsupported_tag_flag_in_version(tx, workspace_id, version_id)?
+                && !has_dangling_or_orphan_relation_edge(tx, workspace_id, version_id)?
+            {
+                return Ok(CollectionReconcileResult::default());
+            }
+        }
+    }
+
+    let previous_schema_digests: HashMap<String, String> = stored_state
+        .as_ref()
+        .and_then(|(_, json)| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    let snapshots = hydrate_collection_snapshots(tx, &snapshot_meta)?;
     ensure_historical_record_owners_backfilled(tx, workspace_id, version_id)?;
     let historical_record_owners = load_historical_record_owners(tx, workspace_id, version_id)?;
+    let (open_conflict_objects, open_conflict_paths) =
+        load_open_conflicts_for_version(tx, workspace_id, version_id)?;
     let mut existing_by_object_id = HashMap::with_capacity(existing.len());
     for binding in &existing {
         existing_by_object_id
@@ -4407,30 +4782,15 @@ pub fn reconcile_collections_in_tx(
             .or_insert(binding);
     }
     let mut declined_adoption_paths = Vec::new();
-    {
-        let mut statement = tx
-            .prepare(
-                "SELECT degradation_reasons_json FROM collections \
-                 WHERE workspace_id=?1 AND version_id=?2",
-            )
-            .map_err(crate::DomainError::sql_corrupt)?;
-        let stored = statement
-            .query_map(params![workspace_id, version_id], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(crate::DomainError::sql_corrupt)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(crate::DomainError::sql_corrupt)?;
-        for reasons in stored {
-            let reasons: Vec<CollectionSchemaReason> =
-                serde_json::from_str(&reasons).map_err(|error| {
-                    crate::DomainError::Storage(StorageError::corrupt_public(error))
-                })?;
-            declined_adoption_paths.extend(reasons.into_iter().filter_map(|reason| {
-                (reason.code == CollectionSchemaReasonCode::RecordTooLargeForAdoption)
-                    .then_some(reason.path)
-            }));
-        }
+    for collection in &existing_collections {
+        let reasons: Vec<CollectionSchemaReason> =
+            serde_json::from_str(&collection.degradation_reasons_json).map_err(|error| {
+                crate::DomainError::Storage(StorageError::corrupt_public(error))
+            })?;
+        declined_adoption_paths.extend(reasons.into_iter().filter_map(|reason| {
+            (reason.code == CollectionSchemaReasonCode::RecordTooLargeForAdoption)
+                .then_some(reason.path)
+        }));
     }
     declined_adoption_paths.sort();
     declined_adoption_paths.dedup();
@@ -4672,13 +5032,8 @@ pub fn reconcile_collections_in_tx(
                     "pending-lossless" | "deferred-conflict-lossless"
                 )
             });
-        let conflicted = has_open_file_conflict(
-            tx,
-            workspace_id,
-            version_id,
-            &record.object_id,
-            &record.path,
-        )?;
+        let conflicted = open_conflict_objects.contains(record.object_id.as_str())
+            || open_conflict_paths.contains(record.path.as_str());
 
         if conflicted {
             let record_id = existing_same_object
@@ -4914,48 +5269,124 @@ pub fn reconcile_collections_in_tx(
         .map_err(crate::DomainError::sql_persist)?;
     }
 
-    tx.execute(
-        "DELETE FROM collection_records WHERE workspace_id = ?1 AND version_id = ?2",
-        params![workspace_id, version_id],
-    )
-    .map_err(crate::DomainError::sql_persist)?;
-    tx.execute(
-        "DELETE FROM collections WHERE workspace_id = ?1 AND version_id = ?2",
-        params![workspace_id, version_id],
-    )
-    .map_err(crate::DomainError::sql_persist)?;
+    let existing_collections_by_path: HashMap<&str, &ExistingCollectionRow> = existing_collections
+        .iter()
+        .map(|row| (row.collection_path.as_str(), row))
+        .collect();
+    let mut desired_collection_paths: HashSet<&str> = HashSet::with_capacity(parsed_schemas.len());
+    let mut current_schema_digests: BTreeMap<String, String> = BTreeMap::new();
+    let mut changed_schema_collections: HashSet<&str> = HashSet::new();
     for (snapshot, collection_path, parsed) in &parsed_schemas {
+        let db_collection_path = if collection_path.is_empty() {
+            ROOT_COLLECTION_DIAGNOSTIC_PATH
+        } else {
+            collection_path.as_str()
+        };
+        desired_collection_paths.insert(db_collection_path);
         let status = match parsed.status {
             CollectionSchemaStatus::Valid => "valid",
             CollectionSchemaStatus::Degraded => "degraded",
         };
         let reasons = serde_json::to_string(&parsed.reasons)
             .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
-        tx.execute(
-            "INSERT INTO collections \
-             (workspace_id, version_id, collection_path, schema_path, schema_status, \
-              degradation_reasons_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
+        let unchanged = existing_collections_by_path
+            .get(db_collection_path)
+            .is_some_and(|existing_row| {
+                existing_row.schema_path == snapshot.path
+                    && existing_row.schema_status == status
+                    && existing_row.degradation_reasons_json == reasons
+            });
+        if !unchanged {
+            tx.prepare_cached(
+                "INSERT INTO collections \
+                 (workspace_id, version_id, collection_path, schema_path, schema_status, \
+                  degradation_reasons_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(workspace_id, version_id, collection_path) DO UPDATE SET \
+                   schema_path = excluded.schema_path, \
+                   schema_status = excluded.schema_status, \
+                   degradation_reasons_json = excluded.degradation_reasons_json",
+            )
+            .map_err(crate::DomainError::sql_persist)?
+            .execute(params![
                 workspace_id,
                 version_id,
-                if collection_path.is_empty() {
-                    ROOT_COLLECTION_DIAGNOSTIC_PATH
-                } else {
-                    collection_path
-                },
+                db_collection_path,
                 snapshot.path,
                 status,
                 reasons
-            ],
-        )
-        .map_err(crate::DomainError::sql_persist)?;
+            ])
+            .map_err(crate::DomainError::sql_persist)?;
+        }
+        if collection_schemas.contains_key(collection_path.as_str()) {
+            let digest_tag = collection_schema_digest_tag(&snapshot.blob_sha256);
+            if previous_schema_digests.get(collection_path.as_str()) != Some(&digest_tag) {
+                changed_schema_collections.insert(collection_path.as_str());
+            }
+            current_schema_digests.insert(collection_path.clone(), digest_tag);
+        }
+    }
+
+    let existing_by_file_path: HashMap<&str, &ExistingRecordBinding> = existing
+        .iter()
+        .map(|binding| (binding.file_path.as_str(), binding))
+        .collect();
+    let desired_by_file_path: HashMap<&str, &DesiredRecordBinding> = desired
+        .iter()
+        .map(|binding| (binding.file_path.as_str(), binding))
+        .collect();
+    let binding_matches = |existing_row: &ExistingRecordBinding,
+                           desired_row: &DesiredRecordBinding| {
+        existing_row.record_id == desired_row.record_id
+            && existing_row.collection_path == desired_row.collection_path
+            && existing_row.object_id == desired_row.object_id
+            && existing_row.adoption_state == desired_row.adoption_state
+            && existing_row.index_initialized == desired_row.index_initialized
+    };
+
+    // Delete removed or changed record rows first so file swaps cannot collide
+    // on UNIQUE(workspace_id, version_id, record_id), and before deleting
+    // removed collections so FK cascades never touch surviving records.
+    for existing_row in &existing {
+        let keep = desired_by_file_path
+            .get(existing_row.file_path.as_str())
+            .is_some_and(|desired_row| binding_matches(existing_row, desired_row));
+        if !keep {
+            tx.prepare_cached(
+                "DELETE FROM collection_records \
+                 WHERE workspace_id = ?1 AND version_id = ?2 AND file_path = ?3",
+            )
+            .map_err(crate::DomainError::sql_persist)?
+            .execute(params![workspace_id, version_id, existing_row.file_path])
+            .map_err(crate::DomainError::sql_persist)?;
+        }
+    }
+    for existing_row in &existing_collections {
+        if !desired_collection_paths.contains(existing_row.collection_path.as_str()) {
+            tx.prepare_cached(
+                "DELETE FROM collections \
+                 WHERE workspace_id = ?1 AND version_id = ?2 AND collection_path = ?3",
+            )
+            .map_err(crate::DomainError::sql_persist)?
+            .execute(params![
+                workspace_id,
+                version_id,
+                existing_row.collection_path
+            ])
+            .map_err(crate::DomainError::sql_persist)?;
+        }
     }
     for binding in &desired {
-        tx.execute(
-            "INSERT INTO collection_records \
-             (workspace_id, version_id, record_id, collection_path, file_path, object_id, \
-              adoption_state, index_initialized) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
+        let unchanged = existing_by_file_path
+            .get(binding.file_path.as_str())
+            .is_some_and(|existing_row| binding_matches(existing_row, binding));
+        if !unchanged {
+            tx.prepare_cached(
+                "INSERT INTO collection_records \
+                 (workspace_id, version_id, record_id, collection_path, file_path, object_id, \
+                  adoption_state, index_initialized) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(crate::DomainError::sql_persist)?
+            .execute(params![
                 workspace_id,
                 version_id,
                 binding.record_id,
@@ -4964,17 +5395,18 @@ pub fn reconcile_collections_in_tx(
                 binding.object_id,
                 binding.adoption_state,
                 binding.index_initialized,
-            ],
-        )
-        .map_err(crate::DomainError::sql_persist)?;
+            ])
+            .map_err(crate::DomainError::sql_persist)?;
+        }
     }
+    let unsupported_tag_records =
+        load_unsupported_tag_records_in_version(tx, workspace_id, version_id)?;
+    let mut just_indexed: HashSet<&str> = HashSet::new();
     for binding in &desired {
         let Some(record_id) = binding.record_id.as_deref() else {
             continue;
         };
-        if binding.index_initialized
-            && !record_has_unsupported_tag_flag(tx, workspace_id, version_id, record_id)?
-        {
+        if binding.index_initialized && !unsupported_tag_records.contains(record_id) {
             continue;
         }
         let Some(snapshot) = snapshots_by_path.get(binding.file_path.as_str()).copied() else {
@@ -5001,28 +5433,52 @@ pub fn reconcile_collections_in_tx(
                 unsupported_tag_fields: &frontmatter.unsupported_tag_fields,
             },
         )?;
+        just_indexed.insert(record_id);
     }
-    tx.execute(
+    tx.prepare_cached(
         "DELETE FROM collection_record_fields \
          WHERE workspace_id=?1 AND version_id=?2 \
            AND NOT EXISTS (SELECT 1 FROM collection_records r \
              WHERE r.workspace_id=collection_record_fields.workspace_id \
                AND r.version_id=collection_record_fields.version_id \
                AND r.record_id=collection_record_fields.record_id)",
-        params![workspace_id, version_id],
     )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id])
     .map_err(crate::DomainError::sql_persist)?;
-    tx.execute(
+    tx.prepare_cached(
         "DELETE FROM collection_relation_edges \
          WHERE workspace_id=?1 AND version_id=?2 \
            AND NOT EXISTS (SELECT 1 FROM collection_records r \
              WHERE r.workspace_id=collection_relation_edges.workspace_id \
                AND r.version_id=collection_relation_edges.version_id \
                AND r.record_id=collection_relation_edges.source_record_id)",
-        params![workspace_id, version_id],
     )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id])
     .map_err(crate::DomainError::sql_persist)?;
-    revalidate_collection_index_in_tx(tx, workspace_id, version_id, &collection_schemas)?;
+    let moved_record_ids: HashSet<&str> = desired
+        .iter()
+        .filter_map(|binding| {
+            let record_id = binding.record_id.as_deref()?;
+            if just_indexed.contains(record_id) {
+                return None;
+            }
+            let moved = existing_by_record_id
+                .get(record_id)
+                .is_none_or(|prev| prev.collection_path != binding.collection_path);
+            moved.then_some(record_id)
+        })
+        .collect();
+    revalidate_collection_index_in_tx(
+        tx,
+        workspace_id,
+        version_id,
+        &collection_schemas,
+        &changed_schema_collections,
+        &moved_record_ids,
+        &just_indexed,
+    )?;
     for binding in &desired {
         let Some(record_id) = binding.record_id.as_deref() else {
             continue;
@@ -5039,6 +5495,33 @@ pub fn reconcile_collections_in_tx(
     }
     let relation_cleanups =
         dangling_relation_cleanups(tx, workspace_id, version_id, &present_malformed_record_ids)?;
+    let is_clean = adoptions.is_empty()
+        && relation_cleanups.is_empty()
+        && open_conflict_objects.is_empty()
+        && open_conflict_paths.is_empty()
+        && desired
+            .iter()
+            .all(|binding| binding.adoption_state == "adopted")
+        && !has_unsupported_tag_flag_in_version(tx, workspace_id, version_id)?
+        && !has_dangling_or_orphan_relation_edge(tx, workspace_id, version_id)?;
+    let post_digest = if is_clean {
+        let post_collections = load_collections_rows(tx, workspace_id, version_id)?;
+        let post_records = load_record_bindings(tx, workspace_id, version_id)?;
+        Some(compute_reconcile_state_digest(
+            &snapshot_meta,
+            &post_collections,
+            &post_records,
+        ))
+    } else {
+        None
+    };
+    persist_reconcile_state(
+        tx,
+        workspace_id,
+        version_id,
+        post_digest.as_deref(),
+        &current_schema_digests,
+    )?;
     Ok(CollectionReconcileResult {
         adoptions,
         relation_cleanups,
@@ -5113,6 +5596,27 @@ pub fn delete_collection_adoption_binding_in_tx(
             reason: "pending collection adoption binding disappeared",
         });
     }
+    tx.prepare_cached(
+        "DELETE FROM collection_record_fields \
+         WHERE workspace_id = ?1 AND version_id = ?2 AND record_id = ?3",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
+    .map_err(crate::DomainError::sql_persist)?;
+    tx.prepare_cached(
+        "DELETE FROM collection_relation_edges \
+         WHERE workspace_id = ?1 AND version_id = ?2 AND source_record_id = ?3",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
+    .map_err(crate::DomainError::sql_persist)?;
+    tx.prepare_cached(
+        "UPDATE collection_reconcile_state SET state_digest = NULL \
+         WHERE workspace_id = ?1 AND version_id = ?2",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id])
+    .map_err(crate::DomainError::sql_persist)?;
     Ok(())
 }
 
@@ -5390,7 +5894,7 @@ pub fn get_collection(
     else {
         return Ok(None);
     };
-    let schema = load_collection_schema(conn, workspace_id, &version_id, collection_path)?;
+    let (schema, _) = load_collection_schema(conn, workspace_id, &version_id, collection_path)?;
     let record_count = conn
         .query_row(
             "SELECT COUNT(*) FROM collection_records \
@@ -7854,5 +8358,404 @@ mod tests {
             !plan.iter().any(|step| step.contains("CORRELATED")),
             "{plan:#?}"
         );
+    }
+
+    #[test]
+    fn reconcile_checkpoint_skips_clean_reopen_and_invalidates_on_edge_cases() {
+        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let mut store =
+            dohc_engine_storage::EngineStore::open(&dir.path().join("engine.db"), 1).unwrap();
+        // Pre-bootstrap reconcile (version does not exist yet) must succeed without FK error.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(res.adoptions.is_empty());
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        crate::VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &dohc_engine_storage::NoFaults)
+            .unwrap();
+
+        let write = |store: &mut dohc_engine_storage::EngineStore,
+                     object_id: &str,
+                     path: &str,
+                     text: &str,
+                     moment_id: &str| {
+            crate::VersionedTextStore::new(store)
+                .write_text(
+                    &crate::WriteText {
+                        workspace_id: "ws".into(),
+                        version_id: "main".into(),
+                        object_id: object_id.into(),
+                        path: path.into(),
+                        text: text.into(),
+                        moment_id: moment_id.into(),
+                        metadata_origin: "test".into(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 10,
+                        request_id: None,
+                    },
+                    &dohc_engine_storage::NoFaults,
+                )
+                .unwrap();
+        };
+
+        let schema_a = "fields:\n  estimate:\n    type: number\n  related:\n    type: relation\n    collection: tasks\n    many: false\n";
+        let schema_b = "fields:\n  estimate:\n    type: text\n";
+        let rec_a = super::record_id_from_random(1_u128.to_be_bytes());
+        let rec_b = super::record_id_from_random(2_u128.to_be_bytes());
+        let rec_empty = super::record_id_from_random(3_u128.to_be_bytes());
+
+        write(
+            &mut store,
+            "obj-schema",
+            "tasks/collection.yaml",
+            schema_a,
+            "m-s1",
+        );
+        write(
+            &mut store,
+            "obj-a",
+            "tasks/a.md",
+            &format!("---\nid: {rec_a}\nestimate: 42\n---\nA\n"),
+            "m-a1",
+        );
+        write(
+            &mut store,
+            "obj-b",
+            "tasks/b.md",
+            &format!("---\nid: {rec_b}\nestimate: 7\n---\nB\n"),
+            "m-b1",
+        );
+        // Empty-frontmatter record (only `id`, so `index_initialized` stays 0).
+        write(
+            &mut store,
+            "obj-empty",
+            "tasks/empty.md",
+            &format!("---\nid: {rec_empty}\n---\nJust body\n"),
+            "m-e1",
+        );
+
+        // Initial reconcile adopts pending records; mark adopted then reconcile to establish clean checkpoint.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.adoptions.len(), 3);
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state = 'adopted' WHERE workspace_id='ws'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(res.adoptions.is_empty());
+                assert!(res.relation_cleanups.is_empty());
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Clean reopen must hit the fast path with ZERO SQL row changes, even with empty-frontmatter record.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let before = tx.total_changes();
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(
+                    tx.total_changes() - before,
+                    0,
+                    "clean reconcile must make zero writes"
+                );
+                assert!(res.adoptions.is_empty());
+                assert!(res.relation_cleanups.is_empty());
+                assert!(res.lifecycle.is_empty());
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Schema A -> B -> A without intervening reconcile, with a frontmatter index write under B:
+        // must invalidate schema checkpoint and revalidate back to schema A.
+        write(
+            &mut store,
+            "obj-schema",
+            "tasks/collection.yaml",
+            schema_b,
+            "m-s2",
+        );
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let fm = serde_json::json!({ "id": rec_a, "estimate": "not-a-number" });
+                super::synchronize_collection_frontmatter_index_in_tx(
+                    tx, "ws", "main", "obj-a", &fm,
+                )?;
+                // Under schema B (type: text), "not-a-number" is valid.
+                let status: String = tx
+                    .query_row(
+                        "SELECT validation_status FROM collection_record_fields \
+                         WHERE workspace_id='ws' AND version_id='main' AND record_id=?1 AND field_name='estimate'",
+                        rusqlite::params![&rec_a],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(status, "valid");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+        write(
+            &mut store,
+            "obj-schema",
+            "tasks/collection.yaml",
+            schema_a,
+            "m-s3",
+        );
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                let status: String = tx
+                    .query_row(
+                        "SELECT validation_status FROM collection_record_fields \
+                         WHERE workspace_id='ws' AND version_id='main' AND record_id=?1 AND field_name='estimate'",
+                        rusqlite::params![&rec_a],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(status, "flagged", "schema A->B->A must revalidate record against A");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Declining a pending adoption must remove its indexed fields and outgoing edges immediately.
+        let rec_pending = super::record_id_from_random(4_u128.to_be_bytes());
+        write(
+            &mut store,
+            "obj-pending",
+            "tasks/pending.md",
+            &format!("---\nid: {rec_pending}\nestimate: 9\nrelated: {rec_a}\n---\nP\n"),
+            "m-p1",
+        );
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.adoptions.len(), 1);
+                super::delete_collection_adoption_binding_in_tx(
+                    tx,
+                    "ws",
+                    "main",
+                    "tasks/pending.md",
+                    &rec_pending,
+                )?;
+                let orphan_fields: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM collection_record_fields WHERE record_id=?1",
+                        rusqlite::params![&rec_pending],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                let orphan_edges: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM collection_relation_edges WHERE source_record_id=?1",
+                        rusqlite::params![&rec_pending],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(orphan_fields, 0);
+                assert_eq!(orphan_edges, 0);
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Swapping file_paths between obj-a and obj-b must succeed without UNIQUE(record_id) collision.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "DELETE FROM snapshots WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-pending'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                tx.execute(
+                    "UPDATE snapshots SET path='tasks/__tmp.md' WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                tx.execute(
+                    "UPDATE snapshots SET path='tasks/a.md' WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-b'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                tx.execute(
+                    "UPDATE snapshots SET path='tasks/b.md' WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(res.adoptions.is_empty());
+                let swapped_a: String = tx
+                    .query_row(
+                        "SELECT file_path FROM collection_records WHERE workspace_id='ws' AND version_id='main' AND record_id=?1",
+                        rusqlite::params![&rec_a],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                let swapped_b: String = tx
+                    .query_row(
+                        "SELECT file_path FROM collection_records WHERE workspace_id='ws' AND version_id='main' AND record_id=?1",
+                        rusqlite::params![&rec_b],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(swapped_a, "tasks/b.md");
+                assert_eq!(swapped_b, "tasks/a.md");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // Establish a fresh clean checkpoint, then verify each refusal guard forces a full pass.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(tx.total_changes() - before, 0);
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 1. Stale checkpoint revision/digest (simulating an upgrade bump) must force a full pass
+        //    and re-validate schemas against the new revision tag.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE collection_reconcile_state \
+                     SET state_digest='stale-v0-digest', \
+                         schema_digests_json='{\"tasks\":\"dohc-collection-reconcile-v0:old\"}' \
+                     WHERE workspace_id='ws' AND version_id='main'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(
+                    tx.total_changes() - before > 0,
+                    "stale checkpoint version must refuse fast path and revalidate"
+                );
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 2. Pending adoption binding must refuse the fast path and return the adoption candidate.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='pending' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.adoptions.len(), 1);
+                assert_eq!(res.adoptions[0].object_id, "obj-a");
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='adopted' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 3. Open conflict must refuse the fast path and defer the conflicted record.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO conflicts \
+                     (workspace_id, conflict_id, path, target_version_id, source_version_id, \
+                      created_at_ms, updated_at_ms, status, chosen_from, metadata_origin, \
+                      base_exists, base_path, current_exists, current_path, current_object_id, \
+                      incoming_exists, incoming_path) \
+                     VALUES ('ws', 'c-1', 'tasks/b.md', 'main', 'v2', 100, 100, 'open', \
+                             'none', 'test', 0, 'tasks/b.md', 1, 'tasks/b.md', 'obj-a', 1, 'tasks/b.md')",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(res.adoptions.is_empty());
+                let state: String = tx
+                    .query_row(
+                        "SELECT adoption_state FROM collection_records \
+                         WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(state, "deferred-conflict");
+                tx.execute("DELETE FROM conflicts WHERE conflict_id='c-1'", [])
+                    .map_err(crate::DomainError::sql_persist)?;
+                tx.execute(
+                    "UPDATE collection_records SET adoption_state='adopted' \
+                     WHERE workspace_id='ws' AND version_id='main' AND object_id='obj-a'",
+                    [],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 4. UnsupportedTag flag must refuse the fast path and re-index the flagged record.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let reason = super::unsupported_tag_reason_json()?;
+                tx.execute(
+                    "UPDATE collection_record_fields \
+                     SET validation_status='flagged', validation_reason_json=?1 \
+                     WHERE workspace_id='ws' AND version_id='main' AND record_id=?2 AND field_name='estimate'",
+                    rusqlite::params![&reason, &rec_b],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let before = tx.total_changes();
+                super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert!(
+                    tx.total_changes() - before > 0,
+                    "UnsupportedTag flag must refuse fast path"
+                );
+                let status: String = tx
+                    .query_row(
+                        "SELECT validation_status FROM collection_record_fields \
+                         WHERE workspace_id='ws' AND version_id='main' AND record_id=?1 AND field_name='estimate'",
+                        rusqlite::params![&rec_b],
+                        |row| row.get(0),
+                    )
+                    .map_err(crate::DomainError::sql_corrupt)?;
+                assert_eq!(status, "valid");
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+
+        // 5. Dangling relation edge must refuse the fast path and surface relation_cleanups.
+        store
+            .write_with(&dohc_engine_storage::NoFaults, |tx| {
+                let missing_target = super::record_id_from_random(99_u128.to_be_bytes());
+                tx.execute(
+                    "INSERT INTO collection_relation_edges \
+                     (workspace_id, version_id, source_record_id, field_name, target_record_id, \
+                      target_collection_path, many) \
+                     VALUES ('ws', 'main', ?1, 'related', ?2, 'tasks', 0)",
+                    rusqlite::params![&rec_b, &missing_target],
+                )
+                .map_err(crate::DomainError::sql_persist)?;
+                let res = super::reconcile_collections_in_tx(tx, "ws", "main")?;
+                assert_eq!(res.relation_cleanups.len(), 1);
+                assert_eq!(res.relation_cleanups[0].target_record_id, missing_target);
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
     }
 }

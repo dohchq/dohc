@@ -19,7 +19,7 @@
 use crate::error::StorageError;
 use crate::faults::{FaultInjector, FaultPoint};
 use crate::limits::{ENGINE_BUILD, ENGINE_SCHEMA_VERSION, ENGINE_STORAGE_PROTOCOL_VERSION};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 /// One ordered migration. `sql` is applied verbatim; `checksum` is derived from
 /// it so a silently-edited migration is caught rather than skipped.
@@ -3042,7 +3042,7 @@ CREATE INDEX live_audit_held_export_retries ON live_audit_held_exports(workspace
 /// delete or rename the `v2-baseline` ledger row, because an older build
 /// recognizes a newer store only by that row and would otherwise offer
 /// Rebuild for it.
-pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
+pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
     Migration {
         ordinal: 0,
         id: BASELINE_MIGRATION_ID,
@@ -3884,6 +3884,14 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         ordinal: 121,
         id: "v2-share-comment-unanswered",
         sql: "ALTER TABLE shared_channel_push_state ADD COLUMN unanswered_after INTEGER CHECK (unanswered_after IS NULL OR unanswered_after >= -1);\nALTER TABLE shared_channel_push_state ADD COLUMN unanswered_through INTEGER CHECK (unanswered_through IS NULL OR (unanswered_after IS NOT NULL AND unanswered_through > unanswered_after AND unanswered_through <= pushed_seq));\nALTER TABLE shared_channel_push_state ADD COLUMN unanswered_dense INTEGER CHECK ((unanswered_after IS NULL) = (unanswered_through IS NULL) AND (unanswered_after IS NULL) = (unanswered_dense IS NULL) AND (unanswered_dense IS NULL OR (unanswered_dense >= -1 AND dense_seq IS NOT NULL)));",
+        sets_user_version: None,
+    },
+    // Derived collection reconciliation checkpoint and partial index for
+    // flagged field rows so clean reopens skip full collection rebuilds.
+    Migration {
+        ordinal: 122,
+        id: "v2-collection-reconcile-state",
+        sql: V2_COLLECTION_RECONCILE_STATE_DDL,
         sets_user_version: None,
     },
 ];
@@ -5011,10 +5019,76 @@ CREATE INDEX owner_ydoc_outbox_entries_group_receipt ON owner_ydoc_outbox_entrie
 WHERE delivery_group IS NOT NULL AND accepted_receipt_json IS NOT NULL;
 ";
 
+const V2_COLLECTION_RECONCILE_STATE_DDL: &str = "\
+CREATE TABLE collection_reconcile_state (
+    workspace_id        TEXT NOT NULL,
+    version_id          TEXT NOT NULL,
+    state_digest        TEXT,
+    schema_digests_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(schema_digests_json)),
+    PRIMARY KEY (workspace_id, version_id),
+    FOREIGN KEY (workspace_id, version_id)
+      REFERENCES versions(workspace_id, version_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX idx_collection_record_fields_flagged
+    ON collection_record_fields(workspace_id, version_id, record_id)
+    WHERE validation_status = 'flagged';
+";
+
 /// Lowercase-hex sha-256 of the migration DDL — the checksum stored in and
 /// re-verified against the ledger.
 pub(crate) fn migration_checksum(sql: &str) -> String {
     crate::blob::hex_sha256(sql.as_bytes())
+}
+
+static BASELINE_CHECKSUMS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+static BASELINE_INDEX_BY_ID: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> =
+    std::sync::OnceLock::new();
+static BASELINE_ORDER_VALID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn is_baseline_prefix(migrations: &[Migration]) -> bool {
+    std::ptr::eq(migrations.as_ptr(), BASELINE_MIGRATIONS.as_ptr())
+        && migrations.len() <= BASELINE_MIGRATIONS.len()
+}
+
+fn baseline_checksums() -> &'static [String] {
+    BASELINE_CHECKSUMS.get_or_init(|| {
+        BASELINE_MIGRATIONS
+            .iter()
+            .map(|migration| migration_checksum(migration.sql))
+            .collect()
+    })
+}
+
+fn baseline_index_by_id() -> &'static std::collections::HashMap<&'static str, usize> {
+    BASELINE_INDEX_BY_ID.get_or_init(|| {
+        BASELINE_MIGRATIONS
+            .iter()
+            .enumerate()
+            .map(|(index, migration)| (migration.id, index))
+            .collect()
+    })
+}
+
+fn find_migration_index(migrations: &[Migration], id: &str) -> Option<usize> {
+    if is_baseline_prefix(migrations) {
+        baseline_index_by_id()
+            .get(id)
+            .copied()
+            .filter(|&index| index < migrations.len())
+    } else {
+        migrations.iter().position(|migration| migration.id == id)
+    }
+}
+
+fn expected_migration_checksum(
+    migrations: &[Migration],
+    index: usize,
+) -> std::borrow::Cow<'static, str> {
+    if is_baseline_prefix(migrations) {
+        std::borrow::Cow::Borrowed(baseline_checksums()[index].as_str())
+    } else {
+        std::borrow::Cow::Owned(migration_checksum(migrations[index].sql))
+    }
 }
 
 #[cfg(feature = "fault-injection")]
@@ -5029,32 +5103,28 @@ fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
     false
 }
 
-/// A migration's ledger state on the current store.
-enum LedgerStatus {
-    /// No completed row (or the ledger table does not exist yet — a fresh store).
-    Missing,
-    /// Completed; carries the recorded checksum for the compatibility check.
-    Complete { checksum: String },
-}
-
-fn ledger_status(conn: &Connection, id: &str) -> Result<LedgerStatus, StorageError> {
-    let row = conn
-        .query_row(
-            "SELECT checksum FROM engine_migrations WHERE id = ?1 AND completed_at IS NOT NULL",
-            [id],
-            |r| r.get::<_, String>(0),
-        )
-        .optional();
-    match row {
-        Ok(Some(checksum)) => Ok(LedgerStatus::Complete { checksum }),
-        Ok(None) => Ok(LedgerStatus::Missing),
-        // A fresh store has no `engine_migrations` table until the baseline
-        // creates it; that is 'missing', not an error.
+/// Load every completed migration's recorded checksum in one query. A fresh
+/// store has no `engine_migrations` table until the baseline creates it; that
+/// yields an empty map, not an error.
+fn load_completed_ledger_checksums(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, String>, StorageError> {
+    let mut statement = match conn
+        .prepare("SELECT id, checksum FROM engine_migrations WHERE completed_at IS NOT NULL")
+    {
+        Ok(statement) => statement,
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
-            Ok(LedgerStatus::Missing)
+            return Ok(std::collections::HashMap::new());
         }
-        Err(other) => Err(StorageError::migration(other)),
-    }
+        Err(other) => return Err(StorageError::migration(other)),
+    };
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(StorageError::migration)?;
+    rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
+        .map_err(StorageError::migration)
 }
 
 fn quick_check_ok(conn: &Connection) -> Result<bool, StorageError> {
@@ -5069,6 +5139,19 @@ fn quick_check_ok(conn: &Connection) -> Result<bool, StorageError> {
 /// appended out of order would otherwise apply DDL out of order with no other
 /// trip. Fail closed instead.
 fn validate_migration_order(migrations: &[Migration]) -> Result<(), StorageError> {
+    if is_baseline_prefix(migrations) {
+        let valid = *BASELINE_ORDER_VALID
+            .get_or_init(|| validate_migration_order_uncached(BASELINE_MIGRATIONS).is_ok());
+        return if valid {
+            Ok(())
+        } else {
+            Err(StorageError::MigrationFailed { source: None })
+        };
+    }
+    validate_migration_order_uncached(migrations)
+}
+
+fn validate_migration_order_uncached(migrations: &[Migration]) -> Result<(), StorageError> {
     let mut seen_ids = std::collections::HashSet::new();
     let mut prev_ordinal: Option<u32> = None;
     for migration in migrations {
@@ -5115,7 +5198,7 @@ pub(crate) fn newer_build_refusal(
     }
     Ok(rows
         .into_iter()
-        .find(|(_, id)| !migrations.iter().any(|migration| migration.id == id))
+        .find(|(_, id)| find_migration_index(migrations, id).is_none())
         .map(|(ordinal, id)| StorageError::MigratedByNewerBuild {
             ordinal,
             // The id reaches the desktop's technical details; bound it.
@@ -5168,15 +5251,16 @@ pub(crate) fn classify_ledger(
     }
     let mut completed = 0;
     for (ordinal, id, checksum, complete, integrity_ok) in &rows {
-        let Some(migration) = migrations.iter().find(|migration| migration.id == id) else {
+        let Some(index) = find_migration_index(migrations, id) else {
             return Err(StorageError::MigratedByNewerBuild {
                 ordinal: *ordinal,
                 id: id.chars().take(64).collect(),
             });
         };
+        let migration = &migrations[index];
         if i64::from(migration.ordinal) != *ordinal
             || (*complete
-                && (*checksum != migration_checksum(migration.sql)
+                && (checksum.as_str() != expected_migration_checksum(migrations, index).as_ref()
                     || integrity_ok.is_some_and(|ok| ok != 1)))
         {
             return Err(StorageError::MigrationFailed {
@@ -5210,6 +5294,7 @@ pub(crate) fn run_migrations(
     // Fail closed on a malformed migration list before touching the store.
     validate_migration_order(migrations)?;
 
+    let completed_ledger = load_completed_ledger_checksums(conn)?;
     let mut newly_applied = 0u32;
     for (index, migration) in migrations.iter().enumerate() {
         // `migrate.between-steps`: a crash after a prior migration committed but
@@ -5218,33 +5303,30 @@ pub(crate) fn run_migrations(
             return Ok(MigrationOutcome::Crashed);
         }
 
-        match ledger_status(conn, migration.id)? {
-            LedgerStatus::Complete { checksum } => {
-                let expected = migration_checksum(migration.sql);
-                if checksum != expected {
-                    // A completed migration whose DDL this build defines
-                    // differently — a tampered or incompatible ledger. Fail
-                    // closed rather than skip-and-diverge. The two checksum
-                    // prefixes tell a reader which build wrote the store.
-                    return Err(StorageError::MigrationFailed {
-                        source: Some(
-                            format!(
-                                "migration {} ({}) was applied from a different definition than this build's: the store recorded {}, this build defines {}",
-                                migration.ordinal,
-                                migration.id,
-                                checksum.chars().take(12).collect::<String>(),
-                                &expected[..12]
-                            )
-                            .into(),
-                        ),
-                    });
-                }
-                continue;
+        let expected = expected_migration_checksum(migrations, index);
+        if let Some(checksum) = completed_ledger.get(migration.id) {
+            if checksum.as_str() != expected.as_ref() {
+                // A completed migration whose DDL this build defines
+                // differently — a tampered or incompatible ledger. Fail
+                // closed rather than skip-and-diverge. The two checksum
+                // prefixes tell a reader which build wrote the store.
+                return Err(StorageError::MigrationFailed {
+                    source: Some(
+                        format!(
+                            "migration {} ({}) was applied from a different definition than this build's: the store recorded {}, this build defines {}",
+                            migration.ordinal,
+                            migration.id,
+                            checksum.chars().take(12).collect::<String>(),
+                            &expected[..12]
+                        )
+                        .into(),
+                    ),
+                });
             }
-            LedgerStatus::Missing => {}
+            continue;
         }
 
-        match apply_transactional(conn, migration, ctx, faults)? {
+        match apply_transactional(conn, migration, expected.as_ref(), ctx, faults)? {
             MigrationOutcome::Crashed => return Ok(MigrationOutcome::Crashed),
             MigrationOutcome::Applied { .. } => newly_applied += 1,
         }
@@ -5320,10 +5402,10 @@ pub(crate) fn refuse_declared_v1_evidence(conn: &Connection) -> Result<(), Stora
 fn apply_transactional(
     conn: &mut Connection,
     migration: &Migration,
+    checksum: &str,
     ctx: &MigrationContext,
     faults: &dyn FaultInjector,
 ) -> Result<MigrationOutcome, StorageError> {
-    let checksum = migration_checksum(migration.sql);
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StorageError::migration)?;
@@ -5403,6 +5485,7 @@ fn apply_transactional(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::OptionalExtension;
 
     #[cfg(feature = "fault-injection")]
     use crate::faults::FaultAction;
@@ -6175,6 +6258,10 @@ mod tests {
                 "v2-share-comment-unanswered",
                 "ceb96786fd67991e958aeee49a88f05cf231495028f0f0e78c9c5fdbe90c124f",
             ),
+            (
+                "v2-collection-reconcile-state",
+                "e992e54bffcc8e4551b8a702c3137052c54c303d690da33d78743691602ebcd7",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         for (migration, (id, checksum)) in BASELINE_MIGRATIONS.iter().zip(pinned) {
@@ -6185,6 +6272,97 @@ mod tests {
                 "the {id} migration changed after it shipped"
             );
         }
+    }
+
+    #[test]
+    fn cached_baseline_lookups_respect_prefix_bounds_and_tampered_clones() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+
+        assert!(is_baseline_prefix(BASELINE_MIGRATIONS));
+        let prefix = &BASELINE_MIGRATIONS[..BASELINE_MIGRATIONS.len() - 1];
+        assert!(is_baseline_prefix(prefix));
+        assert!(matches!(
+            newer_build_refusal(&conn, prefix).unwrap(),
+            Some(StorageError::MigratedByNewerBuild { .. })
+        ));
+        assert!(matches!(
+            classify_ledger(&conn, prefix),
+            Err(StorageError::MigratedByNewerBuild { .. })
+        ));
+
+        // Cloned slice with tampered SQL under an existing id must NOT hit the cache.
+        let mut cloned = BASELINE_MIGRATIONS.to_vec();
+        assert!(!is_baseline_prefix(&cloned));
+        cloned[0].sql = "SELECT 1;";
+        assert!(matches!(
+            classify_ledger(&conn, &cloned),
+            Err(StorageError::MigrationFailed { .. })
+        ));
+        assert!(matches!(
+            run_migrations(&mut conn, &cloned, &ctx, &NoFaults),
+            Err(StorageError::MigrationFailed { .. })
+        ));
+    }
+
+    #[test]
+    fn migration_122_upgrades_from_121_and_cascades_on_version_delete() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migration_index("v2-collection-reconcile-state");
+        assert_eq!(BASELINE_MIGRATIONS[before - 1].ordinal, 121);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        let outcome = run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        assert_eq!(
+            outcome,
+            MigrationOutcome::Applied {
+                newly_applied: (BASELINE_MIGRATIONS.len() - before) as u32
+            }
+        );
+
+        let has_index: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
+                 WHERE type='index' AND name='idx_collection_record_fields_flagged')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_index);
+
+        conn.execute(
+            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) VALUES ('ws', 'main')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+             VALUES ('ws', 'main', 'main', 'Main', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO collection_reconcile_state (workspace_id, version_id, state_digest, schema_digests_json) \
+             VALUES ('ws', 'main', 'abc', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM versions WHERE workspace_id='ws' AND version_id='main'",
+            [],
+        )
+        .unwrap();
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM collection_reconcile_state WHERE workspace_id='ws'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 
     #[test]

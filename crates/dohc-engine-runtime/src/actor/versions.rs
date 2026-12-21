@@ -9,8 +9,8 @@ use crate::search::{read_engine_search_policy, resolve_effective_policy};
 use dohc_engine_crypto::{SecretDataKey, load_key_file};
 use dohc_engine_domain::{
     CreateNamedVersion, DomainError, HistoryCursor, ListMomentsQuery, MomentPage, MomentRecord,
-    SecretFileStore, SnapshotContent, SnapshotMetadata, VersionFileChangePage, VersionRecord,
-    VersionedTextStore, list_secret_files_keyless,
+    SecretFileStore, SnapshotMetadata, VersionFileChangePage, VersionRecord, VersionedTextStore,
+    list_secret_files_keyless, validate_addressable_plaintext_path,
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::{
@@ -309,7 +309,168 @@ impl ActorHandle {
 struct SwitchProjection {
     spec: MaterializationJobSpec,
     operation: MaterializationOperation,
-    inline_content: Option<Vec<u8>>,
+}
+
+struct SwitchSnapshotMeta {
+    path: String,
+    updated_at_ms: i64,
+    content_sha256: String,
+}
+
+fn list_switch_snapshot_metadata(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<SwitchSnapshotMeta>, RuntimeError> {
+    store
+        .read_with(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT s.path, s.updated_at_ms, COALESCE(s.content_kind, 'text'), \
+                     b.sha256, bb.sha256 \
+                     FROM snapshots s \
+                     LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
+                     LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+                     WHERE s.workspace_id = ?1 AND s.version_id = ?2 \
+                     ORDER BY s.path",
+                )
+                .map_err(StorageError::corrupt_public)?;
+            let rows = stmt
+                .query_map(params![workspace_id, version_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                })
+                .map_err(StorageError::corrupt_public)?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (path, updated_at_ms, content_kind, text_sha, binary_sha) =
+                    row.map_err(StorageError::corrupt_public)?;
+                let content_sha256 = match content_kind.as_str() {
+                    "text" => text_sha.ok_or(DomainError::StateCorrupt {
+                        reason: "text snapshot is missing its blob",
+                    })?,
+                    "binary" => binary_sha.ok_or(DomainError::StateCorrupt {
+                        reason: "binary snapshot is missing its blob",
+                    })?,
+                    _ => {
+                        return Err(DomainError::StateCorrupt {
+                            reason: "snapshot has an unknown content kind",
+                        });
+                    }
+                };
+                out.push(SwitchSnapshotMeta {
+                    path,
+                    updated_at_ms,
+                    content_sha256,
+                });
+            }
+            Ok::<_, DomainError>(out)
+        })
+        .map_err(RuntimeError::from)
+}
+
+fn stage_empty_blob_if_deleting(
+    tx: &rusqlite::Transaction<'_>,
+    projections: &[SwitchProjection],
+) -> Result<(), StorageError> {
+    if projections
+        .iter()
+        .any(|projection| projection.operation == MaterializationOperation::Delete)
+    {
+        let stored_sha = put_binary_blob(tx, &[])?;
+        if stored_sha != hex_sha256(&[]) {
+            return Err(StorageError::corrupt_public(rusqlite::Error::InvalidQuery));
+        }
+    }
+    Ok(())
+}
+
+fn verify_text_blob_in_conn(conn: &rusqlite::Connection, sha: &str) -> Result<(), StorageError> {
+    let row: Option<(i64, String)> = dohc_engine_storage::text::with_length(conn, sha)
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    if let Some((byte_length, text)) = row
+        && (usize::try_from(byte_length).ok() != Some(text.len())
+            || text.len() > dohc_engine_storage::MAX_BLOB_BYTES
+            || hex_sha256(text.as_bytes()) != sha)
+    {
+        return Err(StorageError::BlobIntegrity {
+            sha256: sha.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Verify the distinct text blobs referenced by scheduled write projections
+/// before committing any write/delete jobs or active-version updates, so a
+/// corrupt text payload can never let a paired delete commit and unlink the
+/// intact source before write replay detects the integrity failure.
+fn verify_scheduled_text_blobs_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    projections: &[SwitchProjection],
+) -> Result<(), StorageError> {
+    let mut checked: HashSet<&str> = HashSet::new();
+    for projection in projections {
+        if projection.operation != MaterializationOperation::Write {
+            continue;
+        }
+        let sha = projection.spec.content_sha256.as_str();
+        if !checked.insert(sha) {
+            continue;
+        }
+        verify_text_blob_in_conn(tx, sha)?;
+    }
+    Ok(())
+}
+
+/// Preflight the distinct text blobs referenced by writes in a sync page that
+/// also contains deletes, before any earlier delete batch commits and replays.
+/// This covers dependent cross-batch pairs such as case-only renames
+/// (`old.md` -> `Old.md`) and file/folder replacements while streaming one
+/// text payload at a time.
+fn preflight_relay_page_text_blobs(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    page: &[(
+        Vec<String>,
+        dohc_engine_sync::MomentMaterializationChange,
+        bool,
+    )],
+    token: &CancellationToken,
+) -> Result<(), RuntimeError> {
+    let has_delete = page.iter().any(|(_, _, has_head)| !has_head);
+    if !has_delete
+        || !page
+            .iter()
+            .any(|(_, change, has_head)| *has_head && change.content_kind == "text")
+    {
+        return Ok(());
+    }
+    store.read_with(|conn| {
+        let mut checked: HashSet<String> = HashSet::new();
+        for (_, change, has_head) in page {
+            if !*has_head || change.content_kind != "text" {
+                continue;
+            }
+            if token.is_cancelled() {
+                return Err(RuntimeError::Cancelled);
+            }
+            if let Some(sha) =
+                relay_text_head_sha_in_conn(conn, workspace_id, version_id, &change.path)?
+                && !checked.contains(&sha)
+            {
+                verify_text_blob_in_conn(conn, &sha)?;
+                checked.insert(sha);
+            }
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn projection_preimage(state: &ProjectionTargetState) -> Option<Preimage> {
@@ -516,12 +677,9 @@ fn run_relay_batch(
         complete_held_switch_jobs(tx, workspace_id, holds, now_ms, |_, path| {
             targets.contains(&path_collision_key(path))
         })?;
+        verify_scheduled_text_blobs_in_tx(tx, &batch)?;
+        stage_empty_blob_if_deleting(tx, &batch)?;
         for projection in &batch {
-            if let Some(bytes) = projection.inline_content.as_deref()
-                && put_binary_blob(tx, bytes)? != projection.spec.content_sha256
-            {
-                return Err(StorageError::corrupt_public(rusqlite::Error::InvalidQuery));
-            }
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
         }
         Ok::<_, StorageError>(())
@@ -580,7 +738,6 @@ fn planned_projection(
     target_generation: i64,
     now_ms: i64,
     secret: bool,
-    inline_content: Option<Vec<u8>>,
 ) -> SwitchProjection {
     SwitchProjection {
         spec: MaterializationJobSpec {
@@ -600,7 +757,6 @@ fn planned_projection(
             now_ms,
         },
         operation,
-        inline_content,
     }
 }
 
@@ -833,9 +989,7 @@ fn plan_plaintext_switch(
     token: &CancellationToken,
     holds: &PlacementHolds,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
-    let target = VersionedTextStore::new(store)
-        .list_snapshots(workspace_id, target_version_id)
-        .map_err(RuntimeError::from)?;
+    let target = list_switch_snapshot_metadata(store, workspace_id, target_version_id)?;
     let target_paths: HashSet<&str> = target
         .iter()
         .map(|snapshot| snapshot.path.as_str())
@@ -852,9 +1006,7 @@ fn plan_plaintext_switch(
         }
         .into());
     }
-    let previous = VersionedTextStore::new(store)
-        .list_snapshots(workspace_id, previous_version_id)
-        .map_err(RuntimeError::from)?;
+    let previous = list_switch_snapshot_metadata(store, workspace_id, previous_version_id)?;
     let mut previous_paths: Vec<(String, i64)> = previous
         .into_iter()
         .map(|snapshot| (snapshot.path, snapshot.updated_at_ms))
@@ -918,13 +1070,8 @@ fn plan_plaintext_switch(
                 }
                 None => continue,
             };
-            let (desired_sha256, inline_content) = match &snapshot.content {
-                SnapshotContent::Text { text } => {
-                    (hex_sha256(text.as_bytes()), Some(text.as_bytes().to_vec()))
-                }
-                SnapshotContent::Binary { sha256 } => (sha256.clone(), None),
-            };
-            if projection_matches(&state, &desired_sha256)
+            let desired_sha256 = &snapshot.content_sha256;
+            if projection_matches(&state, desired_sha256)
                 && !spelling_differs(probe, &spelling_aliases, &snapshot.path)
             {
                 continue;
@@ -934,12 +1081,11 @@ fn plan_plaintext_switch(
                 target_version_id,
                 snapshot.path.clone(),
                 MaterializationOperation::Write,
-                desired_sha256,
+                desired_sha256.clone(),
                 preimage,
                 snapshot.updated_at_ms,
                 now_ms,
                 false,
-                inline_content,
             ));
         }
     }
@@ -995,7 +1141,6 @@ fn plan_plaintext_switch(
                 target_generation,
                 now_ms,
                 false,
-                Some(Vec::new()),
             ));
         }
     }
@@ -1126,7 +1271,6 @@ fn plan_secret_switch(
             stat.updated_at_ms,
             now_ms,
             true,
-            None,
         ));
     }
     let empty_sha = hex_sha256(&[]);
@@ -1174,7 +1318,6 @@ fn plan_secret_switch(
             stat.updated_at_ms,
             now_ms,
             true,
-            Some(Vec::new()),
         ));
     }
     Ok(projections)
@@ -1228,13 +1371,9 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         complete_held_switch_jobs(tx, workspace_id, &holds, now_ms, |id, _| {
             id.starts_with("version-switch-mat_")
         })?;
+        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
+        stage_empty_blob_if_deleting(tx, &projections)?;
         for projection in &projections {
-            if let Some(content) = projection.inline_content.as_deref() {
-                let stored_sha = put_binary_blob(tx, content)?;
-                if stored_sha != projection.spec.content_sha256 {
-                    return Err(StorageError::corrupt_public(rusqlite::Error::InvalidQuery));
-                }
-            }
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
         }
         Ok::<_, StorageError>(())
@@ -1335,6 +1474,7 @@ pub(super) fn switch_active_version_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let outcome = store.write_with(faults, |tx| {
+        verify_scheduled_text_blobs_in_tx(tx, &projections)?;
         tx.execute(
             "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
              ON CONFLICT(workspace_id) DO UPDATE SET version_id = excluded.version_id",
@@ -1342,13 +1482,8 @@ pub(super) fn switch_active_version_on_store(
         )
         .map_err(StorageError::persist_public)?;
         complete_held_switch_jobs(tx, workspace_id, &holds, now_ms, |_, _| true)?;
+        stage_empty_blob_if_deleting(tx, &projections)?;
         for projection in &projections {
-            if let Some(content) = projection.inline_content.as_deref() {
-                let stored_sha = put_binary_blob(tx, content)?;
-                if stored_sha != projection.spec.content_sha256 {
-                    return Err(StorageError::corrupt_public(rusqlite::Error::InvalidQuery));
-                }
-            }
             upsert_projection_job(tx, &projection.spec, projection.operation)?;
         }
         Ok::<_, StorageError>(())
@@ -1775,6 +1910,9 @@ fn materialize_page_on_store(
             .then_with(|| a.2.cmp(&b.2))
             .then_with(|| a_head.cmp(b_head))
     });
+    if approved.is_none() {
+        preflight_relay_page_text_blobs(store, workspace_id, &active, &page, token)?;
+    }
     let mut projections: Vec<SwitchProjection> = Vec::new();
     let mut batch_aliases = HashSet::new();
     let mut deleted: Vec<String> = Vec::new();
@@ -1956,7 +2094,6 @@ fn materialize_page_on_store(
                         now_ms,
                         now_ms,
                         secret,
-                        owner_head.inline,
                     ));
                     continue;
                 }
@@ -1968,23 +2105,19 @@ fn materialize_page_on_store(
             .ok_or(DomainError::InvalidPath {
                 reason: "ordinary materialization target is unsafe or unreadable",
             })?;
-        let (operation, sha, inline) = match head {
+        let (operation, sha) = match head {
             Some(head)
                 if head.current(&state, secret)
                     && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path) =>
             {
                 continue;
             }
-            Some(head) => (MaterializationOperation::Write, head.sha, head.inline),
+            Some(head) => (MaterializationOperation::Write, head.sha),
             None if matches!(state, ProjectionTargetState::Absent) => {
                 deleted.push(change.path);
                 continue;
             }
-            None => (
-                MaterializationOperation::Delete,
-                hex_sha256(&[]),
-                Some(Vec::new()),
-            ),
+            None => (MaterializationOperation::Delete, hex_sha256(&[])),
         };
         batch_aliases.insert(key);
         projections.push(planned_projection(
@@ -1997,7 +2130,6 @@ fn materialize_page_on_store(
             now_ms,
             now_ms,
             secret,
-            inline,
         ));
     }
     if !changed && token.is_cancelled() {
@@ -2096,21 +2228,19 @@ fn end_page_projection_writes(
     Ok(())
 }
 
-/// The head at a page change's path in the active version: the digest and
-/// bytes its projection writes, and the digest its file holds once current.
+/// The head at a page change's path in the active version: the digest its
+/// projection writes, and the digest its file holds once current.
 struct RelayHead {
     sha: String,
-    inline: Option<Vec<u8>>,
     file_sha: String,
     #[cfg(test)]
     _held: tests::HeldHead,
 }
 
 impl RelayHead {
-    fn new(sha: String, inline: Option<Vec<u8>>, file_sha: String) -> Self {
+    fn new(sha: String, file_sha: String) -> Self {
         Self {
             sha,
-            inline,
             file_sha,
             #[cfg(test)]
             _held: tests::HeldHead::new(),
@@ -2125,6 +2255,85 @@ impl RelayHead {
             projection_matches(state, &self.file_sha)
         }
     }
+}
+
+fn relay_text_head_sha_in_conn(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, DomainError> {
+    let path = validate_addressable_plaintext_path(path)?;
+    let exists: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2)",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id], |row| row.get(0))
+        .map_err(StorageError::corrupt_public)?;
+    if !exists {
+        return Err(DomainError::VersionNotFound);
+    }
+    let object_id: Option<String> = conn
+        .prepare_cached(
+            "SELECT object_id FROM path_aliases \
+             WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    let Some(object_id) = object_id else {
+        return Ok(None);
+    };
+    let row: Option<(String, Option<String>, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT COALESCE(s.content_kind, 'text'), b.sha256, bb.sha256 \
+             FROM snapshots s \
+             LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
+             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3",
+        )
+        .map_err(StorageError::corrupt_public)?
+        .query_row(params![workspace_id, version_id, object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    let Some((content_kind, text_sha, binary_sha)) = row else {
+        return Ok(None);
+    };
+    match content_kind.as_str() {
+        "text" => {
+            let sha = text_sha.ok_or(DomainError::StateCorrupt {
+                reason: "text snapshot is missing its blob",
+            })?;
+            Ok(Some(sha))
+        }
+        "binary" => {
+            if binary_sha.is_none() {
+                Err(DomainError::StateCorrupt {
+                    reason: "binary snapshot is missing its blob",
+                })
+            } else {
+                Err(DomainError::BinaryHeadNotText)
+            }
+        }
+        _ => Err(DomainError::StateCorrupt {
+            reason: "snapshot has an unknown content kind",
+        }),
+    }
+}
+
+fn relay_text_head_sha(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, RuntimeError> {
+    store
+        .read_with(|conn| relay_text_head_sha_in_conn(conn, workspace_id, version_id, path))
+        .map_err(RuntimeError::from)
 }
 
 /// The head at `change`'s path in `active`, or `None` when it has none.
@@ -2154,22 +2363,14 @@ fn relay_head(
             drop(plaintext);
             Some(RelayHead::new(
                 secret_ciphertext_sha(store, workspace_id, active, path)?,
-                None,
                 file_sha,
             ))
         }
         "binary" => VersionedTextStore::new(store)
             .read_binary(workspace_id, active, path)?
-            .map(|head| RelayHead::new(head.sha256.clone(), None, head.sha256)),
-        "text" => VersionedTextStore::new(store)
-            .read_text(workspace_id, active, path)?
-            .map(|head| {
-                RelayHead::new(
-                    head.blob_sha256.clone(),
-                    Some(head.text.into_bytes()),
-                    head.blob_sha256,
-                )
-            }),
+            .map(|head| RelayHead::new(head.sha256.clone(), head.sha256)),
+        "text" => relay_text_head_sha(store, workspace_id, active, path)?
+            .map(|sha| RelayHead::new(sha.clone(), sha)),
         _ => return Err(invalid_relay_kind()),
     })
 }
@@ -2535,5 +2736,350 @@ pub(super) mod tests {
         assert!(inside("X.md/child.md", "x.md"));
         assert!(!inside("Dog/a.md", "D"));
         assert!(!inside("D", "d"));
+    }
+
+    #[test]
+    fn plaintext_switch_reuses_text_blobs_and_relay_head_preserves_error_semantics() {
+        use super::{relay_text_head_sha, switch_active_version_on_store};
+        use dohc_engine_domain::DomainError;
+        use dohc_engine_storage::StorageError;
+        use rusqlite::params;
+
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        write_head(&mut store, "doc-same", "same.md", "unchanged\n", 2);
+        write_head(&mut store, "doc-diff", "diff.md", "v1\n", 3);
+        write_head(&mut store, "doc-del", "only-v1.md", "gone in v2\n", 4);
+        std::fs::write(scratch.join("same.md"), "unchanged\n").unwrap();
+        std::fs::write(scratch.join("diff.md"), "v1\n").unwrap();
+        std::fs::write(scratch.join("only-v1.md"), "gone in v2\n").unwrap();
+
+        let v2_body = "v2 updated\n";
+        let v2_sha = dohc_engine_storage::hex_sha256(v2_body.as_bytes());
+        let same_sha = dohc_engine_storage::hex_sha256(b"unchanged\n");
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+                     VALUES ('ws', 'v2', 'named', 'V2', 5)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO blobs (sha256, byte_length, text) VALUES (?1, ?2, ?3)",
+                    params![&v2_sha, v2_body.len() as i64, v2_body],
+                )
+                .map_err(StorageError::persist_public)?;
+                for (obj, path, sha) in [
+                    ("doc-same", "same.md", &same_sha),
+                    ("doc-diff", "diff.md", &v2_sha),
+                ] {
+                    tx.execute(
+                        "INSERT INTO snapshots \
+                         (workspace_id, version_id, object_id, path, blob_sha256, content_kind, \
+                          updated_at_ms, latest_moment_id, metadata_origin) \
+                         VALUES ('ws', 'v2', ?1, ?2, ?3, 'text', 6, 'm-v2', 'test')",
+                        params![obj, path, sha],
+                    )
+                    .map_err(StorageError::persist_public)?;
+                    tx.execute(
+                        "INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+                         VALUES ('ws', 'v2', ?1, ?2)",
+                        params![path, obj],
+                    )
+                    .map_err(StorageError::persist_public)?;
+                }
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        let empty_sha = dohc_engine_storage::hex_sha256(&[]);
+        switch_active_version_on_store(
+            &mut store,
+            "ws",
+            "v2",
+            &scratch,
+            &(),
+            10,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("diff.md")).unwrap(),
+            v2_body
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("same.md")).unwrap(),
+            "unchanged\n"
+        );
+        assert!(!scratch.join("only-v1.md").exists());
+        // Text write must NOT duplicate into binary_blobs; only the empty delete sentinel exists.
+        assert!(!store.has_binary_blob(&v2_sha).unwrap());
+        assert!(!store.has_binary_blob(&same_sha).unwrap());
+        assert!(store.has_binary_blob(&empty_sha).unwrap());
+
+        // Switching back to main (no deletes) must add zero binary_blobs rows.
+        let bin_before = store.binary_blob_count().unwrap();
+        switch_active_version_on_store(
+            &mut store,
+            "ws",
+            "main",
+            &scratch,
+            &(),
+            20,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(store.binary_blob_count().unwrap(), bin_before);
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("diff.md")).unwrap(),
+            "v1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("only-v1.md")).unwrap(),
+            "gone in v2\n"
+        );
+
+        // relay_text_head_sha preserves VersionNotFound, absent None, and BinaryHeadNotText.
+        assert!(matches!(
+            relay_text_head_sha(&store, "ws", "missing-version", "same.md"),
+            Err(crate::error::RuntimeError::Domain(
+                DomainError::VersionNotFound
+            ))
+        ));
+        assert_eq!(
+            relay_text_head_sha(&store, "ws", "main", "absent.md").unwrap(),
+            None
+        );
+        assert_eq!(
+            relay_text_head_sha(&store, "ws", "main", "same.md")
+                .unwrap()
+                .as_deref(),
+            Some(same_sha.as_str())
+        );
+
+        let bin_sha = store.put_binary_blob(b"\x89PNG\r\n").unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'doc-bin', 1)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO snapshots \
+                     (workspace_id, version_id, object_id, path, content_kind, binary_sha256, \
+                      updated_at_ms, latest_moment_id, metadata_origin) \
+                     VALUES ('ws', 'main', 'doc-bin', 'pic.png', 'binary', ?1, 7, 'm-bin', 'test')",
+                    params![&bin_sha],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+                     VALUES ('ws', 'main', 'pic.png', 'doc-bin')",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+        assert!(matches!(
+            relay_text_head_sha(&store, "ws", "main", "pic.png"),
+            Err(crate::error::RuntimeError::Domain(
+                DomainError::BinaryHeadNotText
+            ))
+        ));
+    }
+
+    #[test]
+    fn corrupt_text_blob_aborts_relay_rename_and_version_switch_before_deleting_source() {
+        use super::switch_active_version_on_store;
+        use dohc_engine_storage::StorageError;
+        use rusqlite::params;
+
+        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
+        let body = "precious content\n";
+        let sha = dohc_engine_storage::hex_sha256(body.as_bytes());
+        write_head(&mut store, "doc-1", "new.md", body, 2);
+        write_head(&mut store, "doc-case", "Case-Old.md", body, 3);
+        write_head(
+            &mut store,
+            "doc-main-only",
+            "main-only.md",
+            "stay intact\n",
+            4,
+        );
+        // Simulate on-disk rename sources still intact while DB heads moved,
+        // and corrupt the stored text bytes under the destination digest.
+        std::fs::write(scratch.join("old.md"), body).unwrap();
+        std::fs::write(scratch.join("case-old.md"), body).unwrap();
+        std::fs::write(scratch.join("main-only.md"), "stay intact\n").unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE blobs SET text = 'corrupted content' WHERE sha256 = ?1",
+                    params![&sha],
+                )
+                .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        let err = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            vec![
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "old.md".into(),
+                    operation: "delete",
+                    content_kind: "text",
+                },
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "new.md".into(),
+                    operation: "write",
+                    content_kind: "text",
+                },
+            ],
+            &(),
+            20,
+            &CancellationToken::new(),
+        )
+        .expect_err("corrupt destination text blob must abort batch before committing delete");
+        assert!(matches!(
+            err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("old.md")).unwrap(),
+            body
+        );
+        assert!(!scratch.join("new.md").exists());
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Case-only rename spans two dependent relay batches (delete batch flushed
+        // before colliding write); preflight must detect destination corruption
+        // before replaying the source delete.
+        let case_err = materialize_relay_page_on_store(
+            &mut store,
+            "ws",
+            &scratch,
+            vec![
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "case-old.md".into(),
+                    operation: "delete",
+                    content_kind: "text",
+                },
+                MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: "Case-Old.md".into(),
+                    operation: "write",
+                    content_kind: "text",
+                },
+            ],
+            &(),
+            25,
+            &CancellationToken::new(),
+        )
+        .expect_err(
+            "corrupt case-only rename destination must abort before flushing source delete",
+        );
+        assert!(matches!(
+            case_err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("case-old.md")).unwrap(),
+            body
+        );
+        let root_names: std::collections::HashSet<String> = std::fs::read_dir(&scratch)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        assert!(root_names.contains("case-old.md"));
+        assert!(!root_names.contains("Case-Old.md"));
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Same invariant on active version switch: corrupt target blob aborts before
+        // switching active_versions or committing paired deletes for main-only.md.
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+                     VALUES ('ws', 'v2', 'named', 'V2', 5)",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO snapshots \
+                     (workspace_id, version_id, object_id, path, blob_sha256, content_kind, \
+                      updated_at_ms, latest_moment_id, metadata_origin) \
+                     VALUES ('ws', 'v2', 'doc-1', 'v2-new.md', ?1, 'text', 6, 'm-v2', 'test')",
+                    params![&sha],
+                )
+                .map_err(StorageError::persist_public)?;
+                tx.execute(
+                    "INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+                     VALUES ('ws', 'v2', 'v2-new.md', 'doc-1')",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+        let switch_err = switch_active_version_on_store(
+            &mut store,
+            "ws",
+            "v2",
+            &scratch,
+            &(),
+            30,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .expect_err("corrupt target blob must abort version switch before committing");
+        assert!(matches!(
+            switch_err,
+            crate::error::RuntimeError::Storage(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(
+            VersionedTextStore::new(&mut store)
+                .get_active_version("ws")
+                .unwrap()
+                .version_id,
+            "main"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("main-only.md")).unwrap(),
+            "stay intact\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(scratch.join("old.md")).unwrap(),
+            body
+        );
+        assert!(
+            store
+                .list_pending_materialization_jobs()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
