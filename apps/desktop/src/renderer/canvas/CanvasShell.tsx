@@ -735,6 +735,12 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
+  // An Undo notice outlives the widget that offered the edit.
+  const [appEdits] = useState(() => ({
+    live,
+    pending: new Set<string>(),
+    listeners: new Set<(root: string) => void>(),
+  }));
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
@@ -1764,6 +1770,7 @@ function Desk({
       report,
       notice,
       refresh,
+      appEdits,
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       undoAgentRun: runtime.undoAgentRun,

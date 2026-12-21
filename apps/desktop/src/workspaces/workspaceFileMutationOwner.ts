@@ -171,7 +171,9 @@ async function writeAsPerson(
   try {
     const outcome = await capture.writeAuthoredFile(absolutePath, content, person, {
       ...options,
-      typedNotReady: true,
+      // Only unpinned writes can fall back to disk. Keep version and content
+      // conflicts distinct when this write must go through History.
+      typedNotReady: options.expectedVersionId === undefined,
       beforeWrite: async (resolvedAbsolute) => {
         if (resolvedAbsolute !== absolutePath) throw pathChanged();
       },
@@ -760,7 +762,8 @@ async function saveTextAs(
       realTarget,
       async () =>
         // Text the file already holds needs no write, and History no new row.
-        (contentHash === expectedContentHash &&
+        (!localMainOnly &&
+          contentHash === expectedContentHash &&
           (await readCurrentContentHash(realTarget)) === contentHash) ||
         writeAsPerson(capture, rootPath, realTarget, text, person, {
           expectedContentHash,

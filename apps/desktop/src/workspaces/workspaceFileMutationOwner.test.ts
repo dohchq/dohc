@@ -759,7 +759,7 @@ describe("a person's own file writes", () => {
       vacate: async () => () => undefined,
       writeAuthoredFile: capture.writeAuthoredFile,
     });
-    for (const field of ["remote", "pausedRemote", "shareView", "readOnly"]) {
+    for (const field of ["remote", "pausedRemote", "shareView"]) {
       Reflect.set(test.workspace, field, true);
       await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("local home");
       Reflect.deleteProperty(test.workspace, field);
@@ -943,6 +943,49 @@ describe("a person's own file writes", () => {
     expect(await readFile(join(test.rootPath, "plan.txt"), "utf8")).toBe("second\n");
     expect(await readFile(join(test.rootPath, "new.txt"), "utf8")).toBe("new\n");
     expect(await readFile(join(test.rootPath, ".env"), "utf8")).toBe("KEY=1\n");
+  });
+
+  it("distinguishes a newer History edit from a version switch for a local Main write", async () => {
+    const test = await harness();
+    const { rootPath, workspace } = test;
+    const { workspaceId } = workspace;
+    const engine = createWorkspaceEngineCapture({
+      workspaceId,
+      rootPath,
+      attachmentId: Symbol(workspaceId),
+      rustEngineSessions: mockDaemonSessions({
+        rootPath,
+        workspaceId,
+        loopback: new VersionedLoopbackEngine(),
+      }),
+    });
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: engine.writeAuthoredFile,
+    });
+    const path = join(rootPath, "index.html");
+    const input = {
+      workspaceId,
+      relativePath: "index.html",
+      expectedContentHash: hash("before"),
+      text: "fixed",
+      localMainOnly: true,
+    };
+    try {
+      await engine.writeAuthoredFile(path, "later", { kind: "human", humanId: "account-alice" });
+      await expect(test.owner.writeText(trustedEvent, input)).resolves.toEqual({
+        status: "conflict",
+        currentContentHash: hash("later"),
+      });
+      expect(await readFile(path, "utf8")).toBe("later");
+      await engine.createVersion("Draft");
+      await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow(
+        "workspace version changed",
+      );
+      expect(await readFile(path, "utf8")).toBe("later");
+    } finally {
+      await engine.stop();
+    }
   });
 
   it("writes the disk itself while History's engine is down", async () => {

@@ -283,12 +283,7 @@ describe("local app publication review", () => {
       await expect(inspect(other)).rejects.toThrow(message);
     await expect(inspect(text, {}, true)).rejects.toThrow(message);
     await expect(inspect(text, {}, false, "draft")).rejects.toThrow(message);
-    for (const workspace of [
-      { remote: {} },
-      { pausedRemote: {} },
-      { shareView: {} },
-      { readOnly: true },
-    ])
+    for (const workspace of [{ remote: {} }, { pausedRemote: {} }, { shareView: {} }])
       await expect(inspect(text, workspace)).rejects.toThrow(message);
   });
 

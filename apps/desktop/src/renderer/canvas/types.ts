@@ -46,6 +46,11 @@ export interface CanvasContext {
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   refresh: () => void;
+  appEdits?: {
+    live: { readonly current: boolean };
+    pending: Set<string>;
+    listeners: Set<(root: string) => void>;
+  };
   openSettings: (action?: "add" | "automations" | { agentId: string }) => void;
   openChat?: (target: { channelId: string }) => void;
   sharePath?: (path: string) => void;

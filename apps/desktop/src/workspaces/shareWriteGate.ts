@@ -11,14 +11,12 @@ export function writableLocalHome(workspace: {
   remote?: unknown;
   pausedRemote?: unknown;
   shareView?: unknown;
-  readOnly?: boolean;
 }) {
   return (
     !!workspace.rootPath &&
     !workspace.remote &&
     !workspace.pausedRemote &&
-    !workspace.shareView &&
-    !workspace.readOnly
+    !shareViewIsPresent(workspace.shareView)
   );
 }
 

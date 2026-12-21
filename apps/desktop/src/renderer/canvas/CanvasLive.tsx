@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
@@ -44,9 +44,11 @@ function OpenApp({
   details: () => void;
   opened: () => void;
 }) {
-  const { workspaceId } = ctx;
+  const { workspaceId, appEdits } = ctx;
   const requests = useRequestSequence([workspaceId, appRoot]);
-  const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const busy = opening || editing;
   const relativePath = appRoot + "/index.html";
   const {
     value: inspection,
@@ -93,9 +95,24 @@ function OpenApp({
       return result.kind === "openingAccess" ? result : null;
     },
   });
+  useLayoutEffect(() => {
+    if (!appEdits) return;
+    const update = (root: string) => {
+      if (root !== appRoot) return;
+      const writing = appEdits.pending.has(root);
+      setEditing(writing);
+      if (!writing) void retry();
+    };
+    setEditing(appEdits.pending.has(appRoot));
+    appEdits.listeners.add(update);
+    return () => {
+      appEdits.listeners.delete(update);
+    };
+  }, [appEdits, appRoot, retry]);
   const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
   const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
   const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+    if (!appEdits?.live.current || appEdits.pending.has(appRoot)) return;
     if (
       pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
       retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
@@ -103,8 +120,8 @@ function OpenApp({
       ctx.report("Save or recover your edits to " + relativePath + " first.", null);
       return;
     }
-    const mine = requests.next();
-    setBusy(true);
+    appEdits.pending.add(appRoot);
+    for (const update of appEdits.listeners) update(appRoot);
     try {
       const saved = await bridge().writeWorkspaceText({
         workspaceId,
@@ -113,7 +130,7 @@ function OpenApp({
         expectedContentHash,
         localMainOnly: true,
       });
-      if (!requests.isCurrent(mine)) return;
+      if (!appEdits.live.current) return;
       if (saved.status !== "written") {
         ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
       } else if (undo !== undefined) {
@@ -122,13 +139,13 @@ function OpenApp({
           () => void edit(undo, saved.contentHash),
         );
       } else {
-        ctx.notice("Restored the first line of " + relativePath + ".");
+        ctx.notice("Removed the added line from " + relativePath + ".");
       }
-      await retry();
     } catch (cause) {
-      if (requests.isCurrent(mine)) ctx.report("Couldn’t update " + relativePath + ".", cause);
+      if (appEdits.live.current) ctx.report("Couldn’t update " + relativePath + ".", cause);
     } finally {
-      if (requests.isCurrent(mine)) setBusy(false);
+      appEdits.pending.delete(appRoot);
+      if (appEdits.live.current) for (const update of appEdits.listeners) update(appRoot);
     }
   };
   const addDoctype = () => {
@@ -141,7 +158,7 @@ function OpenApp({
   const open = async () => {
     if (!value || busy) return;
     const mine = requests.next();
-    setBusy(true);
+    setOpening(true);
     try {
       const app = await bridge().publishOwnerApp({
         action: "prepareLocal",
@@ -173,7 +190,7 @@ function OpenApp({
         details();
       }
     } finally {
-      if (requests.isCurrent(mine)) setBusy(false);
+      if (requests.isCurrent(mine)) setOpening(false);
     }
   };
   const problem = repair
@@ -239,7 +256,7 @@ function OpenApp({
             ) : (
               value && (
                 <PrimaryButton onClick={() => void open()} disabled={busy}>
-                  {busy ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
+                  {opening ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
                 </PrimaryButton>
               )
             )}
@@ -454,6 +471,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       a.visible === b.visible &&
       same([
         "workspaceId",
+        "appEdits",
         "channel",
         "settings",
         "title",
