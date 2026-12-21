@@ -350,7 +350,12 @@ export function CollectionPage({
         failed(readError, readError, new Error(readError));
         return;
       }
-      setDetails({ schema: result.schema, objectId: result.objectId });
+      setDetails((previous) =>
+        previous?.objectId === result.objectId &&
+        JSON.stringify(previous.schema) === JSON.stringify(result.schema)
+          ? previous
+          : { schema: result.schema, objectId: result.objectId },
+      );
       setLoadError(null);
       // A row an earlier mount of this tab filed goes too.
       loadNotice.current.message = null;
@@ -423,7 +428,17 @@ export function CollectionPage({
     [],
   );
   const store = useMemo(
-    () => createCollectionStore({ collectionPath, executor }),
+    () =>
+      createCollectionStore({
+        collectionPath,
+        executor,
+        onReuseRecord(kept, fresh) {
+          // Even an unchanged value can acknowledge a write. Only a published
+          // read may advance the receipts on an object already on screen.
+          indexedEdits.current.set(kept, indexedEdits.current.get(fresh)!);
+          readFrom.current.set(kept, readFrom.current.get(fresh)!);
+        },
+      }),
     [collectionPath, executor],
   );
   useEffect(() => {
@@ -437,10 +452,13 @@ export function CollectionPage({
       result,
     };
   }, [collectionPath, executor]);
-  const refreshStore = useCallback(() => {
-    invalidateRelationPeekCache(workspaceId, collectionPath);
-    return store.refresh();
-  }, [workspaceId, collectionPath, store]);
+  const refreshStore = useCallback(
+    (paths?: readonly string[]) => {
+      invalidateRelationPeekCache(workspaceId, collectionPath);
+      return store.refresh(paths);
+    },
+    [workspaceId, collectionPath, store],
+  );
   const state = useCollectionStore(store);
   // The ⚡ on each field an automation sets: one read per Collection, again
   // only when main's automations change.
@@ -556,16 +574,39 @@ export function CollectionPage({
   useEffect(() => {
     void buttons?.refresh();
   }, [buttons]);
+  // A broad invalidation wins over every path in the same burst. A record
+  // name can also be displayed by other rows in a self-relation.
+  const pendingPaths = useRef<Set<string> | null>(new Set());
+  const relatedPaths = useRef<string[]>([]);
+  relatedPaths.current = useMemo(
+    () =>
+      details?.schema.fields.flatMap((field) =>
+        field.type === "relation" ? [field.collection] : [],
+      ) ?? [],
+    [details],
+  );
+  const canRefreshRecord = useRef(false);
+  canRefreshRecord.current =
+    !receivedShare &&
+    details !== null &&
+    !loadError &&
+    !relatedPaths.current.includes(collectionPath);
   const refreshCoalescer = useMemo(
     () =>
       createActivityCoalescer(() => {
-        void refreshStore();
-        void refreshDetails();
+        const paths = pendingPaths.current;
+        pendingPaths.current = new Set();
+        const targeted =
+          canRefreshRecord.current &&
+          paths?.size === 1 &&
+          store.getState().records.some((record) => paths.has(record.path));
+        void refreshStore(targeted ? [...paths] : undefined);
+        if (!targeted) void refreshDetails();
         if (automationsOpenRef.current || automationsTouched.current) void reloadAutomations();
         automationsTouched.current = false;
         void buttons?.refresh();
       }),
-    [refreshStore, refreshDetails, reloadAutomations, buttons],
+    [refreshStore, refreshDetails, reloadAutomations, buttons, store],
   );
   // Stable while the store is, so the table keeps each cell's element.
   const renderButton = useCallback(
@@ -591,8 +632,13 @@ export function CollectionPage({
         return;
       }
       if (!activityAffectsFiles(event)) return;
+      // A separate event can change the label on any row linking to the target.
+      const related = event.paths?.some((path) =>
+        relatedPaths.current.some((target) => path === target || path.startsWith(`${target}/`)),
+      );
       if (
         event.paths?.length &&
+        !related &&
         !event.paths.some((path) => path === collectionPath || path.startsWith(prefix))
       ) {
         return;
@@ -600,10 +646,14 @@ export function CollectionPage({
       if (!event.paths?.length || event.paths.includes(automationsPath)) {
         automationsTouched.current = true;
       }
+      if (!event.paths?.length || event.pathSetChanged || related) pendingPaths.current = null;
+      else for (const path of event.paths) pendingPaths.current?.add(path);
       refreshCoalescer.schedule();
     });
     return () => {
       refreshCoalescer.cancel();
+      // If the subscription changes mid-burst, the next edit must cover it too.
+      if (pendingPaths.current?.size) pendingPaths.current = null;
       unsubscribe();
     };
   }, [refreshCoalescer, workspaceId, collectionPath]);
@@ -651,6 +701,7 @@ export function CollectionPage({
 
   // The global host finishes accepted edits after this page unmounts.
   const lineage = useCollectionWriteLineage(workspaceId);
+  const localSettlements = useRef(0);
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
     (
@@ -671,6 +722,9 @@ export function CollectionPage({
         createOption,
         lineage,
         (before) => {
+          localSettlements.current++;
+          if (createOption !== undefined || opensNewRecord) pendingPaths.current = null;
+          else pendingPaths.current?.add(change.recordPath);
           completedEdits.current.set(key, Math.max(completedEdits.current.get(key) ?? 0, editId));
           if (!undoing && !opensNewRecord && before !== undefined && editId === nextEditId.current)
             setUndo({
@@ -722,6 +776,11 @@ export function CollectionPage({
   const seenSettledWrites = useRef(settledWrites);
   useEffect(() => {
     if (settledWrites === seenSettledWrites.current) return;
+    // The queue outlives the page. A write submitted elsewhere has no
+    // local path receipt, so read the whole view when the counts differ.
+    if (settledWrites - seenSettledWrites.current !== localSettlements.current)
+      pendingPaths.current = null;
+    localSettlements.current = 0;
     seenSettledWrites.current = settledWrites;
     refreshCoalescer.schedule();
   }, [settledWrites, refreshCoalescer]);

@@ -122,6 +122,36 @@ describe("selection and keys", () => {
     return { view, table, grid, cell, selection, press, editorInput, selectDone, onCellChange };
   }
 
+  it("only draws cells in the rows selection leaves and enters", () => {
+    const drawn = new Set<string>();
+    const records = taskRecords();
+    const { cell, press, selection, view, table } = setup({
+      records,
+      canEditCell: (record) => {
+        drawn.add(record.id);
+        return true;
+      },
+    });
+    fireEvent.click(cell(0, 0));
+    drawn.clear();
+    press("ArrowDown");
+    expect(selection()).toEqual([1, 0]);
+    expect(drawn).toEqual(new Set(["rec-a", "rec-b"]));
+
+    drawn.clear();
+    view.rerender(
+      table({
+        records: [
+          records[0],
+          records[1],
+          { ...records[2], values: [indexedValue("title", "Updated")] },
+        ],
+      }),
+    );
+    expect(cell(2, 0).textContent).toContain("Updated");
+    expect(drawn).toEqual(new Set(["rec-c"]));
+  });
+
   it("selects a cell on click and rings it, and starts the edit only where the cell can be edited", () => {
     const readOnly = setup({ onCellChange: undefined });
     expect(readOnly.selection()).toBeNull();
