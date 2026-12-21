@@ -482,9 +482,19 @@ it("restores a dismissed file failure from the shared banner", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
   expect(screen.queryByTestId("notices")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /File save failed/ }));
-  expect((await screen.findByTestId("notices")).dataset.open).toBe("1");
+  const notices = await screen.findByTestId("notices");
+  expect(notices.dataset.open).toBe("1");
   fireEvent.click(screen.getByRole("button", { name: "Open row" }));
   await waitFor(() => expect(inspector().dataset.path).toBe("Notes.md"));
+  // Replaying a previous open request here moves focus out of the editor.
+  act(() => reportTextSave(ID, "Notes.md", null, "Recovered"));
+  expect(screen.queryByTestId("notices")).toBe(notices);
+  expect(notices.dataset.open).toBe("1");
+  act(() => reportTextSave(ID, "Notes.md", { retry: () => false }));
+  expect(screen.getByTestId("notices")).toBe(notices);
+  expect(notices.dataset.open).toBe("1");
+  fireEvent.click(screen.getByRole("button", { name: /File save failed/ }));
+  expect(notices.dataset.open).toBe("2");
 });
 
 it("clears a local save after Send confirms no file changes are waiting", async () => {

@@ -1275,14 +1275,15 @@ function View(props: SharedWorkspaceViewProps) {
                 </section>
               </div>
             )}
-            {workspaceErrors.length > 0 ||
+            {openRequest > 0 ||
+            workspaceErrors.length > 0 ||
             recoveries ||
             crash.crashReport ||
             keptTyping.keptTyping.length > 0 ? (
               <div data-testid="shared-view-notices" className="fixed bottom-2 right-3 z-30">
                 <NoticeCenter
                   workspaceId={workspaceId}
-                  openRequest={failedSaves ? openRequest : undefined}
+                  openRequest={openRequest}
                   host="corner"
                   activeAgentRun={null}
                   onOpenHistory={NOOP}
