@@ -1403,6 +1403,8 @@ export type ReadExternalOpenResult = z.infer<typeof ReadExternalOpenResult>;
 export const WriteWorkspaceTextPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
+  // Require History to check Main at write time, even if another version has identical bytes.
+  localMainOnly: z.literal(true).optional(),
   // Editor saves are bounded like reads; the handler re-checks UTF-8 bytes.
   text: WORKSPACE_EDITOR_TEXT,
   // SHA-256 of the exact bytes returned by the last complete read. Main uses

@@ -4,6 +4,8 @@ import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
+import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
 import { AppAccessSummary } from "../AppPermissionsCard";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
@@ -45,7 +47,13 @@ function OpenApp({
   const { workspaceId } = ctx;
   const requests = useRequestSequence([workspaceId, appRoot]);
   const [busy, setBusy] = useState(false);
-  const { value, pending, error, retry } = useWorkspaceQuery(useWorkspaceSession(), {
+  const relativePath = appRoot + "/index.html";
+  const {
+    value: inspection,
+    pending,
+    error,
+    retry,
+  } = useWorkspaceQuery(useWorkspaceSession(), {
     key: appRoot,
     load: async (signal) => {
       const status = await bridge()
@@ -74,9 +82,62 @@ function OpenApp({
         versionId: "main",
         opening: "inspect",
       });
+      if (result.kind === "missingDoctype" && !signal.aborted) {
+        const read = await bridge()
+          .readWorkspaceText({ workspaceId, relativePath, expectedVersionId: "main" })
+          .catch(() => null);
+        if (!read || read.truncated || read.contentHash !== result.contentHash)
+          throw new AppInspectionError("The page changed or couldn’t be read. Check it again.");
+        return { ...result, text: read.text };
+      }
       return result.kind === "openingAccess" ? result : null;
     },
   });
+  const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
+  const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
+  const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+    if (
+      pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
+      retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
+    ) {
+      ctx.report("Save or recover your edits to " + relativePath + " first.", null);
+      return;
+    }
+    const mine = requests.next();
+    setBusy(true);
+    try {
+      const saved = await bridge().writeWorkspaceText({
+        workspaceId,
+        relativePath,
+        text,
+        expectedContentHash,
+        localMainOnly: true,
+      });
+      if (!requests.isCurrent(mine)) return;
+      if (saved.status !== "written") {
+        ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
+      } else if (undo !== undefined) {
+        ctx.notice(
+          "Added the first line to " + relativePath + ".",
+          () => void edit(undo, saved.contentHash),
+        );
+      } else {
+        ctx.notice("Restored the first line of " + relativePath + ".");
+      }
+      await retry();
+    } catch (cause) {
+      if (requests.isCurrent(mine)) ctx.report("Couldn’t update " + relativePath + ".", cause);
+    } finally {
+      if (requests.isCurrent(mine)) setBusy(false);
+    }
+  };
+  const addDoctype = () => {
+    if (!repair || busy) return;
+    const { text, contentHash } = repair;
+    const newline = text.match(/\r\n?|\n/)?.[0] ?? "\n";
+    const fixed = text.replace(/^\uFEFF?/, (bom) => bom + "<!doctype html>" + newline);
+    void edit(fixed, contentHash, text);
+  };
   const open = async () => {
     if (!value || busy) return;
     const mine = requests.next();
@@ -115,7 +176,9 @@ function OpenApp({
       if (requests.isCurrent(mine)) setBusy(false);
     }
   };
-  const problem = readAppInspectionError(error);
+  const problem = repair
+    ? `To open this page, add <!doctype html> as the first line of ${relativePath}.`
+    : readAppInspectionError(error);
   const single = value?.capabilities.length === 1 ? value.capabilities[0] : null;
   const operation =
     single?.kind === "dataset" && single.operations.length === 1
@@ -160,8 +223,19 @@ function OpenApp({
             </p>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {problem ? (
-              <PrimaryButton onClick={() => void retry()}>Try again</PrimaryButton>
+            {repair && (
+              <PrimaryButton disabled={busy} onClick={addDoctype}>
+                Add missing line
+              </PrimaryButton>
+            )}
+            {repair ? (
+              <SecondaryButton disabled={busy} onClick={() => void retry()}>
+                Try again
+              </SecondaryButton>
+            ) : problem ? (
+              <PrimaryButton disabled={busy} onClick={() => void retry()}>
+                Try again
+              </PrimaryButton>
             ) : (
               value && (
                 <PrimaryButton onClick={() => void open()} disabled={busy}>
@@ -383,6 +457,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "channel",
         "settings",
         "title",
+        "notice",
         "report",
         "refresh",
         "open",

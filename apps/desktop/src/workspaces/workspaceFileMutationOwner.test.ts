@@ -743,6 +743,42 @@ describe("a person's own file writes", () => {
     return { writes, writeAuthoredFile };
   }
 
+  it("pins a local Main edit to History and never falls back to a different version or the disk", async () => {
+    const test = await harness();
+    const path = join(test.rootPath, "index.html");
+    await writeFile(path, "first");
+    const input = {
+      workspaceId: test.workspace.workspaceId,
+      relativePath: "index.html",
+      text: "second",
+      expectedContentHash: hash("first"),
+      localMainOnly: true,
+    };
+    const capture = recordingCapture(test.rootPath);
+    test.setCapture({
+      vacate: async () => () => undefined,
+      writeAuthoredFile: capture.writeAuthoredFile,
+    });
+    for (const field of ["remote", "pausedRemote", "shareView", "readOnly"]) {
+      Reflect.set(test.workspace, field, true);
+      await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("local home");
+      Reflect.deleteProperty(test.workspace, field);
+    }
+    expect(capture.writeAuthoredFile).not.toHaveBeenCalled();
+    capture.writeAuthoredFile.mockRejectedValueOnce(
+      new CaptureNotReadyError(new Error("Updating")),
+    );
+    await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("History");
+    expect(await readFile(path, "utf8")).toBe("first");
+    await expect(test.owner.writeText(trustedEvent, input)).resolves.toMatchObject({
+      status: "written",
+    });
+    expect(capture.writeAuthoredFile.mock.calls.at(-1)?.[3]).toMatchObject({
+      expectedVersionId: "main",
+      expectedContentHash: hash("first"),
+    });
+  });
+
   it("records a save, a new file and an image through History as the person who asked", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);

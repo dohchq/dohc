@@ -5,6 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
+import { registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive } from "./CanvasLive";
@@ -212,6 +213,95 @@ it("retries access and build failures without approving anything", async () => {
     "checkLocal",
     "prepareLocal",
   ]);
+});
+
+it("adds a doctype to the inspected file, checks again and undoes only that edit", async () => {
+  const original = "\ufeff<title>Garden</title>\r\n<p>June</p>";
+  const hash = "a".repeat(64),
+    next = "b".repeat(64);
+  const publishOwnerApp = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
+    .mockResolvedValueOnce({ kind: "missingDoctype", contentHash: hash })
+    .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
+    .mockResolvedValueOnce({ kind: "openingAccess", capabilities: [], candidateDigest: hash })
+    .mockResolvedValueOnce({ kind: "localChecked", ended: [] })
+    .mockResolvedValueOnce({ kind: "missingDoctype", contentHash: next });
+  const writeWorkspaceText = vi
+    .fn()
+    .mockResolvedValueOnce({ status: "written", contentHash: next })
+    .mockResolvedValueOnce({ status: "conflict" });
+  const readWorkspaceText = vi
+    .fn()
+    .mockResolvedValueOnce({ text: original, contentHash: hash, truncated: false })
+    .mockResolvedValueOnce({ text: "Changed", contentHash: hash, truncated: false });
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+    onAppViewEvent: () => () => {},
+    publishOwnerApp,
+    writeWorkspaceText,
+    readWorkspaceText,
+  });
+  const notice = vi.fn(),
+    report = vi.fn();
+  const ctx = { workspaceId: "home", notice, report } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "garden" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>,
+  );
+  const fix = await screen.findByRole("button", { name: "Add missing line" });
+  const file = { workspaceId: "home", relativePath: "garden/index.html" };
+  expect(readWorkspaceText).toHaveBeenCalledWith({ ...file, expectedVersionId: "main" });
+  let dirty = true;
+  const unregister = registerPendingEditorDraft(
+    () => dirty,
+    async () => {},
+    () => {},
+    () => ({ workspaceId: "home", path: file.relativePath }),
+  );
+  try {
+    fireEvent.click(fix);
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    expect(writeWorkspaceText).not.toHaveBeenCalled();
+  } finally {
+    dirty = false;
+    unregister();
+  }
+  fireEvent.click(fix);
+  await screen.findByRole("button", { name: "Open app" });
+  expect(writeWorkspaceText).toHaveBeenCalledWith({
+    ...file,
+    localMainOnly: true,
+    expectedContentHash: hash,
+    text: "\ufeff<!doctype html>\r\n" + original.slice(1),
+  });
+  expect(publishOwnerApp.mock.calls.map(([input]) => input.action)).toEqual([
+    "checkLocal",
+    "prepareLocal",
+    "checkLocal",
+    "prepareLocal",
+  ]);
+  await act(async () => {
+    await notice.mock.calls[0]![1]();
+  });
+  expect(writeWorkspaceText).toHaveBeenLastCalledWith({
+    ...file,
+    localMainOnly: true,
+    expectedContentHash: next,
+    text: original,
+  });
+  await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(2));
+  await screen.findByText("The page changed or couldn’t be read. Check it again.");
+  expect(screen.queryByRole("button", { name: "Add missing line" })).toBeNull();
 });
 
 it("keeps an unapproved app stopped, then runs its own view without editor actions", async () => {

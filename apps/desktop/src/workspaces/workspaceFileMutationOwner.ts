@@ -31,7 +31,11 @@ import {
 } from "./shareViewFiles";
 import { shareMountRegistryIsPresent, storedShareMounts } from "./shareViewFilesTarget";
 import { shareViewIsPresent } from "./shareViewMarker";
-import { SHARE_VIEW_EMPTY_FOLDER_REFUSAL, workspaceWriteRefusal } from "./shareWriteGate";
+import {
+  SHARE_VIEW_EMPTY_FOLDER_REFUSAL,
+  workspaceWriteRefusal,
+  writableLocalHome,
+} from "./shareWriteGate";
 import {
   normalizeWorkspaceImageAssetPath,
   resolveWorkspaceFile,
@@ -149,7 +153,12 @@ async function writeAsPerson(
   absolutePath: string,
   content: string | Uint8Array,
   person: LocalPersonAuthor,
-  options: { expectedContentHash?: string; createOnly?: boolean; signal: AbortSignal },
+  options: {
+    expectedContentHash?: string;
+    expectedVersionId?: string;
+    createOnly?: boolean;
+    signal: AbortSignal;
+  },
 ): Promise<boolean> {
   // `absolutePath` is where the caller's check resolved. The write keeps to
   // it, and the check repeats before the caller writes the disk instead.
@@ -613,6 +622,8 @@ export function createWorkspaceFileMutationOwner<
         event,
         request,
         async ({ input, workspace, receivedShare, authorityId, yDocSessions, signal, capture }) => {
+          if (input.localMainOnly && !writableLocalHome(workspace))
+            throw new Error("This edit needs a writable local home.");
           if (!receivedShare) assertWritableWorkspace(workspace);
           if (receivedShare) {
             const result = await withStaleSensitiveWorkspaceOperation(
@@ -661,7 +672,10 @@ export function createWorkspaceFileMutationOwner<
                   person,
                   capture,
                   signal,
+                  input.localMainOnly,
                 );
+                if (input.localMainOnly && !saved)
+                  throw new Error("History is unavailable. Try again when it’s ready.");
                 return (
                   saved ??
                   (await writeWorkspaceTextInLease(
@@ -736,6 +750,7 @@ async function saveTextAs(
   person: LocalPersonAuthor,
   capture: MutationCapture | null,
   signal: AbortSignal,
+  localMainOnly?: boolean,
 ): Promise<WriteWorkspaceTextResult | null> {
   const contentHash = createHash("sha256").update(text).digest("hex");
   try {
@@ -747,7 +762,11 @@ async function saveTextAs(
         // Text the file already holds needs no write, and History no new row.
         (contentHash === expectedContentHash &&
           (await readCurrentContentHash(realTarget)) === contentHash) ||
-        writeAsPerson(capture, rootPath, realTarget, text, person, { expectedContentHash, signal }),
+        writeAsPerson(capture, rootPath, realTarget, text, person, {
+          expectedContentHash,
+          signal,
+          ...(localMainOnly && { expectedVersionId: "main" }),
+        }),
     );
     if (!written) return null;
     return { status: "written", contentHash };
