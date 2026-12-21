@@ -153,6 +153,28 @@ it("finds only a queued list bound to this home, server and current or signed-ou
   expect(await check()).toBeUndefined();
   await save(binding, [edit]);
   expect(await check()).toBe(path);
+  const next = { ...input, datasetId: "00000000-0000-4000-8000-000000000002" };
+  await registry.get(next);
+  const second = mocks.open.mock.calls[1]![0];
+  const secondBinding = createHash("sha256")
+    .update(JSON.stringify([second.scope, ownerKey, origin]))
+    .digest("hex");
+  await writeFile(
+    join(second.directory, "offline-writes.json"),
+    JSON.stringify({
+      version: 1,
+      binding: secondBinding,
+      tables: { orders: { hostEpoch: null, writes: [edit] } },
+    }),
+    { mode: 0o600 },
+  );
+  const both = new Map(paths).set(next.datasetId, "Orders/dataset.json");
+  expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toBe(
+    "Orders/dataset.json",
+  );
+  expect(
+    await registry.firstWaitingList(input, ownerKey, origin, both, () => false),
+  ).toBeUndefined();
   expect(
     await registry.firstWaitingList({ ...input, workspaceId: "another" }, ownerKey, origin, paths),
   ).toBeUndefined();

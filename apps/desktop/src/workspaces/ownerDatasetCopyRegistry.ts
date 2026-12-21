@@ -404,12 +404,13 @@ export function createOwnerDatasetCopyRegistry(options: {
       key: string,
       origin: string,
       paths: ReadonlyMap<string, string | null>,
+      eligible: (path: string) => boolean = () => true,
     ) {
       const folder = await realFolder(join(resolve(rootPath), ...COPIES));
       if (!folder || folder === "missing" || !folder.real || !owns(key)) return;
       const copies = new Set(await readdir(folder.folder));
       for (const [datasetId, path] of paths) {
-        if (!path || !owns(key)) continue;
+        if (!path || !eligible(path) || !owns(key)) continue;
         const name = `${ownerTag(key)}-${hash([resolve(rootPath), workspaceId, datasetId, origin, key]).slice(0, 16)}`;
         if (!copies.has(name)) continue;
         const copy = await realFolder(join(folder.folder, name));

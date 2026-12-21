@@ -1204,14 +1204,11 @@ export function CanvasRuntimeHost(props: {
   const savedList = useWorkspaceQuery(session, {
     key: JSON.stringify(["list-delivery", listSession, readLists]),
     manual: !readLists,
-    load: async () =>
-      (
-        await bridge().listWorkspaceFiles({
-          workspaceId,
-          allowCached: true,
-          includeListDelivery: true,
-        })
-      ).files.find((file) => file.listChangesWaiting)?.path ?? null,
+    load: async () => {
+      const request = { workspaceId, allowCached: true, includeListDelivery: true } as const;
+      const { files } = await bridge().listWorkspaceFiles(request);
+      return files.find((file) => file.listChangesWaiting)?.path ?? null;
+    },
   });
   const lastTable = useRef(table);
   useEffect(() => {

@@ -92,7 +92,10 @@ export function createWorkspaceFilesIpc<
   workspaceFileListings: Pick<WorkspaceFileListingCache, "list"> &
     Partial<Pick<WorkspaceFileListingCache, "invalidate">>;
   canUseCachedFileListing?: (workspace: Workspace) => boolean;
-  waitingList?: (operation: Operation) => Promise<string | undefined>;
+  waitingList?: (
+    operation: Operation,
+    visible: (path: string) => boolean,
+  ) => Promise<string | undefined>;
   workspaceFileMutations: WorkspaceFileMutationOwner<Event>;
   listOwnedWorkspaceFilesFor(workspace: Workspace): Promise<WorkspacePathListing>;
   lookupOwnedWorkspaceFilesFor(
@@ -298,9 +301,17 @@ export function createWorkspaceFilesIpc<
               });
       const visibility = await readWorkspaceListingVisibility(workspace);
       if (input.includeListDelivery && !workspace.shareView && visibility.status === "ready") {
-        const path = await dependencies.waitingList?.(operation);
+        const policy = prepareVisibilityPolicy(visibility.rules);
+        const files = new Set(listing.files.map((file) => file.path));
+        const path = await dependencies.waitingList?.(
+          operation,
+          (p) =>
+            files.has(p) &&
+            policy(p).visibility === "visible" &&
+            classifyEngineFilePathForRead(p, process.platform).kind === "tracked",
+        );
         operation.assertCurrent();
-        if (path && prepareVisibilityPolicy(visibility.rules)(path).visibility === "visible") {
+        if (path) {
           return {
             ...listing,
             visibility,

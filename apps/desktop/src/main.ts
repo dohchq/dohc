@@ -10877,7 +10877,7 @@ function registerIpcHandlers(): AgentDoors {
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
-    waitingList: async ({ workspace, signal }) => {
+    waitingList: async ({ workspace, signal }, visible) => {
       const remote = collectionsServer(workspace);
       if (!remote) return;
       await warmCredentialCache();
@@ -10893,9 +10893,15 @@ function registerIpcHandlers(): AgentDoors {
         uniqueDatasetPaths(adapter, workspace.workspaceId, signal),
       );
       if (!paths) return;
-      const path = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths);
-      if (generation === credentialCacheGeneration && path && !isSharedWithMePath(path))
-        return path;
+      const eligible = (path: string) => !isSharedWithMePath(path) && visible(path);
+      const path = await ownerDatasetCopies.firstWaitingList(
+        workspace,
+        key,
+        origin,
+        paths,
+        eligible,
+      );
+      if (generation === credentialCacheGeneration) return path;
     },
     canUseCachedFileListing: (workspace) =>
       canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId),

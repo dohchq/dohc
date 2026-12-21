@@ -278,7 +278,7 @@ export function WorkspaceSyncStatus({
   const phase = usePendingPhase(checking);
   const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
-  const last = syncStatus?.lastSyncedAtMs;
+  const last = syncStatus?.lastSyncedAtMs && formatChatTime(syncStatus.lastSyncedAtMs).label;
   function delivery() {
     if (folderMissing)
       return mark("attention", FOLDER_MISSING_LABEL, undefined, FOLDER_MISSING_DESCRIPTION);
@@ -286,12 +286,8 @@ export function WorkspaceSyncStatus({
     if (otherAccount)
       return mark("attention", OTHER_ACCOUNT_LABEL, undefined, OTHER_ACCOUNT_DESCRIPTION);
     if (saveFailed) return mark("attention", saveFailed, onOpenNotices);
-    if (syncStatus?.updateRequired)
-      return mark(
-        "attention",
-        UPDATE_REQUIRED_LABEL[syncStatus.updateRequired],
-        onOpenSyncSettings,
-      );
+    const update = syncStatus?.updateRequired;
+    if (update) return mark("attention", UPDATE_REQUIRED_LABEL[update], onOpenSyncSettings);
     if (onCheckStatus) return mark("stalled", "Check sync status", onCheckStatus);
     if (notRunning)
       return mark("attention", NOT_RUNNING_LABEL, onOpenNotices, NOT_RUNNING_DESCRIPTION);
@@ -319,12 +315,7 @@ export function WorkspaceSyncStatus({
     if (state === "syncing" && syncStatus?.claimingIdentity)
       return mark("ring", "Setting up sync…");
     if (state === "synced" && last)
-      return mark(
-        "synced",
-        "Files synced",
-        undefined,
-        `Files synced as of ${formatChatTime(last).label}.`,
-      );
+      return mark("synced", "Files synced", undefined, `Files synced as of ${last}.`);
     const action =
       state === "not-connected"
         ? (onConnectServer ?? onOpenSyncSettings)
@@ -338,7 +329,7 @@ export function WorkspaceSyncStatus({
   const { label: shownLabel, detail: summary, dot, action } = delivery();
   const description =
     last && dot !== "synced" && state !== "conflict" && !ended && !otherAccount && !folderMissing
-      ? `${summary.replace(/[.…]$/, "")}. Last file sync at ${formatChatTime(last).label}.`
+      ? `${summary.replace(/[.…]$/, "")}. Last file sync at ${last}.`
       : summary;
   const worded =
     !ended &&

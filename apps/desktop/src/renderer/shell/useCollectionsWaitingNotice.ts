@@ -181,7 +181,10 @@ export function useCollectionsWaitingNotice(input: {
   }, [reportFailure, retryCloudSync, settle]);
   retryRef.current = retry;
 
+  const lastOpen = useRef(input.openRequest);
   useEffect(() => {
+    const reopened = lastOpen.current !== input.openRequest;
+    lastOpen.current = input.openRequest;
     // A status still loading says nothing. Only a status with no wait ends
     // one, so a remount does not forget what was shown or dismissed.
     if (waiting === undefined) return;
@@ -193,27 +196,17 @@ export function useCollectionsWaitingNotice(input: {
     }
     if (filedRef.current === `${workspaceId}\0${waiting}`) return;
     const shown = shownWaits.get(workspaceId);
-    if (shown?.waiting === waiting && shown.dismissed) return;
+    if (shown?.waiting === waiting && shown.dismissed && !reopened) return;
     const toast = shown?.waiting !== waiting;
     shownWaits.set(workspaceId, { waiting, dismissed: false });
     file(workspaceId, waiting, toast);
-  }, [clear, file, paused, waiting, workspaceId]);
+  }, [clear, file, paused, waiting, workspaceId, input.openRequest]);
 
   const noteDismissed = useCallback(() => {
     const shown = shownWaits.get(workspaceRef.current);
     if (shown) shown.dismissed = true;
     filedRef.current = null;
   }, []);
-
-  const lastOpen = useRef(input.openRequest);
-  useEffect(() => {
-    if (lastOpen.current === input.openRequest) return;
-    lastOpen.current = input.openRequest;
-    if (waiting && !filedRef.current) {
-      shownWaits.set(workspaceId, { waiting, dismissed: false });
-      file(workspaceId, waiting, false);
-    }
-  }, [input.openRequest, file, waiting, workspaceId]);
 
   return { noteDismissed };
 }
