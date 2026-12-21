@@ -73,6 +73,7 @@ pub(crate) struct FileIds {
 }
 
 impl FileIds {
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -80,7 +81,7 @@ impl FileIds {
     /// The identity a seed may record for `path`, whose seeded entry is
     /// `(size, mtime_ms, sha256_hex)`. Only an entry for that exact settled
     /// observation of ordinary content applies.
-    pub(crate) fn seed_identity(
+    pub(crate) fn remembered_identity(
         &self,
         path: &str,
         size: u64,
@@ -286,7 +287,9 @@ pub(crate) fn read_file_ids(
         Ok(Some(bytes)) => match decode(&bytes, workspace_id, root) {
             Some(file_ids) => (file_ids, digest_of(&bytes)),
             None => {
-                eprintln!("engine: ignoring capture file ids that do not match this workspace");
+                eprintln!(
+                    "engine: ignoring capture file ids that are damaged or for another workspace or folder"
+                );
                 (FileIds::default(), None)
             }
         },
@@ -485,19 +488,31 @@ mod tests {
         let sha = sha_hex(b"hello");
         let file_ids =
             persistable_file_ids(&[entry("note.md", 5, 1_234, &sha, Some(ONE))], |_| false);
-        assert_eq!(file_ids.seed_identity("note.md", 5, 1_234, &sha), Some(ONE));
-        assert_eq!(file_ids.seed_identity("note.md", 5, 1_235, &sha), None);
-        // No stat hint applied, so the seed has no mtime.
-        assert_eq!(file_ids.seed_identity("note.md", 5, 0, &sha), None);
-        assert_eq!(file_ids.seed_identity("note.md", 6, 1_234, &sha), None);
         assert_eq!(
-            file_ids.seed_identity("note.md", 5, 1_234, &sha_hex(b"world")),
+            file_ids.remembered_identity("note.md", 5, 1_234, &sha),
+            Some(ONE)
+        );
+        assert_eq!(
+            file_ids.remembered_identity("note.md", 5, 1_235, &sha),
             None
         );
-        assert_eq!(file_ids.seed_identity("other.md", 5, 1_234, &sha), None);
+        // No stat hint applied, so the seed has no mtime.
+        assert_eq!(file_ids.remembered_identity("note.md", 5, 0, &sha), None);
+        assert_eq!(
+            file_ids.remembered_identity("note.md", 6, 1_234, &sha),
+            None
+        );
+        assert_eq!(
+            file_ids.remembered_identity("note.md", 5, 1_234, &sha_hex(b"world")),
+            None
+        );
+        assert_eq!(
+            file_ids.remembered_identity("other.md", 5, 1_234, &sha),
+            None
+        );
         // A narrowed path seeds a sentinel hash, which never decodes.
         assert_eq!(
-            file_ids.seed_identity("note.md", 5, 1_234, "policy-narrowed-reoffer"),
+            file_ids.remembered_identity("note.md", 5, 1_234, "policy-narrowed-reoffer"),
             None
         );
         // An entry for a secret path, even one planted in the file, never
@@ -515,7 +530,7 @@ mod tests {
         let planted = FileIds { entries: planted };
         let planted = decode(&encode(WS, Some(ROOT), &planted).unwrap(), WS, ROOT).unwrap();
         assert_eq!(
-            planted.seed_identity(".env", 9, 99, &sha_hex(b"TOKEN=abc")),
+            planted.remembered_identity(".env", 9, 99, &sha_hex(b"TOKEN=abc")),
             None
         );
     }

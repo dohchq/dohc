@@ -1082,6 +1082,104 @@ async fn file_ids_name_each_settled_file_across_reopens() {
     assert_eq!(read_file_ids(), first);
 }
 
+/// The 25 bytes the file ids hold for `identity`.
+fn identity_bytes(identity: dohc_engine_files::FileIdentity) -> Vec<u8> {
+    let mut out = Vec::new();
+    match identity {
+        dohc_engine_files::FileIdentity::Windows { volume, file } => {
+            out.push(1);
+            out.extend_from_slice(&volume.to_le_bytes());
+            out.extend_from_slice(&file);
+        }
+        dohc_engine_files::FileIdentity::Unix {
+            device,
+            inode,
+            born_ns,
+        } => {
+            out.push(2);
+            out.extend_from_slice(&device.to_le_bytes());
+            out.extend_from_slice(&inode.to_le_bytes());
+            out.extend_from_slice(&born_ns.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The identity the file ids remember for `path`: the 25 bytes after its
+/// size, mtime and hash.
+fn remembered_identity_bytes<'a>(file_ids: &'a [u8], path: &str) -> &'a [u8] {
+    let mut key = (path.len() as u32).to_le_bytes().to_vec();
+    key.extend_from_slice(path.as_bytes());
+    let at = file_ids
+        .windows(key.len())
+        .position(|window| window == key.as_slice())
+        .unwrap_or_else(|| panic!("no entry for {path}"))
+        + key.len()
+        + 8
+        + 8
+        + 32;
+    &file_ids[at..at + 25]
+}
+
+/// A file moved away while dohc was closed and replaced by a copy with the
+/// same bytes and mtime is a different file. The copy reuses the old hash,
+/// but the record names the copy, not the file that moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_replaced_while_closed_is_remembered_as_itself() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "notes/a.md", b"# A\n");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let identity_of = |path: &str| {
+        let file = std::fs::File::open(scratch.path().join(path)).expect("open");
+        dohc_engine_files::FileIdentity::of_file(&file).expect("identity")
+    };
+
+    let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
+    wait_for_text(&transport, &handle, "notes/a.md", Some("# A\n")).await;
+    close_workspace(&transport, handle, 100).await;
+    let moved = identity_of("notes/a.md");
+
+    let a = scratch.path().join("notes/a.md");
+    let mtime = std::fs::metadata(&a)
+        .and_then(|metadata| metadata.modified())
+        .expect("mtime");
+    std::fs::rename(&a, scratch.path().join("notes/moved.md")).expect("move away");
+    std::fs::write(&a, b"# A\n").expect("copy back");
+    std::fs::File::options()
+        .write(true)
+        .open(&a)
+        .and_then(|file| file.set_modified(mtime))
+        .expect("keep the mtime");
+    let copy = identity_of("notes/a.md");
+    assert_ne!(copy, moved);
+
+    let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut id = 300;
+    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+    close_workspace(&transport, handle, 400).await;
+    let file_ids = std::fs::read(scratch.path().join(FILE_IDS)).expect("file ids");
+    assert_eq!(
+        remembered_identity_bytes(&file_ids, "notes/a.md"),
+        identity_bytes(copy).as_slice()
+    );
+    assert_eq!(
+        remembered_identity_bytes(&file_ids, "notes/moved.md"),
+        identity_bytes(moved).as_slice()
+    );
+}
+
 /// Untouched reopen time with and without the hints file, on a workspace big
 /// enough for the hash to dominate. Prints `STAT_HINTS_REOPEN` lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

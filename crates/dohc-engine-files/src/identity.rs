@@ -83,23 +83,34 @@ impl FileIdentity {
         }
     }
 
+    /// The folder `root` names, in the form [`Self::of_regular_file`] takes
+    /// paths under it: on Windows through any links, as Windows names an
+    /// open handle's path. `None` when it can't be opened.
+    pub(crate) fn resolve_root(root: &std::path::Path) -> Option<std::path::PathBuf> {
+        #[cfg(windows)]
+        {
+            dohc_windows_files::in_place::root(root).ok()
+        }
+        #[cfg(not(windows))]
+        {
+            Some(root.to_path_buf())
+        }
+    }
+
     /// The identity, size and mtime of the regular file at `path`, read
     /// together from its metadata. A link at `path` is not followed and the
-    /// file's content is not opened. `None` for anything but a regular file,
-    /// or when the system cannot give an identity.
+    /// file's content is not opened. On Windows a file reached through a
+    /// link on the way to `path` is refused too, and so is every `path` not
+    /// under a [`Self::resolve_root`] form. `None` for anything but a
+    /// regular file, or when the system cannot give an identity.
     pub(crate) fn of_regular_file(path: &std::path::Path) -> Option<(Self, u64, i64)> {
         #[cfg(windows)]
         let (identity, metadata) = {
-            use std::os::windows::fs::OpenOptionsExt;
             // Opens a symbolic link or junction as itself, which `is_file`
-            // then refuses. A cloud file is a reparse point but no link, and
-            // opening it for its attributes does not download it.
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            let file = std::fs::OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)
-                .ok()?;
+            // then refuses, and refuses a handle that is not at `path`. A
+            // cloud file is a reparse point but no link, and opening it for
+            // its attributes does not download it.
+            let (file, _) = dohc_windows_files::in_place::open_entry(path).ok()?;
             let metadata = file.metadata().ok()?;
             if !metadata.is_file() {
                 return None;
@@ -188,9 +199,9 @@ mod tests {
     #[test]
     fn a_metadata_read_names_a_regular_file_and_a_folder_read_names_the_folder() {
         let scratch = ScratchDir::new_named("file-identity-metadata").unwrap();
-        let root = scratch.path();
+        let root = &FileIdentity::resolve_root(scratch.path()).expect("a root");
         std::fs::create_dir(root.join("folder")).unwrap();
-        let note = root.join("folder/note.md");
+        let note = root.join("folder").join("note.md");
         std::fs::write(&note, b"note").unwrap();
 
         let (read, size, mtime_ms) = FileIdentity::of_regular_file(&note).expect("a regular file");
@@ -222,6 +233,27 @@ mod tests {
             assert_eq!(FileIdentity::of_regular_file(&link), None);
         } else {
             eprintln!("skipped the link: this account cannot create file symlinks");
+        }
+
+        // On Windows neither is a junction on the way to the file, nor a
+        // path not in the form `resolve_root` gives.
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(scratch.path().join("through"))
+                .arg(scratch.path().join("folder"))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+            assert_eq!(
+                FileIdentity::of_regular_file(&root.join("through").join("note.md")),
+                None
+            );
+            let unresolved = scratch.path().join("folder").join("note.md");
+            if unresolved != note {
+                assert_eq!(FileIdentity::of_regular_file(&unresolved), None);
+            }
         }
     }
 }

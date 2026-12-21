@@ -836,19 +836,29 @@ impl ReconcileController {
             .collect()
     }
 
-    /// Read the identity of settled files the manifest names without one,
-    /// at most `limit` files per call, resuming in path order where the last
-    /// call stopped. Each read is of the file's metadata: a link at the path
-    /// is not followed and the content is not opened. The identity is
+    /// Read the identity of each settled file the manifest names, at most
+    /// `limit` files per call, resuming in path order where the last call
+    /// stopped. Each read is of the file's metadata: [`FileIdentity::of_regular_file`]
+    /// follows no link to the file and opens no content. The identity is
     /// recorded only while the file's size and mtime still equal the
-    /// entry's, so the four still describe one observation. After one pass
-    /// through the manifest, later calls do nothing. Returns whether files
-    /// remain.
+    /// entry's, so the four still describe one observation. One recorded
+    /// already is replaced when it names another file, such as a copy put
+    /// back where a moved file was. After one pass through the manifest,
+    /// later calls do nothing. Returns whether files remain.
     ///
-    /// Windows needs this: its folder listing has no file IDs, so a file
-    /// whose hash the opening scan reused from the stat hints gets no
-    /// identity until something reads it.
+    /// Windows needs this: its scan reads no file IDs from the folder
+    /// listing, so a file whose hash the opening scan reused from the stat
+    /// hints keeps the identity remembered with them, or none, until
+    /// something reads it.
     pub fn fill_file_identities(&mut self, root: &Path, limit: usize) -> bool {
+        debug_assert!(limit > 0, "a fill that reads nothing never finishes");
+        if matches!(self.identity_fill, IdentityFill::Done) {
+            return false;
+        }
+        // A root that can't be opened now is tried again on the next call.
+        let Some(root) = FileIdentity::resolve_root(root) else {
+            return true;
+        };
         let from = match std::mem::replace(&mut self.identity_fill, IdentityFill::Done) {
             IdentityFill::Done => return false,
             IdentityFill::Start => std::ops::Bound::Unbounded,
@@ -857,7 +867,7 @@ impl ReconcileController {
         let mut read = 0;
         let mut filled = false;
         for (path, entry) in self.manifest.range_mut(from) {
-            if entry.mtime_ms <= 0 || entry.file_identity.is_some() {
+            if entry.mtime_ms <= 0 {
                 continue;
             }
             if read == limit {
@@ -870,6 +880,7 @@ impl ReconcileController {
             if let Some((identity, size, mtime_ms)) = FileIdentity::of_regular_file(&file)
                 && size == entry.size
                 && mtime_ms == entry.mtime_ms
+                && entry.file_identity != Some(identity)
             {
                 entry.file_identity = Some(identity);
                 filled = true;
@@ -1964,6 +1975,69 @@ mod file_identity_tests {
         assert_eq!(identity(&controller, "unpaired.md"), None);
         let revision = controller.manifest_revision();
         assert!(!controller.fill_file_identities(root, 2));
+        assert_eq!(controller.manifest_revision(), revision);
+    }
+
+    /// A remembered identity is read again too. One that no longer names the
+    /// file at its path, such as a copy put back where a moved file was, is
+    /// replaced while the size and mtime still match; with nothing to
+    /// replace, the revision stays.
+    #[test]
+    fn the_fill_replaces_a_remembered_identity_that_names_another_file() {
+        let scratch = ScratchDir::new_named("identity-refill").unwrap();
+        let root = scratch.path();
+        for name in ["copy.md", "edited.md", "kept.md", "moved.md"] {
+            write_backdated(root, name, name.as_bytes());
+        }
+        let moved = identity_on_disk(root, "moved.md");
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ScanOutcome::Completed(listing) =
+            scanner.scan(root, &CancellationToken::new()).unwrap()
+        else {
+            panic!("scan cancelled");
+        };
+        let seed = |stale: bool| {
+            ScanManifest::from_entries(listing.files.iter().map(|file| {
+                let identity = identity_on_disk(root, &file.path);
+                (
+                    file.path.clone(),
+                    ManifestEntry {
+                        size: file.size,
+                        sha256: file.sha256.clone(),
+                        mtime_ms: file.mtime_ms,
+                        file_identity: match file.path.as_str() {
+                            "copy.md" | "edited.md" if stale => moved,
+                            _ => identity,
+                        },
+                    },
+                )
+            }))
+        };
+        let mut controller = ReconcileController::rehydrated(seed(true), ScanGeneration(1));
+        std::fs::write(root.join("edited.md"), b"edited since the scan").unwrap();
+        let identity = |controller: &ReconcileController, path: &str| {
+            controller.manifest.get(path).unwrap().file_identity
+        };
+
+        let revision = controller.manifest_revision();
+        assert!(!controller.fill_file_identities(root, 10));
+        assert_ne!(controller.manifest_revision(), revision);
+        assert_eq!(
+            identity(&controller, "copy.md"),
+            identity_on_disk(root, "copy.md")
+        );
+        assert_ne!(identity(&controller, "copy.md"), moved);
+        assert_eq!(
+            identity(&controller, "kept.md"),
+            identity_on_disk(root, "kept.md")
+        );
+        assert_eq!(identity(&controller, "moved.md"), moved);
+        // Edited since: left for the next scan, which reads it again.
+        assert_eq!(identity(&controller, "edited.md"), moved);
+
+        let mut controller = ReconcileController::rehydrated(seed(false), ScanGeneration(1));
+        let revision = controller.manifest_revision();
+        assert!(!controller.fill_file_identities(root, 10));
         assert_eq!(controller.manifest_revision(), revision);
     }
 }

@@ -684,9 +684,9 @@ const QUARANTINE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from
 /// hints changed, so a short session still leaves them for the next open.
 const STAT_HINTS_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How many files a converged pass reads the identity of, on Windows, while
-/// the manifest names settled files without one. Each read opens a file's
-/// attributes only.
+/// How many files a converged pass reads the identity of, on Windows, until
+/// every settled file the manifest names has been read once since the layer
+/// started. Each read opens a file's attributes only.
 const IDENTITY_FILL_BATCH: usize = 256;
 
 /// How long to wait before the next files-layer start attempt, given the
@@ -1710,7 +1710,7 @@ async fn manifest_seed(
         let file_identity = hints.and_then(|hints| {
             hints
                 .file_ids
-                .seed_identity(&entry.path, size, mtime_ms, &sha256)
+                .remembered_identity(&entry.path, size, mtime_ms, &sha256)
         });
         (
             entry.path,
@@ -2437,13 +2437,22 @@ impl RealEnv {
             .or_else(|| {
                 crate::capture_file_ids::encode(&workspace_id, root_identity, &FileIds::default())
             });
+            // A failure here leaves the stat hints written: the next write
+            // tries the file ids again.
             let file_ids_digest = match encoded_ids {
                 Some(encoded) => {
                     let file_ids_digest = digest_of(&encoded);
-                    if file_ids_digest.is_none() || file_ids_digest != file_ids_on_disk {
-                        write_file_ids(location.folder(), &encoded)?;
+                    if file_ids_digest.is_some() && file_ids_digest == file_ids_on_disk {
+                        file_ids_digest
+                    } else {
+                        match write_file_ids(location.folder(), &encoded) {
+                            Ok(()) => file_ids_digest,
+                            Err(error) => {
+                                eprintln!("engine: could not write capture file ids: {error}");
+                                None
+                            }
+                        }
                     }
-                    file_ids_digest
                 }
                 None => file_ids_on_disk,
             };
@@ -3066,10 +3075,13 @@ impl DriverEnv for RealEnv {
             .await;
         drop(_apply_guard);
         drop(_links_hold);
-        // Windows lists no file IDs, so a file whose hash the opening scan
-        // reused has none until this reads it, a batch per converged pass.
+        // The Windows scan reads no file IDs from its folder listing, so a
+        // file whose hash the opening scan reused keeps the identity it was
+        // remembered with, or none, until this reads it again, a batch per
+        // converged pass. A root with no identity keeps no file ids.
         if cfg!(windows)
             && tick == TickIo::Converged
+            && self.stat_hints.root_identity.is_some()
             && !self.stat_hints.identities_filled
             && let Ok(remaining) = files.fill_file_identities(IDENTITY_FILL_BATCH).await
         {
