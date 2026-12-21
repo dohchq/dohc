@@ -25,6 +25,8 @@ import {
   readOwnedLocalState,
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
+import { canOpenWithoutStore } from "./collectionsHolder";
+import { recordJoined } from "./syncHistory";
 import { createTestScratch } from "./testTemp";
 
 const ownedLocalStateDir = (rootPath: string) => readOwnedLocalState(rootPath, async (dir) => dir);
@@ -89,6 +91,56 @@ async function refusal(promise: Promise<unknown>) {
   expect(error).toBeInstanceOf(LocalStateUnavailableError);
   return (error as LocalStateUnavailableError).refusal;
 }
+
+describe("an older home with no list storage or staged app decisions", () => {
+  it("checks without creating files and refuses a joined home or a holder", async () => {
+    const { workspace, open } = await engine();
+    await open();
+    const check = () => canOpenWithoutStore(workspace.rootPath, workspace.workspaceId);
+    const metadata = join(workspace.rootPath, ".dohc");
+    const before = await readdir(metadata, { recursive: true });
+    expect(await check()).toBe(true);
+    expect(await readdir(metadata, { recursive: true })).toEqual(before);
+    await writeFile(join(metadata, "collections.json"), "invalid");
+    expect(await check()).toBe(false);
+    await rm(join(metadata, "collections.json"));
+    await recordJoined(workspace.rootPath);
+    expect(await check()).toBe(false);
+  });
+  it.each(["local/datasets", "datasets", "local/staged-apps"])(
+    "blocks every remnant in %s",
+    async (folder) => {
+      const { workspace, open } = await engine();
+      await open();
+      const check = () => canOpenWithoutStore(workspace.rootPath, workspace.workspaceId);
+      const directory = join(workspace.rootPath, ".dohc", folder);
+      await mkdir(directory, { mode: 0o700 });
+      expect(await check()).toBe(true);
+      for (const name of [
+        "state.sqlite",
+        "state.sqlite-wal",
+        "state.sqlite-shm",
+        "state.sqlite-journal",
+        "state.sqlite.moving",
+        "state.sqlite.moving-wal",
+        "unknown",
+      ]) {
+        const file = join(directory, name);
+        await writeFile(file, "kept");
+        expect(await check(), name).toBe(false);
+        expect(await readFile(file, "utf8")).toBe("kept");
+        await rm(file);
+      }
+      await rm(directory, { recursive: true });
+      await writeFile(directory, "not a folder");
+      expect(await check()).toBe(false);
+      await rm(directory);
+      const outside = await createTestScratch("dohc-outside-");
+      await symlink(outside, directory, "dir");
+      expect(await check()).toBe(false);
+    },
+  );
+});
 
 describe("this computer's .dohc/local", () => {
   it("refuses a writer until this workspace's engine open finished, and creates nothing", async () => {

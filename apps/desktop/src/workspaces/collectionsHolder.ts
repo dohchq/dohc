@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { readOwnedLocalStateFolder } from "./workspaceLocalState";
+import { dirname, join, resolve } from "node:path";
 import {
   DOHC_COLLECTIONS_GUARD,
   DOHC_METADATA_GUARD,
@@ -248,6 +249,37 @@ export function holderWork<T>(workspaceId: string, work: () => Promise<T>): Prom
     if (queues.get(workspaceId) === settled) queues.delete(workspaceId);
   });
   return run;
+}
+
+/** An older home may show a temporary app only if there is no storage decision to bypass.
+ * Even an interrupted store move or an unreadable staged review prevents that conclusion. */
+export function canOpenWithoutStore(rootPath: string, workspaceId: string): Promise<boolean> {
+  return holderWork(workspaceId, async () => {
+    if (
+      (await readRecord(rootPath, workspaceId)).kind !== "absent" ||
+      (await joinedThroughServer(rootPath))
+    )
+      return false;
+    const empty = async (dir: string | null) =>
+      dir === null || (dir !== "unusable" && (await readdir(dir)).length === 0);
+    if (
+      !(await readOwnedLocalStateFolder(rootPath, "datasets", empty)) ||
+      !(await readOwnedLocalStateFolder(rootPath, "staged-apps", empty))
+    )
+      return false;
+    const old = dirname(join(rootPath, OLD_STORE_PATH));
+    const stats = await lstat(old).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    return (
+      !stats ||
+      (stats.isDirectory() &&
+        !stats.isSymbolicLink() &&
+        resolve(await realpath(old)) === resolve(old) &&
+        (await empty(old)))
+    );
+  }).catch(() => false);
 }
 
 const present = (path: string) =>
