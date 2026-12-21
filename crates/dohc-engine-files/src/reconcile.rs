@@ -18,7 +18,7 @@
 use crate::diff::{ManifestEntry, ScanDiff, ScanManifest, diff_scans, gone_untracked};
 use crate::error::FilesError;
 use crate::identity::FileIdentity;
-use crate::scan::{FileEntry, ScanListing, ScanOutcome, Scanner};
+use crate::scan::{FileEntry, ScanListing, ScanOutcome, Scanner, ScopedScanOutcome};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
@@ -730,7 +730,15 @@ pub struct ReconcileController {
     generation: ScanGeneration,
     dirty: bool,
     dirty_epoch: u64,
+    full_dirty: bool,
+    full_dirty_epoch: u64,
+    dirty_paths: BTreeMap<String, u64>,
+    has_completed_full_baseline: bool,
+    has_hard_linked_files: bool,
     outstanding: bool,
+    outstanding_scoped: bool,
+    scoped_scans: u64,
+    full_scans: u64,
     degraded_signature: Option<u64>,
     degraded_epoch: u64,
     identical_degraded_count: usize,
@@ -742,6 +750,18 @@ pub struct ReconcileController {
     /// Acknowledged non-owned paths still too large for either capture format.
     /// Never persisted or used as a source of content or stat hints.
     oversized: BTreeSet<String>,
+    /// Folded collision keys across `manifest`, `retire_candidates`, and
+    /// `oversized`, refcounted so scoped checks catch case/NFC variants in O(1).
+    collision_counts: BTreeMap<String, usize>,
+    /// Folded ancestor folder keys across `manifest`, `retire_candidates`, and
+    /// `oversized`, refcounted so folder renames/deletes escalate in O(1).
+    folder_collision_counts: BTreeMap<String, usize>,
+    /// Tracked non-marker manifest paths with `mtime_ms == 0` that have not yet
+    /// survived a post-fence full scan.
+    unpaired_paths: BTreeSet<String>,
+    /// Timestamp when the most recent full scan started, used to know when the
+    /// 2 s racy-write fence has elapsed for settling >64 freshly unpaired files.
+    last_full_scan_started_ms: i64,
     /// Moves whenever an entry's (size, sha256, mtime, file identity) may
     /// have changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
@@ -787,13 +807,25 @@ impl ReconcileController {
             generation: ScanGeneration::default(),
             dirty: true,
             dirty_epoch: 1,
+            full_dirty: true,
+            full_dirty_epoch: 1,
+            dirty_paths: BTreeMap::new(),
+            has_completed_full_baseline: false,
+            has_hard_linked_files: false,
             outstanding: false,
+            outstanding_scoped: false,
+            scoped_scans: 0,
+            full_scans: 0,
             degraded_signature: None,
             degraded_epoch: 0,
             identical_degraded_count: 0,
             quarantined_paths: Vec::new(),
             deferred_paths: Vec::new(),
             retire_candidates: BTreeSet::new(),
+            collision_counts: BTreeMap::new(),
+            folder_collision_counts: BTreeMap::new(),
+            unpaired_paths: BTreeSet::new(),
+            last_full_scan_started_ms: 0,
             manifest_revision: 0,
             identity_fill: IdentityFill::Start,
         }
@@ -824,22 +856,46 @@ impl ReconcileController {
     /// primitive.
     pub fn rehydrated(mut manifest: ScanManifest, generation: ScanGeneration) -> Self {
         manifest.drop_excluded();
-        ReconcileController {
+        let mut controller = ReconcileController {
             manifest,
             generation,
             oversized: BTreeSet::new(),
             dirty: true,
             dirty_epoch: 1,
+            full_dirty: true,
+            full_dirty_epoch: 1,
+            dirty_paths: BTreeMap::new(),
+            has_completed_full_baseline: false,
+            has_hard_linked_files: false,
             outstanding: false,
+            outstanding_scoped: false,
+            scoped_scans: 0,
+            full_scans: 0,
             degraded_signature: None,
             degraded_epoch: 0,
             identical_degraded_count: 0,
             quarantined_paths: Vec::new(),
             deferred_paths: Vec::new(),
             retire_candidates: BTreeSet::new(),
+            collision_counts: BTreeMap::new(),
+            folder_collision_counts: BTreeMap::new(),
+            unpaired_paths: BTreeSet::new(),
+            last_full_scan_started_ms: 0,
             manifest_revision: 0,
             identity_fill: IdentityFill::Start,
+        };
+        let seeded: Vec<(String, bool)> = controller
+            .manifest
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.mtime_ms == 0 && !is_access_marker(path)))
+            .collect();
+        for (path, unpaired) in seeded {
+            controller.track_collision_path(&path);
+            if unpaired {
+                controller.unpaired_paths.insert(path);
+            }
         }
+        controller
     }
 
     /// The current committed generation.
@@ -855,6 +911,16 @@ impl ReconcileController {
     /// Number of files in the last committed manifest.
     pub fn tracked_len(&self) -> usize {
         self.manifest.len()
+    }
+
+    /// Number of scoped single-link regular-file scans prepared by this controller.
+    pub fn scoped_scan_count(&self) -> u64 {
+        self.scoped_scans
+    }
+
+    /// Number of full workspace scans prepared by this controller.
+    pub fn full_scan_count(&self) -> u64 {
+        self.full_scans
     }
 
     /// The revision of the manifest's stat pairings. See [`Self::stat_hints`].
@@ -955,8 +1021,135 @@ impl ReconcileController {
     /// Coalesces: repeated calls collapse to one pending rescan. Never drops
     /// evidence of a change: the flag is cleared only by a completed apply/ack.
     pub fn mark_dirty(&mut self) {
-        self.dirty = true;
         self.dirty_epoch = self.dirty_epoch.saturating_add(1);
+        self.full_dirty = true;
+        self.full_dirty_epoch = self.dirty_epoch;
+        self.dirty_paths.clear();
+        self.dirty = true;
+    }
+
+    /// Record a bounded set of workspace-relative path hints for scoped
+    /// reconciliation. Always advances `dirty_epoch` and overwrites each path's
+    /// epoch so a hint arriving during apply cannot be cleared by the older
+    /// plan's acknowledgement. Exceeding [`crate::watch::MAX_SCOPED_WATCH_HINTS`]
+    /// promotes cleanly to a full dirty rescan.
+    pub fn mark_paths_dirty(&mut self, paths: impl IntoIterator<Item = String>) {
+        let mut any = false;
+        let mut promoted = false;
+        let next_epoch = self.dirty_epoch.saturating_add(1);
+        for path in paths {
+            if path.is_empty() {
+                continue;
+            }
+            any = true;
+            if promoted {
+                continue;
+            }
+            if !self.dirty_paths.contains_key(&path)
+                && self.dirty_paths.len() >= crate::watch::MAX_SCOPED_WATCH_HINTS
+            {
+                promoted = true;
+                continue;
+            }
+            self.dirty_paths.insert(path, next_epoch);
+        }
+        if !any {
+            return;
+        }
+        self.dirty_epoch = next_epoch;
+        if promoted {
+            self.full_dirty = true;
+            self.full_dirty_epoch = self.dirty_epoch;
+            self.dirty_paths.clear();
+        }
+        self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
+    }
+
+    fn track_collision_path(&mut self, path: &str) {
+        *self
+            .collision_counts
+            .entry(crate::floor::path_collision_key(path))
+            .or_insert(0) += 1;
+        for (index, _) in path.match_indices('/') {
+            let ancestor = &path[..index];
+            *self
+                .folder_collision_counts
+                .entry(crate::floor::path_collision_key(ancestor))
+                .or_insert(0) += 1;
+        }
+    }
+
+    fn untrack_collision_path(&mut self, path: &str) {
+        let key = crate::floor::path_collision_key(path);
+        if let Some(count) = self.collision_counts.get_mut(&key) {
+            if *count <= 1 {
+                self.collision_counts.remove(&key);
+            } else {
+                *count -= 1;
+            }
+        }
+        for (index, _) in path.match_indices('/') {
+            let ancestor_key = crate::floor::path_collision_key(&path[..index]);
+            if let Some(count) = self.folder_collision_counts.get_mut(&ancestor_key) {
+                if *count <= 1 {
+                    self.folder_collision_counts.remove(&ancestor_key);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+
+    fn insert_manifest(&mut self, path: String, entry: ManifestEntry) {
+        let was_present = self.manifest.get(&path).is_some();
+        let unpaired = entry.mtime_ms == 0 && !is_access_marker(&path);
+        self.manifest.insert(path.clone(), entry);
+        if !was_present {
+            self.track_collision_path(&path);
+        }
+        if unpaired {
+            self.unpaired_paths.insert(path);
+        } else {
+            self.unpaired_paths.remove(&path);
+        }
+    }
+
+    fn remove_manifest(&mut self, path: &str) {
+        if self.manifest.remove(path).is_some() {
+            self.untrack_collision_path(path);
+            self.unpaired_paths.remove(path);
+        }
+    }
+
+    fn insert_retire_candidate(&mut self, path: String) -> bool {
+        if self.retire_candidates.insert(path.clone()) {
+            self.track_collision_path(&path);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn remove_retire_candidate(&mut self, path: &str) {
+        if self.retire_candidates.remove(path) {
+            self.untrack_collision_path(path);
+        }
+    }
+
+    fn insert_oversized(&mut self, path: String) {
+        if self.oversized.insert(path.clone()) {
+            self.track_collision_path(&path);
+        }
+    }
+
+    fn replace_oversized(&mut self, next: BTreeSet<String>) {
+        let old = std::mem::take(&mut self.oversized);
+        for path in old {
+            self.untrack_collision_path(&path);
+        }
+        for path in next {
+            self.insert_oversized(path);
+        }
     }
 
     /// Offer paths whose record may exist, such as a document a session
@@ -979,21 +1172,32 @@ impl ReconcileController {
                     fresh.insert(crate::floor::path_collision_key(&path));
                 }
             }
-            self.retire_candidates.insert(path);
+            self.insert_retire_candidate(path);
         }
-        self.recheck_spellings(&fresh);
-        if offered {
+        let removed_oversized = self.recheck_spellings(&fresh);
+        if offered || removed_oversized {
             self.mark_dirty();
         }
     }
 
     // A session can release an old spelling after the destination settled.
     // Its retire needs the real destination hash, including on every retry.
-    fn recheck_spellings(&mut self, keys: &BTreeSet<String>) {
-        if !keys.is_empty() {
-            self.oversized
-                .retain(|path| !keys.contains(&crate::floor::path_collision_key(path)));
+    fn recheck_spellings(&mut self, keys: &BTreeSet<String>) -> bool {
+        if keys.is_empty() {
+            return false;
         }
+        let to_remove: Vec<String> = self
+            .oversized
+            .iter()
+            .filter(|path| keys.contains(&crate::floor::path_collision_key(path)))
+            .cloned()
+            .collect();
+        for path in &to_remove {
+            if self.oversized.remove(path) {
+                self.untrack_collision_path(path);
+            }
+        }
+        !to_remove.is_empty()
     }
 
     /// Prepare a full reconcile: scan `root` and diff against the last
@@ -1020,22 +1224,36 @@ impl ReconcileController {
             return Err(FilesError::StaleReconcilePlan);
         }
         let scan_started_ms = now_ms();
-        let mut listing =
-            match scanner.scan_for_capture(root, &self.manifest, &self.oversized, token)? {
-                // Cancelled mid-scan: commit nothing. Dirty and generation stay put
-                // — the state is consistent and the work is resumable.
-                ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
-                ScanOutcome::Completed(listing) => listing,
-            };
+        let (outcome, has_hard_linked_files) = scanner.scan_for_capture_with_link_flag(
+            root,
+            &self.manifest,
+            &self.oversized,
+            token,
+        )?;
+        let mut listing = match outcome {
+            // Cancelled mid-scan: commit nothing. Dirty and generation stay put
+            // — the state is consistent and the work is resumable.
+            ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
+            ScanOutcome::Completed(listing) => listing,
+        };
+        self.has_hard_linked_files = has_hard_linked_files;
+        let fence_elapsed_since_prev_full = self.has_completed_full_baseline
+            && self.last_full_scan_started_ms != 0
+            && self
+                .last_full_scan_started_ms
+                .saturating_add(MTIME_GRANULARITY_MARGIN_MS)
+                <= scan_started_ms;
+        self.last_full_scan_started_ms = scan_started_ms;
 
         // Forget absences, failures, evictions and size transitions. Only
         // this scan's skipped paths plus new acknowledgements can survive.
-        self.oversized = listing
+        let next_oversized: BTreeSet<String> = listing
             .skipped
             .iter()
             .filter(|entry| entry.reason == crate::SkipReason::Unowned)
             .map(|entry| entry.path.clone())
             .collect();
+        self.replace_oversized(next_oversized);
 
         // Clamp every observed mtime to what the manifest may pair with this
         // scan's hashes ([`recordable_mtime_ms`], the racy-write fence).
@@ -1066,8 +1284,19 @@ impl ReconcileController {
             {
                 entry.mtime_ms = file.mtime_ms;
                 entry.file_identity = file.file_identity;
+                if file.mtime_ms == 0 && !is_access_marker(&file.path) {
+                    self.unpaired_paths.insert(file.path.clone());
+                } else {
+                    self.unpaired_paths.remove(&file.path);
+                }
                 self.manifest_revision = self.manifest_revision.wrapping_add(1);
             }
+        }
+        // Any entry still unpaired after a full scan past the 2 s racy fence
+        // (e.g. future-dated or evicted) is retired from the scoped refresh set
+        // so it cannot cause repeated full scans or wasted scoped reads.
+        if fence_elapsed_since_prev_full {
+            self.unpaired_paths.clear();
         }
 
         let scan_degraded = listing.degraded();
@@ -1130,6 +1359,8 @@ impl ReconcileController {
         );
         plan.removed_sha256 = removed_sha256;
         self.outstanding = true;
+        self.outstanding_scoped = false;
+        self.full_scans = self.full_scans.saturating_add(1);
         Ok(ReconcileRun::Completed(Box::new(plan)))
     }
 
@@ -1144,7 +1375,156 @@ impl ReconcileController {
         if !self.dirty {
             return Ok(ReconcileRun::Converged);
         }
+        let scoped_eligible = !self.full_dirty
+            && !self.dirty_paths.is_empty()
+            && self.dirty_paths.len() <= crate::watch::MAX_SCOPED_WATCH_HINTS
+            && self.has_completed_full_baseline
+            && !self.has_hard_linked_files
+            && self.deferred_paths.is_empty()
+            && self.quarantined_paths.is_empty()
+            && self.degraded_signature.is_none()
+            && !scanner.has_fixed_paths()
+            && !scanner.has_io_faults();
+        if scoped_eligible {
+            match self.try_reconcile_scoped(scanner, root, token)? {
+                ScopedReconcileAttempt::Completed(plan) => {
+                    return Ok(ReconcileRun::Completed(plan));
+                }
+                ScopedReconcileAttempt::Cancelled => return Ok(ReconcileRun::Cancelled),
+                ScopedReconcileAttempt::EscalateToFull => {}
+            }
+        }
         self.reconcile(scanner, root, token)
+    }
+
+    fn try_reconcile_scoped(
+        &mut self,
+        scanner: &Scanner,
+        root: &Path,
+        token: &CancellationToken,
+    ) -> Result<ScopedReconcileAttempt, FilesError> {
+        if self.outstanding {
+            return Err(FilesError::StaleReconcilePlan);
+        }
+        let mut tracked_paths = Vec::with_capacity(self.dirty_paths.len());
+        let mut excluded_paths = Vec::new();
+        for path in self.dirty_paths.keys() {
+            if !is_valid_scoped_hint(path) || is_access_marker(path) {
+                return Ok(ScopedReconcileAttempt::EscalateToFull);
+            }
+            let folded = crate::floor::path_collision_key(path);
+            if self.folder_collision_counts.contains_key(&folded) {
+                return Ok(ScopedReconcileAttempt::EscalateToFull);
+            }
+            if self.manifest.get(path).is_some() {
+                tracked_paths.push(path.clone());
+            } else if self.retire_candidates.contains(path)
+                || self.oversized.contains(path)
+                || self.collision_counts.contains_key(&folded)
+            {
+                return Ok(ScopedReconcileAttempt::EscalateToFull);
+            } else if crate::floor::is_excluded_file(path) {
+                excluded_paths.push(path.clone());
+            } else {
+                // Any untracked non-excluded file is a potential addition or rename.
+                return Ok(ScopedReconcileAttempt::EscalateToFull);
+            }
+        }
+
+        let scan_started_ms = now_ms();
+        let tracked_set: BTreeSet<&str> = tracked_paths.iter().map(String::as_str).collect();
+        let mut extra_unpaired: Vec<String> = self
+            .unpaired_paths
+            .iter()
+            .filter(|path| !tracked_set.contains(path.as_str()))
+            .cloned()
+            .collect();
+        if tracked_paths.len() + extra_unpaired.len() > crate::watch::MAX_SCOPED_WATCH_HINTS {
+            let fence_elapsed = self.last_full_scan_started_ms != 0
+                && self
+                    .last_full_scan_started_ms
+                    .saturating_add(MTIME_GRANULARITY_MARGIN_MS)
+                    <= scan_started_ms;
+            if fence_elapsed {
+                return Ok(ScopedReconcileAttempt::EscalateToFull);
+            }
+            extra_unpaired
+                .truncate(crate::watch::MAX_SCOPED_WATCH_HINTS.saturating_sub(tracked_paths.len()));
+        }
+
+        let mut listing = match scanner.scan_scoped_existing_for_capture(
+            root,
+            &self.manifest,
+            &tracked_paths,
+            &extra_unpaired,
+            &excluded_paths,
+            token,
+        )? {
+            ScopedScanOutcome::Cancelled => return Ok(ScopedReconcileAttempt::Cancelled),
+            ScopedScanOutcome::EscalateToFull => return Ok(ScopedReconcileAttempt::EscalateToFull),
+            ScopedScanOutcome::Completed(listing) => listing,
+        };
+
+        for file in &mut listing.files {
+            file.mtime_ms = recordable_mtime_ms(file.mtime_ms, scan_started_ms);
+            if file.mtime_ms == 0 {
+                file.file_identity = None;
+            }
+        }
+
+        let mut changed = Vec::new();
+        for file in listing.files {
+            if let Some(entry) = self.manifest.entry_mut(&file.path) {
+                if entry.size == file.size && entry.sha256 == file.sha256 {
+                    if entry.mtime_ms != file.mtime_ms || entry.file_identity != file.file_identity
+                    {
+                        entry.mtime_ms = file.mtime_ms;
+                        entry.file_identity = file.file_identity;
+                        if file.mtime_ms == 0 && !is_access_marker(&file.path) {
+                            self.unpaired_paths.insert(file.path.clone());
+                        } else {
+                            self.unpaired_paths.remove(&file.path);
+                        }
+                        self.manifest_revision = self.manifest_revision.wrapping_add(1);
+                    }
+                } else {
+                    changed.push(file);
+                }
+            }
+        }
+
+        if changed.len() > scanner.bounds().max_diff_entries {
+            return Err(FilesError::DiffTooLarge {
+                cap: scanner.bounds().max_diff_entries,
+            });
+        }
+
+        let diff = ScanDiff {
+            added: Vec::new(),
+            changed,
+            removed: Vec::new(),
+            retained_unread: Vec::new(),
+            unconfirmed_removed: Vec::new(),
+        };
+        let from = self.generation;
+        let to = from.next();
+        let prepared_from_dirty = self.dirty;
+        let dirty_epoch = self.dirty_epoch;
+        let plan = ReconcilePlan::from_diff(
+            diff,
+            |_| None,
+            BTreeMap::new(),
+            from,
+            to,
+            prepared_from_dirty,
+            dirty_epoch,
+            false,
+            Vec::new(),
+        );
+        self.outstanding = true;
+        self.outstanding_scoped = true;
+        self.scoped_scans = self.scoped_scans.saturating_add(1);
+        Ok(ScopedReconcileAttempt::Completed(Box::new(plan)))
     }
 
     /// Advance the manifest only for acknowledged paths. Called by the capture
@@ -1169,10 +1549,12 @@ impl ReconcileController {
             && result.not_owned_paths.is_empty()
             && result.deferred_paths.is_empty()
         {
+            let was_scoped = self.outstanding_scoped;
             self.generation = plan.to_generation;
             self.outstanding = false;
+            self.outstanding_scoped = false;
             self.deferred_paths = result.deferred_paths.clone();
-            self.update_degraded_retry_state(plan, &result.failed_applies);
+            self.update_degraded_retry_state(plan, &result.failed_applies, was_scoped);
             return Ok(());
         }
         let applied: BTreeSet<&str> = result.applied_paths.iter().map(String::as_str).collect();
@@ -1216,8 +1598,6 @@ impl ReconcileController {
                 });
             }
         }
-        let next = &mut self.manifest;
-        let retire_candidates = &mut self.retire_candidates;
         for op in &plan.ops {
             if let Some(held) = held.get(op.path()) {
                 let CaptureOp::Ingest {
@@ -1235,7 +1615,7 @@ impl ReconcileController {
                 } else {
                     (0, None)
                 };
-                next.insert(
+                self.insert_manifest(
                     held.path.clone(),
                     ManifestEntry {
                         size: held.size,
@@ -1247,12 +1627,12 @@ impl ReconcileController {
                 continue;
             }
             if not_owned.contains(op.path()) {
-                next.remove(op.path());
+                self.remove_manifest(op.path());
                 if let CaptureOp::Ingest { path, size, .. } = op
                     && crate::bounds::exceeds_capture_caps(*size)
                     && !is_access_marker(path)
                 {
-                    self.oversized.insert(path.clone());
+                    self.insert_oversized(path.clone());
                 }
                 continue;
             }
@@ -1265,11 +1645,11 @@ impl ReconcileController {
                 // A deferred retire with no entry, as for a file deleted
                 // before capture recorded it, waits as a retire candidate.
                 if deferred_retires.contains(op.path()) {
-                    if next.get(op.path()).is_none() {
-                        retire_candidates.insert(op.path().to_owned());
+                    if self.manifest.get(op.path()).is_none() {
+                        self.insert_retire_candidate(op.path().to_owned());
                     }
                 } else if !deferred_writes.contains(op.path()) {
-                    next.remove(op.path());
+                    self.remove_manifest(op.path());
                 }
                 continue;
             }
@@ -1302,7 +1682,7 @@ impl ReconcileController {
                     } else {
                         (0, None)
                     };
-                    next.insert(
+                    self.insert_manifest(
                         path.clone(),
                         ManifestEntry {
                             size: *size,
@@ -1313,8 +1693,8 @@ impl ReconcileController {
                     );
                 }
                 CaptureOp::Retire { path } => {
-                    next.remove(path);
-                    retire_candidates.remove(path);
+                    self.remove_manifest(path);
+                    self.remove_retire_candidate(path);
                 }
             }
         }
@@ -1325,7 +1705,7 @@ impl ReconcileController {
         // is still tracked at content whose head has just been deleted — so a
         // later policy widen would diff clean and never re-ingest it.
         for path in &result.not_owned_paths {
-            next.remove(path);
+            self.remove_manifest(path);
         }
         if !self.oversized.is_empty() {
             let retry = plan
@@ -1337,11 +1717,13 @@ impl ReconcileController {
                 .collect();
             self.recheck_spellings(&retry);
         }
+        let was_scoped = self.outstanding_scoped;
         self.manifest_revision = self.manifest_revision.wrapping_add(1);
         self.generation = plan.to_generation;
         self.outstanding = false;
+        self.outstanding_scoped = false;
         self.deferred_paths = result.deferred_paths.clone();
-        self.update_degraded_retry_state(plan, &result.failed_applies);
+        self.update_degraded_retry_state(plan, &result.failed_applies, was_scoped);
         Ok(())
     }
 
@@ -1356,12 +1738,17 @@ impl ReconcileController {
         }
         if self.outstanding && generation_matches && !epoch_matches {
             self.outstanding = false;
+            self.outstanding_scoped = false;
         }
         Err(FilesError::StaleReconcilePlan)
     }
 
-    fn update_degraded_retry_state(&mut self, plan: &ReconcilePlan, failed_applies: &[String]) {
-        let newer_signal = self.dirty_epoch != plan.dirty_epoch;
+    fn update_degraded_retry_state(
+        &mut self,
+        plan: &ReconcilePlan,
+        failed_applies: &[String],
+        was_scoped: bool,
+    ) {
         let mut degraded_paths = plan.degraded_paths.clone();
         degraded_paths.extend(failed_applies.iter().cloned());
         degraded_paths.sort();
@@ -1372,7 +1759,13 @@ impl ReconcileController {
             self.degraded_epoch = 0;
             self.identical_degraded_count = 0;
             self.quarantined_paths.clear();
-            self.dirty = newer_signal;
+            if !was_scoped {
+                self.has_completed_full_baseline = true;
+            }
+            self.full_dirty = self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch;
+            self.dirty_paths
+                .retain(|_, epoch| *epoch > plan.dirty_epoch);
+            self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
             return;
         }
 
@@ -1386,8 +1779,34 @@ impl ReconcileController {
         }
         degraded_paths.truncate(MAX_QUARANTINED_PATHS);
         self.quarantined_paths = degraded_paths;
-        self.dirty = newer_signal || self.identical_degraded_count < DEGRADED_RESCAN_BACKOFF;
+        self.dirty_paths
+            .retain(|_, epoch| *epoch > plan.dirty_epoch);
+        self.full_dirty = (self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch)
+            || self.identical_degraded_count < DEGRADED_RESCAN_BACKOFF;
+        self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
     }
+}
+
+enum ScopedReconcileAttempt {
+    Completed(Box<ReconcilePlan>),
+    EscalateToFull,
+    Cancelled,
+}
+
+fn is_valid_scoped_hint(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
+            return false;
+        }
+        #[cfg(windows)]
+        if segment.contains('~') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Worst-case filesystem mtime granularity: exFAT/FAT truncate mtimes to 2s
@@ -2207,5 +2626,349 @@ mod stored_name_tests {
     #[test]
     fn two_names_that_could_be_the_entry_are_an_error_not_a_guess() {
         among("NOTES~1.MD", &["a.md", "b.md"], &["a.md", "b.md"]).unwrap_err();
+    }
+}
+
+#[cfg(test)]
+mod scoped_reconcile_tests {
+    use super::*;
+    use crate::bounds::ScanBounds;
+    use crate::capture::{CaptureApplyResult, CapturedIngest};
+    use dohc_test_scratch::ScratchDir;
+
+    fn ack_all_applied(plan: &ReconcilePlan) -> CaptureApplyResult {
+        let mut applied_paths = Vec::new();
+        let mut captured = Vec::new();
+        for op in &plan.ops {
+            applied_paths.push(op.path().to_owned());
+            if let CaptureOp::Ingest {
+                path, size, sha256, ..
+            } = op
+            {
+                captured.push(CapturedIngest {
+                    path: path.clone(),
+                    size: *size,
+                    sha256: sha256.clone(),
+                });
+            }
+        }
+        CaptureApplyResult {
+            applied_paths,
+            captured,
+            not_owned_paths: Vec::new(),
+            failed_applies: Vec::new(),
+            deferred_paths: Vec::new(),
+            deferred_retires: Vec::new(),
+            deferred_writes: Vec::new(),
+            held_observations: Vec::new(),
+            crashed_after_durable_boundary: None,
+            degraded: false,
+        }
+    }
+
+    #[test]
+    fn scoped_edit_matches_full_scan_and_preserves_same_path_epoch_during_apply() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-edit").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("notes/sub")).unwrap();
+        std::fs::write(root.join("notes/sub/a.md"), b"alpha-v1").unwrap();
+        std::fs::write(root.join("notes/sub/b.md"), b"beta-v1").unwrap();
+
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut scoped = ReconcileController::new();
+        let mut full = ReconcileController::new();
+
+        // Mandatory initial full baseline.
+        let ReconcileRun::Completed(p_scoped) =
+            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
+        else {
+            panic!("expected baseline");
+        };
+        scoped
+            .acknowledge_capture(&p_scoped, &ack_all_applied(&p_scoped))
+            .unwrap();
+        let ReconcileRun::Completed(p_full) = full.reconcile(&scanner, root, &token).unwrap()
+        else {
+            panic!("expected full baseline");
+        };
+        full.acknowledge_capture(&p_full, &ack_all_applied(&p_full))
+            .unwrap();
+        assert_eq!(scoped.full_scan_count(), 1);
+        assert_eq!(scoped.scoped_scan_count(), 0);
+
+        // Edit one nested tracked file and hint only that path.
+        std::fs::write(root.join("notes/sub/b.md"), b"beta-v2-changed").unwrap();
+        scoped.mark_paths_dirty(["notes/sub/b.md".to_owned()]);
+        let ReconcileRun::Completed(scoped_plan) =
+            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
+        else {
+            panic!("expected scoped plan");
+        };
+        assert_eq!(scoped.scoped_scan_count(), 1);
+        assert_eq!(scoped.full_scan_count(), 1);
+
+        // Differential parity against a full reconcile on the same disk state.
+        full.mark_dirty();
+        let ReconcileRun::Completed(full_plan) = full.reconcile(&scanner, root, &token).unwrap()
+        else {
+            panic!("expected full plan");
+        };
+        assert_eq!(scoped_plan.ops.len(), 1);
+        assert_eq!(scoped_plan.ops, full_plan.ops);
+        assert_eq!(scoped_plan.moves, full_plan.moves);
+        assert_eq!(scoped_plan.respelled_retires, full_plan.respelled_retires);
+        assert_eq!(scoped_plan.degraded, full_plan.degraded);
+
+        // Hint the SAME path again while the scoped plan is outstanding (Fable condition #1).
+        std::fs::write(root.join("notes/sub/b.md"), b"beta-v3-during-apply").unwrap();
+        scoped.mark_paths_dirty(["notes/sub/b.md".to_owned()]);
+        scoped
+            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
+            .unwrap();
+        assert!(
+            scoped.is_dirty(),
+            "same-path hint during apply must survive acknowledgement"
+        );
+
+        let ReconcileRun::Completed(follow_up) =
+            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
+        else {
+            panic!("expected follow-up scoped plan");
+        };
+        assert_eq!(scoped.scoped_scan_count(), 2);
+        assert_eq!(scoped.full_scan_count(), 1);
+        assert_eq!(follow_up.ops.len(), 1);
+        scoped
+            .acknowledge_capture(&follow_up, &ack_all_applied(&follow_up))
+            .unwrap();
+        assert!(!scoped.is_dirty());
+    }
+
+    #[test]
+    fn scoped_escalates_on_move_vanished_excluded_alias_and_deferred_paths() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-escalations").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::create_dir_all(root.join(".dohc/chats")).unwrap();
+        std::fs::write(root.join("notes/a.md"), b"alpha").unwrap();
+        std::fs::write(root.join("notes/b.md"), b"beta").unwrap();
+        std::fs::write(root.join(".dohc/chats/c.json"), b"{}").unwrap();
+
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut controller = ReconcileController::new();
+
+        // Establish clean baseline.
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("baseline");
+        };
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        assert_eq!(controller.full_scan_count(), 1);
+
+        // Still-present single-link excluded file stays scoped (no full walk).
+        std::fs::write(root.join(".dohc/chats/c.json"), b"{\"ok\":true}").unwrap();
+        controller.mark_paths_dirty([".dohc/chats/c.json".to_owned()]);
+        let ReconcileRun::Completed(excl_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("excluded scoped");
+        };
+        assert!(excl_plan.ops.is_empty());
+        assert_eq!(controller.scoped_scan_count(), 1);
+        assert_eq!(controller.full_scan_count(), 1);
+        controller
+            .acknowledge_capture(&excl_plan, &ack_all_applied(&excl_plan))
+            .unwrap();
+
+        // Vanished excluded alias (e.g. transient hard-link created, written, unlinked)
+        // MUST escalate to full so any write through it is captured.
+        std::fs::remove_file(root.join(".dohc/chats/c.json")).unwrap();
+        std::fs::write(root.join("notes/a.md"), b"alpha-via-transient-alias").unwrap();
+        controller.mark_paths_dirty([".dohc/chats/c.json".to_owned()]);
+        let ReconcileRun::Completed(full_alias) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("alias escalation");
+        };
+        assert_eq!(controller.full_scan_count(), 2);
+        assert!(full_alias.ops.iter().any(|op| op.path() == "notes/a.md"));
+        controller
+            .acknowledge_capture(&full_alias, &ack_all_applied(&full_alias))
+            .unwrap();
+
+        // Deferred path disables scoping so deferred_paths is never wiped by a scoped ack.
+        std::fs::write(root.join("notes/a.md"), b"alpha-deferred").unwrap();
+        controller.mark_paths_dirty(["notes/a.md".to_owned()]);
+        let ReconcileRun::Completed(def_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("def plan");
+        };
+        let mut def_receipt = ack_all_applied(&def_plan);
+        def_receipt.applied_paths.clear();
+        def_receipt.captured.clear();
+        def_receipt.deferred_paths.push("notes/a.md".to_owned());
+        def_receipt.deferred_writes.push("notes/a.md".to_owned());
+        controller
+            .acknowledge_capture(&def_plan, &def_receipt)
+            .unwrap();
+        assert_eq!(controller.deferred_paths(), &["notes/a.md"]);
+
+        std::fs::write(root.join("notes/b.md"), b"beta-while-a-deferred").unwrap();
+        controller.mark_paths_dirty(["notes/b.md".to_owned()]);
+        let ReconcileRun::Completed(non_scoped) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("must escalate while deferred_paths is non-empty");
+        };
+        assert_eq!(controller.full_scan_count(), 3);
+        assert!(non_scoped.ops.iter().any(|op| op.path() == "notes/a.md"));
+        assert!(non_scoped.ops.iter().any(|op| op.path() == "notes/b.md"));
+        controller
+            .acknowledge_capture(&non_scoped, &ack_all_applied(&non_scoped))
+            .unwrap();
+
+        // Rename/move escalates to full so #5978 move pairing runs identically.
+        std::fs::rename(root.join("notes/b.md"), root.join("notes/moved.md")).unwrap();
+        controller.mark_paths_dirty(["notes/b.md".to_owned(), "notes/moved.md".to_owned()]);
+        let ReconcileRun::Completed(move_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("move escalation");
+        };
+        assert_eq!(controller.full_scan_count(), 4);
+        assert!(move_plan.ops.iter().any(|op| matches!(
+            op,
+            CaptureOp::Ingest {
+                path,
+                reason: IngestReason::Added,
+                ..
+            } if path == "notes/moved.md"
+        )));
+        assert!(move_plan.ops.iter().any(|op| matches!(
+            op,
+            CaptureOp::Retire { path } if path == "notes/b.md"
+        )));
+        controller
+            .acknowledge_capture(&move_plan, &ack_all_applied(&move_plan))
+            .unwrap();
+    }
+
+    #[test]
+    fn scoped_escalates_on_folder_with_only_retire_candidate_and_caps_unpaired_overflow() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-folder-unpaired").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("ghost")).unwrap();
+        for idx in 0..70 {
+            std::fs::write(
+                root.join(format!("file-{idx:03}.md")),
+                format!("body-{idx}"),
+            )
+            .unwrap();
+        }
+
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut controller = ReconcileController::new();
+
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("baseline");
+        };
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        let full_after_base = controller.full_scan_count();
+
+        // Even with >64 freshly written unpaired entries (mtime clamped to 0 by the
+        // 2s racy fence), an immediate edit while still inside the 2s fence runs
+        // scoped instead of burning a premature full scan.
+        std::fs::write(root.join("file-000.md"), b"updated-body").unwrap();
+        controller.mark_paths_dirty(["file-000.md".to_owned()]);
+        let ReconcileRun::Completed(p1) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("scoped edit");
+        };
+        assert_eq!(controller.scoped_scan_count(), 1);
+        assert_eq!(controller.full_scan_count(), full_after_base);
+        controller
+            .acknowledge_capture(&p1, &ack_all_applied(&p1))
+            .unwrap();
+
+        // Once the 2s fence elapses, an edit escalates to Full ONCE so all >64
+        // settled files can acquire pairings (preserving #5978 move pairing).
+        controller.last_full_scan_started_ms =
+            now_ms().saturating_sub(MTIME_GRANULARITY_MARGIN_MS + 1000);
+        std::fs::write(root.join("file-000.md"), b"updated-body-post-fence").unwrap();
+        controller.mark_paths_dirty(["file-000.md".to_owned()]);
+        let ReconcileRun::Completed(p_post_fence) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("post-fence unpaired refresh");
+        };
+        assert_eq!(controller.full_scan_count(), full_after_base + 1);
+        controller
+            .acknowledge_capture(&p_post_fence, &ack_all_applied(&p_post_fence))
+            .unwrap();
+        // If >64 files STILL remain unpaired (e.g. still inside fence or future-dated),
+        // the controller marks `unpaired_overflow_settled` so subsequent edits do NOT
+        // loop Full forever.
+        controller.last_full_scan_started_ms =
+            now_ms().saturating_sub(MTIME_GRANULARITY_MARGIN_MS + 1000);
+        std::fs::write(root.join("file-000.md"), b"updated-body-settled").unwrap();
+        controller.mark_paths_dirty(["file-000.md".to_owned()]);
+        let ReconcileRun::Completed(p_settled) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("settled scoped edit");
+        };
+        assert_eq!(controller.scoped_scan_count(), 2);
+        assert_eq!(controller.full_scan_count(), full_after_base + 1);
+        controller
+            .acknowledge_capture(&p_settled, &ack_all_applied(&p_settled))
+            .unwrap();
+
+        // Offer an untracked retire candidate inside `ghost/`; hinting `ghost`
+        // (folder renamed away) must escalate to Full via `folder_collision_counts`.
+        controller.offer_retire_candidates(["ghost/untracked.md".to_owned()]);
+        let ReconcileRun::Completed(p2) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("offer rescan");
+        };
+        controller
+            .acknowledge_capture(&p2, &ack_all_applied(&p2))
+            .unwrap();
+        let full_before_folder = controller.full_scan_count();
+        controller.insert_retire_candidate("ghost/still-pending.md".to_owned());
+        controller.mark_paths_dirty(["ghost".to_owned()]);
+        let ReconcileRun::Completed(p3) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("folder escalation");
+        };
+        assert_eq!(controller.full_scan_count(), full_before_folder + 1);
+        controller
+            .acknowledge_capture(&p3, &ack_all_applied(&p3))
+            .unwrap();
     }
 }

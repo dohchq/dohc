@@ -19,11 +19,39 @@
 //! [`LeaseRegistry::acquire`] fails closed (no lease is granted) rather than
 //! risk double-granting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::error::CollabError;
 use crate::DocKey;
+use crate::error::CollabError;
+
+/// Maximum number of recent session lease releases retained per scoped
+/// workspace before readers must fall back to a full workspace seed check.
+pub const MAX_RELEASE_HINTS: usize = 64;
+
+/// Bounded per-workspace log of released session document object IDs.
+#[derive(Default)]
+struct ReleaseLog {
+    generation: u64,
+    recent: VecDeque<(u64, String)>,
+}
+
+/// Session lease releases observed since a caller's last recorded generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseReleasesSince {
+    /// No session leases were released since `since`.
+    None,
+    /// Exact deduplicated set of released `object_id`s between `since` and
+    /// `generation`.
+    Objects {
+        generation: u64,
+        object_ids: Vec<String>,
+    },
+    /// More than [`MAX_RELEASE_HINTS`] releases occurred since `since` (or the
+    /// cursor could not be aligned safely), so the caller must fall back to a
+    /// full workspace seed check.
+    Overflow { generation: u64 },
+}
 
 /// An in-process registry of held document leases. Cheap to clone (shares the
 /// held set); pass one clone per actor that opens sessions.
@@ -44,10 +72,10 @@ pub struct LeaseRegistry {
     /// [`Self::scoped`] view sharing the same held-set.
     scope: String,
     held: Arc<Mutex<HashMap<(String, String), LeaseBinding>>>,
-    /// How many leases each scoped workspace has released. Capture defers a
-    /// new file a live session holds and offers it again once its
-    /// workspace's count moves.
-    released: Arc<Mutex<HashMap<String, u64>>>,
+    /// How many leases each scoped workspace has released, plus a bounded ring
+    /// of recently released `object_id`s so capture can check only affected
+    /// objects on close.
+    released: Arc<Mutex<HashMap<String, ReleaseLog>>>,
 }
 
 #[derive(Clone)]
@@ -165,15 +193,60 @@ impl LeaseRegistry {
         self.released
             .lock()
             .ok()
-            .and_then(|released| released.get(&self.workspace_scope(workspace_id)).copied())
+            .and_then(|released| {
+                released
+                    .get(&self.workspace_scope(workspace_id))
+                    .map(|log| log.generation)
+            })
             .unwrap_or(0)
+    }
+
+    /// Session lease releases on `workspace_id` under this view's root since
+    /// `since`. Returns [`LeaseReleasesSince::Objects`] when every release
+    /// between `since` and the current generation is still present in the
+    /// bounded ring, [`LeaseReleasesSince::Overflow`] if the ring overflowed or
+    /// the registry is poisoned, and [`LeaseReleasesSince::None`] when nothing
+    /// released since `since`.
+    pub fn releases_since(&self, workspace_id: &str, since: u64) -> LeaseReleasesSince {
+        let Ok(released) = self.released.lock() else {
+            return LeaseReleasesSince::Overflow { generation: since };
+        };
+        let Some(log) = released.get(&self.workspace_scope(workspace_id)) else {
+            return if since == 0 {
+                LeaseReleasesSince::None
+            } else {
+                LeaseReleasesSince::Overflow { generation: 0 }
+            };
+        };
+        if log.generation == since {
+            return LeaseReleasesSince::None;
+        }
+        let delta = log.generation.wrapping_sub(since);
+        if delta == 0 || delta > log.recent.len() as u64 {
+            return LeaseReleasesSince::Overflow {
+                generation: log.generation,
+            };
+        }
+        let delta = delta as usize;
+        let start = log.recent.len() - delta;
+        let mut seen = HashSet::with_capacity(delta);
+        let mut object_ids = Vec::with_capacity(delta);
+        for (_, object_id) in log.recent.iter().skip(start) {
+            if seen.insert(object_id.as_str()) {
+                object_ids.push(object_id.clone());
+            }
+        }
+        LeaseReleasesSince::Objects {
+            generation: log.generation,
+            object_ids,
+        }
     }
 }
 
 /// An RAII lease guard. Dropping it releases the lease deterministically.
 pub struct Lease {
     held: Arc<Mutex<HashMap<(String, String), LeaseBinding>>>,
-    releases: Arc<Mutex<HashMap<String, u64>>>,
+    releases: Arc<Mutex<HashMap<String, ReleaseLog>>>,
     key: (String, String),
     released: bool,
     notify_release: bool,
@@ -216,8 +289,12 @@ impl Lease {
             return;
         }
         if let Ok(mut releases) = self.releases.lock() {
-            let count = releases.entry(self.key.0.clone()).or_default();
-            *count = count.wrapping_add(1);
+            let log = releases.entry(self.key.0.clone()).or_default();
+            log.generation = log.generation.wrapping_add(1);
+            if log.recent.len() >= MAX_RELEASE_HINTS {
+                log.recent.pop_front();
+            }
+            log.recent.push_back((log.generation, self.key.1.clone()));
         }
     }
 }
@@ -291,5 +368,81 @@ mod tests {
         assert_eq!(first.bound_claim(&key), None);
         let _lease = first.acquire(&key).unwrap();
         assert_eq!(first.bound_claim(&key), None);
+    }
+
+    #[test]
+    fn releases_since_tracks_bounded_deduped_objects_and_overflows_cleanly() {
+        let registry = LeaseRegistry::new();
+        let first = registry.scoped(std::path::Path::new("first"));
+        let second = registry.scoped(std::path::Path::new("second"));
+        assert_eq!(first.releases_since("ws", 0), LeaseReleasesSince::None);
+
+        // Internal leases never log or advance generation.
+        let internal_key = DocKey::new("ws", "main", "internal-obj").unwrap();
+        drop(first.acquire_internal(&internal_key).unwrap());
+        assert_eq!(first.release_generation("ws"), 0);
+        assert_eq!(first.releases_since("ws", 0), LeaseReleasesSince::None);
+
+        // Duplicate releases of the same object deduplicate while advancing generation.
+        let obj_a = DocKey::new("ws", "main", "obj-a").unwrap();
+        let obj_b = DocKey::new("ws", "main", "obj-b").unwrap();
+        drop(first.acquire(&obj_a).unwrap());
+        drop(first.acquire(&obj_b).unwrap());
+        drop(first.acquire(&obj_a).unwrap());
+        // Another root sharing the same workspace id stays isolated.
+        drop(second.acquire(&obj_a).unwrap());
+
+        assert_eq!(
+            first.releases_since("ws", 0),
+            LeaseReleasesSince::Objects {
+                generation: 3,
+                object_ids: vec!["obj-a".to_owned(), "obj-b".to_owned()],
+            }
+        );
+        assert_eq!(
+            first.releases_since("ws", 2),
+            LeaseReleasesSince::Objects {
+                generation: 3,
+                object_ids: vec!["obj-a".to_owned()],
+            }
+        );
+        assert_eq!(first.releases_since("ws", 3), LeaseReleasesSince::None);
+        // Cursor ahead of generation degrades safely to Overflow.
+        assert_eq!(
+            first.releases_since("ws", 99),
+            LeaseReleasesSince::Overflow { generation: 3 }
+        );
+        assert_eq!(
+            second.releases_since("ws", 0),
+            LeaseReleasesSince::Objects {
+                generation: 1,
+                object_ids: vec!["obj-a".to_owned()],
+            }
+        );
+
+        // Exact boundary: 64 releases fit; 65th overflows.
+        let cursor = first.release_generation("ws");
+        for i in 0..MAX_RELEASE_HINTS {
+            let key = DocKey::new("ws", "main", format!("batch-{i}")).unwrap();
+            drop(first.acquire(&key).unwrap());
+        }
+        match first.releases_since("ws", cursor) {
+            LeaseReleasesSince::Objects {
+                generation,
+                object_ids,
+            } => {
+                assert_eq!(generation, cursor + MAX_RELEASE_HINTS as u64);
+                assert_eq!(object_ids.len(), MAX_RELEASE_HINTS);
+            }
+            other => panic!("expected exact-boundary Objects, got {other:?}"),
+        }
+        let extra = DocKey::new("ws", "main", "batch-overflow").unwrap();
+        drop(first.acquire(&extra).unwrap());
+        assert_eq!(
+            first.releases_since("ws", cursor),
+            LeaseReleasesSince::Overflow {
+                generation: cursor + MAX_RELEASE_HINTS as u64 + 1,
+            }
+        );
     }
 }
