@@ -2164,6 +2164,7 @@ function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transf
       const isReplace = step instanceof ReplaceStep;
       const isMark = !isReplace && (step instanceof AddMarkStep || step instanceof RemoveMarkStep);
       if (!isReplace && !isMark) return false;
+      if (step.from > step.to) return false;
       if (isReplace && (step.slice.openStart !== 0 || step.slice.openEnd !== 0)) return false;
       if (!keepsPairs(step, stepBefore)) return false;
 

@@ -185,6 +185,21 @@ describe("bodySequence inline fast path & copyOfWindow marks equivalence", () =>
       (base) => [new Transform(base).insert(emojiPos + 1, schema.text("a"))],
       { expectFastPath: false },
     );
+    // Inverted ReplaceStep range (from > to) must NOT take the fast path
+    {
+      const invertedDoc = markdownToYDoc("abcdef\n", { clientID: 19 });
+      assertDifferentialEquivalence(
+        invertedDoc,
+        (base) => {
+          const tr = new Transform(base);
+          tr.step(new ReplaceStep(5, 2, new Slice(Fragment.from(schema.text("x")), 0, 0)));
+          tr.insert(10, schema.text("y"));
+          return [tr];
+        },
+        { expectFastPath: false },
+      );
+      invertedDoc.destroy();
+    }
     // Insert inside list item
     let listPos = -1;
     let tablePos = -1;

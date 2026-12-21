@@ -346,7 +346,10 @@ function applyFileRefresh(
     return knownFiles === old.knownFiles ? old : { ...old, knownFiles };
   }
   let decorations: DecorationSet;
-  if (changedIndices.length <= 32 && changedIndices.length * 4 < previews.length) {
+  if (
+    changedIndices.length * 4 < previews.length &&
+    changedIndices.length * changedIndices.length <= previews.length * 16
+  ) {
     const invalidatedIds = new Set<number>();
     let removeMin = Infinity;
     let removeMax = -1;
@@ -474,13 +477,14 @@ function applyDocChange(
   while (mi < movedPreviews.length) push(movedPreviews[mi++]!);
   while (fi < foundPreviews.length) push(foundPreviews[fi++]!);
 
-  // Rebuild directly when a dense paragraph or bulk edit replaces many links;
-  // avoids O(K^2) remove/add work inside a single ProseMirror DecorationSet node.
+  // Rebuild directly when a dense paragraph or bulk edit replaces enough links
+  // that per-paragraph remove/add work would exceed a full rebuild of `total`.
+  const total = Math.max(old.previews.length, previews.length);
   const churn = invalidatedIds.size + foundPreviews.length;
   let decorations: DecorationSet;
   if (
-    invalidatedIds.size > 64 ||
-    (churn > 32 && churn * 4 >= Math.max(old.previews.length, previews.length))
+    churn > 32 &&
+    (churn * 4 >= total || invalidatedIds.size * invalidatedIds.size > total * 16)
   ) {
     decorations = buildWikilinkDecorations(doc, previews);
   } else {
