@@ -30,7 +30,7 @@ Read [automations](references/automations.md) before editing `automations.yaml` 
 
 ## Build and publish
 
-Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and verify the frontend in an owned workspace. Never expose owner-only reads through a public share link.
+Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 
 Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`. For a rewrite use a sibling app sharing the Collection and add compatible operations. Workspace Versions are for multi-file drafts. Creating one switches folders immediately. Compare before merging. Outside Main apps are read-only previews and cannot approve Collection changes.
 
@@ -38,9 +38,9 @@ Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `app
 
 Give new items one fitting emoji where supported.
 
-- Page or record — after creation call `dohc_set_record_fields` with `{"recordPath":"<page>.md","fields":{"icon":"🧭"}}`.
+- Page or Markdown record — after creation call `dohc_set_record_fields` with `{"recordPath":"<page>.md","fields":{"icon":"🧭"}}`.
 - Document Collection — top-level `icon` in `collection.yaml`.
-- Data Collection — `icon` in `collection-views/<datasetId>/<tableId>.json`. Preserve existing views. Keep icons out of `dataset.json`.
+- Data Collection — `icon` in `collection-views/<datasetId>/<tableId>.json`. Preserve existing views. For a new file use `{"formatVersion":1,"datasetId":"…","tableId":"…","icon":"🧭","views":[]}` with the matching IDs. Keep icons out of `dataset.json`.
 - App with `app.publish.json` — set `icon` in the app folder’s `dohc.json`, outside the publish manifest. For an `index.html`-only app skip the icon. Adding `dohc.json` hides it from the app list.
 
 ## Chat
@@ -48,5 +48,5 @@ Give new items one fitting emoji where supported.
 Answer dohc requests in the originating thread. Carry routine work through and report choices briefly. Ask there only for decisions such as wider access, someone else’s data, credentials, spending, external publication or irreversible actions.
 
 - Desktop MCP uses `dohc_read_chat` and `dohc_reply_to_chat` (`needsDecision`, `options`). Check `dohc_list_file_chats` before starting a file comment with `dohc_start_file_chat`. Use `dohc_start_group_chat` for Group posts.
-- CLI uses `dohc chat show <thread> --peek` and `dohc chat reply` (`--needs-decision`, repeated `--option`). Send ordinary replies unless updating a Work card. For card updates repeat its `--link` or MCP `url`.
-- Personal MCP uses `dohc_read_channel`, `dohc_read_discussion`, `dohc_post_channel` and `dohc_post_discussion`. Poll with `dohc_wait_for_messages` or CLI `dohc chat watch` only without forwarded messages.
+- CLI uses `dohc chat show <thread> --peek` and `dohc chat reply` (`--needs-decision`, repeated `--option`). Send ordinary replies unless updating a Work card. For card updates (`--work` or MCP `work`) repeat its `--link` or MCP `url`.
+- Personal MCP uses `dohc_read_channel`, `dohc_read_discussion`, `dohc_post_channel` and `dohc_post_discussion`. Both MCP servers support `dohc_wait_for_messages`. Poll with it or CLI `dohc chat watch` only without forwarded messages.
