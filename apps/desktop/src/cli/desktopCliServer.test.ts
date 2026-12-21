@@ -8,6 +8,7 @@ import {
   stopLiveEditing,
   workspaceStatus,
 } from "@dohc/mcp/tools";
+import { testRoomHome } from "../workspaces/testRoomHome";
 import { SHARE_OMITTED_CONNECTIONS } from "@dohc/workspace-contracts/links";
 import { type OwnerLiveQuarantine } from "../ipc/bridgeContract";
 import { pendingStopHarness } from "../testing/ownerLiveStop.test-helper";
@@ -259,6 +260,8 @@ function fixture(
   };
   const chatWrites = createChatWrites({
     findWorkspace: (id) => rows.get(id) ?? null,
+    roomHome: (id) => testRoomHome(rows.get(id) ?? null),
+    listRoomShares: async () => undefined,
     currentPathOf: async () => null,
     warmCredentials: async () => undefined,
     currentCredentialGeneration: () => 0,

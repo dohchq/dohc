@@ -4,6 +4,7 @@ import {
   placeWidget,
   requestDeclaredTool,
 } from "@dohc/mcp/tools";
+import { testRoomHome } from "../workspaces/testRoomHome";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { HistoryBehindDiskError } from "../workspaces/workspaceEngineCapture";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
@@ -566,6 +567,8 @@ describe("CLI socket server", () => {
       },
       chatWrites: createChatWrites({
         findWorkspace: () => chatRow,
+        roomHome: () => testRoomHome(chatRow),
+        listRoomShares: async () => undefined,
         // The one file these tests comment on.
         currentPathOf: async () => "tracked.md",
         async warmCredentials() {
@@ -1172,8 +1175,8 @@ describe("CLI socket server", () => {
       home: stateDir,
       request: (req) => invokeAny(req.verb, req.args),
     };
-    context.checkRoom = async (wire) => {
-      expect(wire).toBe(wireId);
+    context.checkRoom = async (room) => {
+      expect(room).toEqual({ wireId, folder });
       return () => {};
     };
     const page = "P".repeat(43);

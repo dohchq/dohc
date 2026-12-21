@@ -1,4 +1,5 @@
 import { testAgent } from "../testing/agentSettings";
+import { testRoomHome } from "../workspaces/testRoomHome";
 import type { AgentModel } from "../agents/agentToolCatalog";
 import { createChatLinksReader } from "../workspaces/chatLinks";
 import { CHATS_STOPPED, chatOperations } from "./chatOperations";
@@ -386,22 +387,25 @@ function fixture(
     email: "sam@test.invalid",
     token: "token",
   };
+  const syncedHome = {
+    ...workspace,
+    shareRoster: {
+      grants: [],
+      links: [],
+      formerGrants: [],
+      endedGrants: [],
+      version: 1,
+      listedAtMs: 1,
+    },
+    remote: { serverUrl: "https://cloud.test", ownerUserId: "verified-owner" },
+  };
   const chatWrites = createChatWrites({
     readRoomAgents: async () => [
       { id: "nova", ...testAgent({ launch: { tool: "claude", executable: "/bin/claude" } }) },
     ],
-    findWorkspace: () => ({
-      ...workspace,
-      shareRoster: {
-        grants: [],
-        links: [],
-        formerGrants: [],
-        endedGrants: [],
-        version: 1,
-        listedAtMs: 1,
-      },
-      remote: { serverUrl: "https://cloud.test", ownerUserId: "verified-owner" },
-    }),
+    findWorkspace: () => syncedHome,
+    roomHome: () => testRoomHome(syncedHome),
+    listRoomShares: async () => undefined,
     currentPathOf: async () => null,
     warmCredentials: async () => undefined,
     currentCredentials: () => chatCredentials,
@@ -461,6 +465,7 @@ function fixture(
       if (shareViewIsPresent(value.shareView)) throw new Error("Read-only workspace");
     },
     readWorkspace: () => workspace,
+    roomHome: () => testRoomHome(workspace),
     currentCredentialGeneration: () => 0,
     stateDir: () => stateDirectory,
     warmCredentialCache,
@@ -1080,5 +1085,70 @@ describe("listChatChannels repeat cost", () => {
     expect(h.storeMethods.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual([
       "design",
     ]);
+  });
+});
+
+describe("listChatChannels Room sharing", () => {
+  const FOLDER = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+  const room = {
+    id: "room",
+    workspaceId: "workspace",
+    name: "Shop",
+    slug: "shop",
+    kind: "channel" as const,
+    type: "chat" as const,
+    folderPath: FOLDER,
+    purpose: "",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    threadCount: 0,
+    unreadCount: 0,
+    wireId: "channel_wire_shop",
+  };
+  const pathGrant = (paths: string[]) => ({
+    granterUserId: "owner",
+    granterEmail: null,
+    subjectName: null,
+    sharerName: null,
+    shareId: "share",
+    grantId: "grant",
+    generation: 1,
+    status: "active",
+    recipientUserId: "friend",
+    recipientEmail: null,
+    selector: { paths, versionId: null },
+    access: "edit",
+  });
+  const roomShared = async (h: ReturnType<typeof fixture>) => {
+    const result = (await h.invoke(chatOperations.listChatChannels.channel, {
+      workspaceId: "workspace",
+      localOnly: true,
+      omitFileThreads: true,
+    })) as { channels: { id: string; roomShared?: boolean }[] };
+    return result.channels.find((channel) => channel.id === "room")?.roomShared;
+  };
+
+  it("marks a Room shared while any share reaches its canvas, and not once none does", async () => {
+    const h = fixture();
+    h.storeMethods.listChannels.mockResolvedValue([room]);
+    const listed = (grants: unknown[]) =>
+      Object.assign(h.workspace, {
+        shareRoster: {
+          grants,
+          links: [],
+          formerGrants: [],
+          endedGrants: [],
+          version: 1,
+          listedAtMs: 1,
+        },
+      });
+    listed([pathGrant([FOLDER])]);
+    expect(await roomShared(h)).toBe(true);
+    listed([pathGrant(["canvas-other"])]);
+    expect(await roomShared(h)).toBeUndefined();
+    // A synced home that hasn't listed its shares can't tell, so its Room reads as shared.
+    delete (h.workspace as { shareRoster?: unknown }).shareRoster;
+    h.workspace.remote = { ownerUserId: "owner", serverUrl: "https://relay.test" };
+    expect(await roomShared(h)).toBe(true);
   });
 });

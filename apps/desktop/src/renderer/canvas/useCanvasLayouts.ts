@@ -86,6 +86,9 @@ export function recoveryLayout({ base, draft, disk }: Recovery) {
   }
 }
 
+// Who reads a Room, as its channel listing tells it.
+const sharing = (channel: CanvasRecord["channel"]) =>
+  `${channel.roomShared === true}:${channel.fileLinks?.kind ?? ""}`;
 const REFRESH_FAILED = "canvas-refresh";
 const unreadableIdentity = (id: string) => "canvas-unreadable:" + id;
 
@@ -285,7 +288,22 @@ export function useCanvasLayouts(
         continue;
       }
       setUnavailable((all) => (all.includes(id) ? all.filter((v) => v !== id) : all));
-      const local = latest.current.get(id)!;
+      // A share can reach the Room while its layout stays the same, has
+      // unsaved edits, or waits for review.
+      let local = latest.current.get(id)!;
+      if (sharing(local.channel) !== sharing(disk.channel)) {
+        const { roomShared: _roomShared, fileLinks: _fileLinks, ...channel } = local.channel;
+        const { roomShared, fileLinks } = disk.channel;
+        local = {
+          ...local,
+          channel: {
+            ...channel,
+            ...(roomShared === undefined ? {} : { roomShared }),
+            ...(fileLinks === undefined ? {} : { fileLinks }),
+          },
+        };
+        publish(local);
+      }
       const review = token.review;
       const dirty = local.layout !== before.layout || paused.current.has(id);
       if (review && review.disk.hash !== disk.hash)

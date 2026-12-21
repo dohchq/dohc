@@ -1106,12 +1106,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           return result;
         },
       },
-      checkRoom: (wireId) =>
+      checkRoom: (room) =>
         withAttachment(async (operation) => {
           if (!dependencies.canvasBuildCheck)
             throw new CliCommandError("Open the owning home on Main and ask again.");
           const mayBuild = await dependencies
-            .canvasBuildCheck(operation.workspace, wireId)
+            .canvasBuildCheck(operation.workspace, room)
             .catch(refusedToAgent);
           return () => {
             publicationAttachment.throwIfAborted();

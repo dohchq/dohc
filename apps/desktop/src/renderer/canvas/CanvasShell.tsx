@@ -117,7 +117,13 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive, type OpenAppRequest } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
-import { addAnswerToRoom, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
+import {
+  addAnswerToRoom,
+  agentOff,
+  CanvasRoom,
+  EarlierChats,
+  initializeRoomAgent,
+} from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
@@ -297,7 +303,8 @@ function CanvasPaste({
         localOnly: true,
         omitFileThreads: true,
       });
-      return channels.find((channel) => channel.id === ctx.channel.id)?.fileLinks?.kind === "any";
+      const channel = channels.find((channel) => channel.id === ctx.channel.id);
+      return channel?.fileLinks?.kind === "any" && !roomUse(PRIVATE_HOME, channel).confirmPaste;
     },
   });
   function paste() {
@@ -325,6 +332,26 @@ function CanvasPaste({
       </footer>
     </Panel>
   );
+}
+
+const PRIVATE_HOME = { drawHere: true, sync: false };
+
+/**
+ * What a canvas offers by who reads its Room. While anyone else may, or dohc
+ * can't tell, nothing asks the owner's agent there, a paste asks first, and an
+ * answer from History goes into the Room's draft. A synced home asks before a
+ * paste too.
+ */
+export function roomUse(
+  home: { drawHere: boolean; sync: boolean },
+  channel: CanvasRecord["channel"] | undefined,
+): { canAsk: boolean; confirmPaste: boolean; answersInRoom: boolean } {
+  const off = !channel || agentOff(channel);
+  return {
+    canAsk: home.drawHere && !home.sync && !off,
+    confirmPaste: home.sync || off,
+    answersInRoom: off,
+  };
 }
 
 export function CanvasShell(props: Props) {
@@ -675,7 +702,7 @@ function Desk({
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
   const canAskFor = (record: CanvasRecord | undefined) =>
-    drawHere && !workspace.sync && record?.channel.fileLinks?.kind !== "shared";
+    roomUse({ drawHere, sync: !!workspace.sync }, record?.channel).canAsk;
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -2354,7 +2381,9 @@ function Desk({
                 if (!files.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
                   show("add");
                   setQuick({ address: text.trim() });
-                } else if (workspace.sync || record.channel.fileLinks?.kind === "shared") {
+                } else if (
+                  roomUse({ drawHere, sync: !!workspace.sync }, record.channel).confirmPaste
+                ) {
                   show({ action: "paste", canvas, text, files });
                 } else void pasteOnCanvas(contextForCard, text, files);
               }}
@@ -2910,7 +2939,7 @@ function Desk({
               close={close}
               openHomeHistory={showAllChanges}
               addToDraft={
-                ctx.channel.fileLinks?.kind === "shared"
+                roomUse({ drawHere, sync: !!workspace.sync }, ctx.channel).answersInRoom
                   ? (answer) => {
                       close();
                       addAnswerToRoom(ctx, answer);

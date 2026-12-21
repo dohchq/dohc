@@ -1,11 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ListedGrant } from "@dohc/automation-executor/roster-listing";
-import type { ChatChannel } from "@dohc/workspace-contracts/engine";
+import type { ChatChannel, ChatMessage } from "@dohc/workspace-contracts/engine";
 import {
   AGENT_CHANNEL_WIRE_ID,
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { describe, expect, it } from "vitest";
 import {
   assertPrivateRoom,
@@ -13,9 +14,13 @@ import {
   canvasTitleOffer,
   createCanvasBuildCheck,
   offersCanvasTitle,
+  ownRoomMessage,
   roomChannel,
   roomOf,
   roomRunInstructions,
+  roomSessionKey,
+  roomSharing,
+  ROOM_OFF,
   type CanvasBuildHost,
   type RoomWorkspace,
 } from "./room";
@@ -25,15 +30,29 @@ const ID = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
 const FOLDER = "canvas-" + ID;
 const WIRE = "channel_wire_shop";
 const HOME = { workspaceId: "home", rootPath: "C:/home" };
+const ROOM = { wireId: WIRE, folder: FOLDER };
 
-const roster = (grants: ListedGrant[] = []) => ({
-  version: 1 as const,
-  listedAtMs: 1,
-  grants,
-  links: [],
-  formerGrants: [],
-  endedGrants: [],
-});
+// What the roster manager observes now: a listing just made, unless told otherwise.
+const roster = (
+  grants: ListedGrant[] = [],
+  more: {
+    links?: unknown[];
+    endedGrants?: unknown[];
+    formerGrants?: unknown[];
+    endedLinks?: unknown[];
+  } = {},
+  freshness: "fresh" | "stale" = "fresh",
+) =>
+  ({
+    listing: { grants, links: [], formerGrants: [], endedGrants: [], ...more },
+    checkedAtMs: 1,
+    freshness,
+  }) as NonNullable<RoomWorkspace["roster"]>;
+const unreadable: RoomWorkspace["roster"] = {
+  listing: { grants: null, problem: { kind: "unusable-listing" } },
+  checkedAtMs: 1,
+  freshness: "unknown",
+};
 const grant = (selector: ListedGrant["selector"]): ListedGrant =>
   ({
     granterUserId: "user-1",
@@ -92,51 +111,270 @@ describe("which thread is a Room", () => {
 
 describe("whether a Room is private", () => {
   it.each<[string, RoomWorkspace]>([
-    ["a local home", {}],
-    ["a synced home no one else reads", { remote, shareRoster: roster() }],
-    ["a paused home no one else reads", { pausedRemote: remote, shareRoster: roster() }],
+    ["a local home", { roster: null }],
+    ["a synced home no one else reads", { remote, roster: roster() }],
+    ["a paused home no one else reads", { pausedRemote: remote, roster: roster() }],
   ])("lets a local agent be asked in %s", (_, workspace) => {
-    expect(() => assertPrivateRoom(workspace, WIRE)).not.toThrow();
+    expect(() => assertPrivateRoom(workspace, ROOM)).not.toThrow();
   });
 
   it.each<[string, RoomWorkspace | null]>([
     ["no home", null],
-    ["a received share", { shareView: {} as RoomWorkspace["shareView"] }],
-    ["a synced home whose readers are unknown", { remote }],
-    [
-      "a home whose roster could not be read",
-      {
-        shareRoster: {
-          version: 1,
-          listedAtMs: 1,
-          grants: null,
-          problem: { kind: "unusable-listing" },
-        },
-      },
-    ],
+    ["a received share", { shareView: {} as RoomWorkspace["shareView"], roster: null }],
+    ["a synced home whose readers are unknown", { remote, roster: null }],
+    ["a home whose roster could not be read", { roster: unreadable }],
     [
       "a home shared whole",
-      { shareRoster: roster([grant({ kind: "workspace", versionId: null } as never)]) },
+      { roster: roster([grant({ kind: "workspace", versionId: null } as never)]) },
     ],
     [
       "a home whose Room is shared",
       {
-        shareRoster: roster([
+        roster: roster([
           grant({ kind: "group", channelWireId: WIRE, paths: [FOLDER], versionId: null }),
         ]),
       },
     ],
   ])("refuses %s", (_, workspace) => {
-    expect(() => assertPrivateRoom(workspace, WIRE)).toThrow(
-      "You can only ask a local agent in a private room.",
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
+  });
+
+  // Any share that reaches the canvas makes its Room shared, not only one on its channel.
+  const files = (paths: string[], versionId: string | null = null) =>
+    grant({ paths, versionId } as ListedGrant["selector"]);
+  const link = (selector: ListedGrant["selector"], ended = false) => ({
+    grant: {
+      ...grant(selector),
+      recipientUserId: null,
+      recipientEmail: null,
+      revokedAtMs: ended ? 40 : null,
+    },
+    ended,
+    automationsGeneration: null,
+  });
+  it.each<[string, RoomWorkspace]>([
+    [
+      "a chat grant on its channel",
+      { remote, roster: roster([grant({ kind: "chat", channelWireId: WIRE })]) },
+    ],
+    ["a path grant on the canvas folder", { remote, roster: roster([files([FOLDER])]) }],
+    [
+      "a path grant on a file in the canvas",
+      { remote, roster: roster([files([`${FOLDER}/Plan.md`])]) },
+    ],
+    ["a version share of the whole home", { remote, roster: roster([files([], "v1")]) }],
+    [
+      "a link on the canvas folder",
+      {
+        remote,
+        roster: roster([], { links: [link({ paths: [FOLDER], versionId: null } as never)] }),
+      },
+    ],
+  ])("counts the Room shared through %s", (_, workspace) => {
+    expect(roomSharing(workspace, ROOM)).toBe("shared");
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
+  });
+
+  it("counts a Room shared through a path grant on a folder that holds its canvas", () => {
+    const nested = { wireId: WIRE, folder: `Projects/${FOLDER}` };
+    expect(roomSharing({ remote, roster: roster([files(["Projects"])]) }, nested)).toBe("shared");
+    expect(roomSharing({ remote, roster: roster([files(["Proj"])]) }, nested)).toBe("private");
+  });
+
+  it.each<[string, RoomWorkspace]>([
+    ["a path grant on another canvas", { remote, roster: roster([files(["canvas-other"])]) }],
+    [
+      "a chat grant on another Room",
+      {
+        remote,
+        roster: roster([grant({ kind: "chat", channelWireId: "channel_wire_fair" })]),
+      },
+    ],
+    [
+      "a path grant on a folder whose name starts the same",
+      { remote, roster: roster([files([`${FOLDER}-copy`])]) },
+    ],
+    [
+      "an ended link on the canvas folder",
+      {
+        remote,
+        roster: roster([], {
+          links: [link({ paths: [FOLDER], versionId: null } as never, true)],
+        }),
+      },
+    ],
+    [
+      "a revoked grant on the canvas folder",
+      { remote, roster: roster([{ ...files([FOLDER]), status: "revoked" }]) },
+    ],
+  ])("keeps the Room private with %s", (_, workspace) => {
+    expect(roomSharing(workspace, ROOM)).toBe("private");
+  });
+
+  it.each<[string, RoomWorkspace]>([
+    ["a synced home with no roster yet", { remote, roster: null }],
+    ["a paused home with no roster", { pausedRemote: remote, roster: null }],
+    ["a roster that could not be read", { remote, roster: unreadable }],
+    [
+      "a synced home just checked whose copy is gone",
+      { remote, roster: { listing: null, checkedAtMs: 1, freshness: "fresh" } },
+    ],
+  ])("can't tell for %s", (_, workspace) => {
+    expect(roomSharing(workspace, ROOM)).toBe("unknown");
+  });
+
+  it.each<[string, RoomWorkspace]>([
+    ["a synced home's listing gone stale", { remote, roster: roster([], {}, "stale") }],
+    [
+      "a paused home's listing gone stale",
+      { pausedRemote: remote, roster: roster([], {}, "stale") },
+    ],
+    [
+      "a share that reached the Room and ended at no known time",
+      { remote, roster: roster([], { endedGrants: [{ ...files([FOLDER]), status: "revoked" }] }) },
+    ],
+  ])("can't tell from %s", (_, workspace) => {
+    expect(roomSharing(workspace, ROOM)).toBe("unknown");
+    expect(() => assertPrivateRoom(workspace, ROOM)).toThrow(ROOM_OFF);
+  });
+
+  it("goes by the last copy in a home that doesn't sync", () => {
+    const copy = (grants: ListedGrant[]) => ({ roster: roster(grants, {}, "stale") });
+    expect(roomSharing(copy([files([FOLDER])]), ROOM)).toBe("shared");
+    expect(roomSharing(copy([]), ROOM)).toBe("private");
+  });
+
+  it("counts a Room shared while its channel is joined from someone else's home", () => {
+    const joined = (access: "read-write" | "read-only") => ({
+      roster: roster(),
+      sharedChannels: [
+        {
+          shareId: "s",
+          channelWireId: WIRE,
+          access,
+          granterEmail: null,
+          relayUrl: "https://relay.test",
+          recipientUserId: "owner",
+        },
+      ],
+    });
+    expect(roomSharing(joined("read-write"), ROOM)).toBe("shared");
+    expect(roomSharing(joined("read-only"), ROOM)).toBe("shared");
+  });
+
+  it("reaches a Room by the exact path the relay's share reaches, letter case included", () => {
+    const upper = FOLDER.toUpperCase();
+    for (const paths of [[FOLDER], [upper], [`${upper}/Plan.md`]]) {
+      const relay = visibleSharePath({ paths, versionId: null }, `${FOLDER}/Plan.md`) !== null;
+      const reached = roomSharing({ remote, roster: roster([files(paths)]) }, ROOM) === "shared";
+      expect(reached).toBe(relay);
+    }
+    expect(roomSharing({ remote, roster: roster([files([upper])]) }, ROOM)).toBe("private");
+  });
+
+  it("starts a new agent session once a share that reached the Room has ended", () => {
+    const ended = (generation: number) => ({
+      ...files([FOLDER]),
+      status: "revoked",
+      generation,
+      revokedAtMs: 50,
+    });
+    const before = roomSessionKey({ remote, roster: roster() }, ROOM);
+    const after = roomSessionKey({ remote, roster: roster([], { endedGrants: [ended(1)] }) }, ROOM);
+    const again = roomSessionKey({ remote, roster: roster([], { endedGrants: [ended(2)] }) }, ROOM);
+    const elsewhere = roomSessionKey(
+      {
+        remote,
+        roster: roster([], {
+          endedGrants: [{ ...ended(1), selector: { paths: ["notes"], versionId: null } }],
+        }),
+      },
+      ROOM,
     );
+    expect(before).toEqual({ roomId: WIRE, sharedUntilMs: null });
+    expect(after.roomId).not.toBe(WIRE);
+    expect(after.sharedUntilMs).toBe(50);
+    // Undo and a second end raise the grant's generation, so the session starts over again.
+    expect(again.roomId).not.toBe(after.roomId);
+    expect(elsewhere).toEqual(before);
+  });
+
+  it("starts a new session after any kind of share that reached the Room ends", () => {
+    const at = (more: Parameters<typeof roster>[1]) =>
+      roomSessionKey({ remote, roster: roster([], more) }, ROOM);
+    const revoked = { ...files([FOLDER]), grantId: "f", status: "revoked", revokedAtMs: 30 };
+    const sessions = [
+      at({}),
+      at({ formerGrants: [{ grant: revoked, automationsGeneration: 1 }] }),
+      at({ links: [link({ paths: [FOLDER], versionId: null } as never, true)] }),
+      at({
+        endedLinks: [
+          {
+            grantId: "l",
+            generation: 1,
+            revokedAtMs: 30,
+            selector: { paths: [FOLDER], versionId: null },
+          },
+        ],
+      }),
+      // A selector that can't be read reaches everything.
+      at({ endedLinks: [{ grantId: "u", generation: 1, revokedAtMs: 30 }] }),
+    ];
+    expect(new Set(sessions.map(({ roomId }) => roomId)).size).toBe(sessions.length);
+    expect(sessions.slice(1).map(({ sharedUntilMs }) => sharedUntilMs)).toEqual([30, 40, 30, 30]);
+    // A former editor still editing hasn't ended.
+    expect(at({ formerGrants: [{ grant: files([FOLDER]), automationsGeneration: 1 }] })).toEqual(
+      sessions[0],
+    );
+  });
+
+  it("dates the session from the latest end, and from none it can't date", () => {
+    const ended = (grantId: string, revokedAtMs?: number) => ({
+      ...files([FOLDER]),
+      grantId,
+      status: "revoked",
+      ...(revokedAtMs === undefined ? {} : { revokedAtMs }),
+    });
+    const key = (...endedGrants: unknown[]) =>
+      roomSessionKey({ remote, roster: roster([], { endedGrants }) }, ROOM).sharedUntilMs;
+    expect(key(ended("a", 30), ended("b", 50))).toBe(50);
+    expect(key(ended("a", 50), ended("b", 30))).toBe(50);
+    expect(key(ended("a", 50), ended("b"))).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("lets a Room run read only the owner's messages, by the user id the relay checked", () => {
+    const human: ChatMessage["author"] = { kind: "human", displayName: "Owner" };
+    const link: ChatMessage["author"] = {
+      kind: "link",
+      displayName: "Link",
+      grantId: "g",
+      principalId: "p",
+    };
+    const message = (author: ChatMessage["author"], authorUserId?: string) => ({
+      author,
+      ...(authorUserId === undefined ? {} : { authorUserId }),
+    });
+    const synced = ownRoomMessage({ remote, roster: null });
+    expect(synced(message(human, "owner"))).toBe(true);
+    expect(synced(message(human))).toBe(true);
+    expect(synced(message(human, "user-2"))).toBe(false);
+    expect(synced(message(link))).toBe(false);
+    // A home whose sync is off still knows its owner.
+    const paused = ownRoomMessage({ pausedRemote: remote, roster: null });
+    expect(paused(message(human, "owner"))).toBe(true);
+    expect(paused(message(human, "user-2"))).toBe(false);
+    // A home with no server connection knows no owner, so it reads no one's id as its own.
+    for (const home of [{ roster: null }, { roster: roster([files(["notes"])]) }]) {
+      expect(ownRoomMessage(home)(message(human, "user-1"))).toBe(false);
+      expect(ownRoomMessage(home)(message(human))).toBe(true);
+    }
   });
 });
 
 describe("whether an agent may build on the canvas", () => {
   function host(overrides: Partial<CanvasBuildHost> = {}) {
     const state = {
-      home: {} as RoomWorkspace | null,
+      home: { roster: null } as RoomWorkspace | null,
       version: "main" as string | null,
       lookups: [] as string[],
     };
@@ -150,7 +388,7 @@ describe("whether an agent may build on the canvas", () => {
     });
     return {
       state,
-      check: () => check(HOME, WIRE),
+      check: () => check(HOME, ROOM),
     };
   }
 
@@ -160,12 +398,12 @@ describe("whether an agent may build on the canvas", () => {
   });
 
   it.each([
-    ["a synced home", { remote, shareRoster: roster() }],
-    ["a paused synced home", { pausedRemote: remote, shareRoster: roster() }],
+    ["a synced home", { remote, roster: roster() }],
+    ["a paused synced home", { pausedRemote: remote, roster: roster() }],
   ])("refuses %s even when its Room is private, before lookups", async (_, home) => {
     const { state, check } = host();
     state.home = home;
-    expect(() => assertPrivateRoom(home, WIRE)).not.toThrow();
+    expect(() => assertPrivateRoom(home, ROOM)).not.toThrow();
     await expect(check()).rejects.toThrow(new CanvasBuildRefusal("Choose a private local home."));
     expect(state.lookups).toEqual([]);
   });
@@ -193,16 +431,16 @@ describe("whether an agent may build on the canvas", () => {
   it("checks the home and privacy again at the moment of the build", async () => {
     const { state, check } = host();
     const synced = await check();
-    state.home = { remote, shareRoster: roster() };
+    state.home = { remote, roster: roster() };
     expect(synced).toThrow("Choose a private local home.");
-    state.home = {};
+    state.home = { roster: null };
     const shared = await check();
     state.home = {
-      shareRoster: roster([
+      roster: roster([
         grant({ kind: "group", channelWireId: WIRE, paths: [FOLDER], versionId: null }),
       ]),
     };
-    expect(shared).toThrow("You can only ask a local agent in a private room.");
+    expect(shared).toThrow(ROOM_OFF);
   });
 });
 

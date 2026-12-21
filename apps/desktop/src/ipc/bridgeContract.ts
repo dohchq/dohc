@@ -2948,6 +2948,8 @@ export const SendChatMessageResult = z.union([
     resolved: z.array(ChatDecisionRecord).optional(),
     // Questions that stayed open after the reply landed, with why each failed.
     resolveFailures: z.array(ChatResolveFailure).optional(),
+    // What the person should know of the saved message, such as an agent it didn't ask.
+    notice: z.string().optional(),
   }),
   // As above, answers whose questions stayed open also name why.
   SavedChatMessage.extend({ resolveFailures: z.array(ChatResolveFailure).optional() }),
@@ -3102,6 +3104,9 @@ export const ChatChannelRecord = z.object({
   // What its messages may link, as the send reads it. The channel list always
   // sets it; a record built elsewhere may omit it.
   fileLinks: ChatFileLinkScope.optional(),
+  // A canvas Room that a share of the canvas reaches, or whose sharing this
+  // computer can't confirm now, so the owner's agent is off there.
+  roomShared: z.literal(true).optional(),
 });
 export type ChatChannelRecord = z.infer<typeof ChatChannelRecord>;
 
@@ -3339,6 +3344,7 @@ export const StartChannelThreadResult = z.union([
     viewerAuthorId: OPAQUE_ID,
     // As on SendChatMessageResult: the opening message's question or poll.
     decision: ChatDecisionRecord.optional(),
+    notice: z.string().optional(),
   }),
   // The opening message saved. Its threadId names the new thread.
   SavedChatMessage,

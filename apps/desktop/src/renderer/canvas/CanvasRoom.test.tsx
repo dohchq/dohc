@@ -44,7 +44,8 @@ function room(
   id: string,
   settings: CanvasContext["settings"] = nova,
   focusComposer?: () => void,
-  shared = false,
+  // A share of the Room's own channel, or one that reaches only its canvas.
+  shared: boolean | "canvas" = false,
   open: CanvasContext["open"] = vi.fn(),
   revision = 0,
 ) {
@@ -63,7 +64,8 @@ function room(
               channel: channel({
                 id,
                 type: "chat",
-                ...(shared && { fileLinks: { kind: "shared", shares: [[id]] } }),
+                ...(shared === true && { fileLinks: { kind: "shared", shares: [[id]] } }),
+                ...(shared === "canvas" && { roomShared: true }),
               }),
               revision,
               files: [{ kind: "file", path: "Notes.md" }],
@@ -208,6 +210,25 @@ it("keeps typing through setup, including a delayed settings read, without chang
   view.rerender(room("Shop"));
   view.rerender(room("Fair"));
   expect(screen.getByRole("button", { name: "Room agent, No agent" })).toBeTruthy();
+});
+
+it("turns the owner's agent off in a Room while the canvas is shared, and back on after", async () => {
+  start("Shop", nova);
+  const view = render(room("Shop", nova, undefined, "canvas"));
+  expect(
+    screen.getByText(
+      "Your agent is off in this Room while the canvas is shared, or while dohc can't check its sharing.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Room agent/ })).toBeNull();
+  await screen.findByText(/Send a message/);
+  write("Take stock");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(started()).toHaveLength(1));
+  expect(started()[0]).not.toHaveProperty("targetAgentId");
+  view.rerender(room("Shop"));
+  expect(screen.queryByText(/Your agent is off/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Room agent, Nova" })).toBeTruthy();
 });
 
 it("offers agent settings in the Room agent menu, not a prompt, when the only agent is off", async () => {

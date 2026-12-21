@@ -738,7 +738,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   collections?: CliCollectionsPort;
   documents?: CliDocumentsPort;
   drawings?: CliDrawingsPort;
-  checkRoom?(wireId: string): Promise<() => void>;
+  checkRoom?(room: { wireId: string; folder: string }): Promise<() => void>;
   writeFiles?(
     files: CliFileWrite[],
     origin: LiveDocumentEditOrigin,

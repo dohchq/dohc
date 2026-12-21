@@ -199,6 +199,67 @@ describe("listing from the relay", () => {
     "/sync/ws-trip/shares/links": { status: 200, body: { links: [], formerGrants: [] } },
   };
 
+  it("keeps when each ended share ended, through the listing and its saved copy", async () => {
+    const get = relay({
+      "/sync/shares?workspaceId=ws-trip": {
+        status: 200,
+        body: {
+          granted: [
+            row({ grantId: "g-ended", revokedAtMs: 10 }),
+            row({ grantId: "g-former", revokedAtMs: 20, automationsGeneration: 1 }),
+          ],
+        },
+      },
+      "/sync/ws-trip/shares/links": {
+        status: 200,
+        body: {
+          links: [
+            link({
+              grantId: "l-wrote",
+              status: "revoked",
+              revokedAtMs: 30,
+              automationsGeneration: 1,
+              dependents: [],
+            }),
+            link({ grantId: "l-quiet", status: "revoked", revokedAtMs: 40, dependents: [] }),
+            link({
+              grantId: "l-odd",
+              status: "revoked",
+              revokedAtMs: 50,
+              selector: { paths: 7 },
+              dependents: [],
+            }),
+          ],
+        },
+      },
+    });
+    const answer = await listRosterGrants(WORKSPACE, get);
+    if (answer.kind !== "answered" || answer.listing.grants === null) throw new Error("no listing");
+    const saved = readStoredRoster(JSON.parse(JSON.stringify(answer.listing)));
+    if (!saved || saved.grants === null) throw new Error("no saved copy");
+    for (const listing of [answer.listing, saved]) {
+      expect(listing.endedGrants.map(({ grantId, revokedAtMs }) => [grantId, revokedAtMs])).toEqual(
+        [["g-ended", 10]],
+      );
+      expect(listing.formerGrants.map(({ grant }) => [grant.grantId, grant.revokedAtMs])).toEqual([
+        ["g-former", 20],
+      ]);
+      expect(
+        listing.links.map(({ grant, ended }) => [grant.grantId, ended, grant.revokedAtMs]),
+      ).toEqual([["l-wrote", true, 30]]);
+      // An ended link that wrote nothing stays only for a Room, whatever its selector says.
+      expect(listing.endedLinks).toEqual([
+        { grantId: "l-odd", generation: 1, revokedAtMs: 50, selector: undefined },
+        {
+          grantId: "l-quiet",
+          generation: 1,
+          revokedAtMs: 40,
+          selector: { paths: ["Trip"], versionId: null },
+        },
+      ]);
+    }
+  });
+
   it("pages through share links", async () => {
     const get = relay({
       "/sync/shares?workspaceId=ws-trip": { status: 200, body: { ok: true, granted: [row()] } },

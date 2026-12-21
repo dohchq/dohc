@@ -144,7 +144,7 @@ export async function withRoomLayout<T>(
   )
     throw new CliCommandError("This Room changed. Open the canvas and ask again.");
   for (let attempt = 0; attempt < 3; attempt++) {
-    const verify = await context.checkRoom(room.wireId);
+    const verify = await context.checkRoom(room);
     const check = () => {
       const slot = current();
       if (

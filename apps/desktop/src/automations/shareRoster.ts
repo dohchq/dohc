@@ -2,6 +2,7 @@ import type { AccessRefreshResult } from "@dohc/workspace-contracts/access";
 import type { RegistryEntry, ShareViewIdentity } from "../workspaces/registryStore";
 import type { SyncHistory } from "../workspaces/syncHistory";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
+import { RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
 import {
   readStoredRoster,
   ownerRoster,
@@ -16,8 +17,13 @@ export const SHARE_ROSTER_REFRESH_MS = 10 * 60_000;
 // Before a run, a roster listed longer ago than this is listed again if the
 // relay answers. Listings are also at most this frequent when they fail.
 export const SHARE_ROSTER_FRESH_MS = 60_000;
+// How long a listing stays fresh. The timer lists again a minute before this
+// lapses, so a listing that answers within a minute keeps it fresh.
+const SHARE_ROSTER_FRESH_FOR_MS = SHARE_ROSTER_REFRESH_MS + SHARE_ROSTER_FRESH_MS;
 // How long a share's check waits for a running pull before it lists.
 const SHARE_PULL_WAIT_MS = 10_000;
+// While listings get no answer, a Room check lists again at most this often.
+const ROOM_UNANSWERED_RELIST_MS = 15_000;
 const NOT_OPEN: ReachRoster = {
   kind: "unknown",
   problem: { kind: "unchecked", next: "Open this workspace, then try again." },
@@ -152,6 +158,8 @@ export function createShareRosters(dependencies: {
   logError(workspaceId: string, error: unknown): void;
   /** A listing answered, so claims waiting to check who can edit can run. */
   onListed?(workspaceId: string): void;
+  /** A listing got no answer, so what the roster says is in doubt until one does. */
+  onUnanswered?(workspaceId: string): void;
   // A clock that never steps backwards, for pacing listings.
   nowMs?: () => number;
   wallNowMs?: () => number;
@@ -276,10 +284,13 @@ export function createShareRosters(dependencies: {
       return "unavailable";
     if (answer.kind === "unanswered") {
       state.invalidated = true;
+      const streak = state.noAnswer !== null;
       state.noAnswer = {
         next: answer.next,
         partial: (state.noAnswer?.partial ?? false) || answer.partial,
       };
+      scheduleRetry(workspaceId, state);
+      if (!streak) dependencies.onUnanswered?.(workspaceId);
       return "unavailable";
     }
     state.noAnswer = null;
@@ -306,19 +317,27 @@ export function createShareRosters(dependencies: {
       running.then((status) => (status === "requested" ? "joined" : status));
     if (state.running) return joined(state.running);
     if (due(state)) return refresh(workspaceId);
-    if (!state.retry) {
-      let settle!: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
-      const listed = new Promise<"requested" | "unavailable">((resolve) => {
-        settle = resolve;
-      });
-      const timer = setTimeout(
-        () => void refresh(workspaceId),
-        Math.max(0, SHARE_ROSTER_FRESH_MS - (nowMs() - state.lastAttemptMs!)),
-      );
-      timer.unref?.();
-      state.retry = { timer, listed, settle };
-    }
-    return wait ? joined(state.retry.listed) : Promise.resolve("paced");
+    const retry = scheduleRetry(workspaceId, state);
+    return wait ? joined(retry.listed) : Promise.resolve("paced");
+  }
+
+  // Lists again a minute after the last listing started, unless one is due sooner.
+  function scheduleRetry(
+    workspaceId: string,
+    state: RosterState,
+  ): NonNullable<RosterState["retry"]> {
+    if (state.retry) return state.retry;
+    let settle!: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
+    const listed = new Promise<"requested" | "unavailable">((resolve) => {
+      settle = resolve;
+    });
+    const timer = setTimeout(
+      () => void refresh(workspaceId),
+      Math.max(0, SHARE_ROSTER_FRESH_MS - (nowMs() - state.lastAttemptMs!)),
+    );
+    timer.unref?.();
+    state.retry = { timer, listed, settle };
+    return state.retry;
   }
 
   function refresh(workspaceId: string): Promise<"requested" | "unavailable"> {
@@ -347,8 +366,62 @@ export function createShareRosters(dependencies: {
     return running;
   }
 
+  function relistable(state: RosterState): boolean {
+    return state.noAnswer === null || nowMs() - state.lastAttemptMs! >= ROOM_UNANSWERED_RELIST_MS;
+  }
+
   function due(state: RosterState): boolean {
     return state.lastAttemptMs === null || nowMs() - state.lastAttemptMs >= SHARE_ROSTER_FRESH_MS;
+  }
+
+  // Resolves when `work` ends, or after the relay's timeout. Rejects when `signal` aborts.
+  function bounded(work: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const stop = () => {
+        end();
+        reject(new Error("The Room check was stopped."));
+      };
+      const end = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+      };
+      const timer = setTimeout(() => {
+        end();
+        resolve();
+      }, RELAY_FETCH_TIMEOUT_MS);
+      timer.unref?.();
+      if (signal?.aborted) return stop();
+      signal?.addEventListener("abort", stop, { once: true });
+      void work.finally(() => {
+        end();
+        resolve();
+      });
+    });
+  }
+
+  /**
+   * Who can read a Room now, before a Room run or a post that wakes one. A
+   * listing under way is awaited. Unless the roster is fresh and no pull
+   * followed it, it lists again, at most every 15 s while listings get no
+   * answer: the cached roster never stands in. Each wait lasts at most the
+   * relay's timeout. A home with no server connection is private.
+   */
+  async function forRoom(workspaceId: string, signal?: AbortSignal): Promise<ReachRoster> {
+    const entry = dependencies.findWorkspace(workspaceId);
+    if (entry && !entry.remote && !entry.pausedRemote && !entry.shareView)
+      return { kind: "owner", ownerUserId: null, grants: [] };
+    const state = stateFor(workspaceId);
+    const fresh = () =>
+      observation(workspaceId).freshness === "fresh" && !pulledSinceListing(workspaceId, state);
+    if (state.running) await bounded(state.running, signal);
+    else if (!fresh() && relistable(state)) await bounded(refresh(workspaceId), signal);
+    // A pull that overlapped that listing may have brought what it didn't see.
+    if (!fresh() && state.noAnswer === null && pulledSinceListing(workspaceId, state)) {
+      await bounded(pullsSettled(state), signal);
+      if (!state.retired) await bounded(refresh(workspaceId), signal);
+    }
+    save(workspaceId, state);
+    return await known(workspaceId, state, state.noAnswer === null && !fresh());
   }
 
   async function forRun(workspaceId: string): Promise<ReachRoster> {
@@ -446,6 +519,31 @@ export function createShareRosters(dependencies: {
     });
   }
 
+  function observation(workspaceId: string): RosterObservation {
+    const state = stateFor(workspaceId);
+    if (state.unsaved && state.unsaved.context !== context(workspaceId)) state.unsaved = null;
+    const raw = state.unsaved?.listing ?? dependencies.findWorkspace(workspaceId)?.shareRoster;
+    if (state.parsedSource !== raw) {
+      state.parsedSource = raw;
+      state.parsed = readStoredRoster(raw);
+    }
+    const listing = state.parsed;
+    const checkedAtMs =
+      state.checkedAtMs ?? dependencies.findWorkspace(workspaceId)?.shareRoster?.listedAtMs ?? null;
+    const freshness =
+      !listing || listing.grants === null
+        ? "unknown"
+        : state.checkedAtMs === null ||
+            state.invalidated ||
+            state.markFailed ||
+            state.checkedContext !== context(workspaceId) ||
+            wallNowMs() - state.checkedAtMs < 0 ||
+            wallNowMs() - state.checkedAtMs >= SHARE_ROSTER_FRESH_FOR_MS
+          ? "stale"
+          : "fresh";
+    return { listing, checkedAtMs, freshness };
+  }
+
   return {
     open(workspaceId: string): void {
       const state = stateFor(workspaceId);
@@ -487,13 +585,16 @@ export function createShareRosters(dependencies: {
 
     /**
      * A relay sync pass succeeded, so the relay answers. `recovered` is true
-     * when the pass before it failed. The roster lists again then, and after a
-     * listing that got no answer, at most once a minute. Resolves
-     * when that listing ends.
+     * when the pass before it failed, and `applied` when its pull applied
+     * another computer's changes, which may include a share. The roster lists
+     * again then, at most every 15 s while listings get no answer, and after
+     * a listing that got no answer, at most once a minute. Resolves when that
+     * listing ends.
      */
-    pulled(workspaceId: string, recovered: boolean): Promise<void> {
+    pulled(workspaceId: string, recovered: boolean, applied: boolean): Promise<void> {
       const state = stateFor(workspaceId);
-      if (recovered) return refresh(workspaceId).then(() => undefined);
+      if (recovered || (applied && relistable(state)))
+        return refresh(workspaceId).then(() => undefined);
       return state.noAnswer !== null && due(state)
         ? pacedRefresh(workspaceId).then(() => undefined)
         : Promise.resolve();
@@ -538,31 +639,9 @@ export function createShareRosters(dependencies: {
       return pacedRefresh(workspaceId, options?.wait === true);
     },
 
-    observation(workspaceId: string): RosterObservation {
-      const state = stateFor(workspaceId);
-      if (state.unsaved && state.unsaved.context !== context(workspaceId)) state.unsaved = null;
-      const raw = state.unsaved?.listing ?? dependencies.findWorkspace(workspaceId)?.shareRoster;
-      if (state.parsedSource !== raw) {
-        state.parsedSource = raw;
-        state.parsed = readStoredRoster(raw);
-      }
-      const listing = state.parsed;
-      const checkedAtMs =
-        state.checkedAtMs ??
-        dependencies.findWorkspace(workspaceId)?.shareRoster?.listedAtMs ??
-        null;
-      const freshness =
-        !listing || listing.grants === null
-          ? "unknown"
-          : state.checkedAtMs === null ||
-              state.invalidated ||
-              state.checkedContext !== context(workspaceId) ||
-              wallNowMs() - state.checkedAtMs < 0 ||
-              wallNowMs() - state.checkedAtMs >= SHARE_ROSTER_REFRESH_MS
-            ? "stale"
-            : "fresh";
-      return { listing, checkedAtMs, freshness };
-    },
+    observation,
+    forRoom,
+    relist: refresh,
 
     forRun,
     forShare,

@@ -1,4 +1,5 @@
 import { testAgent } from "../testing/agentSettings";
+import { testRoomHome } from "./testRoomHome";
 import { describe, expect, it, vi } from "vitest";
 import { parseActorKey } from "@dohc/workspace-contracts/actor-identity";
 import type {
@@ -17,6 +18,8 @@ import { answerDecision, answerWithReply } from "@dohc/workspace-operations/chat
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
+import { createShareRosters } from "../automations/shareRoster";
+import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 
 const PERSON: PersonWriter = { via: "renderer" };
 const AGENT: PersonWriter = { via: "cli", actor: "agent" };
@@ -198,6 +201,12 @@ function fixture() {
     async (_workspaceId: string, objectId: string): Promise<string | null> =>
       objectId === "object" ? "plans/day-1.md" : null,
   );
+  // How a Room's home reads, as the roster manager would give it.
+  const rooms = {
+    home: testRoomHome,
+    list: async (_workspaceId: string, _signal?: AbortSignal): Promise<{ kind: string } | void> =>
+      undefined,
+  };
   const writes = createChatWrites({
     readRoomAgents: async () => [
       { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
@@ -205,6 +214,8 @@ function fixture() {
     ],
     currentPathOf,
     findWorkspace: () => row,
+    roomHome: () => rooms.home(row),
+    listRoomShares: (workspaceId, signal) => rooms.list(workspaceId, signal),
     warmCredentials,
     currentCredentials: () => credentials,
     currentCredentialGeneration: () => generation,
@@ -247,6 +258,7 @@ function fixture() {
   return {
     events,
     row,
+    rooms,
     reactions,
     store,
     warmCredentials,
@@ -1028,6 +1040,23 @@ describe("chat writes", () => {
     };
   };
   const roomFolder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+  // Puts the fixture's Group and its thread in a canvas Room.
+  const inRoom = (test: ReturnType<typeof fixture>) => {
+    test.channel.type = "chat";
+    test.channel.folderPath = roomFolder;
+    test.store.getThread.mockImplementation(async (input) => ({
+      thread: {
+        id: input.threadId,
+        workspaceId: input.workspaceId,
+        title: "",
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        lane: "chat",
+      },
+      channel: test.channel,
+      messageCount: 1,
+    }));
+  };
 
   it("wakes mentioned agents in a synced Group without allowing a room agent selection", async () => {
     const test = fixture();
@@ -1084,8 +1113,260 @@ describe("chat writes", () => {
     await expect(ask("default")).rejects.toThrow("enabled");
     await expect(ask("codex", "claude")).rejects.toThrow("tool");
     sharedRow(test, [groupGrant(["Trip"])]);
-    await expect(ask("codex")).rejects.toThrow("private");
+    await expect(ask("codex")).rejects.toThrow("canvas is shared");
     expect(test.store.startChannelThread).not.toHaveBeenCalled();
+  });
+
+  it("posts without waking any agent in a Room that anyone else may read", async () => {
+    const test = fixture();
+    inRoom(test);
+    const wakes = () => [
+      ...test.store.startChannelThread.mock.calls.map(([input]) => input.wakeAgentIds),
+      ...test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds),
+    ];
+    const post = async () => {
+      await test.writes.startThread(test.place, {
+        writer: PERSON,
+        channelId: "channel",
+        lane: "chat",
+        body: "Hello @codex",
+        resolveAttachments: test.attachments,
+      });
+      await test.writes.sendMessage(test.place, {
+        writer: { via: "app", name: "stock", agentId: "codex" },
+        threadId: "thread",
+        body: "Restock",
+        resolveAttachments: async () => [],
+      });
+    };
+    sharedRow(test, [groupGrant([roomFolder])]);
+    await post();
+    // A synced home that hasn't listed who reads the Room can't tell.
+    delete test.row.shareRoster;
+    await post();
+    expect(wakes()).toEqual([undefined, undefined, undefined, undefined]);
+    sharedRow(test, []);
+    await post();
+    expect(wakes()).toEqual([undefined, undefined, ["codex"], undefined, undefined, ["codex"]]);
+  });
+
+  it("waits for the home's share listing before deciding a Room post wakes its agent", async () => {
+    const test = fixture();
+    inRoom(test);
+    sharedRow(test, []);
+    const listed = test.rooms.home;
+    // A listing is under way, so what the home last listed no longer holds.
+    test.rooms.home = (row) => {
+      const home = listed(row)!;
+      return { ...home, roster: { ...home.roster!, freshness: "stale" } };
+    };
+    test.rooms.list = async () => {
+      test.rooms.home = listed;
+    };
+    await test.writes.sendMessage(test.place, {
+      writer: PERSON,
+      threadId: "thread",
+      body: "Hello @codex",
+      resolveAttachments: test.attachments,
+    });
+    expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([
+      ["codex"],
+    ]);
+  });
+
+  // The home's own roster, as main gives it to chat writes. The relay answers
+  // the first listing, and `list` answers the rest.
+  const realRoster = (test: ReturnType<typeof fixture>, list: () => Promise<RosterAnswer>) => {
+    let listings = 0;
+    const rosters = createShareRosters({
+      findWorkspace: () =>
+        ({
+          workspaceId: "workspace",
+          rootPath: "/work",
+          kind: "personal",
+          mode: "local-first",
+          ...test.row,
+        }) as RegistryEntry,
+      saveRoster: (_id, listing, pulledAfter, listedAtMs) => {
+        test.row.shareRoster = {
+          ...listing,
+          version: 1,
+          listedAtMs,
+          ...(pulledAfter ? { pulledAfter: true } : {}),
+        };
+      },
+      markRosterPulled: () => {
+        test.row.shareRoster = { ...test.row.shareRoster!, pulledAfter: true };
+      },
+      listRoster: async () =>
+        ++listings === 1
+          ? {
+              kind: "answered",
+              listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+            }
+          : list(),
+      localUserId: async () => null,
+      localPersonId: async () => null,
+      syncHistory: async () => {
+        throw new Error("The folder's sync record can't be read.");
+      },
+      logError: () => {},
+    });
+    test.rooms.home = (row) => row && { ...row, roster: rosters.observation("workspace") };
+    test.rooms.list = (workspaceId, signal) => rosters.forRoom(workspaceId, signal);
+    return rosters;
+  };
+  const wakesOf = (test: ReturnType<typeof fixture>) =>
+    test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds);
+
+  it("posts without asking the agent once a Room's sharing can't be checked in 15 s, saying why", async () => {
+    vi.useFakeTimers();
+    try {
+      const test = fixture();
+      inRoom(test);
+      const rosters = realRoster(test, () => new Promise(() => {}));
+      await rosters.requestRefresh("workspace");
+      // A pull that may bring a share is still running, and the relay doesn't answer.
+      const ended = rosters.pullStarting("workspace");
+      const saved = vi.fn();
+      let settled = false;
+      void test.writes
+        .sendMessage(test.place, {
+          writer: PERSON,
+          threadId: "thread",
+          body: "Hello @codex",
+          resolveAttachments: test.attachments,
+          onSaved: saved,
+        })
+        .finally(() => {
+          settled = true;
+        });
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(wakesOf(test)).toEqual([undefined]);
+      expect(saved).toHaveBeenCalledWith(
+        expect.objectContaining({
+          notice:
+            "Your agent wasn't asked, because dohc couldn't check whether this Room is shared. Ask again in a moment.",
+        }),
+      );
+      // Nor does a post that names its agent ask it.
+      const named = test.writes.sendMessage(test.place, {
+        writer: { via: "renderer", targetAgentId: "codex" },
+        threadId: "thread",
+        body: "Take stock",
+        resolveAttachments: test.attachments,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await named;
+      expect(wakesOf(test)).toEqual([undefined, undefined]);
+      ended();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("posts without asking the agent when the Room's share listing can't tell, saying why", async () => {
+    const test = fixture();
+    inRoom(test);
+    // Each listing runs during a pull, so none can say who reads the Room.
+    const rosters = realRoster(test, async () => {
+      rosters.pullStarting("workspace")();
+      return {
+        kind: "answered",
+        listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+      };
+    });
+    await rosters.requestRefresh("workspace");
+    rosters.pullStarting("workspace")();
+    const saved = vi.fn();
+    await test.writes.sendMessage(test.place, {
+      writer: PERSON,
+      threadId: "thread",
+      body: "Hello @codex",
+      resolveAttachments: test.attachments,
+      onSaved: saved,
+    });
+    expect(wakesOf(test)).toEqual([undefined]);
+    expect(saved).toHaveBeenCalledWith(
+      expect.objectContaining({ notice: expect.stringContaining("Your agent wasn't asked") }),
+    );
+  });
+
+  it("ends a Room post's share check at once when the send is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const test = fixture();
+      inRoom(test);
+      const rosters = realRoster(test, () => new Promise(() => {}));
+      await rosters.requestRefresh("workspace");
+      rosters.pullStarting("workspace")();
+      const stop = new AbortController();
+      let outcome = "";
+      void test.writes
+        .sendMessage(test.place, {
+          writer: PERSON,
+          threadId: "thread",
+          body: "Hello @codex",
+          resolveAttachments: test.attachments,
+          signal: stop.signal,
+        })
+        .then(
+          () => (outcome = "sent"),
+          () => (outcome = "stopped"),
+        );
+      await vi.advanceTimersByTimeAsync(1_000);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(outcome).toBe("stopped");
+      expect(test.store.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes a Room's agent in a home that doesn't sync, even when its folder's sync record can't be read", async () => {
+    const test = fixture();
+    inRoom(test);
+    delete test.row.remote;
+    realRoster(test, async () => {
+      throw new Error("A home that doesn't sync lists no shares.");
+    });
+    await test.writes.sendMessage(test.place, {
+      writer: PERSON,
+      threadId: "thread",
+      body: "Hello @codex",
+      resolveAttachments: test.attachments,
+    });
+    expect(wakesOf(test)).toEqual([["codex"]]);
+  });
+
+  it("refuses a Room post that would wake an agent once the Room is shared, and wakes none on retry", async () => {
+    const test = fixture();
+    inRoom(test);
+    sharedRow(test, []);
+    // The canvas is shared after the post is prepared and before it's written.
+    let reads = 0;
+    test.rooms.home = (row) => {
+      reads += 1;
+      if (reads === 2) sharedRow(test, [groupGrant([roomFolder])]);
+      return testRoomHome(row);
+    };
+    const send = () =>
+      test.writes.sendMessage(test.place, {
+        writer: PERSON,
+        threadId: "thread",
+        body: "Hello @codex",
+        resolveAttachments: test.attachments,
+      });
+    await expect(send()).rejects.toThrow("canvas is shared");
+    expect(test.store.sendMessage).not.toHaveBeenCalled();
+    await send();
+    expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([
+      undefined,
+    ]);
   });
 
   const SHARE_REFUSAL =
