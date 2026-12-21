@@ -13,13 +13,20 @@ import type {
 import { roomChannel, roomOf } from "./room";
 
 // A Room thread's heading: the Room's name and when the thread started, since
-// an untitled thread is named after its first message, whoever wrote it.
-export function roomThreadTitle(room: string, createdAtMs: number): string {
-  return `${room} · ${new Date(createdAtMs).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+// an untitled thread is named after its first message, whoever wrote it. A
+// thread started in the same second as an earlier one in the Room takes its
+// place among them, from 2.
+export function roomThreadTitle(room: string, createdAtMs: number, ordinal = 1): string {
+  const at = new Date(createdAtMs).toISOString().slice(0, 19).replace("T", " ");
+  return `${room} · ${at} UTC${ordinal > 1 ? ` #${ordinal}` : ""}`;
 }
 
 // Said in each Room thread's heading, so a reader knows the thread is cut.
 export const ROOM_READ_NOTE = "only the owner's messages show while a Room's run works here";
+
+// How many request pages a read walks past when it leaves out every request on
+// them. Each page holds up to the caller's limit, 200 for watch.
+export const ROOM_REQUEST_PAGES = 50;
 
 type ChatDecisionRecord = Awaited<ReturnType<LinkedChatStore["listThreadDecisions"]>>[number];
 type Keep = (message: Pick<ChatMessage, "author" | "authorUserId">) => boolean;
@@ -61,31 +68,70 @@ export function roomRunReads(
       }
       return found;
     }));
-  const roomOfThread = once(async (threadId) => {
-    const channelId = await store.findThreadChannelId({ workspaceId, threadId });
+  // Each thread's channel: from the thread when a read has it, looked up once otherwise.
+  const channels = new Map<string, Promise<string | null>>();
+  const channelOf = (thread: string | Pick<ChatThread, "id" | "channelId" | "linkedFile">) => {
+    const threadId = typeof thread === "string" ? thread : thread.id;
+    let channelId = channels.get(threadId);
+    if (!channelId) {
+      const named = typeof thread === "string" ? undefined : thread;
+      channelId =
+        named?.channelId !== undefined
+          ? Promise.resolve(named.channelId)
+          : named?.linkedFile
+            ? Promise.resolve(null)
+            : store.findThreadChannelId({ workspaceId, threadId });
+      channels.set(threadId, channelId);
+    }
+    return channelId;
+  };
+  const roomOfThread = async (thread: Parameters<typeof channelOf>[0]) => {
+    const channelId = await channelOf(thread);
     return (channelId !== null && (await roomNames()).get(channelId)) || null;
-  });
+  };
+  // Each Room thread's place among the Room's threads started in the same second.
+  let ordinals: Promise<Map<string, number>> | undefined;
+  const ordinalOf = async (threadId: string) =>
+    (
+      await (ordinals ??= store.listThreads({ workspaceId }).then(async (threads) => {
+        const found = new Map<string, number>();
+        const taken = new Map<string, number>();
+        const sorted = [...threads].sort((a, b) =>
+          a.createdAtMs !== b.createdAtMs ? a.createdAtMs - b.createdAtMs : a.id < b.id ? -1 : 1,
+        );
+        for (const thread of sorted) {
+          if ((await roomOfThread(thread)) === null) continue;
+          const key = `${thread.channelId} ${Math.floor(thread.createdAtMs / 1000)}`;
+          const ordinal = (taken.get(key) ?? 0) + 1;
+          taken.set(key, ordinal);
+          found.set(thread.id, ordinal);
+        }
+        return found;
+      }))
+    ).get(threadId) ?? 1;
   const messagesOf = once((threadId) => store.listMessages({ workspaceId, threadId }));
-  const keptIds = once(async (threadId) =>
+  // The ids of the messages a Room thread's reader may read; null outside every Room.
+  const readableIds = once(async (threadId) =>
     (await roomOfThread(threadId)) === null
       ? null
       : new Set((await messagesOf(threadId)).filter(keep).map((message) => message.id)),
   );
   const visible = async (threadId: string, messageId?: string) => {
-    const kept = await keptIds(threadId);
+    const kept = await readableIds(threadId);
     return !kept || (messageId !== undefined && kept.has(messageId));
   };
   const keptRows = async <T extends { threadId: string; messageId: string }>(rows: T[]) => {
     const shown = await Promise.all(rows.map((row) => visible(row.threadId, row.messageId)));
     return rows.filter((_, index) => shown[index]);
   };
-  const heading = async (thread: Pick<ChatThread, "id" | "createdAtMs">) => {
-    const room = await roomOfThread(thread.id);
+  type Named = Pick<ChatThread, "id" | "createdAtMs" | "channelId" | "linkedFile">;
+  const heading = async (thread: Named) => {
+    const room = await roomOfThread(thread);
     return room === null
       ? null
-      : `${roomThreadTitle(room, thread.createdAtMs)} (${ROOM_READ_NOTE})`;
+      : `${roomThreadTitle(room, thread.createdAtMs, await ordinalOf(thread.id))} (${ROOM_READ_NOTE})`;
   };
-  const renamed = async <T extends Pick<ChatThread, "id" | "title" | "createdAtMs">>(thread: T) => {
+  const renamed = async <T extends Named & Pick<ChatThread, "title">>(thread: T) => {
     const title = await heading(thread);
     return title === null ? thread : { ...thread, title };
   };
@@ -99,7 +145,7 @@ export function roomRunReads(
     threadId: string,
     decisions: D[],
   ) => {
-    const kept = await keptIds(threadId);
+    const kept = await readableIds(threadId);
     if (!kept) return decisions;
     return decisions
       .filter((decision) => kept.has(decision.messageId))
@@ -158,18 +204,18 @@ export function roomRunReads(
       return message;
     },
     async listMessages(input) {
-      const messages = await store.listMessages(input);
-      return (await keptIds(input.threadId)) ? messages.filter(keep) : messages;
+      if ((await roomOfThread(input.threadId)) === null) return await store.listMessages(input);
+      return (await messagesOf(input.threadId)).filter(keep);
     },
     async listMessagesPage(input) {
       // A page with every message left out still says where the next one starts.
       const page = await store.listMessagesPage(input);
-      if (!(await keptIds(input.threadId))) return page;
+      if ((await roomOfThread(input.threadId)) === null) return page;
       return { ...page, messages: page.messages.filter(keep) };
     },
     async getThread(input) {
       const found = await store.getThread(input);
-      if (!(await keptIds(input.threadId))) return found;
+      if ((await roomOfThread(found.thread)) === null) return found;
       return {
         ...(await keptWork(input.threadId, found)),
         thread: await renamed(found.thread),
@@ -220,7 +266,7 @@ export function roomRunReads(
     },
     async getThreadProjection(input) {
       const projection = await store.getThreadProjection(input);
-      if (!(await keptIds(input.threadId))) return projection;
+      if ((await roomOfThread(input.threadId)) === null) return projection;
       const { thread } = await store.getThread(input);
       const messages = (await messagesOf(input.threadId)).filter(keep);
       return {
@@ -239,7 +285,7 @@ export function roomRunReads(
     },
     async listReactions(input) {
       const reactions = await store.listReactions(input);
-      return (await keptIds(input.threadId)) ? await keptReactions(reactions) : reactions;
+      return (await readableIds(input.threadId)) ? await keptReactions(reactions) : reactions;
     },
     async listAgentUnreadThreads(id, reader) {
       return await Promise.all((await store.listAgentUnreadThreads(id, reader)).map(renamed));
@@ -248,9 +294,18 @@ export function roomRunReads(
       return await keptRows(await store.listAgentUnreadRequests(id, reader));
     },
     async listAgentRequestsPage(input) {
-      // A page with every request left out still says whether more follow.
-      const page = await store.listAgentRequestsPage(input);
-      return { ...page, requests: await keptRows(page.requests) };
+      // A page with every request left out reads on, so a reader that stops at
+      // an empty page meets the next request it may read. After the bound, an
+      // empty page still says more follow.
+      let page = await store.listAgentRequestsPage(input);
+      for (let pages = 1; ; pages++) {
+        const requests = await keptRows(page.requests);
+        const last = page.requests.at(-1);
+        if (requests.length || !page.more || !last || pages === ROOM_REQUEST_PAGES)
+          return { ...page, requests };
+        const after = { createdAtMs: last.createdAtMs, messageId: last.messageId };
+        page = await store.listAgentRequestsPage({ ...input, after });
+      }
     },
     async listMentionsForHandle(id, handle) {
       return await keptRows(await store.listMentionsForHandle(id, handle));

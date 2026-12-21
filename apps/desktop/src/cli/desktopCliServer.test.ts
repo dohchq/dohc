@@ -314,6 +314,7 @@ function fixture(
     notices: vi.fn(async () => []),
     anyAgentRun: vi.fn(() => false),
     anyRoomOrAutomationRun: vi.fn(() => false),
+    anyRoomRun: vi.fn(() => false),
     agentSecretHashes: vi.fn(async () => ({ hashes: [] })),
     heldChanges: { change: vi.fn(async () => null) },
     reads: {

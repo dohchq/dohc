@@ -5,6 +5,7 @@ import {
   requestDeclaredTool,
 } from "@dohc/mcp/tools";
 import { testRoomHome } from "../workspaces/testRoomHome";
+import { ROOM_READ_NOTE } from "../workspaces/roomReads";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { HistoryBehindDiskError } from "../workspaces/workspaceEngineCapture";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
@@ -104,6 +105,7 @@ import {
   type ScheduleHostResult,
 } from "@dohc/workspace-contracts/relay";
 import { cliMessageId, cliThreadId } from "@dohc/workspace-operations/chats";
+import { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { openedLocalState } from "../testing/preparedLocalState";
 import {
   agentHandle,
@@ -298,6 +300,8 @@ describe("CLI socket server", () => {
   // The run holding the fixture workspace's run slot, as main reports it.
   // No other workspace has one.
   let agentRunSlot: AgentRunSlot;
+  // The home the run in agentRunSlot holds.
+  let runHome: string;
   // Whether main reports an agent run active in any workspace.
   let anyAgentRun: boolean;
   // Whether main reports a Room run or an automation in another workspace.
@@ -543,6 +547,7 @@ describe("CLI socket server", () => {
       },
     };
     agentRunSlot = null;
+    runHome = WORKSPACE_ID;
     anyAgentRun = false;
     anyRoomOrAutomationRun = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
@@ -601,13 +606,14 @@ describe("CLI socket server", () => {
         notifyRenderer: () => undefined,
       }),
       localUserDisplayName: () => "Sam",
-      agentRunSlot: (workspaceId) => (workspaceId === WORKSPACE_ID ? agentRunSlot : null),
+      agentRunSlot: (workspaceId) => (workspaceId === runHome ? agentRunSlot : null),
       anyAgentRun: () => anyAgentRun,
       anyRoomOrAutomationRun: () =>
         anyRoomOrAutomationRun || !!agentRunSlot?.run.room || (agentRunSlot?.run.depth ?? 0) > 0,
+      anyRoomRun: () => !!agentRunSlot?.run.room,
       agentRunWorkspace: (runId) =>
         agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
-          ? WORKSPACE_ID
+          ? runHome
           : undefined,
       agentRunBySecret: (secret) =>
         agentRunSlot && agentRunSlot.secret === secret ? agentRunSlot : null,
@@ -1813,7 +1819,7 @@ describe("CLI socket server", () => {
       expect(exported.join("\n")).not.toContain("supplier margins");
     });
 
-    it("leaves others' Room messages out of chat links, file mentions, search and notices", async () => {
+    it("leaves others' Room messages out of chat links, file mentions and notices", async () => {
       const { thread, friend, owner, wireId } = await room();
       const at = (message: { id: string }) => ({ threadId: thread.id, messageId: message.id });
       const envelope = {
@@ -1826,12 +1832,6 @@ describe("CLI socket server", () => {
         nextCursor: null,
       };
       const file = { objectId: "obj-plan", path: "Plan.md", folder: "" };
-      const via = (fromId: string) => ({
-        fromId,
-        fromTitle: "from",
-        edge: "chat-linked-file",
-        direction: "out",
-      });
       serverOptions.reads = {
         chatLinks: async () => ({
           ...envelope,
@@ -1863,47 +1863,6 @@ describe("CLI socket server", () => {
             thread: { id: thread.id, title: "supplier margins", createdAtMs: 1, updatedAtMs: 1 },
           })),
         }),
-        workspaceSearch: async () => ({
-          versionId: "v1",
-          complete: true,
-          indexBuilding: false,
-          policyDegraded: false,
-          mountsCovered: true,
-          sharedChannelRowsUncovered: 0,
-          truncated: false,
-          results: [
-            {
-              id: "hit-friend",
-              kind: "chat",
-              title: "t",
-              ...at(friend),
-              snippet: "",
-              matchedTerms: [],
-              related: [],
-            },
-            {
-              id: "hit-page",
-              kind: "page",
-              title: "Plan",
-              path: file.path,
-              snippet: "",
-              matchedTerms: [],
-              related: [
-                {
-                  kind: "chat",
-                  edge: "chat-linked-file",
-                  direction: "in",
-                  threadId: thread.id,
-                  title: "supplier margins",
-                },
-              ],
-            },
-          ],
-          neighbors: [
-            { id: "n1", kind: "page", title: "Costs", path: "Costs.md", via: [via("hit-friend")] },
-            { id: "n2", kind: "chat", threadId: thread.id, title: "x", via: [via("hit-page")] },
-          ],
-        }),
       } as never;
       serverOptions.notices = async () =>
         [friend, owner].map((message) => ({
@@ -1926,17 +1885,150 @@ describe("CLI socket server", () => {
       };
       expect(mentions.entries.map((e) => e.attachment.messageId)).toEqual([owner.id]);
       expect(mentions.entries[0]!.thread.title).toContain("Fair · ");
-      const search = JSON.stringify(
-        await invokeAny("workspaceSearch", { ...reader, query: "margins" } as never),
-      );
-      expect(search).not.toContain("hit-friend");
-      expect(search).not.toContain("supplier margins");
-      expect(search).not.toContain('"n1"');
-      expect(search).not.toContain('"n2"');
-      expect(search).toContain("hit-page");
       const notices = JSON.stringify(await invokeAny("notices", reader as never));
       expect(notices).toContain("restock the mugs");
       expect(notices).not.toContain("supplier margins");
+    });
+
+    it("searches a Room by the owner's messages, under its heading, without others' words or files", async () => {
+      const { thread, friend, owner } = await room();
+      const at = (message: { id: string }) => ({ threadId: thread.id, messageId: message.id });
+      const plan = { kind: "page", path: "Plan.md", objectId: "obj-plan" } as const;
+      // The engine names a chat hit after its thread's first message, the friend's here.
+      const chatHit = (id: string, message: { id: string }) => ({
+        id,
+        kind: "chat",
+        title: "supplier margins",
+        ...at(message),
+        snippet: "",
+        matchedTerms: ["margins"],
+        related: [
+          { ...plan, edge: "chat-mention", direction: "out", title: "Plan" },
+          { ...plan, edge: "chat-linked-file", direction: "out", title: "Plan" },
+        ],
+      });
+      const via = (hit: { id: string; title: string }) => ({
+        fromId: hit.id,
+        fromTitle: hit.title,
+        edge: "chat-mention",
+        direction: "out",
+      });
+      const friendHit = chatHit("hit-friend", friend);
+      const ownerHit = chatHit("hit-owner", owner);
+      const pageHit = {
+        id: "hit-page",
+        kind: "page",
+        title: "Plan",
+        path: "Plan.md",
+        snippet: "",
+        matchedTerms: ["margins"],
+        related: [
+          {
+            kind: "chat",
+            edge: "chat-linked-file",
+            direction: "in",
+            threadId: thread.id,
+            title: "supplier margins",
+          },
+        ],
+      };
+      const answer = WorkspaceSearchResult.parse({
+        versionId: "v1",
+        complete: true,
+        indexBuilding: false,
+        policyDegraded: false,
+        mountsCovered: true,
+        sharedChannelRowsUncovered: 0,
+        truncated: false,
+        results: [friendHit, ownerHit, pageHit],
+        neighbors: [
+          { id: "n-friend", kind: "page", title: "Costs", path: "Costs.md", via: [via(friendHit)] },
+          { id: "n-owner", kind: "page", title: "Stock", path: "Stock.md", via: [via(ownerHit)] },
+          {
+            id: "n-both",
+            kind: "page",
+            title: "Prices",
+            path: "Prices.md",
+            via: [via(friendHit), via(ownerHit), via(pageHit)],
+          },
+          { id: "n-chat", kind: "chat", threadId: thread.id, title: "x", via: [via(pageHit)] },
+        ],
+      });
+      serverOptions.reads = { workspaceSearch: async () => answer } as never;
+      const found = WorkspaceSearchResult.parse(
+        await invokeAny("workspaceSearch", {
+          cwd: workspaceRoot,
+          actor: "agent",
+          query: "margins",
+        } as never),
+      );
+      expect(found.results.map((hit) => hit.id)).toEqual(["hit-owner", "hit-page"]);
+      const [kept, page] = found.results;
+      expect(kept!.title).toContain("Fair · ");
+      expect(kept).toMatchObject({ matchedTerms: [], related: [] });
+      expect(page!.related).toEqual([]);
+      expect(page!.matchedTerms).toEqual(["margins"]);
+      expect(found.neighbors).toEqual([
+        { id: "n-both", kind: "page", title: "Prices", path: "Prices.md", via: [via(pageHit)] },
+      ]);
+      expect(JSON.stringify(found)).not.toContain("supplier margins");
+    });
+
+    it("reads a home's Rooms as the owner's alone while a Room's run works in another home", async () => {
+      const { thread, owner } = await room();
+      runHome = "home-with-the-room-run";
+      const ownerHit = {
+        id: "hit-owner",
+        kind: "chat",
+        title: "supplier margins",
+        threadId: thread.id,
+        messageId: owner.id,
+        snippet: "",
+        matchedTerms: ["margins"],
+        related: [],
+      };
+      serverOptions.reads = {
+        workspaceSearch: async () =>
+          WorkspaceSearchResult.parse({
+            versionId: "v1",
+            complete: true,
+            indexBuilding: false,
+            policyDegraded: false,
+            mountsCovered: true,
+            sharedChannelRowsUncovered: 0,
+            truncated: false,
+            results: [ownerHit],
+            neighbors: [],
+          }),
+      } as never;
+      const read = async (caller: Record<string, unknown> = {}) => {
+        const chat = JSON.stringify(
+          await invokeAny("chat", {
+            cwd: workspaceRoot,
+            actor: "agent",
+            threadId: thread.id,
+            ...caller,
+          } as never),
+        );
+        expect(chat).toContain("restock the mugs");
+        expect(chat).not.toContain("supplier margins");
+        expect(chat).toContain(ROOM_READ_NOTE);
+        const search = JSON.stringify(
+          await invokeAny("workspaceSearch", {
+            cwd: workspaceRoot,
+            actor: "agent",
+            query: "margins",
+            ...caller,
+          } as never),
+        );
+        expect(search).toContain(ROOM_READ_NOTE);
+        expect(search).not.toContain("supplier margins");
+      };
+      // Someone else on this computer, an agent you run, then the Room's run itself.
+      await read();
+      await read({ agentId: "terminal" });
+      callerRunSecret = RUN_SECRET;
+      await read();
     });
 
     it("refuses a chat read when the Room's run ends while it reads", async () => {

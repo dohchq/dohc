@@ -906,6 +906,8 @@ export interface CliServerOptions {
   anyAgentRun(): boolean;
   // Whether a Room run or an automation-chained run is active in any workspace.
   anyRoomOrAutomationRun(): boolean;
+  // Whether a Room's run is active in any workspace on this computer.
+  anyRoomRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
   browser?(): CliBrowser | undefined;
   agentRunWorkspace(runId: string): string | undefined;
@@ -4967,27 +4969,27 @@ async function roomAnswer(
       ),
     };
   }
-  type Hit = ChatRow & { id: string; title: string; related: ChatRow[] };
+  type Hit = ChatRow & { id: string; title: string; matchedTerms: string[]; related: ChatRow[] };
   type Neighbor = ChatRow & { via: { fromId: string }[] };
   const found = answer as { results: Hit[]; neighbors: Neighbor[] };
-  const results = await roomRows(found.results, room, chatRow);
-  const shown = new Set(results.map((hit) => hit.id));
   const edge = (row: ChatRow) => (row.kind === "chat" ? { threadId: row.threadId } : undefined);
+  // A Room hit is scored over every message in its thread, and its file edges
+  // can come from anyone's messages, so it keeps only its heading and snippet.
+  const hits = await Promise.all(
+    (await roomRows(found.results, room, chatRow)).map(async (hit) => {
+      const title = hit.kind === "chat" && hit.threadId && (await room.heading(hit.threadId));
+      return title
+        ? { hit: { ...hit, title, matchedTerms: [], related: [] }, room: true }
+        : { hit: { ...hit, related: await roomRows(hit.related, room, edge) }, room: false };
+    }),
+  );
+  const reached = new Set(hits.filter((found) => !found.room).map(({ hit }) => hit.id));
   return {
     ...found,
-    results: await Promise.all(
-      results.map(async (hit) => {
-        const title = hit.kind === "chat" && hit.threadId && (await room.heading(hit.threadId));
-        return {
-          ...hit,
-          ...(title ? { title } : {}),
-          related: await roomRows(hit.related, room, edge),
-        };
-      }),
-    ),
+    results: hits.map(({ hit }) => hit),
     neighbors: (await roomRows(found.neighbors, room, edge))
-      .filter((near) => near.via.length === 0 || near.via.some((via) => shown.has(via.fromId)))
-      .map((near) => ({ ...near, via: near.via.filter((via) => shown.has(via.fromId)) })),
+      .filter((near) => near.via.length === 0 || near.via.some((via) => reached.has(via.fromId)))
+      .map((near) => ({ ...near, via: near.via.filter((via) => reached.has(via.fromId)) })),
   };
 }
 
@@ -5363,14 +5365,14 @@ async function dispatchAdmitted(
       return dispatchAccount(request, options);
     }
     case "registry": {
-      const { request, workspace, open } = admitted;
+      const { request, open } = admitted;
       // These read chats outside the workspace's store, so a Room's run filters their answers.
       // The workspace opens only once there's an answer to filter.
       const room =
         (request.verb === "chatLinks" ||
           request.verb === "chatFileMentions" ||
           request.verb === "workspaceSearch") &&
-        options.agentRunSlot(workspace.workspaceId)?.run.room;
+        options.anyRoomRun();
       const answer = await dispatchDeclaredRead(admitted, options);
       if (!room) return answer;
       const reads = (await open()).roomReads;

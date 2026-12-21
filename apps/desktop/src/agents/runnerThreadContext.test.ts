@@ -102,6 +102,6 @@ describe("a run that may read only some of a thread", () => {
 
   it("heads the thread with the Room's name and when the thread started", async () => {
     const { read } = thread(4);
-    expect(await read()).toContain("Shop · 2026-12-21 08:30 UTC");
+    expect(await read()).toContain("Shop · 2026-12-21 08:30:00 UTC");
   });
 });
