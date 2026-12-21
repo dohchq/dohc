@@ -1007,4 +1007,85 @@ describe("narrow file invalidation, reconciliation, and read coalescing", () => 
     expect(pageCalls).toBe(3);
     data.stop();
   });
+
+  it("conservatively invalidates file-dependent views on path takeover when views.files has no subscriber", async () => {
+    const server = testServer();
+    let pageCalls = 0;
+    server.on(
+      "POST",
+      "/sync/ws-takeover/ops/listFiles",
+      ops(files(["a.md", "obj-a"], ["a.excalidraw", "obj-s"]), "0.10.0"),
+    );
+    server.on("POST", "/sync/ws-takeover/ops/documentRead", () => {
+      pageCalls += 1;
+      return ops(
+        {
+          ok: true,
+          path: "a.md",
+          markdown: pageCalls === 1 ? "# Old A" : "# New B",
+          objectId: pageCalls === 1 ? "obj-a" : "obj-b",
+        },
+        pageCalls === 1 ? "0.10.0" : "0.11.0",
+      );
+    });
+    server.on(
+      "POST",
+      "/sync/ws-takeover/ops/readSketch",
+      ops(
+        {
+          ok: true,
+          path: "a.excalidraw",
+          objectId: "obj-s",
+          elements: [],
+          appState: {},
+          files: {},
+          missingAssets: 0,
+          readOnly: true,
+        },
+        "0.10.0",
+      ),
+    );
+    server.on(
+      "POST",
+      "/sync/ws-takeover/ops/fileChats",
+      ops({ ok: true, fileObjectId: "obj-a", threads: [] }, "0.10.0"),
+    );
+
+    const takeover = deferred<Answer>();
+    server.on("GET", feedPath("ws-takeover", "0.10.0"), () => takeover.promise);
+    server.on("GET", feedPath("ws-takeover", "0.11.0"), held);
+
+    const { data } = open(server, "ws-takeover");
+    const closeFiles = data.subscribe(views.files, () => {});
+    const closePage = data.subscribe(views.page("a.md"), () => {});
+    const closeSketch = data.subscribe(views.sketch("a.excalidraw"), () => {});
+    const closeFileChats = data.subscribe(views.fileChats("a.md"), () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.page("a.md")).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.sketch("a.excalidraw")).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.fileChats("a.md")).value).not.toBeNull());
+    closeFiles();
+    closePage();
+    closeSketch();
+    closeFileChats();
+
+    // Another object obj-b takes over path a.md without naming obj-a while views.files has no subscriber.
+    takeover.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-b"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-takeover", "0.11.0"))).toBe(1));
+
+    // Dependent views must be marked stale conservatively so reopening page:a.md fetches obj-b.
+    expect(data.state(views.page("a.md")).stale).toBe(true);
+    expect(data.state(views.sketch("a.excalidraw")).stale).toBe(true);
+    expect(data.state(views.fileChats("a.md")).stale).toBe(true);
+
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md"))).toMatchObject({
+        value: { kind: "page", markdown: "# New B", objectId: "obj-b" },
+        loading: false,
+      }),
+    );
+    expect(pageCalls).toBe(2);
+    data.stop();
+  });
 });

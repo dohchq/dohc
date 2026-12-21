@@ -1775,6 +1775,7 @@ export function createWorkspaceData(options: {
         if (target.reads.isLatest(request)) target.ahead = null;
         // An answer that no longer counts says nothing, not even that the workspace has gone.
         if (!live() || !target.reads.isLatest(request)) return;
+        if (target.view.id === views.files.id) filesChangedSinceRead = null;
         if (isGone(error)) return gone();
         if (retiring.length > 0) {
           retire();
@@ -2074,7 +2075,16 @@ export function createWorkspaceData(options: {
       return;
     }
     if (answer.changed.files !== undefined) {
-      if (answer.changed.files.length === 0) {
+      const filesEntry = entries.get(views.files.id);
+      // Narrow file-change invalidation relies on `views.files` reloading to reconcile silent
+      // path takeovers. When `views.files` has no subscriber to reload it, fall back to
+      // conservative invalidation for all file-dependent views.
+      if (
+        answer.changed.files.length === 0 ||
+        !filesEntry ||
+        filesEntry.listeners.size === 0 ||
+        !live()
+      ) {
         filesChangedSinceRead = null;
       } else if (filesChangedSinceRead !== null) {
         for (const id of answer.changed.files) filesChangedSinceRead.add(id);
