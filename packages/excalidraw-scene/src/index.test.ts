@@ -167,6 +167,47 @@ describe("element revisions", () => {
     expect([...revisions.keys()]).toEqual([revisionKey("a", 3, 1)]);
   });
 
+  it("removes a dominated revision written while observers were still being told", () => {
+    const stored = (id: string, version: number) => stableJson(element(id, version, 5));
+    // A raw write and a write through the codec, both made from an observer.
+    const answer = (doc: Y.Doc) => {
+      const revisions = declareSceneRoots(doc).revisions;
+      if (revisions.has(revisionKey("a", 3, 5))) return;
+      revisions.set(revisionKey("a", 2, 5), stored("a", 2));
+      insertElementRevision(doc, element("a", 3, 5));
+    };
+    const watchers: ((doc: Y.Doc) => void)[] = [
+      (doc) => declareSceneRoots(doc).appState.observe(() => answer(doc)),
+      (doc) => declareSceneRoots(doc).revisions.observe(() => answer(doc)),
+      (doc) => doc.on("afterTransaction", () => answer(doc)),
+      (doc) => doc.on("beforeObserverCalls", () => answer(doc)),
+    ];
+    for (const watch of watchers) {
+      const doc = new Y.Doc();
+      const revisions = declareSceneRoots(doc).revisions;
+      // Watching since before the first write.
+      watch(doc);
+      insertElementRevision(doc, element("a", 1, 5));
+      insertElementRevision(doc, element("b", 1, 5));
+      setAppStateProperty(doc, "gridSize", 20);
+      expect([...revisions.keys()].sort()).toEqual(
+        [revisionKey("a", 3, 5), revisionKey("b", 1, 5)].sort(),
+      );
+    }
+  });
+
+  it("removes a dominated revision written after the document was destroyed", () => {
+    const doc = new Y.Doc();
+    const revisions = declareSceneRoots(doc).revisions;
+    insertElementRevision(doc, element("a", 1, 5));
+    doc.destroy();
+    revisions.set(revisionKey("a", 2, 5), stableJson(element("a", 2, 5)));
+    insertElementRevision(doc, element("a", 3, 5));
+    revisions.set(revisionKey("a", 4, 5), stableJson(element("a", 4, 5)));
+    insertElementRevision(doc, element("a", 5, 5));
+    expect([...revisions.keys()]).toEqual([revisionKey("a", 5, 5)]);
+  });
+
   it("writes what reading every key for each element wrote", () => {
     // The write as it was before it kept its keys by element.
     const scanning = (doc: Y.Doc, input: ReturnType<typeof element>) => {

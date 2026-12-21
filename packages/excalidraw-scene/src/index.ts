@@ -118,7 +118,7 @@ export function insertElementRevision(doc: Y.Doc, input: unknown): boolean {
   const index = revisionIndex(doc, revisions);
   const stem = revisionKeyStem(key);
   doc.transact((transaction) => {
-    followOpenTransaction(index, revisions, transaction, stem);
+    followOtherWriters(index, doc, revisions, transaction, stem);
     const observed = [...(index.byStem.get(stem) ?? [])];
     revisions.set(key, encoded);
     fileRevisionKey(index, key, true);
@@ -170,8 +170,8 @@ function fileRevisionKey(index: RevisionIndex, key: string, present: boolean): v
 
 // Each revision map's keys by stem, so a write reads its own element's
 // revisions and not every key in the drawing. Built on the first write to a
-// map, then kept as each transaction ends, before any observer of the map
-// can write to it.
+// map, then kept as each transaction reports, and built again for a document
+// that was destroyed, which reports nothing more to the one it had.
 const REVISION_INDEXES = new WeakMap<Y.Map<string>, RevisionIndex>();
 
 function revisionIndex(doc: Y.Doc, revisions: Y.Map<string>): RevisionIndex {
@@ -180,22 +180,33 @@ function revisionIndex(doc: Y.Doc, revisions: Y.Map<string>): RevisionIndex {
   const index: RevisionIndex = { byStem: new Map(), open: null, filed: 0, removed: new Map() };
   for (const key of revisions.keys()) fileRevisionKey(index, key, true);
   doc.on("beforeObserverCalls", (transaction: Y.Transaction) => {
-    const changed = transactionChangedKeys(transaction, revisions);
-    if (!changed) return;
-    for (const key of changed) {
-      if (key !== null) fileRevisionKey(index, key, revisions.has(key));
-    }
+    if (!fileChangedKeys(index, revisions, transaction)) return;
     index.open = null;
     index.removed.clear();
   });
+  doc.on("destroy", () => REVISION_INDEXES.delete(revisions));
   REVISION_INDEXES.set(revisions, index);
   return index;
 }
 
-// Files what other writers changed earlier in the transaction still open,
-// which the index otherwise learns of only when the transaction ends.
-function followOpenTransaction(
+function fileChangedKeys(
   index: RevisionIndex,
+  revisions: Y.Map<string>,
+  transaction: Y.Transaction,
+): boolean {
+  const changed = transactionChangedKeys(transaction, revisions);
+  for (const key of changed ?? []) {
+    if (key !== null) fileRevisionKey(index, key, revisions.has(key));
+  }
+  return changed !== undefined;
+}
+
+// Files what other writers changed that has not been reported yet: in
+// transactions that ended while observers were still being told of an earlier
+// one, and earlier in the transaction still open.
+function followOtherWriters(
+  index: RevisionIndex,
+  doc: Y.Doc,
   revisions: Y.Map<string>,
   transaction: Y.Transaction,
   stem: string,
@@ -205,12 +216,12 @@ function followOpenTransaction(
     index.filed = 0;
     index.removed.clear();
   }
-  const changed = transactionChangedKeys(transaction, revisions);
-  if ((changed?.size ?? 0) !== index.filed) {
-    for (const key of changed ?? []) {
-      if (key !== null) fileRevisionKey(index, key, revisions.has(key));
-    }
+  // Yjs holds each transaction here until it has reported, the open one last.
+  for (const ended of doc._transactionCleanups) {
+    if (ended !== transaction) fileChangedKeys(index, revisions, ended);
   }
+  const changed = transactionChangedKeys(transaction, revisions);
+  if ((changed?.size ?? 0) !== index.filed) fileChangedKeys(index, revisions, transaction);
   for (const key of index.removed.get(stem) ?? []) {
     if (revisions.has(key)) fileRevisionKey(index, key, true);
   }

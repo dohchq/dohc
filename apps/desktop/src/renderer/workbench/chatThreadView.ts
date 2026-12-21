@@ -828,7 +828,10 @@ export function useChatThreadView(input: {
   }, [paused, read]);
 
   const live = open && input.live !== false;
-  useEffect(() => {
+  // Listens from the commit that begins the first read, so no change comes
+  // between that read and the listening: a host need not pass the same
+  // activity on as a revision to cover it.
+  useLayoutEffect(() => {
     if (!live) return;
     let queued = false;
     let active = true;

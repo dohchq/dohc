@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Profiler } from "react";
+import { Profiler, useLayoutEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { settingsWithAgent, testAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
@@ -448,6 +448,26 @@ it("reads an arriving message once, though the Room and the desk both hear of it
   await act(async () => {});
   expect(asks()).toBe(before.asks + 1);
   expect(chat.calls("listChatMessages")).toHaveLength(before.reads + 1);
+});
+
+it("shows a message that arrives while the Room is still opening", async () => {
+  // Mounted after the Room: its layout effect runs once the Room has begun
+  // its first read, and before any effect that waits for the paint.
+  function ArrivesAsItOpens() {
+    useLayoutEffect(() => {
+      chat.addThread("Shop-thread", "Shop");
+      chat.post("Shop-thread", "message-1", "Just arrived");
+      chat.emit({ workspaceId: "home", chatChanged: true, paths: [] });
+    }, []);
+    return null;
+  }
+  render(
+    <>
+      {room("Shop")}
+      <ArrivesAsItOpens />
+    </>,
+  );
+  await screen.findByText("Just arrived");
 });
 
 it("keeps what it shows through activity that changed nothing in the chat", async () => {
