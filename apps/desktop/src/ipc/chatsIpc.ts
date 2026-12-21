@@ -12,12 +12,7 @@ import {
   createActorPresentationRequest,
   ownActorPresentation,
 } from "../workspaces/actorPresentation";
-import type {
-  ActorPresentation,
-  ChatDecisionRecord,
-  ChatReactionRecord,
-  ChatThreadWorkRecord,
-} from "./bridgeContract";
+import type { ActorPresentation, ChatDecisionRecord, ChatThreadWorkRecord } from "./bridgeContract";
 import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
@@ -375,26 +370,6 @@ export function registerChatsIpcHandlers<
         : mine,
     };
   }
-  // Someone else's reaction in a share names them as their posts do.
-  function reactionsNamedForViewer<Reaction extends ChatReactionRecord>(
-    scope: Pick<ChatScope, "kind" | "workspace">,
-    reactions: Reaction[],
-    viewerAuthorId: string,
-  ): Reaction[] {
-    const view = scope.kind === "share" ? scope.workspace.shareView : undefined;
-    if (!view) return reactions;
-    return reactions.map((reaction) =>
-      reaction.authorKind !== "human" || reaction.authorId === viewerAuthorId
-        ? reaction
-        : {
-            ...reaction,
-            authorDisplayName: othersAuthorName(
-              { authorDisplayName: reaction.authorDisplayName, authorUserId: reaction.authorId },
-              view,
-            ),
-          },
-    );
-  }
   const readFileMentions = createChatFileMentionsReader({
     requireChatScope,
     syncWorkspaceSharedChannels,
@@ -519,10 +494,13 @@ export function registerChatsIpcHandlers<
                   ),
                 ),
               ),
-              resolvedMarks: reactionsForViewer(resolvedMarks.map(chatReactionForIpc), {
-                viewerAuthorId,
-                localFallbackAuthorId: localInstallationId(),
-              }),
+              resolvedMarks: reactionsForViewer(
+                resolvedMarks.map((mark) => chatReactionForIpc(mark)),
+                {
+                  viewerAuthorId,
+                  localFallbackAuthorId: localInstallationId(),
+                },
+              ),
               viewerAuthorId,
             };
           }),
@@ -860,7 +838,8 @@ export function registerChatsIpcHandlers<
       | undefined,
     presentation: ActorPresentation | null,
   ) {
-    const openingReactions = summary.openingMessage?.reactions.map(chatReactionForIpc) ?? [];
+    const openingReactions =
+      summary.openingMessage?.reactions.map((reaction) => chatReactionForIpc(reaction)) ?? [];
     return {
       ...chatThreadForIpc(summary.thread),
       channelId: summary.thread.channelId ?? "",
@@ -1334,13 +1313,14 @@ export function registerChatsIpcHandlers<
                 ),
               }
             : {}),
-          reactions: reactionsNamedForViewer(
-            scope,
-            reactionsForViewer(item.reactions.map(chatReactionForIpc), {
+          reactions: reactionsForViewer(
+            item.reactions.map((reaction) =>
+              chatReactionForIpc(reaction, scope, viewerByThread.get(item.thread.id)),
+            ),
+            {
               viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
               localFallbackAuthorId,
-            }),
-            viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
+            },
           ),
           matchedBy: item.matchedBy,
         })),
@@ -1593,15 +1573,32 @@ export function registerChatsIpcHandlers<
   // Durable, commutative emoji reactions. Identity is main-derived: the viewer
   // reacts as the local user (never renderer-supplied), so a reaction is an
   // authored act attributable and, once syncing, relay-verifiable.
-  function chatReactionForIpc(reaction: ChatReaction) {
+  // Someone else's reaction in a share names them as their posts do.
+  function chatReactionForIpc(
+    reaction: ChatReaction,
+    scope?: Pick<ChatScope, "kind" | "workspace">,
+    viewerAuthorId?: string,
+  ) {
+    const { author } = reaction;
+    const view = scope?.kind === "share" ? scope.workspace.shareView : undefined;
+    const someoneElse =
+      author.kind === "human" &&
+      author.authorId !== viewerAuthorId &&
+      author.authorId !== localInstallationId();
     return {
       reactionId: reaction.reactionId,
       messageId: reaction.messageId,
       threadId: reaction.threadId,
       emoji: reaction.emoji,
-      authorId: reaction.author.authorId,
-      authorKind: reaction.author.kind,
-      authorDisplayName: reaction.author.displayName,
+      authorId: author.authorId,
+      authorKind: author.kind,
+      authorDisplayName:
+        view && someoneElse
+          ? othersAuthorName(
+              { authorDisplayName: author.displayName, authorUserId: author.authorId },
+              view,
+            )
+          : author.displayName,
       ...(reaction.author.agentId ? { authorAgentId: reaction.author.agentId } : {}),
     };
   }
@@ -1631,13 +1628,9 @@ export function registerChatsIpcHandlers<
       threadId: input.threadId,
     });
     return ListChatReactionsResult.parse({
-      reactions: reactionsNamedForViewer(
-        scope,
-        reactionsForViewer(reactions.map(chatReactionForIpc), {
-          viewerAuthorId,
-          localFallbackAuthorId: localInstallationId(),
-        }),
-        viewerAuthorId,
+      reactions: reactionsForViewer(
+        reactions.map((reaction) => chatReactionForIpc(reaction, scope, viewerAuthorId)),
+        { viewerAuthorId, localFallbackAuthorId: localInstallationId() },
       ),
       viewerAuthorId,
     });

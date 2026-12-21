@@ -8,6 +8,7 @@ import {
   SETTLEMENT_ATTRIBUTION_REFUSED,
   SETTLEMENT_BINDING_CHANGED,
   SHARE_CHAT_REFUSED,
+  SHARE_CHAT_WITHHELD,
   SHARE_COMMENT_LEVEL_LOWERED,
 } from "./settlementRefusal";
 import { NoticeNotSentError } from "@dohc/automation-executor/automation-chat";
@@ -951,31 +952,36 @@ export function createNoticeStore(deps: {
           // A joined workspace's chat message, comment or reaction. It names no file.
           // A received canvas's comment, kept unsent once the share went to View.
           const commentLowered = refusal.reason === SHARE_COMMENT_LEVEL_LOWERED;
-          const chatRefused = refusal.reason === SHARE_CHAT_REFUSED || commentLowered;
+          // A received canvas's Room post, kept unsent once the Room was read-only.
+          const roomWithheld = refusal.reason === SHARE_CHAT_WITHHELD;
+          const chatRefused =
+            refusal.reason === SHARE_CHAT_REFUSED || commentLowered || roomWithheld;
           const newerFormat = refusal.reason === "ydoc-note-uses-a-newer-body-format";
           const target =
             NoticeTargetShape.safeParse(document?.path ? { path: document.path } : {}).data ?? {};
           const body = commentLowered
             ? "The owner changed this share to View before your comment reached them. dohc kept it beside the file. Ask the owner for Comment access, then comment again."
-            : chatRefused
-              ? "dohc set it aside and sent the messages after it. Send it again if you still need it."
-              : newerFormat
-                ? `${document?.path ? name : "This note"} uses a newer format than this version of dohc reads. dohc kept the change it received. Update dohc.`
-                : markdownHeld
-                  ? "Saving it would also change parts dohc cannot show."
-                  : savePending
-                    ? "The file still needs saving. dohc kept your edits. Open the note to save them."
-                    : attributionRefused
-                      ? "dohc could not confirm who made one or more saves to this file, so it did not sync their author names. Other History entries keep theirs."
-                      : bindingChanged
-                        ? `The name, location, or sharing of ${name} changed before this save arrived.${target.path ? " Open the file to continue." : ""}`
-                        : `dohc could not update ${name}.${tooLarge ? " The change is too large." : ""} ${
-                            document?.conflictId
-                              ? "Open its conflict and choose a copy."
-                              : tooLarge
-                                ? "Make the file smaller, then try sync again."
-                                : "Review the file, then try sync again."
-                          }`;
+            : roomWithheld
+              ? "The Room was read-only for you when dohc tried to send it. dohc kept it on this device and won't send it."
+              : chatRefused
+                ? "dohc set it aside and sent the messages after it. Send it again if you still need it."
+                : newerFormat
+                  ? `${document?.path ? name : "This note"} uses a newer format than this version of dohc reads. dohc kept the change it received. Update dohc.`
+                  : markdownHeld
+                    ? "Saving it would also change parts dohc cannot show."
+                    : savePending
+                      ? "The file still needs saving. dohc kept your edits. Open the note to save them."
+                      : attributionRefused
+                        ? "dohc could not confirm who made one or more saves to this file, so it did not sync their author names. Other History entries keep theirs."
+                        : bindingChanged
+                          ? `The name, location, or sharing of ${name} changed before this save arrived.${target.path ? " Open the file to continue." : ""}`
+                          : `dohc could not update ${name}.${tooLarge ? " The change is too large." : ""} ${
+                              document?.conflictId
+                                ? "Open its conflict and choose a copy."
+                                : tooLarge
+                                  ? "Make the file smaller, then try sync again."
+                                  : "Review the file, then try sync again."
+                            }`;
           rows.push(
             LocalRow.parse({
               noticeId: refusal.noticeId,
@@ -985,19 +991,21 @@ export function createNoticeStore(deps: {
               pendingRefusalDismissals,
               title: commentLowered
                 ? "Your comment was not sent"
-                : chatRefused
-                  ? "The server did not accept a chat message"
-                  : newerFormat
-                    ? "A note needs a newer version of dohc"
-                    : attributionRefused
-                      ? unattributedTitle(document?.path)
-                      : markdownHeld
-                        ? noteTitle("Held a change to ", document?.path)
-                        : savePending
-                          ? noteTitle("Edits not saved to ", document?.path)
-                          : bindingChanged
-                            ? "dohc skipped an earlier save"
-                            : "A change needs your review",
+                : roomWithheld
+                  ? "Your Room message was not sent"
+                  : chatRefused
+                    ? "The server did not accept a chat message"
+                    : newerFormat
+                      ? "A note needs a newer version of dohc"
+                      : attributionRefused
+                        ? unattributedTitle(document?.path)
+                        : markdownHeld
+                          ? noteTitle("Held a change to ", document?.path)
+                          : savePending
+                            ? noteTitle("Edits not saved to ", document?.path)
+                            : bindingChanged
+                              ? "dohc skipped an earlier save"
+                              : "A change needs your review",
               body,
               detail: [
                 refusal.reason,

@@ -2206,19 +2206,17 @@ fn run_relay_operation(
             share_id,
             channel_wire_id,
             withhold,
-        } => if withhold {
-            client.withhold_shared_channel(
+        } => client
+            .push_shared_channel(
                 store,
                 &workspace_id,
                 &share_id,
                 &channel_wire_id,
+                withhold,
                 &NoFaults,
             )
-        } else {
-            client.push_shared_channel(store, &workspace_id, &share_id, &channel_wire_id, &NoFaults)
-        }
-        .map(RelayOperationOutcome::SharedChannelPushed)
-        .map_err(RuntimeError::from),
+            .map(RelayOperationOutcome::SharedChannelPushed)
+            .map_err(RuntimeError::from),
         RelayOperation::PushShareViewGroups {
             workspace_id,
             share_id,

@@ -100,6 +100,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
         grantId: row.grantId,
       });
       return {
+        shareId: row.shareId,
         grantId: row.grantId,
         shareCode: details.status === "active" ? details.shareCode : "",
       };
@@ -172,6 +173,36 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
       timeout: 30_000,
     });
     await shoot(page, "shared-room-edit-existing");
+
+    // A post whose send can't check the Room waits for Try again. A Refresh never sends it.
+    await recipient.app.evaluate((_electron, canvasShareId) => {
+      const real = globalThis.fetch;
+      let roomChecks = 0;
+      Object.assign(globalThis, { restoreRoomFetch: () => (globalThis.fetch = real) });
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
+        // The post's two checks pass. The send's own check can't reach the relay.
+        if (share && share !== canvasShareId && ++roomChecks > 2)
+          throw new TypeError("fetch failed");
+        return await real(input, init);
+      }) as typeof fetch;
+    }, shared.shareId);
+    await room(page).getByTestId("chats-lane-composer").fill("The banner is up.");
+    await room(page).getByTestId("chats-lane-composer").press("Enter");
+    const notSent = room(page).getByTestId("shared-room-post-not-sent");
+    await expect(notSent).toBeVisible({ timeout: 30_000 });
+    await recipient.app.evaluate(() =>
+      (globalThis as unknown as { restoreRoomFetch(): void }).restoreRoomFetch(),
+    );
+    const refresh = page.getByRole("button", { name: "Refresh" });
+    await refresh.click();
+    await expect(refresh).toBeEnabled({ timeout: 30_000 });
+    await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible();
+    await expect(notSent).toBeVisible();
+    await notSent.getByRole("button", { name: "Try again" }).click();
+    await expect(notSent).toHaveCount(0, { timeout: 30_000 });
+    await expect(ownerRoom).toContainText("The banner is up.", { timeout: 60_000 });
 
     // At View the Room stays readable and takes no post.
     await shareTab.click({ button: "right" });

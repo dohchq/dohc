@@ -400,7 +400,6 @@ function View(props: SharedWorkspaceViewProps) {
         if (outcome.shownLive) await reload();
         else if (outcome.changedPaths > 0) await repaint();
         if (!background) await reloadSkipped().catch(NOOP);
-        if (!background && !admission.superseded) setRefreshed((n) => n + 1);
         if (outcome.status === "ended") return "ended";
         if (outcome.held) return "held";
         return background && outcome.changedPaths > 0 ? "changed" : "current";
@@ -409,7 +408,11 @@ function View(props: SharedWorkspaceViewProps) {
         reportShellError("dohc could not refresh the shared view.", error, retry);
         return "stale";
       } finally {
-        if (!background && !admission.superseded) setRefreshing(false);
+        // A failed Refresh asks again too, so nothing shown outlasts a check it failed.
+        if (!background && !admission.superseded) {
+          setRefreshed((n) => n + 1);
+          setRefreshing(false);
+        }
       }
     },
     [

@@ -3,6 +3,8 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UNDO_ENDED, useShellError } from "./useShellError";
+import { SHARE_CHAT_WITHHELD } from "../../notices/settlementRefusal";
+import type { NoticeRow } from "../../ipc/bridgeContract";
 
 afterEach(() => {
   cleanup();
@@ -24,6 +26,22 @@ describe("useShellError", () => {
     act(() => result.current.retryShellError(id));
     expect(retry).toHaveBeenCalledTimes(1);
     expect(result.current.shellErrors).toEqual([]);
+  });
+});
+
+describe("sync refusals", () => {
+  it("offers no Try again for a Room message set aside once the Room was read-only", () => {
+    const { result } = renderHook(() => useShellError("ws-a"));
+    const notice = {
+      noticeId: "withheld",
+      title: "Your Room message was not sent",
+      body: "The Room was read-only for you when dohc tried to send it.",
+      detail: SHARE_CHAT_WITHHELD,
+      createdAtMs: Date.now(),
+      readAtMs: null,
+    } as unknown as NoticeRow;
+    act(() => result.current.showSyncRefusals([notice], vi.fn()));
+    expect(result.current.shellErrors[0]).toMatchObject({ id: "withheld", retry: null });
   });
 });
 

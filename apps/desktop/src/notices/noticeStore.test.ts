@@ -17,7 +17,11 @@ import {
   type NoticeReach,
 } from "@dohc/workspace-contracts/relay";
 import { switcherNameFor } from "../automations/automationNotices";
-import { SHARE_CHAT_REFUSED, SHARE_COMMENT_LEVEL_LOWERED } from "./settlementRefusal";
+import {
+  SHARE_CHAT_REFUSED,
+  SHARE_CHAT_WITHHELD,
+  SHARE_COMMENT_LEVEL_LOWERED,
+} from "./settlementRefusal";
 import {
   createAutomationWakeConsumer,
   createAutomationWakeIntents,
@@ -427,6 +431,7 @@ it("says a received canvas's comment was not sent once the share went to View", 
         notices: [
           chat("lowered", SHARE_COMMENT_LEVEL_LOWERED),
           chat("refused", SHARE_CHAT_REFUSED),
+          chat("withheld", SHARE_CHAT_WITHHELD),
         ],
       },
     ],
@@ -440,6 +445,14 @@ it("says a received canvas's comment was not sent once the share went to View", 
   expect(byId.get("refused")).toMatchObject({
     title: "The server did not accept a chat message",
   });
+  // A Room post set aside once the Room was read-only for this person.
+  expect(byId.get("withheld")).toMatchObject({
+    kind: "sync-refusal",
+    title: "Your Room message was not sent",
+    body: "The Room was read-only for you when dohc tried to send it. dohc kept it on this device and won't send it.",
+  });
+  // A chat message names no file to look for.
+  expect(byId.get("withheld")!.detail).not.toContain("Object:");
 });
 
 it("rejects a refusal dismissal without shown coordinates", async () => {

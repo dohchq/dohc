@@ -867,7 +867,11 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
             "nextCursor": outcome.next_cursor,
         }),
         RelayOperationOutcome::SharedChannelPushed(outcome) => {
-            json!({ "pushed": outcome.pushed, "setAside": outcome.set_aside })
+            json!({
+                "pushed": outcome.pushed,
+                "setAside": outcome.set_aside,
+                "setAsideMessageIds": outcome.set_aside_message_ids,
+            })
         }
         RelayOperationOutcome::ShareViewIdentity(record) => json!({
             "identity": match record {

@@ -252,6 +252,8 @@ export interface PullSharedChannelResult {
 
 export interface PushSharedChannelResult {
   pushed: number;
+  // The chat messages among the posts the engine set aside instead of sending.
+  setAsideMessageIds?: string[];
 }
 
 export class ShareUnavailableError extends Error {

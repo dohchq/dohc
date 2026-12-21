@@ -1038,8 +1038,16 @@ export class EngineRelayClient {
           }),
           "share.channel.push",
         );
+        const setAside = result.setAsideMessageIds;
+        if (
+          setAside !== undefined &&
+          (!Array.isArray(setAside) || !setAside.every((id) => typeof id === "string" && id))
+        ) {
+          throw new Error("Rust engine share.channel.push.setAsideMessageIds must be message ids.");
+        }
         return {
           pushed: numberField(result, "pushed", "share.channel.push"),
+          ...(setAside ? { setAsideMessageIds: setAside as string[] } : {}),
         };
       },
       pushShareViewChat: async ({ shareId, grantedSelector, reach }) => {

@@ -1244,12 +1244,13 @@ function receivedRoomCanvas(access: "view" | "comment") {
     if (typeof method === "function" && !(name in known))
       fake(name).mockImplementation(method as never);
   // As the desktop holds every view.
-  render(
+  const held = (share: Parameters<typeof withShare>[0]) => (
     <ReactionStoreProvider workspaceId={ID}>
-      <PendingSendsProvider workspaceId={ID}>{show(withShare({ access }))}</PendingSendsProvider>
-    </ReactionStoreProvider>,
+      <PendingSendsProvider workspaceId={ID}>{show(withShare(share))}</PendingSendsProvider>
+    </ReactionStoreProvider>
   );
-  return { chat };
+  const view = render(held({ access }));
+  return { chat, rerender: (share: Parameters<typeof withShare>[0]) => view.rerender(held(share)) };
 }
 const linkedRoom = {
   roomShareId: "room-share",
@@ -1308,6 +1309,51 @@ it("stops posting in a received Room when a refresh can't check it, and says why
   fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
   await within(widget).findByTestId("chats-lane-composer");
   expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
+});
+
+it("checks the Room again after a Refresh that failed, and posts nothing while it can't", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+
+  fake("refreshSharedView").mockRejectedValue(new Error("offline"));
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  expect(within(widget).getByTestId("shared-room-unchecked").textContent).toContain(
+    "dohc can't reach the server to check this Room.",
+  );
+});
+
+it("takes no post while the Room is checked again after a check failed", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await within(widget).findByTestId("shared-room-unchecked");
+
+  let answer!: (result: { room: Omit<typeof linkedRoom, "access"> & { access: string } }) => void;
+  fake("sharedRoom").mockImplementation(() => new Promise((done) => (answer = done)));
+  const asked = called("sharedRoom").length;
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(called("sharedRoom").length).toBe(asked + 1));
+  await act(async () => undefined);
+  expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull();
+  answer({ room: { ...linkedRoom, access: "read-write" } });
+  await within(widget).findByTestId("chats-lane-composer");
+});
+
+it("closes the Room once access to the canvas ends, whatever the last check said", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  const { rerender } = receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+  rerender({ access: "comment", ended: true });
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  expect(widget.querySelector("[data-shared-room]")).toBeNull();
 });
 
 it("shows no Room while the server can't be reached to check it, and checks again on Try again", async () => {

@@ -146,11 +146,16 @@ export function SharedCanvas(props: Props) {
   useEffect(() => {
     if (hasRoom) void askRoom();
   }, [askRoom, hasRoom, listRevision, accessEnded]);
+  // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
+  const [failure, setFailure] = useState<unknown>(null);
+  useEffect(() => {
+    if (room.error) setFailure(room.error);
+    else if (!room.pending) setFailure(null);
+  }, [room.error, room.pending]);
+  const failed = room.error ?? failure;
   // Why the Room couldn't be checked just now. Until it can, nothing posts in it.
   const unchecked =
-    hasRoom && room.error
-      ? (readError(room.error).words ?? "dohc could not check this Room.")
-      : null;
+    hasRoom && failed ? (readError(failed).words ?? "dohc could not check this Room.") : null;
   const checked = hasRoom ? room.value : null;
   const linked = useMemo(
     () => (checked && unchecked ? { ...checked, access: "read-only" as const } : checked),
@@ -161,10 +166,6 @@ export function SharedCanvas(props: Props) {
       {unchecked}
     </RetryRow>
   ) : null;
-  const roomError = useCallback(
-    (message: string, cause?: unknown, retry?: () => void) => report(message, cause, retry),
-    [report],
-  );
   const [titles, setTitles] = useState<Record<string, string>>({});
   const stage = useRef<CanvasStageHandle>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
@@ -276,24 +277,26 @@ export function SharedCanvas(props: Props) {
             mark={mark}
           />
         );
-      if (source?.kind === "room" && linked)
-        return (
-          <SharedRoomPanel
-            key={linked.roomShareId}
-            viewWorkspaceId={workspaceId}
-            room={linked}
-            {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
-            onError={roomError}
-          />
-        );
-      if (source?.kind === "room" && roomUnchecked)
-        return <div className="cv-empty px-4">{roomUnchecked}</div>;
-      if (source?.kind === "room" && room.pending)
-        return (
-          <p role="status" className="cv-empty">
-            Opening Room…
-          </p>
-        );
+      // Once access ends, the Room is closed whatever its last check said.
+      if (source?.kind === "room" && !accessEnded) {
+        if (linked)
+          return (
+            <SharedRoomPanel
+              key={linked.roomShareId}
+              viewWorkspaceId={workspaceId}
+              room={linked}
+              {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
+              onError={report}
+            />
+          );
+        if (roomUnchecked) return <div className="cv-empty px-4">{roomUnchecked}</div>;
+        if (room.pending)
+          return (
+            <p role="status" className="cv-empty">
+              Opening Room…
+            </p>
+          );
+      }
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -332,8 +335,8 @@ export function SharedCanvas(props: Props) {
       report,
       linked,
       room.pending,
-      roomError,
       roomUnchecked,
+      accessEnded,
     ],
   );
 

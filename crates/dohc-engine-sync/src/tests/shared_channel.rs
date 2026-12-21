@@ -192,7 +192,7 @@ fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     assert_eq!(
         client
-            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", &NoFaults)
+            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
             .expect("first shared push")
             .pushed,
         1
@@ -225,7 +225,7 @@ fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     );
     assert_eq!(
         client
-            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", &NoFaults)
+            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
             .expect("incremental shared push")
             .pushed,
         1
@@ -1468,7 +1468,7 @@ fn a_shared_channel_with_nothing_to_send_pushes_nothing() {
     let (_scratch, _path, mut engine) = open_store();
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     let push = |engine: &mut EngineStore| {
-        client.push_shared_channel(engine, "ws", "share", "channel-wire", &NoFaults)
+        client.push_shared_channel(engine, "ws", "share", "channel-wire", false, &NoFaults)
     };
     let outcome = push(&mut engine).expect("a home that never synced has nothing to send");
     assert_eq!((outcome.pushed, outcome.set_aside), (0, 0));
@@ -1486,32 +1486,7 @@ fn a_shared_channel_with_nothing_to_send_pushes_nothing() {
 #[test]
 fn a_withheld_post_is_set_aside_and_never_sent_later() {
     let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO chat_channels \
-                 (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
-                 VALUES ('ws','channel','Channel','channel','channel',1,1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO chat_channel_wire_ids (workspace_id,wire_id,channel_id) \
-                 VALUES ('ws','channel-wire','channel')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO chat_threads \
-                 (workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id) \
-                 VALUES ('ws','thread','Thread',1,1,'channel')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("shared channel fixture");
+    seed_room(&mut engine, &["thread"]);
     let post = |engine: &mut EngineStore, at: i64| {
         journal_local_replication_op(
             engine,
@@ -1520,7 +1495,7 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
             "epoch-1",
             "stream-1",
             "chat.message.append",
-            &json!({"threadId": "thread"}),
+            &json!({"threadId": "thread", "messageId": format!("m-{at}")}),
             at,
             &NoFaults,
         )
@@ -1529,9 +1504,10 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
     post(&mut engine, 1_001);
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     let withheld = client
-        .withhold_shared_channel(&mut engine, "ws", "share", "channel-wire", &NoFaults)
+        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", true, &NoFaults)
         .expect("withhold the waiting post");
     assert_eq!((withheld.pushed, withheld.set_aside), (0, 1));
+    assert_eq!(withheld.set_aside_message_ids, ["m-1001"]);
     let reasons: Vec<String> = engine
         .read_with(|conn| {
             let mut statement = conn.prepare(
@@ -1547,9 +1523,10 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
     // The Room takes this view's posts again: only a post written after goes.
     post(&mut engine, 1_002);
     let pushed = client
-        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", &NoFaults)
+        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
         .expect("push after the Room takes posts again");
     assert_eq!((pushed.pushed, pushed.set_aside), (1, 0));
+    assert!(pushed.set_aside_message_ids.is_empty());
     let pushes = client
         .transport()
         .shared_pushes
@@ -1562,4 +1539,71 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
         "the withheld post took no relay sequence"
     );
     assert_eq!(pushes[0].ops[0].recorded_at_ms, 1_002);
+}
+
+#[test]
+fn a_room_push_names_each_message_the_relay_refused() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread", "t-refused"]);
+    // A reaction names the message it's on, and isn't that message.
+    for (at, (kind, thread, message)) in [
+        ("chat.message.append", "thread", "m-sent"),
+        ("chat.message.append", "t-refused", "m-refused"),
+        ("chat.reaction.set", "t-refused", "m-reacted"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        journal_local_replication_op(
+            &mut engine,
+            "ws",
+            "local",
+            "epoch-1",
+            "stream-1",
+            kind,
+            &json!({"threadId": thread, "messageId": message}),
+            1_000 + i64::try_from(at).expect("index"),
+            &NoFaults,
+        )
+        .expect("journal a post");
+    }
+    let mut relay = PagedShareRelay::new([], []);
+    relay.refused_threads.insert("t-refused".to_owned());
+    let client = RelaySyncClient::new(relay);
+    let outcome = client
+        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
+        .expect("push past the refused post");
+    assert_eq!((outcome.pushed, outcome.set_aside), (1, 2));
+    assert_eq!(outcome.set_aside_message_ids, ["m-refused"]);
+}
+
+fn seed_room(engine: &mut EngineStore, threads: &[&str]) {
+    seed_identity(engine);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO chat_channels \
+                 (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
+                 VALUES ('ws','channel','Channel','channel','channel',1,1)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            tx.execute(
+                "INSERT INTO chat_channel_wire_ids (workspace_id,wire_id,channel_id) \
+                 VALUES ('ws','channel-wire','channel')",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            for thread in threads {
+                tx.execute(
+                    "INSERT INTO chat_threads \
+                     (workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id) \
+                     VALUES ('ws',?1,'Thread',1,1,'channel')",
+                    [thread],
+                )
+                .map_err(SyncError::persist)?;
+            }
+            Ok::<_, SyncError>(())
+        })
+        .expect("shared channel fixture");
 }

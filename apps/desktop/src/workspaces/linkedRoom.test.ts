@@ -196,6 +196,7 @@ describe("resolveLinkedRoom", () => {
       },
     ],
     ["fails", async () => new Response(null, { status: 503 })],
+    ["turns down this session", async () => new Response(null, { status: 401 })],
   ])("says it can't check the Room when the relay %s, and shows none", async (_why, answer) => {
     const fetch = vi.fn<typeof globalThis.fetch>(answer);
     await expect(

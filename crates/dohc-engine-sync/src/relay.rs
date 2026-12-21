@@ -517,11 +517,13 @@ pub struct SharedChannelPullOutcome {
     pub next_cursor: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SharedChannelPushOutcome {
     pub pushed: usize,
     /// Ops the relay refused, set aside as refusals Notices shows.
     pub set_aside: usize,
+    /// The chat messages among them, so a Room can say which posts didn't go.
+    pub set_aside_message_ids: Vec<String>,
 }
 
 /// Why a pushed chat op is set aside. Keep the desktop's
@@ -5312,58 +5314,36 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         })
     }
 
+    /// Sends this view's posts in a shared channel, or with `withhold` sets
+    /// aside each one that hasn't gone yet and sends none: the channel no
+    /// longer takes this view's posts. Each stays as a refusal Notices shows,
+    /// and no later push sends it.
     pub fn push_shared_channel(
         &self,
         store: &mut EngineStore,
         workspace_id: &str,
         share_id: &str,
         channel_wire_id: &str,
+        withhold: bool,
         faults: &dyn FaultInjector,
     ) -> Result<SharedChannelPushOutcome, RelayError> {
         // A view that never posted has no identity and nothing to send.
         let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
-            return Ok(SharedChannelPushOutcome {
-                pushed: 0,
-                set_aside: 0,
-            });
+            return Ok(SharedChannelPushOutcome::default());
         };
-        self.push_shared_chat(
-            store,
-            workspace_id,
-            share_id,
-            &identity,
-            SharedPushScope::Channel(channel_wire_id),
-            faults,
-        )
-    }
-
-    /// Sets aside each of this view's posts in a shared channel that hasn't
-    /// gone yet, and sends none of them: the channel no longer takes this
-    /// view's posts. Each stays as a refusal Notices shows, and no later push
-    /// sends it.
-    pub fn withhold_shared_channel(
-        &self,
-        store: &mut EngineStore,
-        workspace_id: &str,
-        share_id: &str,
-        channel_wire_id: &str,
-        faults: &dyn FaultInjector,
-    ) -> Result<SharedChannelPushOutcome, RelayError> {
-        let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
-            return Ok(SharedChannelPushOutcome {
-                pushed: 0,
-                set_aside: 0,
-            });
-        };
-        set_unsent_shared_chat_aside(
-            store,
-            workspace_id,
-            share_id,
-            &identity,
-            SharedPushScope::Channel(channel_wire_id),
-            SHARE_CHAT_WITHHELD,
-            faults,
-        )
+        let scope = SharedPushScope::Channel(channel_wire_id);
+        if withhold {
+            return set_unsent_shared_chat_aside(
+                store,
+                workspace_id,
+                share_id,
+                &identity,
+                scope,
+                SHARE_CHAT_WITHHELD,
+                faults,
+            );
+        }
+        self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults)
     }
 
     /// Send a share view's own posts to the owner, through the share's append
@@ -5407,10 +5387,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         };
         let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
-            return Ok(SharedChannelPushOutcome {
-                pushed: 0,
-                set_aside: 0,
-            });
+            return Ok(SharedChannelPushOutcome::default());
         };
         if lowered {
             return set_unsent_shared_chat_aside(
@@ -5456,6 +5433,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut state = read_shared_push_state(store, workspace_id, share_id)?;
         let mut pushed = 0_usize;
         let mut set_aside = 0_usize;
+        let mut set_aside_message_ids = Vec::new();
         // Only a received canvas's Comments are ever set aside unsent, so only
         // they record a batch before it goes.
         let record = matches!(scope, SharedPushScope::FileComments);
@@ -5475,6 +5453,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )?;
             pushed = sent.pushed;
             set_aside = sent.set_aside;
+            set_aside_message_ids = sent.set_aside_message_ids;
             state.dense_seq = Some(sent.dense_seq);
         }
         let scanned = state.scanned_seq;
@@ -5551,6 +5530,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         .checked_add(sent.pushed)
                         .ok_or(RelayError::InvalidResponse)?;
                     set_aside += sent.set_aside;
+                    set_aside_message_ids.extend(sent.set_aside_message_ids);
                     dense_seq = sent.dense_seq;
                     batch_after = pending.last().map_or(batch_after, |(local, _)| *local);
                     pending.clear();
@@ -5571,6 +5551,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .checked_add(sent.pushed)
                 .ok_or(RelayError::InvalidResponse)?;
             set_aside += sent.set_aside;
+            set_aside_message_ids.extend(sent.set_aside_message_ids);
             dense_seq = sent.dense_seq;
         }
         write_shared_push_state(
@@ -5581,7 +5562,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             dense_seq,
             faults,
         )?;
-        Ok(SharedChannelPushOutcome { pushed, set_aside })
+        Ok(SharedChannelPushOutcome {
+            pushed,
+            set_aside,
+            set_aside_message_ids,
+        })
     }
 
     /// Sends one batch of chat ops, each paired with its local sequence, and
@@ -5641,6 +5626,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Ok(SharedBatchSent {
                     pushed,
                     set_aside: 0,
+                    set_aside_message_ids: Vec::new(),
                     dense_seq: last.origin_seq,
                 });
             }
@@ -5758,6 +5744,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             return Ok(SharedBatchSent {
                 pushed: 0,
                 set_aside: 0,
+                set_aside_message_ids: Vec::new(),
                 dense_seq: unanswered.dense,
             });
         }
@@ -5781,6 +5768,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     return Ok(SharedBatchSent {
                         pushed,
                         set_aside: 0,
+                        set_aside_message_ids: Vec::new(),
                         dense_seq,
                     });
                 }
@@ -5842,6 +5830,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut sent = SharedBatchSent {
             pushed: 0,
             set_aside: 0,
+            set_aside_message_ids: Vec::new(),
             dense_seq: first.origin_seq - 1,
         };
         let mut settled = held.map_or(-1, |held| held.unanswered.after);
@@ -5866,6 +5855,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
                 Err(RelayError::ShareOperationRejected) => {
                     sent.set_aside += 1;
+                    sent.set_aside_message_ids
+                        .extend(posted_message_id(&op.op_kind, &op.payload));
                     true
                 }
                 Err(error) => {
@@ -8578,6 +8569,7 @@ fn relay_may_hold_push(error: &RelayError) -> bool {
 struct SharedBatchSent {
     pushed: usize,
     set_aside: usize,
+    set_aside_message_ids: Vec<String>,
     /// The relay sequence of the last op the relay took.
     dense_seq: i64,
 }
@@ -8642,6 +8634,7 @@ fn set_unsent_shared_chat_aside(
     }
     let mut last_scanned = state.scanned_seq;
     let mut set_aside = 0_usize;
+    let mut set_aside_message_ids = Vec::new();
     loop {
         let page = list_replication_ops(
             store,
@@ -8658,8 +8651,10 @@ fn set_unsent_shared_chat_aside(
             return Err(RelayError::InvalidResponse);
         }
         let mut unsent = Vec::new();
+        let mut messages = Vec::new();
         for op in page {
             if shared_chat_op_allowed(store, workspace_id, scope, &op)? {
+                messages.extend(posted_message_id(&op.op_kind, &op.payload));
                 unsent.push((op.origin_seq, op.op_kind));
             }
         }
@@ -8696,6 +8691,7 @@ fn set_unsent_shared_chat_aside(
             return Err(RelayError::Local("injected-crash".to_owned()));
         }
         set_aside += unsent.len();
+        set_aside_message_ids.append(&mut messages);
         last_scanned = page_last;
     }
     if state.dense_seq.is_none() && last_scanned == state.scanned_seq {
@@ -8711,7 +8707,16 @@ fn set_unsent_shared_chat_aside(
     Ok(SharedChannelPushOutcome {
         pushed: 0,
         set_aside,
+        set_aside_message_ids,
     })
+}
+
+/// The chat message an op posts, if it posts one.
+fn posted_message_id(op_kind: &str, payload: &serde_json::Value) -> Option<String> {
+    if op_kind != "chat.message.append" {
+        return None;
+    }
+    payload.get("messageId")?.as_str().map(str::to_owned)
 }
 
 /// Keeps a chat op the relay refused as a pending refusal on its local

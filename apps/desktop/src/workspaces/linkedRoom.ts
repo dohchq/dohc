@@ -4,7 +4,7 @@ import {
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
 import type { ChatMessage, LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { RelayUnauthorizedError, type SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import type { SyncRelayConnection } from "@dohc/workspace-contracts/relay";
 import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
 import { isCanvasFolder } from "../canvasFolder";
 import { relayRequest } from "./relayRequest";
@@ -120,8 +120,8 @@ export async function resolveLinkedRoom(
       grant: { grantId: room.pin.grantId, generation: room.pin.generation },
     };
   } catch (error) {
-    if (signal?.aborted || error instanceof ShareClosed || error instanceof RelayUnauthorizedError)
-      return null;
+    if (signal?.aborted || error instanceof ShareClosed) return null;
+    // A session the relay turned down checked nothing either.
     throw new RoomUncheckedError({ cause: error });
   }
 }

@@ -8183,18 +8183,24 @@ function shareViewChatPush(
     (!shareViewTakesPosts(scope) && (scope.membership || scope.ended))
   )
     return null;
-  return receivedShareEngine
-    .relayFor({
-      engineWorkspaceId: workspace.workspaceId,
-      rootPath: workspace.rootPath,
-      ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
-      relay,
-    })
-    .pushShareViewChat({
-      shareId: view.shareId,
-      grantedSelector: pin,
-      reach: storedShareViewReach(view),
-    });
+  return receivedRelayClient(workspace, relay).pushShareViewChat({
+    shareId: view.shareId,
+    grantedSelector: pin,
+    reach: storedShareViewReach(view),
+  });
+}
+
+// The engine's relay client for a received share's own store.
+function receivedRelayClient(
+  workspace: Pick<RegistryEntry, "workspaceId" | "rootPath"> & { attachmentId?: symbol },
+  relay: { baseUrl: string; token: string },
+) {
+  return receivedShareEngine.relayFor({
+    engineWorkspaceId: workspace.workspaceId,
+    rootPath: workspace.rootPath,
+    ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
+    relay,
+  });
 }
 
 // A received canvas's Room as the relay states it now, with the engine client
@@ -8212,12 +8218,7 @@ function linkedRoomRelay(
             { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
           )
         : null,
-    client: receivedShareEngine.relayFor({
-      engineWorkspaceId: workspace.workspaceId,
-      rootPath: workspace.rootPath,
-      ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
-      relay,
-    }),
+    client: receivedRelayClient(workspace, relay),
   };
 }
 
@@ -8245,23 +8246,15 @@ async function withReceivedRelay<Result>(
   });
 }
 
-// A path share's comments and its canvas's Room are separate lanes. Each
-// sends on its own, and one failing never holds back the other.
-async function sendViewPosts(
-  workspace: RegistryEntry & { attachmentId?: symbol },
-  relay: { baseUrl: string; token: string },
-): Promise<void> {
-  const failed = (
-    await Promise.allSettled([
-      shareViewChatPush(workspace, relay),
-      linkedRoomSync.send(workspace.workspaceId, linkedRoomRelay(workspace, relay)),
-    ])
-  ).find((result) => result.status === "rejected");
-  if (failed) throw failed.reason;
-}
-
 const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
-  withReceivedRelay<unknown>(workspaceId, sendViewPosts);
+  withReceivedRelay<unknown>(workspaceId, shareViewChatPush);
+
+// A received canvas's Room sends only when its person posts there or asks
+// to send again: no Refresh or pull sends it.
+const sendLinkedRoomPosts = (workspaceId: string) =>
+  withReceivedRelay(workspaceId, (workspace, relay) =>
+    linkedRoomSync.send(workspaceId, linkedRoomRelay(workspace, relay)),
+  );
 
 // The write gate's question, asked on each write without holding the workspace.
 async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
@@ -8306,6 +8299,7 @@ const chatWrites = createChatWrites({
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
   syncSharedChannelsForChatTarget,
   pushShareViewChat,
+  sendRoomPosts: sendLinkedRoomPosts,
   linkedRoomFor,
   roomPostQueued: (workspaceId, messageId, room) =>
     linkedRoomSync.queued(workspaceId, messageId, room),
@@ -9657,15 +9651,16 @@ function createShareViewFilesForOperation(operation: DesktopWorkspaceOperation):
       // left in its store. A refusal or outage keeps the post queued and
       // never fails the pull.
       if (target.kind === "standalone") {
-        const workspace = {
-          ...currentWorkspace(),
-          workspaceId: target.storeWorkspaceId,
-          rootPath: target.rootPath,
-          ...(target.attachmentId ? { attachmentId: target.attachmentId } : {}),
-        };
-        await sendViewPosts(workspace, relay).catch((error: unknown) =>
-          console.error("[desktop] joined workspace chat push:", error),
-        );
+        const workspace = currentWorkspace();
+        await shareViewChatPush(
+          {
+            ...workspace,
+            workspaceId: target.storeWorkspaceId,
+            rootPath: target.rootPath,
+            ...(target.attachmentId ? { attachmentId: target.attachmentId } : {}),
+          },
+          relay,
+        )?.catch((error: unknown) => console.error("[desktop] joined workspace chat push:", error));
       }
       return pulled;
     },
@@ -14045,10 +14040,7 @@ function registerIpcHandlers(): AgentDoors {
       withReceivedRelay(workspaceId, (workspace, relay) =>
         linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
       ),
-    sendLinkedRoomPosts: (workspaceId) =>
-      withReceivedRelay(workspaceId, (workspace, relay) =>
-        linkedRoomSync.send(workspaceId, linkedRoomRelay(workspace, relay)),
-      ),
+    sendLinkedRoomPosts,
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,

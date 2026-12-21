@@ -302,6 +302,35 @@ describe("EngineRelayClient", () => {
     await sessions.closeAll();
   });
 
+  it("says which of a Room's messages a push set aside instead of sending", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? { pushed: 1, setAside: 2, setAsideMessageIds: ["m2"] }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    await expect(
+      client.pushSharedChannel({ shareId: "room-share", channelWireId: "room-wire" }),
+    ).resolves.toEqual({ pushed: 1, setAsideMessageIds: ["m2"] });
+    await sessions.closeAll();
+  });
+
+  it.each([{ ids: "m2" }, { ids: [""] }, { ids: [7] }])(
+    "refuses a push answer whose set-aside messages aren't message ids: $ids",
+    async ({ ids }) => {
+      const daemon = new MockDaemon((request) =>
+        request.method === "share.channel.push"
+          ? { pushed: 0, setAside: 1, setAsideMessageIds: ids }
+          : undefined,
+      );
+      const { sessions, client } = await harness(daemon);
+      await expect(
+        client.pushSharedChannel({ shareId: "room-share", channelWireId: "room-wire" }),
+      ).rejects.toThrow("must be message ids");
+      await sessions.closeAll();
+    },
+  );
+
   // A membership's page selected under other reach signatures applied nothing,
   // so the loop stops there and says so rather than pulling past it.
   it("stops a membership's pull at a page selected under another reach", async () => {

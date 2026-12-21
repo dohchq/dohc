@@ -13,9 +13,15 @@ export type { SharedRoom };
 
 const READ_ONLY = "You can read this Room. Posting needs Comment or Edit on the canvas.";
 const WITHHELD = "Not sent. This Room became read-only for you before it was sent.";
+const REFUSED = "Not sent. The server didn't accept it.";
 const NO_CANDIDATES: never[] = [];
 const scopeOf = (viewWorkspaceId: string, room: SharedRoom) =>
   "dohc:shared-room:" + JSON.stringify([room.recipientUserId, viewWorkspaceId, room.roomShareId]);
+const line = (testId: string, words: string) => (
+  <p className="mt-1 text-[12px] text-muted" data-testid={testId}>
+    {words}
+  </p>
+);
 // A draft that can't be saved on this device still holds while the Room is open.
 const keepQuiet = () => undefined;
 
@@ -59,36 +65,51 @@ export function SharedRoomPanel(props: {
     [scope],
   );
   const [sending, setSending] = useState(false);
+  // A send answers only the panel that asked, while it still shows this view.
+  const session = useWorkspaceSession();
+  const shown = useRef<object | null>(null);
+  useEffect(() => {
+    shown.current = session;
+    return () => {
+      shown.current = null;
+    };
+  }, [session]);
   const sendAgain = useCallback(async () => {
+    const asked = session;
     setSending(true);
     try {
       await bridge().sendSharedRoomPosts({ workspaceId: viewWorkspaceId });
     } catch (error) {
-      onError("dohc could not send your post.", error, () => void sendAgain());
+      if (shown.current === asked)
+        onError("dohc could not send your post.", error, () => void sendAgain());
     } finally {
-      setSending(false);
+      if (shown.current === asked) setSending(false);
     }
-  }, [onError, viewWorkspaceId]);
+  }, [onError, session, viewWorkspaceId]);
+  const writable = room.access === "read-write";
   const delivery = useCallback(
     (message: ChatMessageRecord) =>
       message.delivery === "waiting" ? (
-        <p className="mt-1 text-[12px] text-muted" data-testid="shared-room-post-waiting">
-          Waiting to send
-        </p>
+        line("shared-room-post-waiting", "Waiting to send")
       ) : message.delivery === "not-sent" ? (
-        <RetryRow
-          testId="shared-room-post-not-sent"
-          disabled={sending}
-          onRetry={() => void sendAgain()}
-        >
-          Not sent
-        </RetryRow>
+        // At View a Try again could only set it aside, so it waits for Comment.
+        writable ? (
+          <RetryRow
+            testId="shared-room-post-not-sent"
+            disabled={sending}
+            onRetry={() => void sendAgain()}
+          >
+            Not sent
+          </RetryRow>
+        ) : (
+          line("shared-room-post-not-sent", "Not sent")
+        )
       ) : message.delivery === "withheld" ? (
-        <p className="mt-1 text-[12px] text-muted" data-testid="shared-room-post-withheld">
-          {WITHHELD}
-        </p>
+        line("shared-room-post-withheld", WITHHELD)
+      ) : message.delivery === "refused" ? (
+        line("shared-room-post-refused", REFUSED)
       ) : null,
-    [sendAgain, sending],
+    [sendAgain, sending, writable],
   );
   if (!channel.value)
     return channel.error || channel.value === null ? (
@@ -113,7 +134,6 @@ export function SharedRoomPanel(props: {
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         room={{
-          resolving: false,
           title: "Room",
           picker: null,
           picture: null,

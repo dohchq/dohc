@@ -1212,7 +1212,7 @@ async function canvasRoom(f: Fixture) {
   const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
   const roomChat = async () => ids((await ok(await read())) as ChatPage);
   const send = (as: string, path: string, body: unknown) => f.h(request(as, path, jsonBody(body)));
-  const shareCanvas = async (access: "view" | "comment" = "comment") =>
+  const shareCanvas = async (access: "view" | "comment" | "edit" = "comment") =>
     (await ok(
       await send(OWNER, `/sync/${WS_A}/canvas-shares`, {
         canvasFolder: CANVAS,
@@ -1260,7 +1260,11 @@ describe("a post in a received canvas's Room", () => {
       await f.h(request(OWNER, `/sync/shares/${atComment.shareId}/revoke`, { method: "POST" })),
     );
     expect((await post(atComment.roomShareId, "after-end")).status).toBe(404);
-    expect(posted().map((row) => payloadOf(row).messageId)).toEqual(["in-room"]);
+
+    // At Edit a post lands in the Room too.
+    const atEdit = await shareCanvas("edit");
+    await ok(await post(atEdit.roomShareId, "at-edit"));
+    expect(posted().map((row) => payloadOf(row).messageId)).toEqual(["in-room", "at-edit"]);
   });
 });
 

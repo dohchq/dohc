@@ -188,6 +188,36 @@ it("shows this person's own posts as waiting to send or not sent, and sends them
   await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalledTimes(3));
 });
 
+it("says a post the server refused wasn't sent, and offers no Try again at View", async () => {
+  const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
+    Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery });
+  mine("failed", "not-sent");
+  mine("refused", "refused");
+  render(panel(atView));
+  await screen.findByText("Post refused");
+  expect(screen.getByTestId("shared-room-post-refused").textContent).toBe(
+    "Not sent. The server didn't accept it.",
+  );
+  expect(screen.getByTestId("shared-room-post-not-sent").textContent).toBe("Not sent");
+  expect(screen.queryAllByRole("button", { name: "Try again" })).toEqual([]);
+});
+
+it("reports nothing from a Try again that finishes once the Room has closed", async () => {
+  Object.assign(chat.post("earlier", "failed", "Post failed"), { delivery: "not-sent" });
+  let fail!: (error: Error) => void;
+  const sendSharedRoomPosts = vi.fn(
+    () => new Promise<undefined>((_done, reject) => (fail = reject)),
+  );
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, sendSharedRoomPosts });
+  const view = render(panel(atComment));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalled());
+  view.unmount();
+  fail(new Error("dohc can't reach the server"));
+  await new Promise((settled) => setTimeout(settled, 0));
+  expect(onError).not.toHaveBeenCalled();
+});
+
 it("reads the Room's channel again when the Room is checked again after a failed read", async () => {
   const listChatChannels = vi
     .fn(chat.port.listChatChannels)

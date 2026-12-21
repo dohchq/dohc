@@ -199,6 +199,7 @@ function fixture() {
     queueCloudSync: vi.fn(),
     syncSharedChannelsForChatTarget: vi.fn(async () => undefined),
     pushShareViewChat: vi.fn(async () => undefined),
+    sendRoomPosts: vi.fn(async () => undefined),
     scanChatDispatch: vi.fn(async () => undefined),
     notifyRenderer: vi.fn(),
   };
@@ -614,6 +615,7 @@ describe("chat writes", () => {
   describe("a received canvas's Room", () => {
     const ROOM_CLOSED = "In a shared view you can comment on its files only.";
     const ROOM_READ_ONLY = "This Room is read-only for you now.";
+    const ROOM_ENDED = "This Room isn't open to you now.";
     const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
     const ROOM: LinkedRoom = {
       roomShareId: "room-share",
@@ -678,9 +680,31 @@ describe("chat writes", () => {
         expect(written.authorUserId).toBe("user-1");
         expect(written).not.toHaveProperty("wakeAgentIds");
       }
-      expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace");
       expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
     });
+
+    it("sends a post or reaction in the Room through the Room's own send, and no comment with it", async () => {
+      const test = recipient();
+      await post(test);
+      await test.writeEach.react();
+      await vi.waitFor(() => expect(test.effects.sendRoomPosts).toHaveBeenCalledTimes(2));
+      expect(test.effects.sendRoomPosts).toHaveBeenCalledWith("workspace");
+      expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["read-only", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
+      ["closed", null, ROOM_ENDED],
+      ["unchecked", new RoomUncheckedError(), "can't reach the server"],
+    ])(
+      "keeps the Room's own refusal on a canvas pinned at View when the Room is %s",
+      async (_why, room, refusal) => {
+        const test = recipient(room);
+        test.row.shareView!.grantedSelector = { paths: [CANVAS], versionId: null, access: "view" };
+        await expect(post(test)).rejects.toThrow(refusal);
+        expectNothingWritten(test);
+      },
+    );
 
     it("leaves a post in the person's own home alone, waking its agent", async () => {
       const test = fixture();
@@ -708,7 +732,7 @@ describe("chat writes", () => {
     });
 
     it.each([
-      ["the relay can't confirm the Room", null, ROOM_CLOSED],
+      ["the relay can't confirm the Room", null, ROOM_ENDED],
       ["the Room is read-only", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
       ["the post is in another channel", { ...ROOM, channelWireId: "room-wire" }, ROOM_CLOSED],
       [
@@ -729,7 +753,7 @@ describe("chat writes", () => {
         { ...ROOM, grant: { grantId: "room-grant", generation: 2 } },
         ROOM_READ_ONLY,
       ],
-      ["ends", null, ROOM_READ_ONLY],
+      ["ends", null, ROOM_ENDED],
       ["can't be checked", new RoomUncheckedError(), "can't reach the server"],
     ])(
       "refuses a post when the Room %s while the post is admitted",
@@ -836,6 +860,7 @@ describe("chat writes", () => {
         }),
       ).rejects.toThrow(ROOM_CLOSED);
       expectNothingWritten(test);
+      expect(test.linkedRoomFor).not.toHaveBeenCalled();
     });
 
     it("refuses a post from another account than the one that received it", async () => {
