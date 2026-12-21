@@ -1978,4 +1978,377 @@ mod tests {
             assert!(!stored_text(&store).contains("Committed by a collaborator"));
         }
     }
+
+    /// The accepted state the store holds, as the bytes a new author starts from.
+    fn accepted_state(store: &EngineStore) -> Vec<u8> {
+        let key = DocKey::new("workspace", "main", "object").unwrap();
+        store
+            .read_with(|conn| bounded(&crate::load_doc_in(conn, &key).map_err(collab)?))
+            .unwrap()
+    }
+
+    /// `author` appends a paragraph, and it becomes a taken row at `cursor`.
+    fn taken_edit(
+        store: &mut EngineStore,
+        cache: &mut crate::WriterDocCache,
+        observed: &ObservedOwnerBinding,
+        author: &Ydoc,
+        text: &str,
+        cursor: i64,
+    ) -> Vec<u8> {
+        let delta = author.richdoc_append_paragraph(text);
+        taken_row(store, cache, observed, delta, cursor)
+    }
+
+    /// The owner queues `delta` and the room takes it unsaved at `cursor`.
+    /// Each call queues the head, so each is one row.
+    fn taken_row(
+        store: &mut EngineStore,
+        cache: &mut crate::WriterDocCache,
+        observed: &ObservedOwnerBinding,
+        delta: Vec<u8>,
+        cursor: i64,
+    ) -> Vec<u8> {
+        let current = revision(store, observed);
+        let queued = committed(
+            store
+                .write_with(&NoFaults, |tx| {
+                    append_draft_in_tx(
+                        tx,
+                        "workspace",
+                        &observed.binding,
+                        current,
+                        format!("taken-{cursor}"),
+                        delta.clone(),
+                        3,
+                    )
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        super::super::acknowledge_taken(
+            store,
+            cache,
+            "workspace",
+            &queued.outbox_id,
+            &receipt_for(&queued.delivery_id, &queued.update_digest, cursor),
+        )
+        .unwrap();
+        delta
+    }
+
+    /// An author who starts from the accepted state and knows nobody else's edits.
+    fn author_at(state: &[u8]) -> Ydoc {
+        let author = Ydoc::wire();
+        author.apply(state).unwrap();
+        author
+    }
+
+    fn taken_positions(store: &EngineStore) -> Vec<i64> {
+        store
+            .read_with(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT room_position FROM ydoc_owner_taken_rows ORDER BY room_position",
+                    )
+                    .map_err(read_sql)?;
+                let rows = stmt.query_map([], |row| row.get(0)).map_err(read_sql)?;
+                rows.collect::<Result<Vec<i64>, _>>().map_err(read_sql)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_room_save_drops_exactly_the_taken_rows_it_holds_in_any_order() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        let deltas: Vec<Vec<u8>> = ["First", "Second", "Third", "Fourth"]
+            .iter()
+            .zip(5..)
+            .map(|(text, cursor)| {
+                let author = author_at(&checkpoint);
+                taken_edit(&mut store, &mut cache, &observed, &author, text, cursor)
+            })
+            .collect();
+        assert_eq!(taken_positions(&store), vec![5, 6, 7, 8]);
+
+        // The save holds the second and third rows: two that go one after
+        // the other, between two that stay.
+        let middle = crate::merge_updates(&[deltas[1].clone(), deltas[2].clone()]).unwrap();
+        feed(&mut store, &observed, 9, middle);
+        assert_eq!(taken_positions(&store), vec![5, 8]);
+        let text = stored_text(&store);
+        assert!(text.contains("Second") && text.contains("Third"));
+        assert!(!text.contains("First") && !text.contains("Fourth"));
+
+        // One that goes, then one that stays.
+        feed(&mut store, &observed, 10, deltas[0].clone());
+        assert_eq!(taken_positions(&store), vec![8]);
+        feed(&mut store, &observed, 11, deltas[3].clone());
+        assert!(taken_positions(&store).is_empty());
+        // The owner's screen shows every row at the end.
+        let shown = snapshot_text(
+            &open_draft_cached(
+                &store,
+                &mut cache,
+                &observed.binding,
+                revision(&store, &observed),
+            )
+            .unwrap(),
+        );
+        for text in ["First", "Second", "Third", "Fourth"] {
+            assert!(shown.contains(text), "{text} is on the owner's screen");
+        }
+    }
+
+    #[test]
+    fn a_taken_row_waiting_on_an_unsaved_edit_stays_and_the_rows_after_it_still_go() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        // One author's second edit builds on the first; another author's
+        // stands alone.
+        let author = author_at(&checkpoint);
+        let earlier = taken_edit(&mut store, &mut cache, &observed, &author, "Earlier", 5);
+        let later = taken_edit(&mut store, &mut cache, &observed, &author, "Later", 6);
+        let alone = taken_edit(
+            &mut store,
+            &mut cache,
+            &observed,
+            &author_at(&checkpoint),
+            "Alone",
+            7,
+        );
+        let waits = Ydoc::wire();
+        waits.apply(&checkpoint).unwrap();
+        waits.apply(&later).unwrap();
+        assert!(waits.has_pending_dependencies());
+
+        // The save holds only the last row. The first changes the accepted
+        // state and the second waits on it; neither may hide the third.
+        feed(&mut store, &observed, 8, alone);
+        assert_eq!(taken_positions(&store), vec![5, 6]);
+        feed(&mut store, &observed, 9, earlier);
+        assert_eq!(taken_positions(&store), vec![6]);
+        feed(&mut store, &observed, 10, later);
+        assert!(taken_positions(&store).is_empty());
+    }
+
+    #[test]
+    fn a_taken_delete_saved_before_its_text_stays_until_the_note_holds_both() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        // One author writes a paragraph, then removes it: the second row
+        // only deletes.
+        let author = author_at(&checkpoint);
+        let written = taken_edit(&mut store, &mut cache, &observed, &author, "Doomed", 5);
+        let removal = author.richdoc_remove_block(COLLABORATOR_BLOCK);
+        taken_row(&mut store, &mut cache, &observed, removal.clone(), 6);
+
+        // The save carries the removal alone. The note has no such text
+        // yet, so the removal waits in it and neither row is held.
+        feed(&mut store, &observed, 7, removal);
+        assert_eq!(taken_positions(&store), vec![5, 6]);
+        assert_eq!(
+            accepted_digest(&store, &observed),
+            hex_sha256(&accepted_state(&store))
+        );
+
+        // The text arrives and the waiting removal takes it at once. Both
+        // rows are now held, one straight after the other.
+        feed(&mut store, &observed, 8, written);
+        assert!(taken_positions(&store).is_empty());
+        assert_eq!(
+            accepted_digest(&store, &observed),
+            hex_sha256(&accepted_state(&store))
+        );
+        assert!(!stored_text(&store).contains("Doomed"));
+    }
+
+    #[test]
+    fn a_failed_room_save_keeps_every_taken_row_it_would_have_dropped() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        let row = taken_edit(
+            &mut store,
+            &mut cache,
+            &observed,
+            &author_at(&checkpoint),
+            "Held",
+            5,
+        );
+        // The frame's own record is written after the rows are dropped.
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER refuse_applied_frame BEFORE INSERT ON ydoc_owner_applied_frames \
+                     BEGIN SELECT RAISE(ABORT,'test write failure'); END;",
+                )
+                .unwrap();
+                Ok::<_, OwnerOutboxError>(())
+            })
+            .unwrap();
+        let input = super::super::accepted::OwnerAcceptedFrameInput {
+            binding: observed.binding.clone(),
+            relay_database_namespace: "relay".into(),
+            expected_revision: 1,
+            expected_native_head_sequence: observed.native_head_sequence,
+            previous_accepted_cursor: 0,
+            journal_cursor: 6,
+            update_bytes: row,
+        };
+        assert!(store
+            .write_with(&NoFaults, |tx| {
+                super::super::accepted::apply_frame_in_tx(tx, "workspace", &input, 10)
+            })
+            .is_err());
+        assert_eq!(taken_positions(&store), vec![5]);
+        assert_eq!(revision(&store, &observed), 1);
+        assert!(!stored_text(&store).contains("Held"));
+    }
+
+    fn accepted_digest(store: &EngineStore, observed: &ObservedOwnerBinding) -> String {
+        store
+            .read_with(|conn| read_observed_in(conn, &observed.binding))
+            .unwrap()
+            .unwrap()
+            .checkpoint_digest
+    }
+
+    #[test]
+    fn an_accepted_frame_saves_the_state_a_reload_of_its_note_reads() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let author = author_at(&checkpoint);
+        for (cursor, text) in (4..).zip(["One", "Two", "Three"]) {
+            feed(
+                &mut store,
+                &observed,
+                cursor,
+                author.richdoc_append_paragraph(text),
+            );
+            assert_eq!(
+                accepted_digest(&store, &observed),
+                hex_sha256(&accepted_state(&store))
+            );
+            assert!(stored_text(&store).contains(text));
+        }
+    }
+
+    #[test]
+    fn a_redelivered_frame_update_saves_the_unchanged_note() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let update = author_at(&checkpoint).richdoc_append_paragraph("Once");
+        feed(&mut store, &observed, 4, update.clone());
+        let (digest, head) = (
+            accepted_digest(&store, &observed),
+            store
+                .read_with(|conn| read_observed_in(conn, &observed.binding))
+                .unwrap()
+                .unwrap()
+                .native_head_sequence,
+        );
+        // The same bytes at a later cursor append no row to the note.
+        let frame = feed(&mut store, &observed, 5, update);
+        let after = store
+            .read_with(|conn| read_observed_in(conn, &observed.binding))
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.accepted_cursor, frame.journal_cursor);
+        assert_eq!(after.native_head_sequence, head);
+        assert_eq!(after.checkpoint_digest, digest);
+        assert_eq!(after.checkpoint_digest, hex_sha256(&accepted_state(&store)));
+        assert_eq!(stored_text(&store).matches("Once").count(), 1);
+    }
+
+    #[test]
+    fn a_row_past_the_head_saves_what_a_reload_reads_not_the_gate_base() {
+        use yrs::updates::decoder::Decode;
+        use yrs::{ReadTxn, Text, Transact};
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        // One client writes text, then deletes and collects it: its later
+        // state names those clocks as collected, with no text.
+        let ghost = yrs::Doc::with_options(yrs::Options {
+            client_id: yrs::ClientID::new(7),
+            offset_kind: yrs::OffsetKind::Utf16,
+            skip_gc: false,
+            ..yrs::Options::default()
+        });
+        let text = ghost.get_or_insert_text(crate::ROOT_PLAINTEXT);
+        ghost
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&checkpoint).unwrap())
+            .unwrap();
+        let before = ghost.transact().state_vector();
+        let written = {
+            let mut txn = ghost.transact_mut();
+            text.insert(&mut txn, 0, "ghost");
+            txn.encode_update_v1()
+        };
+        text.remove_range(&mut ghost.transact_mut(), 0, 5);
+        let collected = ghost.transact().encode_state_as_update_v1(&before);
+
+        // A torn store: the written text sits in a row one past where the
+        // next frame lands. The gate's base read it before the frame; a
+        // reload reads the frame first, and the first writer of a clock wins.
+        store
+            .write_with(&NoFaults, |tx| {
+                let blob = dohc_engine_storage::put_binary_blob(tx, &written)?;
+                tx.execute(
+                    "INSERT INTO ydoc_updates \
+                     (workspace_id,version_id,object_id,seq,update_blob_sha256,recorded_at_ms) \
+                     VALUES ('workspace','main','object',?1,?2,3)",
+                    params![observed.native_head_sequence + 2, blob],
+                )
+                .map_err(write_sql)?;
+                Ok::<_, OwnerOutboxError>(())
+            })
+            .unwrap();
+        feed(&mut store, &observed, 4, collected);
+        let reloaded = accepted_state(&store);
+        assert_eq!(accepted_digest(&store, &observed), hex_sha256(&reloaded));
+        // The reload holds the clocks as collected: it kept no text for them.
+        assert!(!reloaded.windows(5).any(|bytes| bytes == b"ghost"));
+    }
+
+    #[test]
+    fn a_snapshot_past_the_head_saves_what_a_reload_reads_not_the_frame() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let key = DocKey::new("workspace", "main", "object").unwrap();
+        // A torn store: a snapshot one past the head. A reload reads it and
+        // no row after it, so it never reads the row a frame appends there.
+        let ahead = author_at(&checkpoint);
+        ahead.richdoc_append_paragraph("Snapshot ahead");
+        let ahead = bounded(&ahead).unwrap();
+        let torn_seq = observed.native_head_sequence + 1;
+        store
+            .write_with(&NoFaults, |tx| {
+                let snapshot = dohc_engine_storage::put_binary_blob(tx, &ahead)?;
+                let vector = dohc_engine_storage::put_binary_blob(
+                    tx,
+                    &author_at(&ahead).encode_state_vector(),
+                )?;
+                tx.execute(
+                    "INSERT INTO ydoc_snapshots VALUES ('workspace','main','object',?1,?2,?3,3)",
+                    params![torn_seq, snapshot, vector],
+                )
+                .map_err(write_sql)?;
+                Ok::<_, OwnerOutboxError>(())
+            })
+            .unwrap();
+        let frame = author_at(&ahead).richdoc_append_paragraph("Frame at the head");
+        feed(&mut store, &observed, 4, frame);
+        let reloaded = store
+            .read_with(|conn| bounded(&crate::load_doc_in(conn, &key).map_err(collab)?))
+            .unwrap();
+        assert_eq!(accepted_digest(&store, &observed), hex_sha256(&reloaded));
+        assert!(stored_text(&store).contains("Snapshot ahead"));
+        assert!(!stored_text(&store).contains("Frame at the head"));
+    }
 }

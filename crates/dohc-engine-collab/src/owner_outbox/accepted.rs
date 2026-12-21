@@ -228,14 +228,10 @@ fn apply_ordered_in_tx(
         .map_err(collab)?;
     // No ordinary publication callback runs. Frame attribution is unknown
     // here, so text it removes unseen names nobody.
-    crate::durable::record_merged_update_in_tx(
+    let visible = crate::durable::record_merged_update_reading_in_tx(
         tx,
         &key,
         &input.update_bytes,
-        false,
-        None,
-        None,
-        false,
         elsewhere.then_some(crate::durable::FromElsewhere { author_json: None }),
         now_ms,
     )
@@ -243,7 +239,6 @@ fn apply_ordered_in_tx(
     let marker = crate::read_marker_in(tx, &key)
         .map_err(collab)?
         .ok_or(OwnerOutboxError::NotFound)?;
-    let visible = crate::load_doc_in(tx, &key).map_err(collab)?;
     let checkpoint = bounded(&visible)?;
     let checkpoint_digest = hex_sha256(&checkpoint);
     put_binary_blob_with_sha(tx, &checkpoint, &checkpoint_digest)?;
