@@ -139,6 +139,14 @@ pub trait CaptureSink {
         self.retire(path).map(RespelledRetire::from)
     }
 
+    /// Apply a file capture last saw at `pair.from` that the disk now shows
+    /// at `pair.to` instead. A sink that can keep the file's History records
+    /// a rename. Otherwise, and by default, the new path is captured as added
+    /// and the old one retired, as two separate operations would be.
+    fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
+        move_apart(self, pair)
+    }
+
     /// Try one bounded all-ingest prefix. `None` asks the capture loop to use
     /// the ordinary contract for the first op, then try again. A committed
     /// result is one durability boundary; its non-empty outcomes must align
@@ -148,6 +156,40 @@ pub trait CaptureSink {
     fn ingest_batch(&mut self, _ops: &[CaptureOp]) -> Option<BatchIngestResult> {
         None
     }
+}
+
+/// A file capture last saw at `from` that the disk now shows at `to`, with
+/// the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovePair {
+    pub from: String,
+    pub to: String,
+    pub size: u64,
+    /// The bytes capture last saw at `from` and the scan found at `to`.
+    pub sha256: String,
+    /// The media type of `to`.
+    pub media_type: String,
+}
+
+/// How a sink disposed of a [`MovePair`]: one outcome for each path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveOutcome {
+    pub to: Result<IngestOutcome, CaptureError>,
+    pub from: Result<RetireOutcome, CaptureError>,
+}
+
+/// Capture `pair.to` as added, then retire `pair.from`, as for any other
+/// change: [`CaptureSink::move_seen`] when the move is not recorded.
+pub fn move_apart<S: CaptureSink + ?Sized>(sink: &mut S, pair: &MovePair) -> MoveOutcome {
+    let to = sink.ingest(
+        &pair.to,
+        pair.size,
+        &pair.sha256,
+        &pair.media_type,
+        IngestReason::Added,
+    );
+    let from = sink.retire_seen(&pair.from, &pair.sha256);
+    MoveOutcome { to, from }
 }
 
 /// How a sink disposed of a planned retire.

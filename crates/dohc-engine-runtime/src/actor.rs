@@ -23,6 +23,7 @@
 
 mod automations;
 mod capture;
+mod capture_move;
 mod recovery_import;
 mod store_root;
 use crate::supervisor::{ActorOpenMode, PreparedStore};

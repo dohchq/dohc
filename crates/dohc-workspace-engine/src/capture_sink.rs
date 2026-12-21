@@ -7,17 +7,18 @@ use dohc_engine_files::media::is_text_media_type;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use dohc_engine_files::{
     BatchIngestResult, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
-    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, RespelledRetire, Respelling, RetireOutcome,
-    stored_under_other_spelling,
+    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, MoveOutcome, MovePair, RespelledRetire,
+    Respelling, RetireOutcome, move_apart, stored_under_other_spelling,
 };
 use dohc_engine_runtime::actor::CapturePlacementPath;
 use dohc_engine_runtime::search::{
     FilesPolicyRule, SearchPolicySnapshot, read_engine_search_policy, resolve_effective_policy,
 };
 use dohc_engine_runtime::{
-    ActorHandle, CaptureBatchReads, CaptureIngest, CaptureIngestBinary, CaptureRetire,
-    CaptureSecret, CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
-    MAX_CAPTURE_INGEST_BATCH_OPS, NoFaults, RuntimeError, WorkspaceRootGuard,
+    ActorHandle, CaptureBatchReads, CaptureIngest, CaptureIngestBinary, CaptureMove,
+    CaptureMoveOutcome, CaptureRetire, CaptureSecret, CaptureSecretRetire,
+    CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS,
+    NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1308,6 +1309,59 @@ impl StoreCaptureSink {
             Err(_) => Err(RETIRE_FAILED),
         }
     }
+
+    /// Record `pair` as a rename when History keeps the file by it: the
+    /// policy tracks both paths, the old one is gone, and the new one holds
+    /// the bytes capture last saw at the old one. The actor checks the paths,
+    /// the store and live documents. `Ok(false)` when nothing was recorded.
+    /// A caller pairs only paths capture tracks as plain files, so this never
+    /// reads a secret; the actor refuses any other path.
+    fn record_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
+        if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
+            return Ok(false);
+        }
+        // The same absence a retire confirms.
+        match self.path_containment(&pair.from) {
+            Containment::Absent => {}
+            Containment::Contained => {
+                match std::fs::symlink_metadata(self.shadow_root.join(&pair.from)) {
+                    Err(err) if absent_error(&err) => {}
+                    _ => return Ok(false),
+                }
+            }
+            Containment::Escaped => return Ok(false),
+        }
+        let (content_kind, sha256) = match self.read_current(&pair.to, &pair.media_type)? {
+            CurrentContent::Text(text) => ("text", hex_sha256(text.as_bytes())),
+            CurrentContent::Binary(bytes) => ("binary", hex_sha256(&bytes)),
+            CurrentContent::Absent | CurrentContent::NonOwnable => return Ok(false),
+        };
+        if sha256 != pair.sha256 {
+            return Ok(false);
+        }
+        let root_guard = self.root_guard()?;
+        let input = CaptureMove {
+            workspace_id: self.workspace_id.clone(),
+            version_id: self.version_id.clone(),
+            from_path: pair.from.clone(),
+            to_path: pair.to.clone(),
+            sha256,
+            content_kind: content_kind.to_owned(),
+            metadata_correlation_id: self.provenance.for_path(&pair.from).correlation_id,
+            author_json: self.author_for_write(&pair.to, &pair.sha256),
+            now_ms: self.now_ms,
+        };
+        let result = self.batch_retry.run_single(|| {
+            self.actor.capture_move_blocking_guarded(
+                input.clone(),
+                self.shadow_root.clone(),
+                self.leases.clone(),
+                Arc::new(NoFaults),
+                Arc::clone(&root_guard),
+            )
+        });
+        Ok(matches!(result, Ok(CaptureMoveOutcome::Moved(_))))
+    }
 }
 
 /// How the domain store disposed of a capture write.
@@ -1998,6 +2052,24 @@ impl CaptureSink for StoreCaptureSink {
         } else {
             self.retire(path).map(RespelledRetire::from)
         }
+    }
+
+    fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
+        // A move History did not record left nothing to undo, so the add and
+        // the delete run as they would without it and report their own
+        // errors. A rename committed before an error left the old path with
+        // no file, so they then record nothing more.
+        if let Ok(true) = self.record_move(pair) {
+            self.self_writes.clear_path(&self.workspace_id, &pair.from);
+            return MoveOutcome {
+                to: Ok(IngestOutcome::Captured {
+                    size: pair.size,
+                    sha256: pair.sha256.clone(),
+                }),
+                from: Ok(RetireOutcome::Retired),
+            };
+        }
+        move_apart(self, pair)
     }
 }
 

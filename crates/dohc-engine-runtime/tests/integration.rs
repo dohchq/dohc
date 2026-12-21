@@ -18,6 +18,8 @@ mod binary_rollback_disk;
 mod capture_actor;
 #[path = "capture_file_hold_placements.rs"]
 mod capture_file_hold_placements;
+#[path = "capture_move.rs"]
+mod capture_move;
 #[path = "capture_recovery.rs"]
 mod capture_recovery;
 #[path = "chat_cancellation.rs"]

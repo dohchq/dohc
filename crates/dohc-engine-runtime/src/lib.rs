@@ -71,9 +71,9 @@ pub use tokio_util::sync::CancellationToken;
 pub use dohc_engine_collab::{AppendOutcome, ContentKind, DocKey};
 pub use dohc_engine_domain::{
     BinaryWriteResult, CaptureIngest, CaptureIngestBinary, CaptureIngestBinaryResult,
-    CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
-    CaptureSecretRetire, CompareTextFileVersions, DeleteResult, DeleteTextFile,
-    MergeTextFileFromVersion, MergeTextFileResult, RenameResult, RenameTextFile,
+    CaptureManifestSeedEntry, CaptureMove, CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire,
+    CaptureRetireResult, CaptureSecret, CaptureSecretRetire, CompareTextFileVersions, DeleteResult,
+    DeleteTextFile, MergeTextFileFromVersion, MergeTextFileResult, RenameResult, RenameTextFile,
     ResolveTextConflict, ResolveTextConflictResult, RollbackTextFileMutation, TextConflict,
     TextSnapshot, VersionedTextComparison, WriteBinary, WriteResult, WriteText,
 };

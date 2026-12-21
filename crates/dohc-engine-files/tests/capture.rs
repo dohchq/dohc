@@ -3,8 +3,8 @@ use crate::common;
 use common::Scratch;
 use dohc_engine_files::{
     BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, FilesError,
-    IngestOutcome, IngestReason, ReconcileController, ReconcileRun, RetireOutcome, ScanBounds,
-    Scanner, apply_reconcile_plan_cancellable, apply_then_ack,
+    IngestOutcome, IngestReason, MoveOutcome, MovePair, ReconcileController, ReconcileRun,
+    RetireOutcome, ScanBounds, Scanner, apply_reconcile_plan_cancellable, apply_then_ack,
 };
 use dohc_engine_storage::NoFaults;
 use std::collections::{BTreeMap, BTreeSet};
@@ -446,4 +446,44 @@ fn crash_after_op_apply_before_ack_restarts_without_lost_or_double_applied_captu
     );
     assert_eq!(restarted.tracked_len(), 1);
     assert!(!restarted.is_dirty());
+}
+
+/// A sink that cannot record a move captures the new path as added and
+/// retires the old one, as two separate operations would.
+#[test]
+fn a_move_a_sink_cannot_record_is_an_add_and_a_delete() {
+    let pair = MovePair {
+        from: "notes/a.md".to_owned(),
+        to: "archive/a.md".to_owned(),
+        size: 5,
+        sha256: "seen".to_owned(),
+        media_type: "text/markdown".to_owned(),
+    };
+    let mut sink = IdempotentSink::default();
+    sink.content.insert(pair.from.clone(), "seen".to_owned());
+
+    assert_eq!(
+        sink.move_seen(&pair),
+        MoveOutcome {
+            to: Ok(IngestOutcome::Captured {
+                size: 5,
+                sha256: "seen".to_owned(),
+            }),
+            from: Ok(RetireOutcome::Retired),
+        }
+    );
+    assert_eq!(sink.calls, ["archive/a.md", "notes/a.md"]);
+    assert_eq!(
+        sink.content,
+        BTreeMap::from([("archive/a.md".to_owned(), "seen".to_owned())])
+    );
+
+    // Each path keeps its own result: a failed add still retires the old
+    // path, as the separate retire would have.
+    let mut sink = IdempotentSink::default();
+    sink.content.insert(pair.from.clone(), "seen".to_owned());
+    sink.fail.insert(pair.to.clone());
+    let outcome = sink.move_seen(&pair);
+    assert_eq!(outcome.to, Err(CaptureError { reason: "injected" }));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
 }

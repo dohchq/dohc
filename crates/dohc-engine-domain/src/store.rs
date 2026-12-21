@@ -13,6 +13,7 @@
 //! caller's transaction. Callers own rollback when those entry points fail.
 
 mod binary_write;
+mod capture_move;
 mod capture_recovery;
 mod capture_write;
 mod delete_rename;
@@ -42,6 +43,7 @@ pub use source_capture::{
 };
 
 pub use binary_write::{write_binary_in_tx, write_published_binary_in_tx};
+pub use capture_move::capture_move_admit_in_tx;
 pub use capture_recovery::{
     CAPTURE_RECOVERY_ORIGIN, CLEARED_CAPTURE_RECOVERY_ORIGIN, CLEARED_MERGE_REMOVAL_ORIGIN,
     CaptureRecovery, MERGE_REMOVAL_ORIGIN, MERGE_REMOVAL_QUOTE_UNITS, MERGE_REMOVALS_LISTED,
