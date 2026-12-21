@@ -344,3 +344,89 @@ async fn prepared_and_converged_runs_refuse_a_replacement_workspace_root() {
     std::fs::remove_dir_all(&root).expect("remove replacement workspace root");
     std::fs::rename(&moved_root, &root).expect("restore planned workspace root");
 }
+
+/// A seed takes each remembered identity only for the head whose stat hint
+/// it also takes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seed_takes_a_remembered_identity_only_with_its_stat_hint() {
+    use crate::capture_file_ids::persistable_file_ids;
+    use crate::capture_stat_hints::persistable_hints;
+    let store_scratch = ScratchDir::new().expect("store scratch");
+    let capture_scratch = ScratchDir::new().expect("capture scratch");
+    let root = capture_scratch.path().to_path_buf();
+    for path in ["hinted.md", "unhinted.md"] {
+        std::fs::write(root.join(path), path.as_bytes()).expect("write captured file");
+    }
+    let db = dohc_engine_testkit::engine_db_path(&store_scratch).expect("engine database path");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    let seed_actor = actor.clone();
+    let seed_root = root.clone();
+    std::thread::spawn(move || {
+        let mut sink = StoreCaptureSink::new(bound_sink_params(
+            seed_actor,
+            WORKSPACE_ID,
+            "main",
+            seed_root,
+            1,
+        ));
+        for path in ["hinted.md", "unhinted.md"] {
+            assert!(matches!(
+                sink.ingest(path, 0, "advisory-sha", "text/plain", IngestReason::Added)
+                    .expect("seed captured head"),
+                dohc_engine_files::IngestOutcome::Captured { .. }
+            ));
+        }
+    })
+    .join()
+    .expect("workspace seed thread");
+
+    let version_id = actor
+        .active_version_id(WORKSPACE_ID.to_owned())
+        .await
+        .expect("active version");
+    let heads = actor
+        .capture_manifest_seed(WORKSPACE_ID.to_owned(), version_id)
+        .await
+        .expect("captured heads");
+    let identity = FileIdentity::Unix {
+        device: 1,
+        inode: 2,
+        born_ns: 3,
+    };
+    let remembered: Vec<_> = heads
+        .iter()
+        .map(|head| dohc_engine_files::StatHintEntry {
+            path: head.path.clone(),
+            size: head.size,
+            mtime_ms: 1_000,
+            sha256: head.sha256.clone(),
+            file_identity: Some(identity),
+        })
+        .collect();
+    let hints = SeedHints {
+        stat_hints: persistable_hints(
+            remembered
+                .iter()
+                .filter(|entry| entry.path == "hinted.md")
+                .cloned(),
+            |_| false,
+        ),
+        file_ids: persistable_file_ids(&remembered, |_| false),
+    };
+    assert_eq!(hints.file_ids.len(), 2);
+
+    let (manifest, _) = manifest_seed(&root, &actor, WORKSPACE_ID, None, Some(&hints))
+        .await
+        .expect("captured-state seed")
+        .into_scan_seed()
+        .expect("existing captured entries");
+    let hinted = manifest.get("hinted.md").expect("hinted head");
+    assert_eq!(
+        (hinted.mtime_ms, hinted.file_identity),
+        (1_000, Some(identity))
+    );
+    let unhinted = manifest.get("unhinted.md").expect("unhinted head");
+    assert_eq!((unhinted.mtime_ms, unhinted.file_identity), (0, None));
+    supervisor.close(&db).expect("close actor");
+}

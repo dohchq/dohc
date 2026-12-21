@@ -74,6 +74,16 @@ impl ScanManifest {
         self.entries.remove(path);
     }
 
+    /// Mutable access to every entry from `from` on, in path order, for the
+    /// reconcile controller's identity fill. As with [`Self::entry_mut`], an
+    /// entry's size and hash are never rewritten through this.
+    pub(crate) fn range_mut(
+        &mut self,
+        from: std::ops::Bound<String>,
+    ) -> impl Iterator<Item = (&String, &mut ManifestEntry)> {
+        self.entries.range_mut((from, std::ops::Bound::Unbounded))
+    }
+
     /// Drop the paths the floor excludes. The scanner never lists them, so
     /// their absence could never be confirmed.
     pub(crate) fn drop_excluded(&mut self) {

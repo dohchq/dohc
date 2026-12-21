@@ -23,6 +23,7 @@
 //! sink's NotOwned branch. The seed preserves deletion detection, and paths
 //! whose policy widens re-ingest.
 
+use crate::capture_file_ids::FileIds;
 use crate::capture_sink::{
     CaptureProvenance, CapturedRoot, CarriedPass, DeferredWrites, FIRST_IMPORT_SUMMARY,
     PolicyState, SecretKeyHealth, SelfWriteSuppression, StoreCaptureSink, StoreCaptureSinkParams,
@@ -35,9 +36,9 @@ use crate::{
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_domain::COLLECTION_SCHEMA_FILENAME;
 use dohc_engine_files::{
-    CancellationToken, CaptureApplyResult, CaptureOp, FilesActor, FilesError, FilesHandle,
-    ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan, ReconcileRun,
-    ScanBounds, ScanGeneration, ScanManifest, apply_reconcile_plan_cancellable,
+    CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
+    FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
+    ReconcileRun, ScanBounds, ScanGeneration, ScanManifest, apply_reconcile_plan_cancellable,
 };
 use dohc_engine_runtime::actor::{CapturePassSettlement, CapturePlacementPath};
 use dohc_engine_runtime::{ActorHandle, CollectionReconciliation, NoFaults, RuntimeError};
@@ -682,6 +683,11 @@ const QUARANTINE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from
 /// after clean passes. The baseline and a layer's stop write whenever the
 /// hints changed, so a short session still leaves them for the next open.
 const STAT_HINTS_PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many files a converged pass reads the identity of, on Windows, until
+/// every settled file the manifest names has been read once since the layer
+/// started. Each read opens a file's attributes only.
+const IDENTITY_FILL_BATCH: usize = 256;
 
 /// How long to wait before the next files-layer start attempt, given the
 /// number of consecutive failures so far. Pure so the schedule is testable
@@ -1649,14 +1655,15 @@ impl ManifestSeed {
 /// explicitly; read failures remain errors and can never authorize early open.
 ///
 /// `hints` lets an entry carry the mtime capture last paired with its exact
-/// head, so the first scan reuses that hash for a file nobody touched. See
-/// [`crate::capture_stat_hints`]. An undo seed never uses them.
+/// head, so the first scan reuses that hash for a file nobody touched, and
+/// the identity of the file it read then. See [`crate::capture_stat_hints`]
+/// and [`crate::capture_file_ids`]. An undo seed never uses them.
 async fn manifest_seed(
     root: &Path,
     actor: &ActorHandle,
     workspace_id: &str,
     undo: Option<(&str, &std::collections::HashSet<String>)>,
-    hints: Option<&StatHints>,
+    hints: Option<&SeedHints>,
 ) -> Result<ManifestSeed, RuntimeError> {
     let version_id = match actor.active_version_id(workspace_id.to_owned()).await {
         Ok(version_id) => version_id,
@@ -1698,16 +1705,20 @@ async fn manifest_seed(
     let hints = hints.filter(|_| undo.is_none() && !snapshot.holds_file_capture());
     let policy = snapshot.files_policy;
     let manifest = ScanManifest::from_entries(entries.into_iter().map(|entry| {
-        let (size, sha256, mtime_ms) = seed_identity(&policy, hints, &entry);
+        let (size, sha256, mtime_ms) =
+            seed_identity(&policy, hints.map(|hints| &hints.stat_hints), &entry);
+        let file_identity = hints.and_then(|hints| {
+            hints
+                .file_ids
+                .remembered_identity(&entry.path, size, mtime_ms, &sha256)
+        });
         (
             entry.path,
             ManifestEntry {
                 size,
                 sha256,
                 mtime_ms,
-                // A seed knows no file identities. A scan that reads a file
-                // records its identity.
-                file_identity: None,
+                file_identity,
             },
         )
     }));
@@ -2299,36 +2310,82 @@ struct RealEnv {
     stat_hints: StatHintsState,
 }
 
-/// What a driver knows of its workspace's stat-hints sidecar.
+/// What a driver knows of its workspace's stat-hints and file-ids sidecars.
 #[derive(Default)]
 struct StatHintsState {
-    /// The current layer's manifest revision the sidecar last matched.
+    /// The current layer's manifest revision the sidecars last matched.
     /// Revisions belong to one files actor, so each layer starts at `None`.
     revision: Option<u64>,
-    /// The digest of the sidecar on disk, as read or last written.
+    /// The digest of the stat hints on disk, as read or last written.
     digest: Option<[u8; 32]>,
+    /// The digest of the file ids on disk, as read or last written.
+    file_ids_digest: Option<[u8; 32]>,
+    /// The identity of the workspace's root folder, read as the layer
+    /// starts. Without one, no file ids are read, and the file is written
+    /// with none.
+    root_identity: Option<FileIdentity>,
+    /// Whether the current layer's files actor has read the identity of
+    /// every settled file it can.
+    identities_filled: bool,
     /// When a clean pass last tried to persist.
     last_attempt: Option<tokio::time::Instant>,
 }
 
-/// Read the stat-hints sidecar beside the store, with the digest of the file
-/// read. Every failure is no hints.
-async fn load_stat_hints(actor: &ActorHandle, workspace_id: &str) -> (StatHints, Option<[u8; 32]>) {
+/// What the sidecars beside the store give a seed.
+#[derive(Default)]
+struct SeedHints {
+    stat_hints: StatHints,
+    file_ids: FileIds,
+}
+
+/// The sidecars as a layer starts: what they give the seed, the digest of
+/// each file read, and the root folder's identity.
+#[derive(Default)]
+struct LoadedHints {
+    hints: SeedHints,
+    stat_hints_digest: Option<[u8; 32]>,
+    file_ids_digest: Option<[u8; 32]>,
+    root_identity: Option<FileIdentity>,
+}
+
+/// Read the stat hints beside the store, and the file ids when the root
+/// folder's identity can be read. Every failure is no hints.
+async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -> LoadedHints {
     let location = actor.location();
     let workspace_id = workspace_id.to_owned();
+    let root = root.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        crate::capture_stat_hints::read_stat_hints(location.folder(), &workspace_id)
+        let (stat_hints, stat_hints_digest) =
+            crate::capture_stat_hints::read_stat_hints(location.folder(), &workspace_id);
+        let root_identity = FileIdentity::of_dir(&root);
+        let (file_ids, file_ids_digest) = match root_identity {
+            Some(root_identity) => crate::capture_file_ids::read_file_ids(
+                location.folder(),
+                &workspace_id,
+                root_identity,
+            ),
+            None => (FileIds::default(), None),
+        };
+        LoadedHints {
+            hints: SeedHints {
+                stat_hints,
+                file_ids,
+            },
+            stat_hints_digest,
+            file_ids_digest,
+            root_identity,
+        }
     })
     .await
     .unwrap_or_default()
 }
 
 impl RealEnv {
-    /// Write the files actor's current hints when its manifest moved since
-    /// the last write (or `force` is set, such as on shutdown so policy
-    /// narrowing immediately purges excluded entries) and the result differs
-    /// from the file on disk. Best effort: a failure is logged and the next
-    /// chance tries again.
+    /// Write the files actor's current hints and file ids when its manifest
+    /// moved since the last write (or `force` is set, such as on shutdown so
+    /// policy narrowing immediately purges excluded entries), each only when
+    /// it differs from the file on disk. Best effort: a failure is logged and
+    /// the next chance tries again.
     async fn persist_stat_hints(&mut self, files: &FilesHandle, force: bool) {
         self.stat_hints.last_attempt = Some(tokio::time::Instant::now());
         let unless_revision = if force {
@@ -2346,15 +2403,23 @@ impl RealEnv {
         let location = self.actor.location();
         let workspace_id = self.workspace_id.clone();
         let on_disk = self.stat_hints.digest;
+        let file_ids_on_disk = self.stat_hints.file_ids_digest;
+        let root_identity = self.stat_hints.root_identity;
         enum PersistOutcome {
-            Written(Option<[u8; 32]>),
+            Written {
+                stat_hints: Option<[u8; 32]>,
+                file_ids: Option<[u8; 32]>,
+            },
             TooLarge,
         }
         let written = tokio::task::spawn_blocking(move || {
+            use crate::capture_file_ids::{persistable_file_ids, write_file_ids};
             use crate::capture_stat_hints::{
                 digest_of, encode, persistable_hints, write_stat_hints,
             };
-            let hints = persistable_hints(snapshot.entries, |path| policy_excludes(&policy, path));
+            let narrowed = |path: &str| policy_excludes(&policy, path);
+            let file_ids = persistable_file_ids(&snapshot.entries, narrowed);
+            let hints = persistable_hints(snapshot.entries, narrowed);
             let Some(encoded) = encode(&workspace_id, &hints) else {
                 return Ok::<_, std::io::Error>(PersistOutcome::TooLarge);
             };
@@ -2362,13 +2427,50 @@ impl RealEnv {
             if digest.is_none() || digest != on_disk {
                 write_stat_hints(location.folder(), &encoded)?;
             }
-            Ok(PersistOutcome::Written(digest))
+            // Past the size bound, the file holds no entries rather than
+            // stale ones.
+            let encoded_ids = crate::capture_file_ids::encode(
+                &workspace_id,
+                root_identity,
+                &file_ids,
+            )
+            .or_else(|| {
+                crate::capture_file_ids::encode(&workspace_id, root_identity, &FileIds::default())
+            });
+            // A failure here leaves the stat hints written. The file ids are
+            // tried again at the next write: when the manifest next moves, or
+            // at shutdown.
+            let file_ids_digest = match encoded_ids {
+                Some(encoded) => {
+                    let file_ids_digest = digest_of(&encoded);
+                    if file_ids_digest.is_some() && file_ids_digest == file_ids_on_disk {
+                        file_ids_digest
+                    } else {
+                        match write_file_ids(location.folder(), &encoded) {
+                            Ok(()) => file_ids_digest,
+                            Err(error) => {
+                                eprintln!("engine: could not write capture file ids: {error}");
+                                None
+                            }
+                        }
+                    }
+                }
+                None => file_ids_on_disk,
+            };
+            Ok(PersistOutcome::Written {
+                stat_hints: digest,
+                file_ids: file_ids_digest,
+            })
         })
         .await;
         match written {
-            Ok(Ok(PersistOutcome::Written(digest))) => {
+            Ok(Ok(PersistOutcome::Written {
+                stat_hints,
+                file_ids,
+            })) => {
                 self.stat_hints.revision = Some(snapshot.revision);
-                self.stat_hints.digest = digest;
+                self.stat_hints.digest = stat_hints;
+                self.stat_hints.file_ids_digest = file_ids;
             }
             Ok(Ok(PersistOutcome::TooLarge)) => {
                 // Record the revision so periodic ticks do not re-encode the
@@ -2525,10 +2627,13 @@ impl DriverEnv for RealEnv {
         // layer claims to be current).
         let fingerprint_before_seed = policy_fingerprint(&self.root);
         self.rules = Some(Arc::new(read_capture_policy(&self.root)));
-        let (hints, hints_digest) = load_stat_hints(&self.actor, &self.workspace_id).await;
+        let loaded = load_seed_hints(&self.actor, &self.workspace_id, &self.root).await;
         // A new files actor counts revisions from its own start.
         self.stat_hints.revision = None;
-        self.stat_hints.digest = hints_digest;
+        self.stat_hints.digest = loaded.stat_hints_digest;
+        self.stat_hints.file_ids_digest = loaded.file_ids_digest;
+        self.stat_hints.root_identity = loaded.root_identity;
+        self.stat_hints.identities_filled = false;
         #[cfg(feature = "harness")]
         let mut manifest_phase =
             dohc_engine_storage::capture_phase::Phase::new("manifest_seed", None, 0, false);
@@ -2537,7 +2642,7 @@ impl DriverEnv for RealEnv {
             &self.actor,
             &self.workspace_id,
             None,
-            Some(&hints),
+            Some(&loaded.hints),
         )
         .await
         {
@@ -2971,6 +3076,18 @@ impl DriverEnv for RealEnv {
             .await;
         drop(_apply_guard);
         drop(_links_hold);
+        // The Windows scan reads no file IDs from its folder listing, so a
+        // file whose hash the opening scan reused keeps the identity it was
+        // remembered with, or none, until this reads it again, a batch per
+        // converged pass. A root with no identity keeps no file ids.
+        if cfg!(windows)
+            && tick == TickIo::Converged
+            && self.stat_hints.root_identity.is_some()
+            && !self.stat_hints.identities_filled
+            && let Ok(remaining) = files.fill_file_identities(IDENTITY_FILL_BATCH).await
+        {
+            self.stat_hints.identities_filled = !remaining;
+        }
         if tick == TickIo::Converged && self.stat_hints_persist_due() {
             self.persist_stat_hints(&files, false).await;
         }
@@ -4264,6 +4381,7 @@ mod stat_hint_seed_tests {
             size,
             mtime_ms,
             sha256: sha256.to_owned(),
+            file_identity: None,
         }
     }
 

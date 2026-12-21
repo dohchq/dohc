@@ -33,6 +33,9 @@
 //! Entries are in strictly ascending path order, so equal hints encode to
 //! equal bytes and the trailing digest tells whether a rewrite would change
 //! anything.
+//!
+//! [`crate::capture_file_ids`] keeps the identity of each hinted file in
+//! another file beside this one, under the same rules.
 
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path};
 use sha2::{Digest, Sha256};
@@ -54,7 +57,7 @@ pub(crate) const MAX_STAT_HINTS_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_STAT_HINT_ENTRIES: usize = 1_000_000;
 const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
 const MAX_PATH_BYTES: usize = dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
-const DIGEST_BYTES: usize = 32;
+pub(crate) const DIGEST_BYTES: usize = 32;
 
 /// What capture last observed for one file: the bytes it hashed and the
 /// mtime the file had while it sat still.
@@ -102,7 +105,7 @@ impl StatHints {
 }
 
 /// Whether `path` is ordinary workspace content: not secret, not ignored.
-fn is_tracked(path: &str) -> bool {
+pub(crate) fn is_tracked(path: &str) -> bool {
     matches!(classify_engine_file_path(path), PathClassification::Tracked)
 }
 
@@ -115,12 +118,7 @@ pub(crate) fn persistable_hints(
 ) -> StatHints {
     let entries = entries
         .into_iter()
-        .filter(|entry| {
-            entry.mtime_ms > 0
-                && entry.path.len() <= MAX_PATH_BYTES
-                && is_tracked(&entry.path)
-                && !narrowed(&entry.path)
-        })
+        .filter(|entry| is_persistable(entry, &narrowed))
         .filter_map(|entry| {
             let sha256 = decode_sha256_hex(&entry.sha256)?;
             Some((
@@ -136,9 +134,21 @@ pub(crate) fn persistable_hints(
     StatHints { entries }
 }
 
+/// Whether a manifest entry may reach disk: paired, ordinary content, and
+/// not narrowed out by `narrowed`.
+pub(crate) fn is_persistable(
+    entry: &dohc_engine_files::StatHintEntry,
+    narrowed: impl Fn(&str) -> bool,
+) -> bool {
+    entry.mtime_ms > 0
+        && entry.path.len() <= MAX_PATH_BYTES
+        && is_tracked(&entry.path)
+        && !narrowed(&entry.path)
+}
+
 /// A lowercase 64-digit hex SHA-256, as the store and scanner write it.
 /// Sentinels such as the secret and narrowed seeds never decode.
-fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+pub(crate) fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
     let bytes = hex.as_bytes();
     if bytes.len() != 64 {
         return None;
@@ -254,12 +264,12 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str) -> Option<StatHints> {
     Some(StatHints { entries })
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
+pub(crate) struct Reader<'a> {
+    pub(crate) bytes: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+    pub(crate) fn take(&mut self, len: usize) -> Option<&'a [u8]> {
         if self.bytes.len() < len {
             return None;
         }
@@ -268,7 +278,7 @@ impl<'a> Reader<'a> {
         Some(head)
     }
 
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
 }
@@ -279,30 +289,7 @@ pub(crate) fn read_stat_hints(
     store_folder: &Path,
     workspace_id: &str,
 ) -> (StatHints, Option<[u8; 32]>) {
-    let read = (|| -> std::io::Result<Option<Vec<u8>>> {
-        if !store_folder_is_trusted(store_folder) {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        let path = store_folder.join(STAT_HINTS_FILE_NAME);
-        let mut file = match open_no_follow(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if !store_folder_is_trusted(store_folder) {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() || metadata.len() > MAX_STAT_HINTS_FILE_BYTES {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        (&mut file)
-            .take(MAX_STAT_HINTS_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
-    })();
-    match read {
+    match read_sidecar(store_folder, STAT_HINTS_FILE_NAME) {
         Ok(Some(bytes)) => match decode(&bytes, workspace_id) {
             Some(hints) => {
                 let digest = digest_of(&bytes);
@@ -321,10 +308,54 @@ pub(crate) fn read_stat_hints(
     }
 }
 
-/// Replace the sidecar in `store_folder` with `encoded`: write a pending
-/// file beside it, then rename it over the old one. No fsync: a crash
-/// leaves the old file, no file, or a torn one the digest refuses.
+/// The bytes of the sidecar `name` in `store_folder`, or `None` when there
+/// is none. A link at the folder, `.dohc` or the file, anything but a
+/// regular file, and a file past the size bound are errors.
+pub(crate) fn read_sidecar(store_folder: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    if !store_folder_is_trusted(store_folder) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let path = store_folder.join(name);
+    let mut file = match open_no_follow(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !store_folder_is_trusted(store_folder) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_STAT_HINTS_FILE_BYTES {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(MAX_STAT_HINTS_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// Replace the sidecar in `store_folder` with `encoded`, as
+/// [`write_sidecar`] does.
 pub(crate) fn write_stat_hints(store_folder: &Path, encoded: &[u8]) -> std::io::Result<()> {
+    write_sidecar(
+        store_folder,
+        STAT_HINTS_FILE_NAME,
+        STAT_HINTS_PENDING_NAME,
+        encoded,
+    )
+}
+
+/// Replace the sidecar `name` in `store_folder` with `encoded`: write the
+/// pending file `pending_name` beside it, then rename it over the old one.
+/// No fsync: a crash leaves the old file, no file, or a torn one the digest
+/// refuses.
+pub(crate) fn write_sidecar(
+    store_folder: &Path,
+    name: &str,
+    pending_name: &str,
+    encoded: &[u8],
+) -> std::io::Result<()> {
     if encoded.len() as u64 > MAX_STAT_HINTS_FILE_BYTES {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
@@ -334,8 +365,8 @@ pub(crate) fn write_stat_hints(store_folder: &Path, encoded: &[u8]) -> std::io::
             "the store's folder is a link or has moved",
         ));
     }
-    let pending = store_folder.join(STAT_HINTS_PENDING_NAME);
-    let target = store_folder.join(STAT_HINTS_FILE_NAME);
+    let pending = store_folder.join(pending_name);
+    let target = store_folder.join(name);
     match std::fs::remove_file(&pending) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -416,7 +447,7 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
             if error.raw_os_error() == Some(libc::ELOOP) {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "capture stat hints must not be a link",
+                    "a capture sidecar must not be a link",
                 )
             } else {
                 error
@@ -435,7 +466,7 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     if is_reparse_point(&file.metadata()?) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "capture stat hints must not be a reparse point",
+            "a capture sidecar must not be a reparse point",
         ));
     }
     Ok(file)
@@ -478,6 +509,7 @@ mod tests {
             size,
             mtime_ms,
             sha256: sha256.to_owned(),
+            file_identity: None,
         }
     }
 
