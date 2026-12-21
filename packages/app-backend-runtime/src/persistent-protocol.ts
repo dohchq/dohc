@@ -7,6 +7,8 @@ import type {
   JsonValue,
   RuntimeLimits,
 } from "./protocol.js";
+import type { JournalExportRecord } from "./journal.js";
+import type { PersistentAppBackend } from "./persistent.js";
 import type { GuestRequest } from "./guest.js";
 import type { WorkerOwnership } from "./worker-ownership.js";
 import type { MigrationPreviewTableSummary } from "./migration-preview-report.js";
@@ -102,6 +104,52 @@ export interface CommittedChangeset extends DatasetCursor {
 }
 export const REPLAY_BATCH_EVENTS = 64;
 export const REPLAY_BATCH_BYTES = 32 * 1024 * 1024;
+
+type ReplayEvent = Extract<JournalExportRecord, { kind: "event" }>;
+
+/** Buffer a single run on a disposable worker. Flush before changing workers or publishing a page. */
+export function createReplayBatch(
+  worker: Pick<PersistentAppBackend, "apply" | "applyBatch">,
+  authorize: () => void,
+  read: (record: ReplayEvent) => Promise<Uint8Array>,
+) {
+  const events: CommittedChangeset[] = [];
+  let bytes = 0;
+  async function flush() {
+    // The worker checks foreign keys before returning each complete prefix.
+    while (events.length) {
+      authorize();
+      const applied = await worker.applyBatch(events, 1000);
+      authorize();
+      events.splice(0, applied.revision - events[0]!.revision + 1);
+    }
+    bytes = 0;
+  }
+  return {
+    flush,
+    async add(record: ReplayEvent) {
+      if (events.length >= REPLAY_BATCH_EVENTS || bytes + record.byteLength > REPLAY_BATCH_BYTES)
+        await flush();
+      const event = {
+        revision: record.cursor.revision,
+        digest: record.cursor.digest,
+        previousDigest: record.previousDigest,
+        changesetSha256: record.changesetSha256,
+        changeset: await read(record),
+      };
+      // A journal can allow a single change larger than the batch transport limit.
+      if (record.byteLength > REPLAY_BATCH_BYTES) {
+        authorize();
+        await worker.apply(event);
+        authorize();
+      } else {
+        events.push(event);
+        bytes += record.byteLength;
+      }
+    },
+  };
+}
+
 export const DEFAULT_WORKER_MEMORY_BYTES = 256 * 1024 * 1024;
 export interface MigrateCheckpointInput {
   path: string;

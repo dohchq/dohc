@@ -43,6 +43,7 @@ export {
 export type { PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
 import type { JsonValue } from "./protocol.js";
 import type { DatasetReplicaCapture, DatasetReplicaPage } from "./replica-host.js";
+import { createReplayBatch } from "./persistent-protocol.js";
 import { createReplicaReadPool } from "./replica-read-pool.js";
 
 type Checkpoint = Extract<JournalExportRecord, { kind: "checkpoint" }>;
@@ -394,6 +395,29 @@ export async function createDatasetReplica(options: {
             saved = await persist(active, checkpoint, cursor, signal);
             await cleanup();
           }
+          const replay = (worker: PersistentAppBackend) =>
+            createReplayBatch(
+              worker,
+              () => authorize(signal),
+              async (record) => {
+                const bytes = new Uint8Array(record.byteLength);
+                let offset = 0;
+                while (offset < bytes.length) {
+                  authorize(signal);
+                  const length = Math.min(CHUNK, bytes.length - offset),
+                    chunk = await source.blob({ record, offset, length, signal });
+                  authorize(signal);
+                  if (!(chunk instanceof Uint8Array) || chunk.length !== length)
+                    throw Error("The Collection download was interrupted. Retry it.");
+                  bytes.set(chunk, offset);
+                  offset += length;
+                }
+                if (hash(bytes) !== record.changesetSha256)
+                  throw Error("The Collection history changed. Retry it.");
+                return bytes;
+              },
+            );
+          let batch = replay(active);
           while (!equalRecoveryCursor(cursor, through)) {
             const page = await source.page({ through, after: cursor, limit: 32, signal });
             authorize(signal);
@@ -424,6 +448,7 @@ export async function createDatasetReplica(options: {
                   throw Error(
                     "The server's records do not continue this Collection copy. Download it again.",
                   );
+                await batch.flush();
                 const path = await download(source, record, scratch, signal),
                   directory = await mkdtemp(join(root, "worker-"));
                 let next: PersistentAppBackend;
@@ -437,6 +462,7 @@ export async function createDatasetReplica(options: {
                 const previous = active,
                   previousDirectory = activeDirectory;
                 active = next;
+                batch = replay(active);
                 activeDirectory = directory;
                 checkpoint = record;
                 await previous.close();
@@ -446,29 +472,11 @@ export async function createDatasetReplica(options: {
               } else {
                 if (!sameEpoch(record.cursor, cursor) || record.previousDigest !== cursor.digest)
                   throw Error("The Collection moved to another host. Download it again.");
-                const bytes = new Uint8Array(record.byteLength);
-                let offset = 0;
-                while (offset < bytes.length) {
-                  authorize(signal);
-                  const length = Math.min(CHUNK, bytes.length - offset),
-                    chunk = await source.blob({ record, offset, length, signal });
-                  authorize(signal);
-                  if (!(chunk instanceof Uint8Array) || chunk.length !== length)
-                    throw Error("The Collection download was interrupted. Retry it.");
-                  bytes.set(chunk, offset);
-                  offset += length;
-                }
-                if (hash(bytes) !== record.changesetSha256)
-                  throw Error("The Collection history changed. Retry it.");
-                await active.apply({
-                  ...record.cursor,
-                  previousDigest: record.previousDigest,
-                  changesetSha256: record.changesetSha256,
-                  changeset: bytes,
-                });
+                await batch.add(record);
               }
               cursor = record.cursor;
             }
+            await batch.flush();
             saved = await persist(active, checkpoint, cursor, signal);
             await cleanup();
           }

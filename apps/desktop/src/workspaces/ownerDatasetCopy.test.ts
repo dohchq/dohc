@@ -285,6 +285,32 @@ it("persists real owner reads across restart, catches up, and refuses offline wr
       ],
       copy: { offline: false },
     });
+    // Hold the first downloads while a read still sees the saved revision.
+    const names = Array.from({ length: 10 }, (_, n) => `entry-${n}`);
+    for (const name of names)
+      await invoke({ ...pinned, operationId: id(5), input: { name }, idempotencyKey: name });
+    const release = Promise.withResolvers<void>();
+    let inFlight = 0,
+      peak = 0;
+    blob.mockImplementation(async (input) => {
+      peak = Math.max(peak, ++inFlight);
+      await release.promise;
+      inFlight--;
+      return host.replicaBlob(actor, { ...scope, ...input });
+    });
+    found = changed();
+    copy.noteServerWrite(12);
+    try {
+      await expect.poll(() => inFlight).toBe(8);
+      expect((await copy.data(remote, source, signal).invoke(read)).result).toHaveLength(2);
+    } finally {
+      release.resolve();
+    }
+    await found;
+    expect(peak).toBe(8);
+    expect((await copy.data(remote, source, signal).invoke(read)).result).toEqual(
+      ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
+    );
     // Access ends: the next update finds out, and the copy goes.
     denied = true;
     found = changed();

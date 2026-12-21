@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { readBoundedJson } from "@dohc/service-http";
 import {
@@ -75,8 +76,10 @@ export function createRemoteDatasetReplicaSource(input: {
     return cursor;
   };
   const base = `/sync/${encodeURIComponent(input.workspaceId)}/datasets/${input.datasetId}/replica`;
+  const revoked = new AbortController();
+  const lifetime = AbortSignal.any([input.signal, revoked.signal]);
   const signalFor = (signal?: AbortSignal) =>
-    signal ? AbortSignal.any([input.signal, signal]) : input.signal;
+    signal ? AbortSignal.any([lifetime, signal]) : lifetime;
   async function request<T>(
     path: string,
     body: unknown,
@@ -87,17 +90,28 @@ export function createRemoteDatasetReplicaSource(input: {
       signal.throwIfAborted();
       let response: Response;
       try {
-        response = await input.relayResponse(input.credentials, path, {
-          method: body === undefined ? "GET" : "POST",
-          signal,
-          cache: "no-store",
-          redirect: "error",
-          headers: {
-            authorization: `Bearer ${input.credentials.token}`,
-            ...(body === undefined ? {} : { "content-type": "application/json" }),
-          },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
+        const send = () =>
+          input.relayResponse(input.credentials, path, {
+            method: body === undefined ? "GET" : "POST",
+            signal,
+            cache: "no-store",
+            redirect: "error",
+            headers: {
+              authorization: `Bearer ${input.credentials.token}`,
+              ...(body === undefined ? {} : { "content-type": "application/json" }),
+            },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          });
+        response = await send();
+        if (response.status === 429) {
+          // The relay replenishes 20 owner requests per second. Retry this read
+          // once after a full wave can fit, without restarting a long download.
+          await response.body?.cancel().catch(() => undefined);
+          await delay(500, undefined, { signal });
+          session.assertCurrent();
+          signal.throwIfAborted();
+          response = await send();
+        }
       } catch (error) {
         session.assertCurrent();
         signal.throwIfAborted();
@@ -114,6 +128,7 @@ export function createRemoteDatasetReplicaSource(input: {
         if (await accessEnded(response, signal)) {
           session.assertCurrent();
           signal.throwIfAborted();
+          revoked.abort();
           await input.onAccessLost();
           throw Error("This Collection copy is no longer available.");
         }

@@ -405,6 +405,23 @@ it("rolls back file associations and data together when accounting refuses", asy
   expect((await f.invoke({}, { readOnly: true })).result).toEqual([]);
 });
 
+it("keeps recently used Collections warm when a fifth needs a worker", async () => {
+  const opened: string[] = [];
+  const f = await fixture({
+    launch: launcher(({ command }, controls) => {
+      if (command.kind === "open") opened.push(command.input.scope.datasetId);
+      controls.deliver();
+    }),
+  });
+  for (const datasetId of "ABCDE") f.initialize(datasetId);
+  for (const datasetId of "ABCDAEABAB")
+    expect(
+      (await f.invoke({}, { scope: { ...f.scope, datasetId }, readOnly: true })).result,
+    ).toEqual([]);
+  // A's second read protects it from E. Reopening B then evicts C.
+  expect(opened).toEqual(["A", "B", "C", "D", "E", "B"]);
+});
+
 it("keeps independent datasets isolated while evicting idle workers", async () => {
   const f = await fixture({ maxWorkers: 1 });
   f.initialize("other");
