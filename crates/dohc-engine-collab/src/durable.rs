@@ -931,24 +931,27 @@ fn append_local_update(
     authors_admitted: bool,
     elsewhere: Option<FromElsewhere<'_>>,
     now_ms: i64,
-) -> Result<AppendOutcome, CollabError> {
+) -> Result<(AppendOutcome, Option<GatedBase>), CollabError> {
     if let Some(actor_origin_id) = actor_origin_id {
         crate::validate_actor_origin_id(actor_origin_id)?;
     }
     // Dedup before the gate — `blob_seq_in_log`'s doc explains the order.
     // A redelivered change was looked at when it first merged.
     if let Some(existing) = blob_seq_in_log(conn, key, sha, update)? {
-        return Ok(AppendOutcome {
-            settlement_requested: false,
-            seq: existing,
-            deduped: true,
-            emit_outbound: false,
-            record_facts: None,
-        });
+        return Ok((
+            AppendOutcome {
+                settlement_requested: false,
+                seq: existing,
+                deduped: true,
+                emit_outbound: false,
+                record_facts: None,
+            },
+            None,
+        ));
     }
     let settlement_requested = !authors_admitted
         && crate::author_coverage::check_admission_in(conn, key, actor_origin_id, attribution)?;
-    let base = load_doc_in(conn, key)?;
+    let (base, replayed_through) = replay_lineage::<CollabError>(conn, key, &mut || Ok(()))?;
     let (seq, record_facts) = match elsewhere {
         None => {
             let (_, seq, record_facts) = append_and_index_update(
@@ -991,14 +994,27 @@ fn append_local_update(
             appended
         }
     };
-    Ok(AppendOutcome {
-        settlement_requested,
-        seq,
-        deduped: false,
-        emit_outbound: marker.regime == Regime::Replicated
-            && marker.lineage_claim_status == LineageClaimStatus::Exact,
-        record_facts,
-    })
+    Ok((
+        AppendOutcome {
+            settlement_requested,
+            seq,
+            deduped: false,
+            emit_outbound: marker.regime == Regime::Replicated
+                && marker.lineage_claim_status == LineageClaimStatus::Exact,
+            record_facts,
+        },
+        Some(GatedBase {
+            doc: base,
+            replayed_through,
+        }),
+    ))
+}
+
+/// The lineage [`append_local_update`] gated an update against, as it stood
+/// before the append, and the last sequence its replay read.
+struct GatedBase {
+    doc: Ydoc,
+    replayed_through: i64,
 }
 
 /// [`append_local_update`] with the writer's doc cache serving the gate base.
@@ -2706,6 +2722,32 @@ pub(crate) fn record_merged_update_in_tx(
     elsewhere: Option<FromElsewhere<'_>>,
     now_ms: i64,
 ) -> Result<AppendOutcome, CollabError> {
+    record_merged_update_keeping_base_in_tx(
+        tx,
+        key,
+        update,
+        index_frontmatter,
+        actor_origin_id,
+        attribution,
+        authors_admitted,
+        elsewhere,
+        now_ms,
+    )
+    .map(|(outcome, _)| outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_merged_update_keeping_base_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    update: &[u8],
+    index_frontmatter: bool,
+    actor_origin_id: Option<&str>,
+    attribution: Option<&ChangeAttribution>,
+    authors_admitted: bool,
+    elsewhere: Option<FromElsewhere<'_>>,
+    now_ms: i64,
+) -> Result<(AppendOutcome, Option<GatedBase>), CollabError> {
     validate_update_bytes(update)?;
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     let sha = crate::hex_sha256(update);
@@ -2722,6 +2764,60 @@ pub(crate) fn record_merged_update_in_tx(
         elsewhere,
         now_ms,
     )
+}
+
+/// [`record_merged_update_in_tx`] for an accepted owner frame, returning the
+/// lineage as the append left it: the document [`load_doc_in`] reads next in
+/// this transaction. The frame is recorded as that feed records it: unindexed,
+/// with no named author, and through author admission.
+///
+/// The gate already replayed the lineage as it stood before the append, and
+/// the append writes that lineage one row and nothing else. When the replay
+/// read nothing at or past the appended row, a reload replays the same
+/// snapshot and rows and then that row, so the gate's base with the update
+/// applied is that reload. A redelivered update appends no row, and a
+/// snapshot or row at or past the new one would change what a reload reads;
+/// both reload. Debug builds reload every time and compare the two byte for
+/// byte, each with what still waits in it.
+pub(crate) fn record_merged_update_reading_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    update: &[u8],
+    elsewhere: Option<FromElsewhere<'_>>,
+    now_ms: i64,
+) -> Result<Ydoc, CollabError> {
+    // Unindexed: reading a base's fields would declare their root in it,
+    // which a reload does not have.
+    let (outcome, base) = record_merged_update_keeping_base_in_tx(
+        tx, key, update, false, None, None, false, elsewhere, now_ms,
+    )?;
+    let doc = match base {
+        Some(base) if base.replayed_through < outcome.seq => {
+            base.doc.apply(update)?;
+            base.doc
+        }
+        _ => return load_doc_in(tx, key),
+    };
+    #[cfg(any(test, debug_assertions))]
+    assert!(
+        replayed_alike(&load_doc_in(tx, key)?, &doc),
+        "the gate's base with the update applied diverges from a reload of {key:?}"
+    );
+    Ok(doc)
+}
+
+/// Whether two documents replayed from the same rows are the same document:
+/// the same integrated state byte for byte, and the same update and deletions
+/// still waiting. Each part is read as stored and never merged with another:
+/// the frame's own path never merges them, so this check adds no step that
+/// could fail where the frame would not.
+#[cfg(any(test, debug_assertions))]
+fn replayed_alike(left: &Ydoc, right: &Ydoc) -> bool {
+    left.encode_full_state_bounded(MAX_YDOC_UPDATE_BYTES)
+        == right.encode_full_state_bounded(MAX_YDOC_UPDATE_BYTES)
+        && left.state_vector() == right.state_vector()
+        && left.pending_update_v1_with_missing() == right.pending_update_v1_with_missing()
+        && left.pending_delete_set() == right.pending_delete_set()
 }
 
 /// Keep text a merge removed unseen as a History record on this engine only.
@@ -3113,12 +3209,23 @@ pub(crate) fn load_doc_between<E: From<CollabError>>(
     key: &DocKey,
     between: &mut dyn FnMut() -> Result<(), E>,
 ) -> Result<Ydoc, E> {
+    replay_lineage(conn, key, between).map(|(doc, _)| doc)
+}
+
+/// [`load_doc_between`], with the last sequence the replay read: the
+/// snapshot's, or the last update row's past it.
+fn replay_lineage<E: From<CollabError>>(
+    conn: &Connection,
+    key: &DocKey,
+    between: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<(Ydoc, i64), E> {
     #[cfg(test)]
     passive_cache_tests::record_reconstruction();
     read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
     let snapshot = latest_snapshot(conn, key)?;
     let from_seq = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
     let tail = updates_after(conn, key, from_seq)?;
+    let mut replayed_through = from_seq;
     let doc = Ydoc::wire();
     if let Some((_, sha)) = snapshot {
         between()?;
@@ -3136,8 +3243,9 @@ pub(crate) fn load_doc_between<E: From<CollabError>>(
         })?;
         between()?;
         doc.apply(&bytes)?;
+        replayed_through = seq;
     }
-    Ok(doc)
+    Ok((doc, replayed_through))
 }
 
 pub(crate) fn binary_blob_for_gate(conn: &Connection, sha: &str) -> Result<Vec<u8>, CollabError> {

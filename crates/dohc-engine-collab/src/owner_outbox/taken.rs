@@ -50,6 +50,11 @@ pub(super) fn read_in(
 /// Drop each taken edit the new accepted `checkpoint` at `accepted_cursor`
 /// holds: applying it changes nothing. A room save can hold fewer rows than
 /// its cursor, so the position alone is not enough.
+///
+/// One accepted document serves every row the checkpoint holds, because a
+/// held row leaves it as it was: nothing waiting, and the same full state
+/// byte for byte. A row that changes the document is kept, and the next row
+/// gets the accepted document built again.
 pub(super) fn prune_held_in(
     tx: &rusqlite::Transaction<'_>,
     binding: &LiveObjectBinding,
@@ -60,18 +65,41 @@ pub(super) fn prune_held_in(
     if candidates.is_empty() {
         return Ok(());
     }
-    let accepted = || -> Result<crate::Ydoc, OwnerOutboxError> {
+    // The accepted document with its own full state: a row is compared with
+    // the document it was applied to.
+    let accepted = || -> Result<(crate::Ydoc, Vec<u8>), OwnerOutboxError> {
         let doc = crate::Ydoc::wire();
         doc.apply(checkpoint).map_err(collab)?;
-        Ok(doc)
+        let before = bounded(&doc)?;
+        Ok((doc, before))
     };
-    let before = bounded(&accepted()?)?;
+    let holds = |doc: &crate::Ydoc, before: &[u8], row: &[u8]| {
+        doc.apply(row).map_err(collab)?;
+        Ok::<_, OwnerOutboxError>(!doc.has_pending_dependencies() && bounded(doc)? == before)
+    };
+    // The accepted document, while every row applied to it so far was held.
+    let mut unchanged = None;
     for (position, digest) in candidates {
-        let doc = accepted()?;
-        doc.apply(&bounded_blob(tx, &digest)?).map_err(collab)?;
-        if doc.has_pending_dependencies() || bounded(&doc)? != before {
+        let (doc, before) = match unchanged.take() {
+            Some(accepted) => accepted,
+            None => accepted()?,
+        };
+        let row = bounded_blob(tx, &digest)?;
+        let held = holds(&doc, &before, &row)?;
+        #[cfg(any(test, debug_assertions))]
+        {
+            let (alone, alone_before) = accepted()?;
+            assert_eq!(
+                held,
+                holds(&alone, &alone_before, &row)?,
+                "the taken row at {position} is held by the shared accepted document \
+                 and by its own differently"
+            );
+        }
+        if !held {
             continue;
         }
+        unchanged = Some((doc, before));
         tx.execute(
             &format!("DELETE FROM ydoc_owner_taken_rows WHERE {SCOPE} AND room_position=?5"),
             params![
