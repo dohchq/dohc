@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Profiler } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CanvasInk } from "./CanvasInkLayer";
@@ -236,7 +237,8 @@ it("asks in Room from the Pen tool with every mark and the widgets each mark tou
   expect(nearby).toEqual(["stock", "orders"]);
 });
 
-it("narrows Ask in Room to the marks inside a marquee", async () => {
+// Pointer positions map one to one onto the drawing. Returns how to undo it.
+function plainPointerGeometry() {
   const proto = SVGElement.prototype as unknown as Record<string, unknown>;
   const element = Element.prototype as unknown as Record<string, unknown>;
   const capture = element.setPointerCapture;
@@ -254,6 +256,72 @@ it("narrows Ask in Room to the marks inside a marquee", async () => {
       }
     },
   );
+  return { proto, element, capture };
+}
+
+it("draws a Pen stroke on its own path and renders nothing until the pointer lifts", async () => {
+  const { proto, element, capture } = plainPointerGeometry();
+  try {
+    let commits = 0;
+    render(
+      <Profiler id="ink" onRender={() => (commits += 1)}>
+        <Stage placements={[stock, orders]} active />
+      </Profiler>,
+    );
+    const surface = screen.getByLabelText("Canvas drawing");
+    const stroke = () => document.querySelector(".cv-ink-world > path")!;
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 600, clientY: 600 });
+    commits = 0;
+    for (let i = 1; i <= 30; i += 1)
+      fireEvent.pointerMove(surface, {
+        pointerId: 1,
+        clientX: 600 + i * 4,
+        clientY: 600 + (i % 2) * 6,
+      });
+    expect(commits).toBe(0);
+    // Thirty-one points so far: a curve through each of the twenty-nine between the ends.
+    expect(stroke().getAttribute("d")).toMatch(/^M600 600 Q604 606 /);
+    expect(stroke().getAttribute("d")!.split(" Q")).toHaveLength(30);
+    expect(stroke().getAttribute("d")).toMatch(/ L720 600$/);
+    // A move too short to see adds nothing.
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 720.5, clientY: 600 });
+    expect(stroke().getAttribute("d")!.split(" Q")).toHaveLength(30);
+    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 724, clientY: 606 });
+    expect(stroke().hasAttribute("d")).toBe(false);
+    await waitFor(() => expect(document.querySelectorAll("[data-mark]")).toHaveLength(2));
+    // The saved mark holds every point of the stroke.
+    const saved = [...document.querySelectorAll("[data-mark] > path:not(.cv-ink-hit)")].at(-1)!;
+    expect(saved.getAttribute("d")!.split(" Q")).toHaveLength(31);
+
+    // Escape drops a stroke in progress and its path.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientX: 100, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 2, clientX: 140, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 2, clientX: 180, clientY: 900 });
+    expect(stroke().hasAttribute("d")).toBe(true);
+    fireEvent.keyDown(surface.closest(".cv-stage")!, { key: "Escape" });
+    expect(stroke().hasAttribute("d")).toBe(false);
+    fireEvent.pointerUp(surface, { pointerId: 2, clientX: 200, clientY: 900 });
+    expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
+
+    // So does a gesture the system takes away, and nothing renders for it.
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 100, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 140, clientY: 900 });
+    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 180, clientY: 900 });
+    commits = 0;
+    fireEvent.pointerCancel(surface, { pointerId: 3 });
+    fireEvent.lostPointerCapture(surface, { pointerId: 3 });
+    expect(stroke().hasAttribute("d")).toBe(false);
+    expect(commits).toBe(0);
+    expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
+  } finally {
+    delete proto.getScreenCTM;
+    element.setPointerCapture = capture;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("narrows Ask in Room to the marks inside a marquee", async () => {
+  const { proto, element, capture } = plainPointerGeometry();
   try {
     drawApart();
     render(<Stage placements={widgets} cards={cards} active canAsk />);

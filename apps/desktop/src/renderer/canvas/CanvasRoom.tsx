@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -390,12 +391,40 @@ type RoomProps = {
   focusThreadId?: string;
   onFocusLanded?: (messageId: string) => void;
 };
+// The desk builds a new context and new handlers each time it renders. The
+// Room renders again only when one of the context's fields changed, and its
+// handlers call whichever the desk passed last.
 export function CanvasRoom(props: RoomProps) {
   const scope = roomScope(props.ctx.workspaceId, props.ctx.channel);
-  return <Room key={scope} {...props} scope={scope} />;
+  const held = useRef(props.ctx);
+  if (!sameFields(held.current, props.ctx)) held.current = props.ctx;
+  const latest = useRef(props);
+  latest.current = props;
+  const onNewList = useCallback(() => latest.current.onNewList(), []);
+  const onFocusLanded = useCallback(
+    (messageId: string) => latest.current.onFocusLanded?.(messageId),
+    [],
+  );
+  return (
+    <Room
+      key={scope}
+      scope={scope}
+      ctx={held.current}
+      onNewList={onNewList}
+      focusComposer={props.focusComposer}
+      focusMessageId={props.focusMessageId}
+      focusThreadId={props.focusThreadId}
+      onFocusLanded={props.onFocusLanded ? onFocusLanded : undefined}
+    />
+  );
 }
 
-function Room({
+function sameFields(a: CanvasContext, b: CanvasContext) {
+  const keys = Object.keys(b) as (keyof CanvasContext)[];
+  return keys.length === Object.keys(a).length && keys.every((key) => Object.is(a[key], b[key]));
+}
+
+const Room = memo(function Room({
   ctx,
   onNewList,
   scope,
@@ -486,6 +515,19 @@ function Room({
     setup: openAgents,
     focusComposer,
   });
+  // One identity, so the messages don't render again each time the Room does.
+  const openWidget = ctx.open;
+  const openPath = useCallback(
+    (path: string, anchor?: string) =>
+      openWidget(
+        { kind: "file", path },
+        undefined,
+        undefined,
+        undefined,
+        anchor ? { anchor, nonce: nextLinkNavigation() } : undefined,
+      ),
+    [openWidget],
+  );
   const picker = shared ? null : (
     <RoomAgent
       agents={local}
@@ -566,7 +608,9 @@ function Room({
           }
           workspaceId={workspaceId}
           channel={channel}
-          revision={ctx.revision}
+          // The lane hears the workspace's activity itself. The desk's revision
+          // counts the same activity, and passing it read each message twice.
+          revision={0}
           draft={{ text, poll, onPollChange }}
           agents={agents}
           selectedAgent={selected}
@@ -574,15 +618,7 @@ function Room({
           mentionCandidates={mentions}
           fileCandidates={shared ? [] : files}
           onAddFiles={shared ? undefined : add}
-          onOpenPath={(path, anchor) =>
-            ctx.open(
-              { kind: "file", path },
-              undefined,
-              undefined,
-              undefined,
-              anchor ? { anchor, nonce: nextLinkNavigation() } : undefined,
-            )
-          }
+          onOpenPath={openPath}
           onError={report}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
@@ -595,7 +631,7 @@ function Room({
       {question.panel}
     </div>
   );
-}
+});
 
 type EarlierProps = {
   workspaceId: string;
