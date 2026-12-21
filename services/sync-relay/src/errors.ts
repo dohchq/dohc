@@ -162,7 +162,7 @@ export const RELAY_ERROR_MESSAGES: Readonly<Record<RelayErrorCode, string>> = Ob
   personal_agent_out_of_reach:
     "This agent can't reach this workspace. Its owner can change that in Settings › Agents.",
   personal_agent_room_shared:
-    "This Room is shared, so this agent doesn't take part in it until the share ends.",
+    "This Room is shared, so this agent doesn't take part in it while it's shared.",
   personal_agent_unavailable: "dohc can't check this agent's sign-in right now. Try again shortly.",
   personal_agent_view_only:
     "This agent can read this workspace but not post in it. Its owner can change that in Settings › Agents.",

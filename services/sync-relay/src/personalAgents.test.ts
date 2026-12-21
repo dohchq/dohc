@@ -1267,7 +1267,10 @@ describe("a personal agent in a canvas Room", () => {
         originId: "ben-computer",
         ops: sequenced(
           ["ben-1", "ben-2", "ben-3"].map((id) =>
-            chatMessageAppend(id, "thread-room", id, { authorUserId: BEN, authorDisplayName: "Ben" }),
+            chatMessageAppend(id, "thread-room", id, {
+              authorUserId: BEN,
+              authorDisplayName: "Ben",
+            }),
           ),
         ),
       }),
@@ -1358,9 +1361,13 @@ describe("a personal agent in a canvas Room", () => {
       expect(await roomChat()).toEqual(["private"]);
     }
 
-    const { shareId } = await share({ recipientUserId: BEN, paths: [OTHER_CANVAS], access: "view" });
+    const { shareId } = await share({
+      recipientUserId: BEN,
+      paths: [OTHER_CANVAS],
+      access: "view",
+    });
     expect(await roomChat()).toEqual(["private"]);
-    f.storage.db
+    (f.storage as StorageContext).db
       .prepare("UPDATE sync_relay_shares SET selector_json = '{' WHERE share_id = ?")
       .run(shareId);
     await expectRefused(await read());

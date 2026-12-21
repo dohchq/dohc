@@ -339,7 +339,7 @@ it("says a Room is shared when a post there is refused, in a new thread or a rep
     expect(structured(result)).toEqual({
       ok: false,
       code: "room_shared",
-      error: "This Room is shared, so Trip helper doesn't take part in it until the share ends.",
+      error: "This Room is shared, so Trip helper doesn't take part in it while it's shared.",
     });
   }
 });
