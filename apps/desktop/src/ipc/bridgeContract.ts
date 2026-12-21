@@ -8395,6 +8395,7 @@ export const T3CodeAccess = z.enum([
 export type T3CodeAccess = z.infer<typeof T3CodeAccess>;
 // dohc's sign-in to T3 Code on this computer.
 export const T3CodeConnectionState = z.strictObject({
+  available: z.boolean().optional(),
   // False when this computer cannot encrypt the sign-in, so dohc does not connect.
   canKeep: z.boolean(),
   // When the sign-in runs out, or null when dohc has none.
@@ -8416,7 +8417,13 @@ export const T3CodeModelList = z.strictObject({
     z.strictObject({
       instanceId: z.string(),
       name: z.string(),
-      models: z.array(z.strictObject({ id: z.string(), name: z.string() })),
+      models: z.array(
+        z.strictObject({
+          id: z.string(),
+          name: z.string(),
+          effort: z.strictObject({ id: z.string(), values: z.array(z.string()) }).optional(),
+        }),
+      ),
     }),
   ),
 });
@@ -8517,7 +8524,165 @@ export const AgentThreadLinesEvent = z.strictObject({
   lines: z.array(AgentThreadLine).max(2_000),
 });
 export type AgentThreadLinesEvent = z.infer<typeof AgentThreadLinesEvent>;
+const CanvasThreadScope = {
+  workspaceId: z.string().min(1),
+  canvasId: z.uuid(),
+};
+const CanvasThreadBounds = z.strictObject({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+});
+export const CanvasThreadLink = z.strictObject({
+  id: z.uuid(),
+  title: z.string(),
+  bounds: CanvasThreadBounds,
+});
+export type CanvasThreadLink = z.infer<typeof CanvasThreadLink>;
+const CanvasThreadTarget = {
+  ...CanvasThreadScope,
+  linkId: z.uuid(),
+  childId: AgentThread.shape.id.optional(),
+};
+export const CanvasThreadView = z.strictObject({
+  title: z.string(),
+  model: z.string(),
+  status: z.string(),
+  readOnly: z.boolean(),
+  questionId: z.string().nullable(),
+  waiting: z.boolean(),
+  messages: z.array(
+    z.strictObject({
+      id: z.string(),
+      author: z.enum(["user", "agent"]),
+      text: z.string(),
+      truncated: z.boolean(),
+    }),
+  ),
+  children: z.array(
+    z.strictObject({ id: z.string(), title: z.string(), status: z.string(), waiting: z.boolean() }),
+  ),
+  more: z.boolean(),
+});
+export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
+export const canvasThreadOperations = {
+  listCanvasThreads: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:list-canvas-threads",
+    payload: z.strictObject(CanvasThreadScope),
+    result: z.array(CanvasThreadLink),
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  linkCanvasThread: {
+    capabilityId: "agent.thread.canvas.manage",
+    scope: "workspace",
+    channel: "desktop:link-canvas-thread",
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      source: z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("existing"), threadId: AgentThread.shape.id }),
+        z.strictObject({ kind: z.literal("undo"), linkId: z.uuid() }),
+        z.strictObject({
+          kind: z.literal("new"),
+          title: z.string().trim().min(1).max(200),
+          projectId: z.string().min(1),
+          model: T3CodeModelChoice.optional(),
+          requestId: z.uuid(),
+          message: z.string().trim().min(1),
+          effort: z
+            .strictObject({
+              id: z.enum(["effort", "reasoningEffort", "reasoning_effort", "thought_level"]),
+              value: z.string().min(1).max(64),
+            })
+            .optional(),
+        }),
+      ]),
+      bounds: CanvasThreadBounds,
+    }),
+    result: CanvasThreadLink,
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  moveCanvasThread: {
+    capabilityId: "agent.thread.canvas.manage",
+    scope: "workspace",
+    channel: "desktop:move-canvas-thread",
+    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid(), bounds: CanvasThreadBounds }),
+
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  unlinkCanvasThread: {
+    capabilityId: "agent.thread.canvas.manage",
+    scope: "workspace",
+    channel: "desktop:unlink-canvas-thread",
+    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid() }),
+
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  readCanvasThread: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-canvas-thread",
+    payload: z.strictObject(CanvasThreadTarget),
+    result: CanvasThreadView,
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  sendCanvasThread: {
+    capabilityId: "agent.thread.canvas.send",
+    scope: "workspace",
+    channel: "desktop:send-canvas-thread",
+    payload: z.strictObject({
+      ...CanvasThreadTarget,
+      message: z.string().trim().min(1),
+      requestId: z.uuid(),
+    }),
+
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  openCanvasThread: {
+    capabilityId: "agent.thread.canvas.open",
+    scope: "workspace",
+    channel: "desktop:open-canvas-thread",
+    payload: z.strictObject(CanvasThreadTarget),
+
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  readCanvasThreadQuestion: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-canvas-thread-question",
+    payload: z.strictObject({
+      ...CanvasThreadTarget,
+      requestId: AgentThreadQuestionTarget.requestId,
+    }),
+    result: AgentThreadQuestionBox,
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  answerCanvasThreadQuestion: {
+    capabilityId: "agent.thread.canvas.send",
+    scope: "workspace",
+    channel: "desktop:answer-canvas-thread-question",
+    payload: z.strictObject({
+      ...CanvasThreadTarget,
+      requestId: AgentThreadQuestionTarget.requestId,
+      answers: AgentThreadAnswers,
+    }),
+    result: z.strictObject({ status: z.enum(["answered", "already-answered", "closed"]) }),
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+} as const;
 export const agentThreadOperations = {
+  ...canvasThreadOperations,
   readAgentThreadLines: {
     capabilityId: "agent.thread.lines.read",
     scope: "workspace",

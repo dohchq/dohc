@@ -30,6 +30,9 @@ import {
   Globe,
   History,
   KeyRound,
+  LockKeyhole,
+  Link2,
+  SquarePen,
   LayoutGrid,
   FileQuestion,
   MessageCircle,
@@ -107,6 +110,7 @@ import {
 } from "./CanvasFooter";
 import { CanvasData } from "./CanvasData";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CanvasAdd } from "./CanvasAdd";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
 import {
@@ -117,13 +121,7 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive, type OpenAppRequest } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
-import {
-  addAnswerToRoom,
-  agentOff,
-  CanvasRoom,
-  EarlierChats,
-  initializeRoomAgent,
-} from "./CanvasRoom";
+import { addAnswerToRoom, agentOff, CanvasRoom, EarlierChats } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { CanvasAgents } from "./CanvasAgents";
@@ -189,6 +187,8 @@ type Props = {
   workspaces: WorkspaceSummary[];
 };
 type Sheet =
+  | "link-thread"
+  | "new-thread"
   | { action: "paste"; canvas: string; text: string; files: File[] }
   | { action: "rename" | "style"; canvas: string }
   | "settings"
@@ -220,7 +220,7 @@ const widgetCount = ({ cards }: Layout) =>
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
 const blankCamera = { x: 0, y: 0, zoom: 1 };
-function starterLayout(records: CanvasRecord[], source?: Layout) {
+function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   const title = starterTitle(
     records.map(({ layout }) => layout.title),
     source?.title,
@@ -231,13 +231,7 @@ function starterLayout(records: CanvasRecord[], source?: Layout) {
       title,
       cards: source.cards.map((card) => ({ ...card, id: crypto.randomUUID() })),
     };
-  const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-  return placeCards(
-    { ...newCanvas(title), autoTitle: "available" },
-    [{ source: { kind: "room" }, reference: "room" }],
-    { x: 0, y: 0 },
-    area,
-  ).layout;
+  return { ...newCanvas(title), autoTitle: "available" };
 }
 const LIMIT = "A canvas browser keeps http and https addresses up to 2048 characters.";
 function Panel({
@@ -338,19 +332,17 @@ const PRIVATE_HOME = { drawHere: true, sync: false };
 
 /**
  * What a canvas offers by who reads its Room. While anyone else may, or dohc
- * can't tell, nothing asks the owner's agent there, a paste asks first, and an
- * answer from History goes into the Room's draft. A synced home asks before a
+ * can't tell, nothing asks the owner's agent there, a paste asks first. A synced home asks before a
  * paste too.
  */
 export function roomUse(
   home: { drawHere: boolean; sync: boolean },
   channel: CanvasRecord["channel"] | undefined,
-): { canAsk: boolean; confirmPaste: boolean; answersInRoom: boolean } {
+): { canAsk: boolean; confirmPaste: boolean } {
   const off = !channel || agentOff(channel);
   return {
     canAsk: home.drawHere && !home.sync && !off,
     confirmPaste: home.sync || off,
-    answersInRoom: off,
   };
 }
 
@@ -698,6 +690,49 @@ function Desk({
     records.find((r) => r.layout.id === prefs.current && !settledSet.has(r.layout.id)) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
+  const t3 = useWorkspaceQuery(session, {
+    key: "t3-code-available",
+    load: () => bridge().readT3CodeConnection({}),
+  });
+  const threads = useWorkspaceQuery(session, {
+    key: "canvas-threads:" + id,
+    manual: !id,
+    load: () => bridge().listCanvasThreads({ workspaceId, canvasId: id! }),
+  });
+  const threadDrafts = useRef<ThreadDrafts>(new Map());
+  const localThreads = threads.value;
+  const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
+  function moveThread(canvasId: string, linkId: string, bounds: Bounds) {
+    void bridge()
+      .moveCanvasThread({ workspaceId, canvasId, linkId, bounds })
+      .then(threads.retry, (cause) => {
+        if (live.current && selected.current === canvasId)
+          report("Could not move the thread.", cause);
+      });
+  }
+  function removeThread(canvasId: string, linkId: string, bounds: Bounds) {
+    const scope = { workspaceId, canvasId };
+    void bridge()
+      .unlinkCanvasThread({ ...scope, linkId })
+      .then(
+        () => {
+          if (!live.current || selected.current !== canvasId) return;
+          void threads.retry();
+          notice("Removed from canvas. The thread stays in T3 Code.", () => {
+            void bridge()
+              .linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } })
+              .then(threads.retry, (cause) => {
+                if (live.current && selected.current === canvasId)
+                  report("Could not restore the thread.", cause);
+              });
+          });
+        },
+        (cause) => {
+          if (live.current && selected.current === canvasId)
+            report("Could not remove the thread.", cause);
+        },
+      );
+  }
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
@@ -791,9 +826,11 @@ function Desk({
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
-    if (active && !current?.layout.cards.some((c) => c.id === active)) setActive(null);
-    if (expanded && !current?.layout.cards.some((c) => c.id === expanded)) setExpanded(null);
-  }, [current, active, expanded]);
+    if (active && !hasThread(active) && !current?.layout.cards.some((c) => c.id === active))
+      setActive(null);
+    if (expanded && !hasThread(expanded) && !current?.layout.cards.some((c) => c.id === expanded))
+      setExpanded(null);
+  }, [current, active, expanded, localThreads]);
   const [names, setNames] = useState<Record<string, string>>({});
   // A card saves a web address without sign-in details. Its page first opens at the full one, kept only here.
   const launches = useRef(new Map<string, string>());
@@ -803,7 +840,6 @@ function Desk({
   const stage = useRef<CanvasStageHandle | null>(null);
   const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
-  const latestSettings = useRef(settings);
   const selected = useRef(id);
   selected.current = id;
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
@@ -826,21 +862,9 @@ function Desk({
   const runFor = (r: CanvasRecord) => runs.get(r.channel.id);
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
-    latestSettings.current = settings;
-    // A hidden Room is unmounted. Remember the first setup even if the
-    // person changes the default again before visiting that canvas.
-    if (settings)
-      for (const { channel } of records)
-        initializeRoomAgent(workspaceId, channel, settings, report, "awaiting setup");
-  }, [workspaceId, settings, report]);
-  useLayoutEffect(() => {
     if (!pendingPlan) return;
     const saved = initial.records.find(({ layout }) => layout.id === pendingPlan.id);
     if (!saved) return;
-    // A shutdown can fall between finalizing the marker and saving the choice.
-    const room = pendingPlan.cards.find((card) => card.reference === "room");
-    if (room && saved.layout.cards.some((card) => card.id === room.id && card.reference === "room"))
-      initializeRoomAgent(workspaceId, saved.channel, settings, report);
     creatingPlan.current = null;
     setPendingPlan(undefined);
     localStorage.removeItem(localKey + ":pending");
@@ -1396,7 +1420,6 @@ function Desk({
       const result = await createCanvas(workspaceId, plan);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
-      initializeRoomAgent(workspaceId, result.channel, latestSettings.current, report);
       localStorage.removeItem(key);
       creatingPlan.current = null;
       setPendingPlan(undefined);
@@ -1501,15 +1524,39 @@ function Desk({
   function pin(canvas: string) {
     setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
   }
+  function threadBounds(layout: Layout) {
+    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const camera = cameraFor(layout.id);
+    const center = stage.current?.center() ?? world(camera, area.center);
+    const size = { width: area.width / camera.zoom, height: area.height / camera.zoom };
+    return freeSpace(
+      [...layout.cards, ...(localThreads ?? [])],
+      {
+        x: 0,
+        y: 0,
+        width: Math.min(440, Math.max(320, size.width)),
+        height: Math.min(610, Math.max(300, size.height)),
+      },
+      center,
+      size,
+    );
+  }
   function tidy(canvas: string) {
     close();
     const before = position.current;
     const moved = new Map<string, { from: Point; to: Point }>();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const localMoves: { id: string; from: Bounds; to: Bounds }[] = [];
     const changed = flushSync(() =>
       edit(canvas, (layout) => {
         if (layout.cards.some((c) => !isKnownCard(c))) return layout;
-        const cards = tidyCards(layout.cards, area);
+        const positions = tidyCards([...layout.cards, ...(localThreads ?? [])], area);
+        localThreads?.forEach((link, i) => {
+          const to = positions[layout.cards.length + i]!.bounds;
+          if (link.bounds.x !== to.x || link.bounds.y !== to.y)
+            localMoves.push({ id: link.id, from: link.bounds, to });
+        });
+        const cards = layout.cards.map((card, i) => ({ ...card, bounds: positions[i]!.bounds }));
         cards.forEach(({ id, bounds: to }, i) => {
           const from = layout.cards[i]!.bounds;
           if (from.x !== to.x || from.y !== to.y) moved.set(id, { from, to });
@@ -1517,9 +1564,33 @@ function Desk({
         return moved.size ? { ...layout, cards } : layout;
       }),
     );
-    if (!changed) return;
-    stage.current?.fit();
+    if (!changed && !localMoves.length) return;
+    const saveMoves = (direction: "from" | "to") =>
+      Promise.all(
+        localMoves.map((move) =>
+          bridge().moveCanvasThread({
+            workspaceId,
+            canvasId: canvas,
+            linkId: move.id,
+            bounds: move[direction],
+          }),
+        ),
+      )
+        .then(threads.retry)
+        .catch((cause) => {
+          if (live.current && selected.current === canvas)
+            report("Could not move all the thread widgets.", cause);
+        });
+    if (localMoves.length)
+      void saveMoves("to").then(() => {
+        if (live.current && selected.current === canvas)
+          requestAnimationFrame(() => {
+            if (live.current && selected.current === canvas) stage.current?.fit();
+          });
+      });
+    else stage.current?.fit();
     notice("Tidied the widgets.", () => {
+      if (localMoves.length) void saveMoves("from");
       flushSync(() =>
         edit(canvas, (layout) => ({
           ...layout,
@@ -1563,7 +1634,7 @@ function Desk({
       },
       ...(canvas === id &&
       !expanded &&
-      record.layout.cards.length > 1 &&
+      record.layout.cards.length + (localThreads?.length ?? 0) > 1 &&
       record.layout.cards.every(isKnownCard)
         ? [
             {
@@ -1811,6 +1882,7 @@ function Desk({
             !at &&
             !position.current &&
             items.length === 1 &&
+            !localThreads?.length &&
             now.cards.length === 1
           ) {
             const bounds = beside(now.cards[0]!.bounds, focus.bounds, size);
@@ -1820,7 +1892,13 @@ function Desk({
             }
           }
           if (!existing && items.length === 1) {
-            const bounds = freeSpace(now.cards, focus.bounds, center, size, at);
+            const bounds = freeSpace(
+              [...now.cards, ...(localThreads ?? [])],
+              focus.bounds,
+              center,
+              size,
+              at,
+            );
             stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
@@ -2245,12 +2323,26 @@ function Desk({
         // Cards from a newer dohc stay in the layout without a widget here.
         const cards = record.layout.cards.filter(isKnownCard);
         const front = nextZ(record.layout.cards);
-        const placements = cards.map((c) => ({
+        const placements: Placement[] = cards.map((c) => ({
           ...placement(c, sourceFor(c)),
           z: visible && c.id === active ? front : c.z,
         }));
+        const links = visible ? localThreads : undefined;
+        for (const link of links ?? []) {
+          const key = "thread:" + link.id;
+          placements.push({
+            id: key,
+            bounds: link.bounds,
+            source: null,
+            privateThread: true,
+            z: key === active ? front + 1 : front - 1,
+          });
+        }
+        const threadFor = (key: string) => links?.find((link) => "thread:" + link.id === key);
         const keyOf = (p: Placement) => appKey(canvas, p.id);
         function remove(cardId: string) {
+          const link = threadFor(cardId);
+          if (link) return removeThread(canvas, link.id, link.bounds);
           const card = cards.find((c) => c.id === cardId);
           if (!card) return;
           const key = appKey(canvas, cardId);
@@ -2312,14 +2404,16 @@ function Desk({
                   return [...before.slice(0, index), ...before.slice(index + 1), entry];
                 });
               }}
-              onMove={(key, bounds) =>
+              onMove={(key, bounds) => {
+                const link = threadFor(key);
+                if (link) return moveThread(canvas, link.id, bounds);
                 edit(canvas, (v) => ({
                   ...v,
                   cards: v.cards.map((p) =>
                     p.id === key ? { ...p, bounds, z: nextZ(v.cards) } : p,
                   ),
-                }))
-              }
+                }));
+              }}
               onReuse={(key, target) => {
                 const tab = tabs.find((t) => t.id === target);
                 if (!visible || !tab || target === canvas) return;
@@ -2389,6 +2483,15 @@ function Desk({
               }}
               dropLabel={"Copy to " + record.layout.title}
               renderTitle={(p) => {
+                const thread = threadFor(p.id);
+                if (thread)
+                  return (
+                    <span className="cv-heading">
+                      <LockKeyhole size={15} />
+                      <span>{thread.title}</span>
+                      <small>T3 Code</small>
+                    </span>
+                  );
                 const { source } = p;
                 if (!source)
                   return (
@@ -2419,6 +2522,17 @@ function Desk({
                 );
               }}
               renderBody={(p) => {
+                const thread = threadFor(p.id);
+                if (thread)
+                  return (
+                    <CanvasThread
+                      key={thread.id}
+                      workspaceId={workspaceId}
+                      canvasId={canvas}
+                      link={thread}
+                      drafts={threadDrafts.current}
+                    />
+                  );
                 const { source } = p;
                 if (!source) {
                   const card = cards.find((c) => c.id === p.id);
@@ -2478,10 +2592,6 @@ function Desk({
                     (!expanded || expanded === p.id) ? (
                     <CanvasRoom
                       ctx={contextForCard}
-                      onNewList={() => {
-                        show("add");
-                        setQuick("New list");
-                      }}
                       focusComposer={focusRoom === canvas ? focused : undefined}
                       focusMessageId={
                         roomFocus?.canvasId === canvas ? roomFocus.messageId : undefined
@@ -2573,12 +2683,36 @@ function Desk({
                 );
               }}
             />
-            {!cards.length && drawing !== canvas && (
+            {!placements.length && drawing !== canvas && (
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
-                  Double-click for a note, paste, or use <strong>+</strong> to get started
+                  {t3.value?.available
+                    ? "Work privately in T3 Code or open Room for group chat."
+                    : "Open Room for group chat, or double-click for a note."}
                 </p>
+                <div className="cv-welcome-actions">
+                  {t3.value?.available && (
+                    <>
+                      <button className="cv-btn" onClick={() => show("new-thread")}>
+                        <SquarePen size={15} />
+                        New thread
+                      </button>
+                      <button className="cv-btn" onClick={() => show("link-thread")}>
+                        <Link2 size={15} />
+                        Link thread
+                      </button>
+                    </>
+                  )}
+                  <button className="cv-btn" onClick={() => contextForCard.open({ kind: "room" })}>
+                    <MessageCircle size={15} />
+                    Room
+                  </button>
+                  <button className="cv-btn" onClick={() => show("add")}>
+                    <Plus size={15} />
+                    Library
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -2866,8 +3000,32 @@ function Desk({
               </form>
             </Panel>
           )}
+          {current && id && (sheet === "new-thread" || sheet === "link-thread") && (
+            <Panel
+              title={sheet === "new-thread" ? "New T3 Code thread" : "Link T3 Code thread"}
+              close={close}
+            >
+              <CanvasThreadPicker
+                key={id + sheet}
+                create={sheet === "new-thread"}
+                workspaceId={workspaceId}
+                canvasId={id}
+                bounds={threadBounds(current.layout)}
+                placed={(link) => {
+                  close();
+                  setExpanded(null);
+                  void threads.retry().then(() => {
+                    if (!live.current || selected.current !== id) return;
+                    setActive("thread:" + link.id);
+                    stage.current?.reveal(link.bounds, "nearest");
+                  });
+                }}
+              />
+            </Panel>
+          )}
           {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
             <CanvasAdd
+              onThread={relink ? undefined : show}
               ctx={
                 relink
                   ? {
@@ -2938,14 +3096,10 @@ function Desk({
             <CanvasHistory
               close={close}
               openHomeHistory={showAllChanges}
-              addToDraft={
-                roomUse({ drawHere, sync: !!workspace.sync }, ctx.channel).answersInRoom
-                  ? (answer) => {
-                      close();
-                      addAnswerToRoom(ctx, answer);
-                    }
-                  : undefined
-              }
+              addToDraft={(answer) => {
+                close();
+                addAnswerToRoom(ctx, answer);
+              }}
               ctx={{
                 ...ctx,
                 open: (source) => {

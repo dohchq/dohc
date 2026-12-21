@@ -35,6 +35,7 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Open an existing folder").click();
     await button("New canvas").click();
+    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     await button("Add").hover();
     await button("Note").click();

@@ -2,6 +2,14 @@
 
 Give your agent a small job first. Here you'll build a guest list for a trip and check that it saves a change.
 
+## Choose where to talk
+
+- Use **+ → Room** for canvas updates. People you invite to the canvas can read earlier messages. In an unshared Room, choose **Add to message** to ask a local agent once. Mentioning an agent or replying to its message can also start it.
+- Use **Ask my agent** on a message for a private question. You can copy the answer or add it to an unsent Room draft.
+- Use **+ → New thread** or **Link thread** to work in T3 Code. Choose a project and send a first message, or pick an existing thread. Add more widgets to follow separate tasks. Each shows recent messages and related threads. Answer questions there or open T3 Code for approvals and private prompts. The agent runs with its project's permissions. It can work outside the canvas.
+
+Thread widgets stay on this device. Removing one leaves its thread in T3 Code. Sharing a canvas leaves out these widgets. For a separate invitation, open the thread in T3 Code and use [Share with guest](https://github.com/pingdotgg/t3code/blob/a51d631f74308794d281878fb1e8234741c59d5d/docs/user/guest-links.md). Review guest suggestions in T3 Code and choose **Send** or **Dismiss**.
+
 ## Connect your agent to a workspace
 
 1. Open a new workspace in dohc and keep the desktop app open.
@@ -44,7 +52,7 @@ Suppose the printer says there are 18 shirts left and the draft order is for 20.
 1. In a canvas someone shared with you at Edit, open **History**. Choose **Ask my agent** for the visible changes or the agent button beside one saved change. On a canvas you own, you can also choose **Ask my agent** on a Room message or reply.
 2. Review the quote and the pages and lists your agent can read. Choose a local Claude Code or Codex agent. Ask “How many shirts can we order without a backorder?” and select **Ask** with your agent’s name.
 3. To change the order, start another question and choose **Allow edits for this question**. Ask for the correction, then check the saved quantity in the list. Your agent can only use edits available to you on the listed work. Others with access can see saved edits.
-4. Copy the answer to share a conclusion. If you own the shared Room, you can also choose **Add to Room draft**, edit the draft and send it yourself.
+4. Copy the answer to share a conclusion. If you own the Room, you can also choose **Add to Room draft**, edit the draft and send it yourself.
 
 If Claude Code needs custom provider settings that private questions can’t use, dohc explains why before you send so you can choose another agent.
 

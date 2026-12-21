@@ -424,7 +424,8 @@ export function T3CodeAllow(props: { access: T3CodeAccess; size?: "row" }) {
           <p className="m-0 text-[13px] text-ink">Choose what dohc can access</p>
           <p className="m-0">
             dohc creates its own sign-in for threads at this mode or lower. It lists your threads,
-            but only reads and messages the ones you connect to agents.
+            but only reads and messages threads you connect to agents or place on a canvas,
+            including their child threads.
           </p>
         </div>
         <T3CodeAllowHere access={access} size={props.size} />
@@ -438,7 +439,8 @@ export function T3CodeAllow(props: { access: T3CodeAccess; size?: "row" }) {
       <p className="m-0">
         dohc can then read and message threads in T3 Code that run with the mode you choose or
         lower. A thread with Full access needs Full access. dohc lists your threads so you can pick
-        one, and only reads or messages threads you connect to agents.
+        one, and only reads or messages threads you connect to agents or place on a canvas,
+        including their child threads.
       </p>
       <SignInCodeSteps />
       {access.allowError ? (
@@ -663,6 +665,7 @@ function ThreadPage(props: {
 }
 
 export type T3CodeNewThread = {
+  canvas?: { effort: string; onEffort: (value: string, id?: string) => void };
   created: boolean;
   title: string;
   picked: boolean;
@@ -674,7 +677,7 @@ export type T3CodeNewThread = {
 const modelValue = (model: T3CodeModelChoice) => JSON.stringify([model.instanceId, model.model]);
 
 function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => Promise<void> }) {
-  const { model, onModel } = props.newThread;
+  const { model, onModel, canvas } = props.newThread;
   const id = useId();
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: "t3-code-models",
@@ -690,6 +693,9 @@ function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => 
         {ipcErrorMessage(read.error, "dohc could not list your T3 Code models.")}
       </RetryRow>
     );
+  const effort = read.value?.providers
+    .find((p) => p.instanceId === model?.instanceId)
+    ?.models.find((m) => m.id === model?.model)?.effort;
   if (read.value === undefined)
     return <PendingState testId="t3-code-models-loading" label="Loading models…" />;
   return (
@@ -703,6 +709,7 @@ function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => 
         value={model ? modelValue(model) : ""}
         onChange={(event) => {
           const value = event.currentTarget.value;
+          canvas?.onEffort("");
           if (value === "") return onModel(null);
           const [instanceId, chosen] = JSON.parse(value) as [string, string];
           onModel({ instanceId, model: chosen });
@@ -723,6 +730,23 @@ function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => 
           </optgroup>
         ))}
       </select>
+      {canvas && effort && (
+        <label className="flex flex-col gap-1.5 text-[12px] text-muted">
+          Effort
+          <select
+            className="h-8 rounded-md border border-line bg-bg px-2 text-[13px] text-ink"
+            value={canvas.effort}
+            onChange={(e) => canvas.onEffort(e.currentTarget.value, effort.id)}
+          >
+            <option value="">Model default</option>
+            {effort.values.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </div>
   );
 }
@@ -754,6 +778,11 @@ function T3CodeThreadPicker(props: {
   const { onPick, newThread, checkAccess } = props;
   const all = projects.value?.projects;
   const projectId = all?.find((project) => project.id === chosenProject)?.id ?? all?.[0]?.id;
+  const pickProject = newThread?.canvas ? newThread.onPick : undefined;
+  useEffect(() => {
+    if (pickProject) pickProject(projectId ?? "");
+    return () => pickProject?.("");
+  }, [projectId, pickProject]);
   const mode = newThread?.picked ? "new" : "existing";
   const group = useRadioGroup({
     options: threadModes,
@@ -830,7 +859,7 @@ function T3CodeThreadPicker(props: {
           ))}
         </select>
       </div>
-      {newThread ? (
+      {newThread && !newThread.canvas ? (
         <div
           role="radiogroup"
           aria-label="Thread"
@@ -914,7 +943,7 @@ function T3CodeThreadPicker(props: {
           </div>
         </div>
       )}
-      {newThread ? (
+      {newThread && !newThread.canvas ? (
         <p className="m-0 text-[12px] text-muted">
           {newThread.picked ? (
             <>
@@ -937,6 +966,7 @@ function T3CodeThreadPicker(props: {
  * thread can be chosen.
  */
 export function T3CodeChoice(props: {
+  canvas?: boolean;
   picked: string | null;
   onPick: (thread: T3CodeThreadChoice | null) => void;
   newThread?: T3CodeNewThread;
@@ -984,7 +1014,14 @@ export function T3CodeChoice(props: {
         newThread={props.newThread}
         searchId={props.searchId}
       />
-      <T3CodeAllowAgain access={access} />
+      {props.canvas ? (
+        <details className="text-xs text-muted">
+          <summary className="cursor-pointer">T3 Code access</summary>
+          <T3CodeAllowAgain access={access} />
+        </details>
+      ) : (
+        <T3CodeAllowAgain access={access} />
+      )}
     </>
   );
 }

@@ -618,6 +618,8 @@ export async function createCanvas(page: Page) {
   await expect(
     page.locator(`[data-current-canvas]:not([data-current-canvas="${before}"]) .cv-stage`),
   ).toBeVisible();
+  await current.locator(".cv-welcome").getByRole("button", { name: "Room", exact: true }).click();
+  await expect(current.getByTestId("chats-lane-composer")).toBeVisible();
   return (await current.getAttribute("aria-label"))!;
 }
 

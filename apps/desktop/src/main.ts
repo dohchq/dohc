@@ -820,10 +820,11 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
-import { T3CodeError } from "./agentThreads/t3Code";
+import { readT3CodeAddress, T3CodeError } from "./agentThreads/t3Code";
 import { createAgentThreadChanges } from "./agentThreads/threadChanges";
 import { createT3CodeCodeMaker } from "./agentThreads/t3CodeCli";
 import { createT3CodeConnection, type T3CodeConnection } from "./agentThreads/t3CodeConnection";
@@ -1965,12 +1966,23 @@ function agentThreadLinesOf(workspaceId: string): AgentThreadLinesEvent {
   };
 }
 
+let cachedCanvasThreads: ReturnType<typeof createCanvasThreads> | undefined;
+function canvasThreads() {
+  return (cachedCanvasThreads ??= createCanvasThreads({
+    file: join(stateDir(), "canvas-threads.json"),
+    connection: t3Code(),
+    owns: localPersonOwns,
+    open: (url) => shell.openExternal(url),
+    changed: () => agentThreads().canvasLinksChanged(),
+  }));
+}
 function agentThreads(): ReturnType<typeof createAgentThreads> {
   const chats = <Result>(
     workspaceId: string,
     read: (store: DesktopLinkedChatStore) => Promise<Result>,
   ) => withWorkspaceAttachmentAsync({ workspaceId }, (lease) => read(linkedChatStoreFor(lease)));
   cachedAgentThreads ??= createAgentThreads({
+    hasCanvasThreads: () => canvasThreads().hasLinks(),
     cli: {
       ...cliForThread(
         join(
@@ -14416,6 +14428,7 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
   const t3CodeConnectionState = async () => ({
+    available: !!(await readT3CodeAddress(join(homedir(), ".t3"))),
     canKeep: t3Code().canKeep(),
     signedInUntilMs: await t3Code().signedInUntil(),
     access: await t3Code().access(),
@@ -14439,6 +14452,7 @@ function registerIpcHandlers(): AgentDoors {
     return { ...agent, thread: agent.thread };
   };
   registerOperations(operationBoundary, agentThreadOperations, {
+    ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {

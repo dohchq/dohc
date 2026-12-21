@@ -106,7 +106,9 @@ function setup(
   const listed: NoticeRow[] = [];
   const unreadable = new Set<string>();
   let held: Promise<void> | null = null;
+  const hasCanvasThreads = vi.fn(async () => false);
   const agentThreads = createAgentThreads({
+    hasCanvasThreads,
     cli,
     t3Code: {
       forward,
@@ -139,6 +141,7 @@ function setup(
   });
   return {
     agentThreads,
+    hasCanvasThreads,
     sent,
     order,
     readers,
@@ -221,4 +224,17 @@ describe("agent threads", () => {
 
     expect(sent).toEqual([]);
   });
+});
+
+it("keeps the T3 sign-in across workspace opens until the last canvas link is removed", async () => {
+  const { agentThreads, forget, hasCanvasThreads } = started(setup({}, []));
+  hasCanvasThreads.mockResolvedValue(true);
+  agentThreads.watch(WORKSPACE);
+  await settled();
+  expect(hasCanvasThreads).toHaveBeenCalled();
+  expect(forget).not.toHaveBeenCalled();
+  hasCanvasThreads.mockResolvedValue(false);
+  agentThreads.canvasLinksChanged();
+  await settled();
+  expect(forget).toHaveBeenCalledOnce();
 });

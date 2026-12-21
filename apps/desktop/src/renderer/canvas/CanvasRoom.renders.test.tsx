@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
@@ -33,12 +33,9 @@ const kept = {
   refresh: vi.fn(),
 };
 // The desk builds a new context and new handlers on each render.
-const room = (title: string, onNewList: () => void) => (
+const room = (title: string) => (
   <WorkspaceSessionProvider workspaceId="home">
-    <CanvasRoom
-      ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext}
-      onNewList={onNewList}
-    />
+    <CanvasRoom ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext} />
   </WorkspaceSessionProvider>
 );
 
@@ -48,18 +45,13 @@ beforeEach(() => {
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...inMemoryChat("home").port });
 });
 
-it("renders only when the desk's context changed, and calls the desk's latest handler", () => {
-  const first = vi.fn();
-  const latest = vi.fn();
-  const view = render(room("Shop", first));
+it("renders only when the desk's context changed", () => {
+  const view = render(room("Shop"));
   const renders = lane.renders;
-  view.rerender(room("Shop", latest));
+  view.rerender(room("Shop"));
   expect(lane.renders).toBe(renders);
-  fireEvent.click(screen.getByRole("button", { name: "New list" }));
-  expect(first).not.toHaveBeenCalled();
-  expect(latest).toHaveBeenCalledOnce();
   // A renamed canvas is a change the Room shows.
-  view.rerender(room("Shop floor", latest));
+  view.rerender(room("Shop floor"));
   expect(lane.renders).toBeGreaterThan(renders);
   expect(lane.title).toBe("Shop floor");
 });

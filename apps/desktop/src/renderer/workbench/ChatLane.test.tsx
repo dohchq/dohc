@@ -261,9 +261,7 @@ describe("ChatLane", () => {
     async (kind) => {
       if (kind === "post") bridgeMock.listChannelThreads.mockResolvedValueOnce({ threads: [] });
       render(lane());
-      await screen.findByText(
-        kind === "post" ? "Send a message or choose an agent" : "Old message",
-      );
+      await screen.findByText(kind === "post" ? "Send a message to the Room" : "Old message");
       const refusal = new Error("Chats stopped because this window changed workspaces.");
       (kind === "post"
         ? bridgeMock.startChannelThread
@@ -1799,7 +1797,7 @@ describe("ChatLane reads that fail", () => {
     render(lane());
 
     const retry = await screen.findByTestId("chats-lane-retry");
-    expect(screen.queryByText("Send a message or choose an agent")).toBeNull();
+    expect(screen.queryByText("Send a message to the Room")).toBeNull();
     expect(onError).toHaveBeenCalledWith(
       expect.any(String),
       expect.anything(),

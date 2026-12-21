@@ -377,3 +377,6 @@
 }
 .cv-heading span {overflow:hidden; text-overflow:ellipsis;white-space:nowrap}
 .cv-heading small,.cv-option small {color:var(--cv-accent)}
+
+.cv-welcome-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; margin-top:12px; pointer-events:auto; max-width:90%; }
+.cv-welcome-actions button { background:var(--cv-card); border:1px solid var(--cv-line); color:var(--cv-ink); border-radius:12px; }

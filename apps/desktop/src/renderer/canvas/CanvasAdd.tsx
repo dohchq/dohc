@@ -1,3 +1,4 @@
+import { Link2 } from "lucide-react";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
   AppWindow,
@@ -156,6 +157,7 @@ type Section = (typeof sections)[number]["name"] | "Library";
 type Conversation = { thread: string; message?: string; room?: string };
 type ConversationItem = { conversation: Conversation; title: string; detail: string };
 type PickerProps = {
+  onThread?: (mode: "new-thread" | "link-thread") => void;
   ctx: CanvasContext;
   close: () => void;
   search?: boolean;
@@ -430,6 +432,7 @@ function listSuggestion(query: string): { kind: ListKind; name: string } | undef
 }
 
 export function CanvasAdd({
+  onThread,
   ctx,
   close,
   onBrowseFiles,
@@ -588,6 +591,10 @@ export function CanvasAdd({
   const noteName = noteTitle ? pageFileStem(noteTitle, bridge().platform, "") : "";
   const showMarkdown =
     library && !spotlight && (!needle || !!note || /^(note|markdown|md)$/.test(needle));
+  const showThreads =
+    onThread &&
+    suggest &&
+    (!needle || /^(?:(?:new|link|agent) )?(?:threads?|t3|t3 code)$/.test(needle));
   const showRoom = suggest && (!needle || /^(rooms?|chat)$/.test(needle));
   const address = /^(?:https?:\/\/|localhost:)\S+$/i.test(query) ? query : "";
   const showBrowser =
@@ -927,6 +934,16 @@ export function CanvasAdd({
           </small>
         </button>
       )}
+      {showThreads &&
+        (["new-thread", "link-thread"] as const).map((mode) => (
+          <button className="cv-add-entry" key={mode} onClick={() => onThread(mode)}>
+            <span className="cv-art" aria-hidden>
+              {mode === "new-thread" ? <Plus size={26} /> : <Link2 size={26} />}
+            </span>
+            <span>{mode === "new-thread" ? "New thread" : "Link thread"}</span>
+            <small>Private · T3 Code</small>
+          </button>
+        ))}
       {fresh}
       {showBrowser && (
         <button className="cv-add-entry" onClick={() => setDraft("browser")}>
@@ -1441,6 +1458,7 @@ export function CanvasAdd({
                 !sourceCount &&
                 !showMarkdown &&
                 !showRoom &&
+                !showThreads &&
                 !fresh &&
                 !showBrowser &&
                 !showImport &&

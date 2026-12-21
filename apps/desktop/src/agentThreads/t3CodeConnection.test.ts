@@ -1,3 +1,4 @@
+import { createCanvasThreads } from "./canvasThreads";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,4 +226,82 @@ describe("dohc's connection to T3 Code", () => {
     expect(await connection.signedInUntil()).toBeNull();
     expect(await problemOf(forward("f2"))).toBe("not-allowed");
   });
+});
+
+it("keeps canvas links local, rechecks membership and answers only the selected child's pending question", async () => {
+  const { t3, home, connection } = await setup();
+  await connection.signIn({ open: browser });
+  const parent = {
+    threadId: "parent",
+    title: "Shop",
+    projectId: "shop",
+    model: "codex",
+    pendingRequestCount: 0,
+    status: "idle",
+    activeRunId: null,
+    settled: false,
+    archived: false,
+  };
+  const child = {
+    ...parent,
+    threadId: "worker",
+    title: "Shipping",
+    parentThreadId: "parent",
+    relationshipToParent: "subagent",
+    status: "waiting",
+    pendingRequestCount: 1,
+  };
+  const unrelated = { ...child, threadId: "fork", relationshipToParent: "fork" };
+  t3.tools.t3_thread_list = () => ({ threads: [parent, child, unrelated], nextCursor: null });
+  t3.tools.t3_thread_read = ({ threadId }) => ({
+    thread: threadId === "worker" ? child : parent,
+    recentRuns: [],
+    items: [],
+  });
+  t3.tools.t3_pending_request = () => ({ requestIds: ["q"] });
+  const owns = vi.fn(async () => true);
+  const file = join(home, "links.json");
+  const start = () =>
+    createCanvasThreads({ file, connection, owns, open: vi.fn(), changed: vi.fn() });
+  const { handlers } = start();
+  const ctx = {
+    operation: { assertCurrent: vi.fn(), signal: new AbortController().signal },
+    event: null,
+  };
+  const scope = { workspaceId: "home", canvasId: crypto.randomUUID() };
+  const bounds = { x: 2, y: 3, width: 430, height: 400 };
+  const link = await handlers.linkCanvasThread(
+    { ...scope, source: { kind: "existing", threadId: "parent" }, bounds },
+    ctx,
+  );
+  expect(await start().handlers.listCanvasThreads(scope, ctx)).toEqual([link]);
+  expect(link).not.toHaveProperty("threadId");
+  expect(t3.calls.some((call) => call.tool === "t3_thread_send")).toBe(false);
+  const target = { ...scope, linkId: link.id };
+  const request = { ...target, childId: "worker", requestId: "q", answers: { delivery: "Yes" } };
+  await expect(
+    handlers.readCanvasThread({ ...target, canvasId: crypto.randomUUID() }, ctx),
+  ).rejects.toThrow("no longer linked");
+  owns.mockResolvedValueOnce(false);
+  await expect(handlers.readCanvasThread(target, ctx)).rejects.toThrow("own home");
+  await expect(
+    handlers.answerCanvasThreadQuestion({ ...request, childId: "fork" }, ctx),
+  ).rejects.toThrow("child thread");
+  expect(await handlers.readCanvasThread({ ...target, childId: "worker" }, ctx)).toMatchObject({
+    title: "Shipping",
+    questionId: "q",
+    waiting: true,
+    children: [{ id: "worker" }],
+  });
+  expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "answered" });
+  child.pendingRequestCount = 2;
+  expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "closed" });
+  expect(t3.calls.filter((c) => c.args.action === "respond").map((c) => c.args)).toEqual([
+    { action: "respond", threadId: "worker", requestId: "q", answers: { delivery: "Yes" } },
+  ]);
+  await handlers.unlinkCanvasThread(target, ctx);
+  expect(await start().hasLinks()).toBe(false);
+  await expect(
+    handlers.sendCanvasThread({ ...target, message: "hello", requestId: crypto.randomUUID() }, ctx),
+  ).rejects.toThrow("no longer linked");
 });

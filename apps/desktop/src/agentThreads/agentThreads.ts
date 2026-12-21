@@ -40,6 +40,7 @@ export interface AgentThreadsDependencies {
   /** dohc's CLI as a thread runs it. */
   cli: CliForThread;
   t3Code: T3CodeConnection;
+  hasCanvasThreads?(): Promise<boolean>;
   chats: ForwardingDependencies["chats"] & Pick<LinkedChatStore, "listMessagesPage">;
   /** Where the forwarded messages that wait for an answer are kept. */
   ledger: ForwardLedger;
@@ -286,7 +287,9 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     looking = looking
       .then(async () => {
         const { agents } = await dependencies.readSettings();
-        const has = Object.values(agents).some((agent) => agent.thread !== undefined);
+        const has =
+          Object.values(agents).some((agent) => agent.thread !== undefined) ||
+          (await dependencies.hasCanvasThreads?.()) === true;
         if (!has && hadThreadAgent !== false) await dependencies.t3Code.forget();
         hadThreadAgent = has;
       })
@@ -328,6 +331,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     retry(workspaceId: string): void {
       if (watched.has(workspaceId)) void forwarding.wake(workspaceId);
     },
+    canvasLinksChanged: keepOrDropSignIn,
     /** Call it after settings are saved, so work that started before the change stops. */
     settingsChanged(): void {
       keepOrDropSignIn();

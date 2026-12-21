@@ -21,7 +21,7 @@ export function RoomLane(
     <ChatLane
       {...rest}
       draft={{ text, poll, onPollChange: setPoll }}
-      room={{ title: "Trip", resolving: false, picker: null, picture: null, replyDraft, ...room }}
+      room={{ title: "Trip", picker: null, picture: null, replyDraft, ...room }}
     />
   );
 }
