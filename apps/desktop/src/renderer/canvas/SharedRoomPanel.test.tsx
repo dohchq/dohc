@@ -1,34 +1,49 @@
 // @vitest-environment jsdom
 import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { SharedRoomPanel, useSharedRoomDraft, type LinkedRoom } from "./SharedRoomPanel";
+import { SharedRoomPanel, useSharedRoomDraft, type SharedRoom } from "./SharedRoomPanel";
+
+// The card reads its Collection's change file; here only whether it may act shows.
+// Its failure, as the lane hears one, reports with the card's own Try again.
+const changeRetry = vi.fn();
+vi.mock("../workbench/CollectionChangeCard", () => ({
+  CollectionChangeCard: (props: {
+    locked: boolean;
+    onError: (message: string, cause?: unknown, retry?: () => void) => void;
+  }) => (
+    <button
+      type="button"
+      data-testid="change-card"
+      data-locked={String(props.locked)}
+      onClick={() => props.onError("dohc could not apply this change.", null, changeRetry)}
+    />
+  ),
+}));
 
 const VIEW = "view-1";
-const atView: LinkedRoom = {
+const atView: SharedRoom = {
   roomShareId: "room-share",
-  fileShareId: "canvas-share",
-  ownerWorkspaceId: `share-source:v1:${"a".repeat(64)}`,
   channelWireId: "room-wire",
-  granterUserId: "owner",
   recipientUserId: "ben",
   access: "read-only",
-  grant: { grantId: "room-grant", generation: 1 },
 };
-const atComment: LinkedRoom = { ...atView, access: "read-write" };
+const atComment: SharedRoom = { ...atView, access: "read-write" };
 let chat = inMemoryChat(VIEW);
+let onError = vi.fn();
 
-function panel(room: LinkedRoom, extra: Partial<Parameters<typeof SharedRoomPanel>[0]> = {}) {
+function panel(room: SharedRoom, extra: Partial<Parameters<typeof SharedRoomPanel>[0]> = {}) {
   return (
     <WorkspaceSessionProvider workspaceId={VIEW}>
       <ReactionStoreProvider workspaceId={VIEW}>
         <PendingSendsProvider workspaceId={VIEW}>
-          <SharedRoomPanel viewWorkspaceId={VIEW} room={room} onError={vi.fn()} {...extra} />
+          <SharedRoomPanel viewWorkspaceId={VIEW} room={room} onError={onError} {...extra} />
         </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
@@ -39,6 +54,7 @@ const composer = () => screen.queryByTestId<HTMLTextAreaElement>("chats-lane-com
 beforeEach(() => {
   localStorage.clear();
   chat = inMemoryChat(VIEW);
+  onError = vi.fn();
   // This device's copy of the Room, pulled under its chat grant.
   chat.addChannel("room-wire", { name: "Print fair" });
   chat.addThread("earlier", "room-wire");
@@ -85,15 +101,122 @@ it("says the Room can't be shown when this device has no copy of it", async () =
   expect(composer()).toBeNull();
 });
 
-it("hands a message to the person's own agent and reveals the Room for the answer", async () => {
-  const onAskAgent = vi.fn();
-  render(panel(atView, { onAskAgent }));
-  await screen.findByText("Stock is low on prints");
-  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
-  expect(onAskAgent).toHaveBeenCalledWith(
-    expect.objectContaining({ id: "m1", body: "Stock is low on prints" }),
-    expect.any(Function),
+it("lets no one at View answer a poll or question, act on a Collection change, or react", async () => {
+  chat.ask("earlier", "m1", ["Ship it", "Hold"]);
+  const change = chat.post("earlier", "m2", "Add the new prices");
+  change.attachments = [
+    {
+      attachmentId: "change",
+      threadId: "earlier",
+      messageId: "m2",
+      targetKind: "file",
+      pathHint: "Shop/changes/0b5f3a2c-1111-4222-8333-444455556666.json",
+      createdAtMs: 1,
+    },
+  ];
+  chat.ask("earlier", "m2");
+  chat.post("earlier", "m3", "Can you check the totals?");
+  chat.ask("earlier", "m3");
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    ...chat.port,
+    listChatReactions: async () => ({
+      viewerAuthorId: "viewer",
+      reactions: [
+        {
+          reactionId: "r1",
+          threadId: "earlier",
+          messageId: "m1",
+          emoji: "👍",
+          authorId: "owner",
+          authorKind: "human",
+          authorDisplayName: "Ana",
+        },
+      ],
+    }),
+  });
+  render(panel(atView));
+  await screen.findByText("Can you check the totals?");
+  const options = await screen.findAllByTestId("chats-lane-poll-option");
+  expect(options.map((option) => (option as HTMLButtonElement).disabled)).toEqual([true, true]);
+  expect(screen.queryByTestId("chats-lane-decision-resolve")).toBeNull();
+  expect(screen.getByTestId("change-card").dataset.locked).toBe("true");
+  const pill = await screen.findByTestId("chats-lane-reaction-pill");
+  expect((pill as HTMLButtonElement).disabled).toBe(true);
+  for (const add of screen.queryAllByTestId("chats-lane-add-reaction"))
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("keeps the poll and question controls at Comment", async () => {
+  chat.ask("earlier", "m1", ["Ship it", "Hold"]);
+  render(panel(atComment));
+  const options = await screen.findAllByTestId("chats-lane-poll-option");
+  expect(options.map((option) => (option as HTMLButtonElement).disabled)).toEqual([false, false]);
+});
+
+it("shows this person's own posts as waiting to send or not sent, and sends them on Try again", async () => {
+  const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
+    Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery });
+  mine("waits", "waiting");
+  mine("failed", "not-sent");
+  mine("kept", "withheld");
+  const sendSharedRoomPosts = vi.fn(async () => undefined);
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, sendSharedRoomPosts });
+  render(panel(atComment));
+  await screen.findByText("Post kept");
+  const line = (testId: string) => screen.getByTestId(testId).textContent;
+  expect(line("shared-room-post-waiting")).toBe("Waiting to send");
+  expect(line("shared-room-post-not-sent")).toContain("Not sent");
+  expect(line("shared-room-post-withheld")).toBe(
+    "Not sent. This Room became read-only for you before it was sent.",
   );
+  // A post set aside for good has nothing to try again.
+  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalledWith({ workspaceId: VIEW }));
+  expect(onError).not.toHaveBeenCalled();
+
+  sendSharedRoomPosts.mockRejectedValueOnce(new Error("dohc can't reach the server"));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  const [words, cause, retry] = onError.mock.calls[0]!;
+  expect([words, (cause as Error).message]).toEqual([
+    "dohc could not send your post.",
+    "dohc can't reach the server",
+  ]);
+  (retry as () => void)();
+  await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalledTimes(3));
+});
+
+it("reads the Room's channel again when the Room is checked again after a failed read", async () => {
+  const listChatChannels = vi
+    .fn(chat.port.listChatChannels)
+    .mockRejectedValueOnce(new Error("The engine is starting"));
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, listChatChannels });
+  const view = render(panel(atView));
+  await screen.findByText("This Room can't be shown right now.");
+  // A Refresh checks the Room again, which hands the panel the Room anew.
+  view.rerender(panel({ ...atView }));
+  await screen.findByText("Stock is low on prints");
+  expect(listChatChannels).toHaveBeenCalledTimes(2);
+});
+
+it("reports a failure in the Room with the Try again that came with it", async () => {
+  const change = chat.post("earlier", "m2", "Add the new prices");
+  change.attachments = [
+    {
+      attachmentId: "change",
+      threadId: "earlier",
+      messageId: "m2",
+      targetKind: "file",
+      pathHint: "Shop/changes/0b5f3a2c-1111-4222-8333-444455556666.json",
+      createdAtMs: 1,
+    },
+  ];
+  chat.ask("earlier", "m2");
+  render(panel(atComment));
+  fireEvent.click(await screen.findByTestId("change-card"));
+  expect(onError).toHaveBeenCalledWith("dohc could not apply this change.", null, changeRetry);
 });
 
 it("keeps no draft at View, and one draft per account, view and Room", () => {

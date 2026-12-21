@@ -857,6 +857,7 @@ import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
 import { resolveLinkedRoom, type LinkedRoom } from "./workspaces/linkedRoom";
+import { createLinkedRoomSync, type LinkedRoomRelay } from "./workspaces/linkedRoomPosts";
 import { createMoveAcceptedEditsGuard } from "./workspaces/moveAcceptedEditsGuard";
 import { createRelayLogWait } from "./workspaces/relayLogWait";
 import {
@@ -8196,38 +8197,36 @@ function shareViewChatPush(
     });
 }
 
-// A received canvas's Room, under its own chat grant: the view's own posts
-// go first, then the Room comes in. Null when the relay doesn't confirm it.
-// A post that fails to send stays queued and never stops the Room coming in.
-async function syncLinkedRoom(
+// A received canvas's Room as the relay states it now, with the engine client
+// that pulls it and sends this view's posts to it.
+function linkedRoomRelay(
   workspace: RegistryEntry & { attachmentId?: symbol },
   relay: { baseUrl: string; token: string },
-): Promise<LinkedRoom | null> {
-  const room = workspace.shareView
-    ? await resolveLinkedRoom(
-        { workspaceId: workspace.workspaceId, shareView: workspace.shareView },
-        { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
-      )
-    : null;
-  if (!room) return null;
-  const client = receivedShareEngine.relayFor({
-    engineWorkspaceId: workspace.workspaceId,
-    rootPath: workspace.rootPath,
-    ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
-    relay,
-  });
-  const channel = { shareId: room.roomShareId, channelWireId: room.channelWireId };
-  if (room.access === "read-write")
-    // A view that has never posted has nothing to send, and the engine refuses the push.
-    await client
-      .pushSharedChannel(channel)
-      .catch((error: unknown) => console.error("[desktop] received Room push:", error));
-  if ((await client.pullSharedChannel(channel)).applied > 0) {
-    signalChatWrite(workspace.workspaceId);
-    notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
-  }
-  return room;
+): LinkedRoomRelay {
+  const view = workspace.shareView;
+  return {
+    resolve: async () =>
+      view
+        ? await resolveLinkedRoom(
+            { workspaceId: workspace.workspaceId, shareView: view },
+            { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
+          )
+        : null,
+    client: receivedShareEngine.relayFor({
+      engineWorkspaceId: workspace.workspaceId,
+      rootPath: workspace.rootPath,
+      ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
+      relay,
+    }),
+  };
 }
+
+const linkedRoomSync = createLinkedRoomSync({
+  changed: (workspaceId) => {
+    signalChatWrite(workspaceId);
+    notifyRenderer({ workspaceId, chatChanged: true });
+  },
+});
 
 async function withReceivedRelay<Result>(
   workspaceId: string,
@@ -8255,7 +8254,7 @@ async function sendViewPosts(
   const failed = (
     await Promise.allSettled([
       shareViewChatPush(workspace, relay),
-      syncLinkedRoom(workspace, relay),
+      linkedRoomSync.send(workspace.workspaceId, linkedRoomRelay(workspace, relay)),
     ])
   ).find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
@@ -8308,6 +8307,8 @@ const chatWrites = createChatWrites({
   syncSharedChannelsForChatTarget,
   pushShareViewChat,
   linkedRoomFor,
+  roomPostQueued: (workspaceId, messageId, room) =>
+    linkedRoomSync.queued(workspaceId, messageId, room),
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
@@ -14040,7 +14041,14 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
-    syncLinkedRoom: (workspaceId) => withReceivedRelay(workspaceId, syncLinkedRoom),
+    readLinkedRoom: (workspaceId) =>
+      withReceivedRelay(workspaceId, (workspace, relay) =>
+        linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
+      ),
+    sendLinkedRoomPosts: (workspaceId) =>
+      withReceivedRelay(workspaceId, (workspace, relay) =>
+        linkedRoomSync.send(workspaceId, linkedRoomRelay(workspace, relay)),
+      ),
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,
@@ -14326,6 +14334,7 @@ function registerIpcHandlers(): AgentDoors {
     chatRelayIdentityFor,
     readWorkspace: findWorkspace,
     roomHome,
+    roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

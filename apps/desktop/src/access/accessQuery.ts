@@ -89,6 +89,11 @@ export function accessPage<Row>(
   };
 }
 
+function withoutCanvasRooms(rows: readonly AccessShareRow[]): AccessShareRow[] {
+  const rooms = new Set(rows.flatMap((row) => (row.roomShareId ? [row.roomShareId] : [])));
+  return rooms.size === 0 ? [...rows] : rows.filter((row) => !rooms.has(row.shareId));
+}
+
 const byKey = (a: AccessShareRow, b: AccessShareRow) =>
   key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
 
@@ -330,6 +335,10 @@ export function createAccessQuery() {
           input.members,
         ]),
       );
+      // A received canvas and its Room are one thing shared: the Room's row
+      // folds into the canvas's before paging, so neither page shows it alone.
+      if (input.coverage === "received-account" && input.ref === null && !input.shareId)
+        rows = withoutCanvasRooms(rows);
       const page = accessPage(rows, key, query, input.cursor);
       if (!page) return unknownAccess(input.ref, "changed");
       return {

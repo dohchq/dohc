@@ -1211,7 +1211,8 @@ it("opens only the selected shared build, and closes it when the grant disappear
   expect(called("publishOwnerApp")).toEqual([]);
 });
 
-it("shows a received canvas's Room from this device's copy, read-only at View", async () => {
+// A received canvas with a Room card, and this device's copy of its Room.
+function receivedRoomCanvas(access: "view" | "comment") {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
   const layout = {
@@ -1242,28 +1243,30 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
   for (const [name, method] of Object.entries({ ...bridgeMock, ...chat.port }))
     if (typeof method === "function" && !(name in known))
       fake(name).mockImplementation(method as never);
-  const room = {
-    roomShareId: "room-share",
-    fileShareId: "canvas-share",
-    ownerWorkspaceId: `share-source:v1:${"a".repeat(64)}`,
-    channelWireId: "room-wire",
-    granterUserId: "owner",
-    recipientUserId: "ben",
-    access: "read-only" as const,
-    grant: { grantId: "room-grant", generation: 1 },
-  };
-  fake("sharedRoom").mockResolvedValue({ room });
   // As the desktop holds every view.
   render(
     <ReactionStoreProvider workspaceId={ID}>
-      <PendingSendsProvider workspaceId={ID}>
-        {show(withShare({ access: "view" }))}
-      </PendingSendsProvider>
+      <PendingSendsProvider workspaceId={ID}>{show(withShare({ access }))}</PendingSendsProvider>
     </ReactionStoreProvider>,
   );
+  return { chat };
+}
+const linkedRoom = {
+  roomShareId: "room-share",
+  channelWireId: "room-wire",
+  recipientUserId: "ben",
+  access: "read-only" as const,
+};
+const roomWidget = async () =>
+  within(await screen.findByRole("region", { name: "Print fair" })).getByRole("article", {
+    name: "Room",
+  });
+const UNCHECKED = "dohc can't reach the server to check this Room. Try again when you're online.";
 
-  const canvas = await screen.findByRole("region", { name: "Print fair" });
-  const widget = within(canvas).getByRole("article", { name: "Room" });
+it("shows a received canvas's Room from this device's copy, read-only at View", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: linkedRoom });
+  const { chat } = receivedRoomCanvas("view");
+  const widget = await roomWidget();
   // The Room's history comes from this view's own pulled copy.
   await waitFor(() =>
     expect(called("listChatMessages")).toContainEqual([{ workspaceId: ID, threadId: "earlier" }]),
@@ -1284,6 +1287,47 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
   await waitFor(() =>
     expect(widget.textContent).toContain("This Room isn't open to you right now."),
   );
+});
+
+it("stops posting in a received Room when a refresh can't check it, and says why", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  // The Room stays to read, with why it can't take a post where the composer was.
+  expect(
+    within(within(widget).getByTestId("chats-lane-read-only")).getByTestId("shared-room-unchecked")
+      .textContent,
+  ).toContain("dohc can't reach the server to check this Room.");
+
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await within(widget).findByTestId("chats-lane-composer");
+  expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
+});
+
+it("shows no Room while the server can't be reached to check it, and checks again on Try again", async () => {
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await waitFor(() =>
+    expect(within(widget).getByTestId("shared-room-unchecked").textContent).toContain(
+      "dohc can't reach the server to check this Room.",
+    ),
+  );
+  expect(called("listChatChannels")).toEqual([]);
+  expect(called("listChatMessages")).toEqual([]);
+
+  fake("sharedRoom").mockResolvedValue({ room: linkedRoom });
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(called("listChatMessages")).toContainEqual([{ workspaceId: ID, threadId: "earlier" }]),
+  );
+  expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
 });
 
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {

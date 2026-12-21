@@ -23,7 +23,8 @@ import { assertJoinedChannelWritable, joinedSharedChannelForWireId } from "./sha
 import { shareViewIsPresent } from "./shareViewMarker";
 import { logUnlessClosedCopy } from "./shareViewRebuild";
 import { recordedShareSelector } from "./shareViewRecords";
-import type { LinkedRoom } from "./linkedRoom";
+import { grantOf, type LinkedRoom } from "./linkedRoom";
+import { isCanvasFolder } from "../canvasFolder";
 import {
   joinedByAccount,
   shareViewTakesPosts,
@@ -150,8 +151,8 @@ interface Admission {
   // thread's place, a channel's kind and its wire id never change, so
   // admission decides it once. Its level can change, so commit reads it again.
   inReach: boolean;
-  // A received canvas's Room, which its read-write chat grant admitted.
-  linkedRoom: boolean;
+  // A received canvas's Room, as its read-write chat grant admitted it.
+  linkedRoom: LinkedRoom | null;
   place: TargetPlace;
   generation: number;
   stamp: string | null | undefined;
@@ -161,6 +162,7 @@ interface Admission {
 }
 
 const SESSION_CHANGED = "Your server session changed. Try again.";
+const ROOM_READ_ONLY = "This Room is read-only for you now.";
 // How long a Room post waits to learn whether the Room is shared before it wakes an agent.
 const ROOM_CHECK_BUDGET_MS = 15_000;
 
@@ -280,6 +282,8 @@ export function createChatWrites(dependencies: {
   currentPathOf(workspaceId: string, objectId: string): Promise<string | null>;
   // A received canvas's Room, as the relay states it now (`resolveLinkedRoom`).
   linkedRoomFor?(workspaceId: string): Promise<LinkedRoom | null>;
+  // A post saved in a received canvas's Room, waiting for its send.
+  roomPostQueued?(workspaceId: string, messageId: string, room: LinkedRoom): void;
 }) {
   const {
     findWorkspace,
@@ -466,7 +470,7 @@ export function createChatWrites(dependencies: {
           ? await store.getChannelWireId({ workspaceId, channelId: channel.id })
           : null;
     refuseChatFileLinks(
-      chatFileLinkScope(chatWorkspace(workspaceId, admission.linkedRoom), channel, wireId),
+      chatFileLinkScope(chatWorkspace(workspaceId, admission.linkedRoom !== null), channel, wireId),
       texts,
     );
   }
@@ -512,39 +516,65 @@ export function createChatWrites(dependencies: {
     return authorUserId;
   }
 
-  // A received canvas posts only in its own Room, and only while the relay
-  // says the Room's grant is read-write. Asked on every write.
-  async function postsInLinkedRoom(
+  // The Room a received canvas's write goes to, while the relay says its
+  // grant is read-write, or null for any other target. Only the Room's own
+  // chats ask the relay: a chat thread in an ordinary chat channel. Asked on
+  // every write, and again at commit.
+  async function linkedRoomOf(
     place: ChatWritePlace,
     target: ChatRelayIdentityTarget,
-  ): Promise<boolean> {
-    const workspace = findWorkspace(place.workspaceId);
-    if (!workspace || !shareViewIsPresent(workspace.shareView) || isMembership(place.workspaceId))
-      return false;
-    const room = await dependencies.linkedRoomFor?.(place.workspaceId);
-    return (
-      room?.access === "read-write" && (await lookUpWireId(place, target)) === room.channelWireId
-    );
+  ): Promise<LinkedRoom | null> {
+    const { workspaceId, store } = place;
+    const workspace = findWorkspace(workspaceId);
+    const pin = recordedShareSelector(workspace?.shareView?.grantedSelector);
+    // Only a received canvas comes with a Room.
+    if (!dependencies.linkedRoomFor || pin?.paths.length !== 1 || !isCanvasFolder(pin.paths[0]!))
+      return null;
+    const channelId =
+      "channelId" in target
+        ? target.channelId
+        : await store.findThreadChannelId({ workspaceId, threadId: target.threadId });
+    const channel = channelId
+      ? (await store.listChannels({ workspaceId })).find((entry) => entry.id === channelId)
+      : undefined;
+    if (
+      !channel ||
+      channel.kind !== "channel" ||
+      channel.type !== "chat" ||
+      ("threadId" in target &&
+        (await store.getThread({ workspaceId, threadId: target.threadId })).thread.lane !== "chat")
+    )
+      return null;
+    const wireId = await store.getChannelWireId({ workspaceId, channelId: channel.id });
+    if (!wireId) return null;
+    // Throws when the relay can't be reached to say.
+    const room = await dependencies.linkedRoomFor(workspaceId);
+    if (!room || room.channelWireId !== wireId) return null;
+    if (room.access !== "read-write") throw new SharedFileReadOnlyError(ROOM_READ_ONLY);
+    return room;
   }
 
-  // Refuses a received share before any await, then fixes the session the
-  // write runs under. A session replaced while the target resolves refuses.
+  // Asks the relay again just before the write: a Room that went read-only,
+  // ended or was granted again since admission takes no post.
+  async function assertLinkedRoomHolds(place: ChatWritePlace, admitted: LinkedRoom) {
+    const room = await dependencies.linkedRoomFor?.(place.workspaceId);
+    if (!room || grantOf(room) !== grantOf(admitted))
+      throw new SharedFileReadOnlyError(ROOM_READ_ONLY);
+  }
+
+  // Refuses a received share's write that its level or its Room doesn't
+  // take, then fixes the session the write runs under. A session replaced
+  // while the target resolves refuses.
   async function admit(
     place: ChatWritePlace,
     target: ChatRelayIdentityTarget,
     stamp?: string | null,
   ): Promise<Admission> {
-    const linkedRoom = await postsInLinkedRoom(place, target);
-    const joinedWorkspace = shareViewIsPresent(
-      chatWorkspace(place.workspaceId, linkedRoom).shareView,
-    );
+    const linkedRoom = await linkedRoomOf(place, target);
+    const inRoom = linkedRoom !== null;
+    const joinedWorkspace = shareViewIsPresent(chatWorkspace(place.workspaceId, inRoom).shareView);
     // A path share posts on its files' threads only, and in its own Room.
-    if (
-      joinedWorkspace &&
-      !linkedRoom &&
-      "channelId" in target &&
-      !isMembership(place.workspaceId)
-    ) {
+    if (joinedWorkspace && !inRoom && "channelId" in target && !isMembership(place.workspaceId)) {
       writableWorkspace(place.workspaceId, false);
     }
     await warmCredentials();
@@ -554,12 +584,10 @@ export function createChatWrites(dependencies: {
         ? await lookUpWireId(place, target)
         : undefined;
     const targetPlace =
-      joinedWorkspace && !linkedRoom
-        ? await targetPlaceOf(place, target, channelWireId ?? null)
-        : null;
+      joinedWorkspace && !inRoom ? await targetPlaceOf(place, target, channelWireId ?? null) : null;
     const at = await levelPlaceOf(place.workspaceId, targetPlace);
-    const inReach = linkedRoom || (joinedWorkspace && takesPostsAt(place.workspaceId, at));
-    const authorUserId = check(place, channelWireId, generation, inReach, stamp, linkedRoom);
+    const inReach = inRoom || (joinedWorkspace && takesPostsAt(place.workspaceId, at));
+    const authorUserId = check(place, channelWireId, generation, inReach, stamp, inRoom);
     const credentials = currentCredentials();
     const actorCredentials =
       credentials === null
@@ -598,10 +626,11 @@ export function createChatWrites(dependencies: {
     if (admission.channelWireId === undefined && hasJoinedChannels(place.workspaceId)) {
       admission.channelWireId = await lookUpWireId(place, admission.target);
     }
+    if (admission.linkedRoom) await assertLinkedRoomHolds(place, admission.linkedRoom);
     // Where the file sits now. Its level is read below, with the check.
     const at = admission.inReach ? await levelPlaceOf(place.workspaceId, admission.place) : null;
     const inReach =
-      admission.linkedRoom || (admission.inReach && takesPostsAt(place.workspaceId, at));
+      admission.linkedRoom !== null || (admission.inReach && takesPostsAt(place.workspaceId, at));
     if (
       check(
         place,
@@ -609,7 +638,7 @@ export function createChatWrites(dependencies: {
         admission.generation,
         inReach,
         admission.stamp,
-        admission.linkedRoom,
+        admission.linkedRoom !== null,
       ) !== expected.authorUserId
     ) {
       throw new Error(SESSION_CHANGED);
@@ -985,12 +1014,18 @@ export function createChatWrites(dependencies: {
 
   type ReplyInput = ChatMessageInput & { threadId: string; parentMessageId?: string };
 
-  function commitReply(
+  // A post saved in a received canvas's Room waits for its send.
+  function queuedInRoom(place: ChatWritePlace, admission: Admission, messageId: string) {
+    if (admission.linkedRoom)
+      dependencies.roomPostQueued?.(place.workspaceId, messageId, admission.linkedRoom);
+  }
+
+  async function commitReply(
     place: ChatWritePlace,
     { admission, fields }: Awaited<ReturnType<typeof prepareMessage>>,
     input: ReplyInput,
   ) {
-    return commit(
+    const message = await commit(
       place,
       admission,
       () =>
@@ -1003,6 +1038,8 @@ export function createChatWrites(dependencies: {
       admission,
       input.signal,
     );
+    queuedInRoom(place, admission, message.id);
+    return message;
   }
 
   async function sendMessage(place: ChatWritePlace, input: ReplyInput) {
@@ -1041,6 +1078,9 @@ export function createChatWrites(dependencies: {
     try {
       const { admission, fields, ...prepared } = await prepareMessage(place, target, input);
       notice = prepared.notice;
+      // A Room's threads are its chats.
+      if (admission.linkedRoom && input.lane !== "chat")
+        writableWorkspace(place.workspaceId, false);
       started = await commit(
         place,
         admission,
@@ -1057,6 +1097,7 @@ export function createChatWrites(dependencies: {
         admission,
         input.signal,
       );
+      queuedInRoom(place, admission, started.message.id);
     } catch (error) {
       const sent = await replayedMessage(place, input, target);
       if (!sent) throw error;

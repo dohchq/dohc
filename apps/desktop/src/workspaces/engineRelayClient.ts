@@ -586,6 +586,8 @@ export interface EngineRelayWorkspaceClient {
   pushSharedChannel(input: {
     shareId: string;
     channelWireId: string;
+    // Sets this view's unsent posts aside for good instead of sending them.
+    withhold?: true;
   }): Promise<PushSharedChannelResult>;
   // A joined workspace's own posts in its Groups and comments on its files,
   // with Comment or Edit somewhere.
@@ -1026,12 +1028,13 @@ export class EngineRelayClient {
           nextCursor,
         };
       },
-      pushSharedChannel: async ({ shareId, channelWireId }) => {
+      pushSharedChannel: async ({ shareId, channelWireId, withhold }) => {
         const result = resultRecord(
           await request("share.channel.push", {
             workspaceId: workspace.workspaceId,
             shareId,
             channelWireId,
+            ...(withhold ? { withhold } : {}),
           }),
           "share.channel.push",
         );

@@ -534,6 +534,11 @@ pub const SHARE_CHAT_REFUSED: &str =
 pub const SHARE_COMMENT_LEVEL_LOWERED: &str =
     "The share no longer takes comments. dohc kept this comment here and did not send it.";
 
+/// Why a post that was waiting to go is never sent: its Room became
+/// read-only for this person first.
+pub const SHARE_CHAT_WITHHELD: &str =
+    "This Room became read-only for you before this message was sent. dohc kept it here and won't send it.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareViewChangedPath {
     pub path: String,
@@ -5316,15 +5321,48 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         channel_wire_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<SharedChannelPushOutcome, RelayError> {
-        let identity = read_sync_identity(store, workspace_id)
-            .map_err(local)?
-            .ok_or(RelayError::InvalidResponse)?;
+        // A view that never posted has no identity and nothing to send.
+        let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
+            return Ok(SharedChannelPushOutcome {
+                pushed: 0,
+                set_aside: 0,
+            });
+        };
         self.push_shared_chat(
             store,
             workspace_id,
             share_id,
             &identity,
             SharedPushScope::Channel(channel_wire_id),
+            faults,
+        )
+    }
+
+    /// Sets aside each of this view's posts in a shared channel that hasn't
+    /// gone yet, and sends none of them: the channel no longer takes this
+    /// view's posts. Each stays as a refusal Notices shows, and no later push
+    /// sends it.
+    pub fn withhold_shared_channel(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        share_id: &str,
+        channel_wire_id: &str,
+        faults: &dyn FaultInjector,
+    ) -> Result<SharedChannelPushOutcome, RelayError> {
+        let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
+            return Ok(SharedChannelPushOutcome {
+                pushed: 0,
+                set_aside: 0,
+            });
+        };
+        set_unsent_shared_chat_aside(
+            store,
+            workspace_id,
+            share_id,
+            &identity,
+            SharedPushScope::Channel(channel_wire_id),
+            SHARE_CHAT_WITHHELD,
             faults,
         )
     }

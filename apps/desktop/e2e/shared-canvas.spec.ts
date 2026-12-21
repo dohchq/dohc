@@ -57,7 +57,10 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
     }) => {
       const plan = canvasWidget(page, "Plan");
       await expect(plan).toContainText("Bring the float to the fair.", { timeout: 60_000 });
-      await expect(canvasWidget(page, "Room")).toContainText("isn't available in shared canvases");
+      // The canvas's Room comes with it, and takes a post at Edit.
+      await expect(canvasWidget(page, "Room").getByTestId("chats-lane-composer")).toBeVisible({
+        timeout: 60_000,
+      });
       // The granted list shows its records, and the recipient changes one. The
       // owner's Collection has the change.
       const list = canvasWidget(page, "Stock");

@@ -2334,3 +2334,33 @@ fn joined_unread(engine: &mut EngineStore) -> i64 {
         .expect("the joined Group")
         .unread_count
 }
+
+#[test]
+fn a_pulled_message_naming_agents_to_wake_starts_no_run() {
+    let (_scratch, _path, mut engine) = open_store();
+    imported_chat_fixture(&mut engine, "peer");
+    let op = envelope(
+        "peer",
+        3,
+        "chat.message.append",
+        json!({
+            "messageId": "wake-me",
+            "threadId": "thread-imported",
+            "authorKind": "human",
+            "authorDisplayName": "Ana",
+            "body": "@Nova go",
+            "createdAtMs": 30,
+            "wakeAgentIds": ["default"]
+        }),
+    );
+    let _ = apply_chat_envelope(&mut engine, &op, &NoFaults);
+    let runs: i64 = engine
+        .read_with(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM chat_dispatch_ledger", [], |row| {
+                row.get(0)
+            })
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+        })
+        .expect("dispatch ledger count");
+    assert_eq!(runs, 0, "a pulled message must not start an agent run");
+}

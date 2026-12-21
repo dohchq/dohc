@@ -4,12 +4,13 @@ import {
   GENERAL_CHANNEL_WIRE_ID,
 } from "@dohc/security-contract/chat-wire-ids";
 import type { ChatMessage, LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import type { SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import { RelayUnauthorizedError, type SyncRelayConnection } from "@dohc/workspace-contracts/relay";
 import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
 import { isCanvasFolder } from "../canvasFolder";
 import { relayRequest } from "./relayRequest";
 import type { ShareViewIdentity } from "./registryStore";
 import { recordedShareSelector } from "./shareViewRecords";
+import { relayUrlsMatch } from "./syncCode";
 import { receivedReferencePin } from "./workspaceFileReferenceScopes";
 
 /**
@@ -30,11 +31,24 @@ export interface LinkedRoom {
   grant: { grantId: string; generation: number };
 }
 
+/** The relay didn't answer whether this Room is open to this person. */
+export class RoomUncheckedError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("dohc can't reach the server to check this Room. Try again when you're online.", options);
+    this.name = "RoomUncheckedError";
+  }
+}
+
+// The relay's answer that a share isn't open to this account.
+class ShareClosed extends Error {}
+const closed = () => new ShareClosed();
+
 async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?: AbortSignal) {
   const response = await relayRequest({
     relay,
     path: `/sync/shares/${encodeURIComponent(shareId)}`,
     ...(signal ? { init: { signal } } : {}),
+    errors: { 403: closed, 404: closed, 410: closed },
     label: "Share request",
   });
   const body = (await response.json()) as Record<string, unknown>;
@@ -47,7 +61,7 @@ async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?:
  * The relay's current answer for this canvas's Room, or null when any part of
  * it can't be confirmed: the canvas share ended, it names no Room, or the
  * Room's grant isn't a chat grant from the same owner and home on an ordinary
- * channel.
+ * channel. Throws `RoomUncheckedError` when the relay doesn't answer.
  * Ask on every use; a held answer outlives a change of level.
  */
 export async function resolveLinkedRoom(
@@ -64,7 +78,10 @@ export async function resolveLinkedRoom(
     !shareView.recipientUserId ||
     !pinned ||
     pinned.paths.length !== 1 ||
-    !isCanvasFolder(pinned.paths[0]!)
+    !isCanvasFolder(pinned.paths[0]!) ||
+    // Only the server the canvas came from speaks for its Room.
+    !shareView.relayUrl ||
+    !relayUrlsMatch(shareView.relayUrl, relay.baseUrl)
   )
     return null;
   try {
@@ -102,8 +119,10 @@ export async function resolveLinkedRoom(
       access: room.body.access,
       grant: { grantId: room.pin.grantId, generation: room.pin.generation },
     };
-  } catch {
-    return null;
+  } catch (error) {
+    if (signal?.aborted || error instanceof ShareClosed || error instanceof RelayUnauthorizedError)
+      return null;
+    throw new RoomUncheckedError({ cause: error });
   }
 }
 
@@ -118,7 +137,8 @@ export interface LinkedRoomMessage {
 
 type RoomStore = Pick<LinkedChatStore, "listChannels" | "getThread" | "getMessage">;
 
-const grantOf = (room: LinkedRoom) =>
+// Every term a Room's grant holds a post or a read to.
+export const grantOf = (room: LinkedRoom) =>
   JSON.stringify([
     room.roomShareId,
     room.channelWireId,

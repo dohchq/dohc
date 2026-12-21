@@ -51,10 +51,3 @@ export function shareSubject(row: AccessShareRow): {
     path: first,
   };
 }
-
-// A received canvas and its Room are one thing to share: the Room's row
-// folds into the canvas's.
-export function withoutCanvasRooms<Row extends AccessShareRow>(rows: readonly Row[]): Row[] {
-  const rooms = new Set(rows.flatMap((row) => (row.roomShareId ? [row.roomShareId] : [])));
-  return rows.filter((row) => !rooms.has(row.shareId));
-}

@@ -9,10 +9,10 @@ import {
   sharedViewAccessOperations,
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
-  type SharedRoomResult,
   UPDATING_ACCESS_MESSAGE,
 } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
+import type { LinkedRoom } from "../workspaces/linkedRoom";
 import {
   engineStoreRefusalDetailOf,
   engineStoreRefusalOf,
@@ -107,7 +107,9 @@ export function registerSharedViewsIpcHandlers<
   fetchShareViewInfo: typeof fetchShareViewInfo;
   fetchShareViewAccess: typeof fetchShareViewAccess;
   // A received canvas's Room, pulled in under its own grant, or null.
-  syncLinkedRoom(workspaceId: string): Promise<SharedRoomResult["room"]>;
+  readLinkedRoom(workspaceId: string): Promise<LinkedRoom | null>;
+  // Sends this view's waiting posts in its Room while the Room takes them.
+  sendLinkedRoomPosts(workspaceId: string): Promise<unknown>;
   fetchShareViewReach: typeof fetchShareViewReach;
   probeShareViewLog: typeof probeShareViewLog;
   usableRoot(path: string): string;
@@ -1476,9 +1478,14 @@ export function registerSharedViewsIpcHandlers<
       },
       sharedRoom: async (input, { operation }) => {
         operation.assertCurrent();
-        const room = await dependencies.syncLinkedRoom(input.workspaceId);
+        const room = await dependencies.readLinkedRoom(input.workspaceId);
         operation.assertCurrent();
+        // The result's schema keeps only which Room it is and this person's access.
         return { room };
+      },
+      sendSharedRoomPosts: async (input, { operation }) => {
+        operation.assertCurrent();
+        await dependencies.sendLinkedRoomPosts(input.workspaceId);
       },
       checkSharedViewAccess: async (input, { event }): Promise<CheckSharedViewAccessResult> => {
         if (checks.has(event.sender)) return { status: "unverified" };

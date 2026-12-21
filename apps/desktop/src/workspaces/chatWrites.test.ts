@@ -21,7 +21,7 @@ import {
   answerWithReply,
 } from "@dohc/workspace-operations/chat-writes";
 import type { CloudCredentials } from "./cloudCredentialStore";
-import type { LinkedRoom } from "./linkedRoom";
+import { RoomUncheckedError, type LinkedRoom } from "./linkedRoom";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
 import { createShareRosters } from "../automations/shareRoster";
@@ -213,10 +213,15 @@ function fixture() {
     list: async (_workspaceId: string, _signal?: AbortSignal): Promise<{ kind: string } | void> =>
       undefined,
   };
-  const room: { now: LinkedRoom | null } = { now: null };
-  const linkedRoomFor = vi.fn(async () => room.now);
+  const room: { now: LinkedRoom | null | Error } = { now: null };
+  const linkedRoomFor = vi.fn(async () => {
+    if (room.now instanceof Error) throw room.now;
+    return room.now;
+  });
+  const roomPostQueued = vi.fn();
   const writes = createChatWrites({
     linkedRoomFor,
+    roomPostQueued,
     readRoomAgents: async () => [
       { id: "codex", ...testAgent({ launch: { tool: "codex", executable: "/bin/codex" } }) },
       { id: "default", ...testAgent({ enabled: false }) },
@@ -267,6 +272,7 @@ function fixture() {
   return {
     room,
     linkedRoomFor,
+    roomPostQueued,
     events,
     row,
     rooms,
@@ -607,6 +613,7 @@ describe("chat writes", () => {
 
   describe("a received canvas's Room", () => {
     const ROOM_CLOSED = "In a shared view you can comment on its files only.";
+    const ROOM_READ_ONLY = "This Room is read-only for you now.";
     const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
     const ROOM: LinkedRoom = {
       roomShareId: "room-share",
@@ -618,7 +625,7 @@ describe("chat writes", () => {
       access: "read-write",
       grant: { grantId: "room-grant", generation: 1 },
     };
-    function recipient(room: LinkedRoom | null = ROOM) {
+    function recipient(room: LinkedRoom | Error | null = ROOM) {
       const test = fixture();
       delete test.row.remote;
       test.row.shareView = {
@@ -631,6 +638,19 @@ describe("chat writes", () => {
         grantedSelector: { paths: [CANVAS], versionId: null, access: "comment" },
       };
       test.room.now = room;
+      test.channel.type = "chat";
+      test.store.getThread.mockImplementation(async (input) => ({
+        thread: {
+          id: input.threadId,
+          workspaceId: input.workspaceId,
+          title: "",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          lane: "chat",
+        },
+        channel: null,
+        messageCount: 0,
+      }));
       return test;
     }
     const post = (test: ReturnType<typeof fixture>, body = "Hi") =>
@@ -647,6 +667,7 @@ describe("chat writes", () => {
       await test.writes.startThread(test.place, {
         writer: PERSON,
         channelId: "channel",
+        lane: "chat",
         body: "@nova new thread",
         resolveAttachments: test.attachments,
       });
@@ -676,22 +697,133 @@ describe("chat writes", () => {
       expect(test.linkedRoomFor).not.toHaveBeenCalled();
     });
 
-    it("asks the relay on every post, and stops when the Room goes to View", async () => {
+    it("asks the relay on every post and again as it saves, and stops when the Room goes to View", async () => {
       const test = recipient();
       await post(test);
-      test.room.now = { ...ROOM, access: "read-only" };
-      await expect(post(test)).rejects.toThrow(ROOM_CLOSED);
       expect(test.linkedRoomFor).toHaveBeenCalledTimes(2);
+      test.room.now = { ...ROOM, access: "read-only" };
+      await expect(post(test)).rejects.toThrow(ROOM_READ_ONLY);
+      expect(test.linkedRoomFor).toHaveBeenCalledTimes(3);
       expect(test.store.sendMessage).toHaveBeenCalledTimes(1);
     });
 
     it.each([
-      ["the relay can't confirm the Room", null],
-      ["the Room is read-only", { ...ROOM, access: "read-only" as const }],
-      ["the post is in another channel", { ...ROOM, channelWireId: "room-wire" }],
-    ])("refuses a post when %s", async (_why, room) => {
+      ["the relay can't confirm the Room", null, ROOM_CLOSED],
+      ["the Room is read-only", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
+      ["the post is in another channel", { ...ROOM, channelWireId: "room-wire" }, ROOM_CLOSED],
+      [
+        "the server can't be reached to check it",
+        new RoomUncheckedError(),
+        "can't reach the server",
+      ],
+    ])("refuses a post when %s", async (_why, room, refusal) => {
       const test = recipient(room);
+      await expect(post(test)).rejects.toThrow(refusal);
+      expectNothingWritten(test);
+    });
+
+    it.each([
+      ["goes to View", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
+      [
+        "is granted again",
+        { ...ROOM, grant: { grantId: "room-grant", generation: 2 } },
+        ROOM_READ_ONLY,
+      ],
+      ["ends", null, ROOM_READ_ONLY],
+      ["can't be checked", new RoomUncheckedError(), "can't reach the server"],
+    ])(
+      "refuses a post when the Room %s while the post is admitted",
+      async (_why, later, refusal) => {
+        const test = recipient(later);
+        test.linkedRoomFor.mockResolvedValueOnce(ROOM);
+        await expect(post(test)).rejects.toThrow(refusal);
+        expectNothingWritten(test);
+      },
+    );
+
+    it("shows a saved Room post as waiting to send, under the Room it was admitted in", async () => {
+      const test = recipient();
+      const sent = await post(test);
+      expect(test.roomPostQueued).toHaveBeenCalledWith("workspace", sent.id, ROOM);
+      const started = await test.writes.startThread(test.place, {
+        writer: PERSON,
+        channelId: "channel",
+        lane: "chat",
+        body: "New",
+        resolveAttachments: test.attachments,
+      });
+      expect(test.roomPostQueued).toHaveBeenLastCalledWith("workspace", started.message.id, ROOM);
+    });
+
+    it("asks the relay nothing for a comment on a file, which no Room holds", async () => {
+      const test = recipient();
+      test.store.findThreadChannelId.mockResolvedValue(null);
+      await post(test).catch(() => undefined);
+      expect(test.linkedRoomFor).not.toHaveBeenCalled();
+    });
+
+    it("posts with a file link in the Room at Comment while the canvas itself is at View", async () => {
+      const test = recipient();
+      test.row.shareView!.grantedSelector = {
+        paths: [CANVAS],
+        versionId: null,
+        access: "view",
+      };
+      await expect(post(test, `See @[${CANVAS}/plan.md]`)).resolves.toMatchObject({
+        body: `See @[${CANVAS}/plan.md]`,
+      });
+    });
+
+    it.each([
+      [
+        "a post in a thread of the Room's posts lane",
+        "posts" as const,
+        "chat" as const,
+        "channel" as const,
+      ],
+      [
+        "a thread in a channel that isn't a chat",
+        "chat" as const,
+        "both" as const,
+        "channel" as const,
+      ],
+      [
+        "a thread in a direct message on the Room's wire",
+        "chat" as const,
+        "chat" as const,
+        "dm" as const,
+      ],
+    ])("refuses %s, which isn't the Room's", async (_why, lane, type, kind) => {
+      const test = recipient();
+      test.channel.type = type;
+      test.channel.kind = kind;
+      test.store.getThread.mockImplementation(async (input) => ({
+        thread: {
+          id: input.threadId,
+          workspaceId: input.workspaceId,
+          title: "",
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          lane,
+        },
+        channel: null,
+        messageCount: 0,
+      }));
       await expect(post(test)).rejects.toThrow(ROOM_CLOSED);
+      expectNothingWritten(test);
+    });
+
+    it("refuses starting a thread in the Room's posts lane", async () => {
+      const test = recipient();
+      await expect(
+        test.writes.startThread(test.place, {
+          writer: PERSON,
+          channelId: "channel",
+          lane: "posts",
+          body: "New",
+          resolveAttachments: test.attachments,
+        }),
+      ).rejects.toThrow(ROOM_CLOSED);
       expectNothingWritten(test);
     });
 
@@ -707,7 +839,7 @@ describe("chat writes", () => {
       await test.writeEach.react();
       expect(test.store.setReaction.mock.calls[0]![0].author.authorId).toBe("user-1");
       test.room.now = { ...ROOM, access: "read-only" };
-      await expect(test.writeEach.toggle()).rejects.toThrow(ROOM_CLOSED);
+      await expect(test.writeEach.toggle()).rejects.toThrow(ROOM_READ_ONLY);
       expect(test.store.setReaction).toHaveBeenCalledTimes(1);
     });
   });

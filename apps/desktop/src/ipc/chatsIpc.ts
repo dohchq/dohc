@@ -12,7 +12,13 @@ import {
   createActorPresentationRequest,
   ownActorPresentation,
 } from "../workspaces/actorPresentation";
-import type { ActorPresentation, ChatDecisionRecord, ChatThreadWorkRecord } from "./bridgeContract";
+import type {
+  ActorPresentation,
+  ChatDecisionRecord,
+  ChatReactionRecord,
+  ChatThreadWorkRecord,
+} from "./bridgeContract";
+import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
 import {
@@ -236,6 +242,8 @@ export function registerChatsIpcHandlers<
   readWorkspace(workspaceId: string): RegistryEntry | null;
   // A home as its Rooms are checked, with what this computer knows of its shares now.
   roomHome(workspaceId: string): RoomWorkspace | null;
+  // Where this person's own post in a received canvas's Room stands, until it's sent.
+  roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -338,6 +346,7 @@ export function registerChatsIpcHandlers<
   // The relay names every pulled author by that same account id.
   function namedForViewer<
     Record extends {
+      id?: string;
       authorKind: string;
       authorDisplayName: string;
       authorUserId?: string;
@@ -345,7 +354,12 @@ export function registerChatsIpcHandlers<
     },
   >(scope: Pick<ChatScope, "kind" | "workspace">, record: Record): Record {
     if (scope.kind !== "share" || record.authorKind !== "human") return record;
-    if (record.presentation?.self === true) return { ...record, authorDisplayName: "You" };
+    const delivery =
+      record.id === undefined
+        ? undefined
+        : dependencies.roomPostDelivery?.(scope.workspace.workspaceId, record.id);
+    const own = { authorDisplayName: "You", ...(delivery ? { delivery } : {}) };
+    if (record.presentation?.self === true) return { ...record, ...own };
     const view = scope.workspace.shareView;
     const viewer = view?.recipientUserId;
     if (viewer === undefined || record.authorUserId !== viewer)
@@ -353,11 +367,31 @@ export function registerChatsIpcHandlers<
     const mine = ownActorPresentation(localInstallationId(), currentCredentials());
     return {
       ...record,
-      authorDisplayName: "You",
+      ...own,
       presentation: record.presentation
         ? { ...record.presentation, hue: mine.hue, self: true }
         : mine,
     };
+  }
+  // Someone else's reaction in a share names them as their posts do.
+  function reactionsNamedForViewer<Reaction extends ChatReactionRecord>(
+    scope: Pick<ChatScope, "kind" | "workspace">,
+    reactions: Reaction[],
+    viewerAuthorId: string,
+  ): Reaction[] {
+    const view = scope.kind === "share" ? scope.workspace.shareView : undefined;
+    if (!view) return reactions;
+    return reactions.map((reaction) =>
+      reaction.authorKind !== "human" || reaction.authorId === viewerAuthorId
+        ? reaction
+        : {
+            ...reaction,
+            authorDisplayName: othersAuthorName(
+              { authorDisplayName: reaction.authorDisplayName, authorUserId: reaction.authorId },
+              view,
+            ),
+          },
+    );
   }
   const readFileMentions = createChatFileMentionsReader({
     requireChatScope,
@@ -1294,10 +1328,14 @@ export function registerChatsIpcHandlers<
                 ),
               }
             : {}),
-          reactions: reactionsForViewer(item.reactions.map(chatReactionForIpc), {
-            viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
-            localFallbackAuthorId,
-          }),
+          reactions: reactionsNamedForViewer(
+            scope,
+            reactionsForViewer(item.reactions.map(chatReactionForIpc), {
+              viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
+              localFallbackAuthorId,
+            }),
+            viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
+          ),
           matchedBy: item.matchedBy,
         })),
       ),
@@ -1579,17 +1617,22 @@ export function registerChatsIpcHandlers<
     // Reachable from a share view at every level. The panel loads
     // messages and reactions together, so a capture gate here refuses the
     // whole thread open, not just its reactions.
-    const { workspace, store } = await requireChatScope(input.workspaceId);
+    const scope = await requireChatScope(input.workspaceId);
+    const { workspace, store } = scope;
     const viewerAuthorId = await viewerAuthorIdFor(workspace, input.threadId, store);
     const reactions = await store.listReactions({
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
     });
     return ListChatReactionsResult.parse({
-      reactions: reactionsForViewer(reactions.map(chatReactionForIpc), {
+      reactions: reactionsNamedForViewer(
+        scope,
+        reactionsForViewer(reactions.map(chatReactionForIpc), {
+          viewerAuthorId,
+          localFallbackAuthorId: localInstallationId(),
+        }),
         viewerAuthorId,
-        localFallbackAuthorId: localInstallationId(),
-      }),
+      ),
       viewerAuthorId,
     });
   };

@@ -8,6 +8,7 @@ import {
   createLinkedRoomReader,
   pullLinkedRoom,
   resolveLinkedRoom,
+  RoomUncheckedError,
   type LinkedRoom,
 } from "./linkedRoom";
 import type { ShareViewIdentity } from "./registryStore";
@@ -20,6 +21,7 @@ const VIEW: ShareViewIdentity = {
   granterEmail: null,
   genericChatWritable: false,
   recipientUserId: "ben",
+  relayUrl: "https://relay.test",
   grantedSelector: { paths: [CANVAS], versionId: null, access: "comment" },
 };
 type Body = Record<string, unknown>;
@@ -186,16 +188,31 @@ describe("resolveLinkedRoom", () => {
     await expect(resolve(bodies, view).result).resolves.toBeNull();
   });
 
-  it("shows no Room when the relay can't be reached", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
-      throw new TypeError("offline");
-    });
+  it.each([
+    [
+      "can't be reached",
+      async () => {
+        throw new TypeError("offline");
+      },
+    ],
+    ["fails", async () => new Response(null, { status: 503 })],
+  ])("says it can't check the Room when the relay %s, and shows none", async (_why, answer) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(answer);
     await expect(
       resolveLinkedRoom(
         { workspaceId: "view", shareView: VIEW },
         { baseUrl: "https://relay.test", token: "t", fetch },
       ),
-    ).resolves.toBeNull();
+    ).rejects.toBeInstanceOf(RoomUncheckedError);
+  });
+
+  it.each([
+    ["another server", "https://other.test"],
+    ["no server", undefined],
+  ])("shows no Room for a view received on %s, and asks no one", async (_why, relayUrl) => {
+    const { fetch, result } = resolve({}, { ...VIEW, relayUrl });
+    await expect(result).resolves.toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("asks the relay with the caller's signal, and answers nothing once it's aborted", async () => {

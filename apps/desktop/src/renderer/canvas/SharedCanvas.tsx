@@ -35,6 +35,8 @@ import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
 import { SharedRoomPanel } from "./SharedRoomPanel";
+import { readError } from "../../ipc/errorWords";
+import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
@@ -140,13 +142,27 @@ export function SharedCanvas(props: Props) {
     manual: true,
     load: async () => (await bridge().sharedRoom({ workspaceId })).room,
   });
-  const linked = hasRoom ? room.value : null;
   const askRoom = room.retry;
   useEffect(() => {
     if (hasRoom) void askRoom();
   }, [askRoom, hasRoom, listRevision, accessEnded]);
+  // Why the Room couldn't be checked just now. Until it can, nothing posts in it.
+  const unchecked =
+    hasRoom && room.error
+      ? (readError(room.error).words ?? "dohc could not check this Room.")
+      : null;
+  const checked = hasRoom ? room.value : null;
+  const linked = useMemo(
+    () => (checked && unchecked ? { ...checked, access: "read-only" as const } : checked),
+    [checked, unchecked],
+  );
+  const roomUnchecked = unchecked ? (
+    <RetryRow testId="shared-room-unchecked" onRetry={() => void askRoom()}>
+      {unchecked}
+    </RetryRow>
+  ) : null;
   const roomError = useCallback(
-    (error: unknown) => report("dohc could not update this Room.", error),
+    (message: string, cause?: unknown, retry?: () => void) => report(message, cause, retry),
     [report],
   );
   const [titles, setTitles] = useState<Record<string, string>>({});
@@ -266,9 +282,12 @@ export function SharedCanvas(props: Props) {
             key={linked.roomShareId}
             viewWorkspaceId={workspaceId}
             room={linked}
+            {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
             onError={roomError}
           />
         );
+      if (source?.kind === "room" && roomUnchecked)
+        return <div className="cv-empty px-4">{roomUnchecked}</div>;
       if (source?.kind === "room" && room.pending)
         return (
           <p role="status" className="cv-empty">
@@ -314,6 +333,7 @@ export function SharedCanvas(props: Props) {
       linked,
       room.pending,
       roomError,
+      roomUnchecked,
     ],
   );
 

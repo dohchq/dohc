@@ -109,9 +109,11 @@ export function ChatLane(props: {
   // One line over the composer when something stops the agent answering,
   // with the action that fixes it.
   notice?: ReactNode;
-  // Shown in place of every composer, and reactions only show, when the
-  // reader can read but not post.
+  // Shown in place of every composer when the reader can read but not post.
+  // Polls, questions, Collection changes and reactions then only show.
   readOnly?: ReactNode;
+  // More under a message, after its question and its agent's lines.
+  messageFooter?: (message: ChatMessageRecord) => ReactNode;
   selectedAgent?: Agent;
   room: {
     focusComposer?: () => void;
@@ -515,12 +517,19 @@ export function ChatLane(props: {
     viewerAuthorId,
     enabled: isWorkspaceGroup(props.channel.wireId ?? null, props.channel.kind),
   });
+  const readOnly = props.readOnly !== undefined;
+  const readOnlyNotice = (testId: string) =>
+    readOnly ? (
+      <div className="mx-5 mb-3 text-sm text-muted" data-testid={testId}>
+        {props.readOnly}
+      </div>
+    ) : undefined;
   const reactionControls: ChatReactionControls | undefined =
     reactionThreads.length > 0
       ? {
           reactions: view.reactions.reactions,
           viewerAuthorId,
-          readOnly: props.readOnly !== undefined,
+          readOnly,
           onToggle: view.reactions.toggle,
         }
       : undefined;
@@ -633,17 +642,19 @@ export function ChatLane(props: {
         appliedBy?.body.trim() === DECLINE_POLL_BODY;
       // Under a message: its question, and why the agent didn't answer it. A
       // choice answers at once. Answer starts a reply in the question's thread.
-      const resolve = !decision?.options?.length
-        ? answer
-        : !inBatch || sending
-          ? undefined
-          : (option?: string) => {
-              if (!option) return;
-              batch.pickOption(message.id, option);
-              revealStream?.();
-            };
+      const resolve = readOnly
+        ? undefined
+        : !decision?.options?.length
+          ? answer
+          : !inBatch || sending
+            ? undefined
+            : (option?: string) => {
+                if (!option) return;
+                batch.pickOption(message.id, option);
+                revealStream?.();
+              };
       const singlePollActions =
-        !inBatch && decision?.state === "open" && (decision.options?.length ?? 0) > 0
+        !readOnly && !inBatch && decision?.state === "open" && (decision.options?.length ?? 0) > 0
           ? {
               onSelectOption: (option: string | undefined) =>
                 selectSingleOption(message.id, option),
@@ -664,7 +675,7 @@ export function ChatLane(props: {
               path={changeFile}
               appliedBy={appliedBy}
               undoneBy={undoneBy}
-              locked={false}
+              locked={readOnly}
               onOpenPath={props.onOpenPath}
               onReply={(input) => replyToChange(message, changeFile, input)}
               onError={onError}
@@ -715,10 +726,13 @@ export function ChatLane(props: {
               onResume={() => resumeDispatch(message.threadId)}
             />
           ) : null}
+          {props.messageFooter?.(message)}
         </>
       );
     },
     [
+      readOnly,
+      props.messageFooter,
       decisionsByMessage,
       messages,
       workspaceId,
@@ -773,7 +787,9 @@ export function ChatLane(props: {
         deleteAction={messageDelete.action}
         asking={props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
-        replyNotice={props.readOnly ?? (props.asking ? <></> : undefined)}
+        replyNotice={
+          readOnlyNotice("chats-lane-thread-read-only") ?? (props.asking ? <></> : undefined)
+        }
         replyDraftStore={room.replyDraft}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
@@ -825,16 +841,7 @@ export function ChatLane(props: {
         }
         notice={props.notice}
         centerNoticeWhenEmpty
-        composerNotice={
-          props.readOnly === undefined ? undefined : (
-            <p
-              className="mx-5 mb-3 text-sm text-muted-foreground"
-              data-testid="chats-lane-read-only"
-            >
-              {props.readOnly}
-            </p>
-          )
-        }
+        composerNotice={readOnlyNotice("chats-lane-read-only")}
         composer={(inset) => (
           <>
             {batch.active && batch.polls.length > 0 ? (

@@ -47,6 +47,46 @@ it.each(["background", "manual"] as const)(
   },
 );
 
+describe("a received canvas's Room", () => {
+  const payload = { workspaceId: "existing" };
+  const room = {
+    roomShareId: "room-share",
+    fileShareId: "share",
+    ownerWorkspaceId: "owner-home",
+    channelWireId: "room-wire",
+    granterUserId: "granter",
+    recipientUserId: "recipient",
+    access: "read-write" as const,
+    grant: { grantId: "grant", generation: 3 },
+  };
+
+  it("tells the window only which Room it is and what this person may do in it", async () => {
+    const h = await harness();
+    h.readRoom.mockResolvedValue(room);
+    expect(await h.invoke(sharedViewAccessOperations.sharedRoom.channel, payload)).toEqual({
+      room: {
+        roomShareId: "room-share",
+        channelWireId: "room-wire",
+        access: "read-write",
+        recipientUserId: "recipient",
+      },
+    });
+    expect(h.readRoom).toHaveBeenCalledWith("existing");
+    expect(h.sendRoomPosts).not.toHaveBeenCalled();
+  });
+
+  it("sends this person's Room posts when they ask, and says why it couldn't", async () => {
+    const h = await harness();
+    await h.invoke(sharedViewAccessOperations.sendSharedRoomPosts.channel, payload);
+    expect(h.sendRoomPosts).toHaveBeenCalledWith("existing");
+    h.sendRoomPosts.mockRejectedValueOnce(new Error("dohc can't reach the server"));
+    await expect(
+      h.invoke(sharedViewAccessOperations.sendSharedRoomPosts.channel, payload),
+    ).rejects.toThrow("dohc can't reach the server");
+    expect(h.readRoom).not.toHaveBeenCalled();
+  });
+});
+
 describe("metadata-only access checks", () => {
   const payload = { workspaceId: "existing" };
   it("narrows Edit to View without expanding the pinned paths or version", async () => {
@@ -127,6 +167,7 @@ describe("registered received-view handlers", () => {
       sharedViewAccessOperations.dismissAccessSavedNotice.channel,
       sharedViewAccessOperations.checkSharedViewAccess.channel,
       sharedViewAccessOperations.sharedRoom.channel,
+      sharedViewAccessOperations.sendSharedRoomPosts.channel,
     ]);
     for (const channel of h.handlers.keys())
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");

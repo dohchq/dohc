@@ -241,6 +241,17 @@ struct SharedChannelParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SharedChannelPushParams {
+    workspace_id: String,
+    share_id: String,
+    channel_wire_id: String,
+    // Set this view's unsent posts aside instead of sending them.
+    #[serde(default)]
+    withhold: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ShareViewParams {
     workspace_id: String,
     share_id: String,
@@ -2447,7 +2458,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: SharedChannelParams = parse(params)?;
+        let params: SharedChannelPushParams = parse(params)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2458,6 +2469,7 @@ impl EngineService {
                     workspace_id: open.workspace_id.clone(),
                     share_id: params.share_id,
                     channel_wire_id: params.channel_wire_id,
+                    withhold: params.withhold,
                 },
                 "share.channel.push",
             )
