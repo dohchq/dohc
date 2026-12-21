@@ -1938,6 +1938,45 @@ describe("CLI socket server", () => {
       expect(notices).toContain("restock the mugs");
       expect(notices).not.toContain("supplier margins");
     });
+
+    it("refuses a chat read when the Room's run ends while it reads", async () => {
+      const { thread, friend, wireId } = await room();
+      serverOptions.reads = {
+        chatLinks: async () => {
+          agentRunSlot = null;
+          return {
+            versionId: "v1",
+            unchecked: [],
+            complete: true,
+            indexBuilding: false,
+            mountsCovered: true,
+            sharedChannelRowsUncovered: 0,
+            nextCursor: null,
+            subject: { channelWireId: wireId },
+            entries: [
+              {
+                threadId: thread.id,
+                messageId: friend.id,
+                mentionedAtMs: 1,
+                file: { objectId: "obj-plan", path: "Plan.md", folder: "" },
+                author: {
+                  kind: "human",
+                  displayName: "Someone",
+                  presentation: { group: "people", hue: null, self: false },
+                },
+              },
+            ],
+          };
+        },
+      } as never;
+      await expect(
+        invokeAny("chatLinks", {
+          cwd: workspaceRoot,
+          actor: "agent",
+          channelWireId: wireId,
+        } as never),
+      ).rejects.toThrow("can't confirm what this Room's run may read");
+    });
   });
 
   it("drives only the pages on the canvas of the Room run that asks, and stops when the run ends", async () => {

@@ -5365,15 +5365,17 @@ async function dispatchAdmitted(
     case "registry": {
       const { request, workspace, open } = admitted;
       // These read chats outside the workspace's store, so a Room's run filters their answers.
+      // The workspace opens only once there's an answer to filter.
       const room =
         (request.verb === "chatLinks" ||
           request.verb === "chatFileMentions" ||
           request.verb === "workspaceSearch") &&
-        options.agentRunSlot(workspace.workspaceId)?.run.room
-          ? (await open()).roomReads
-          : undefined;
+        options.agentRunSlot(workspace.workspaceId)?.run.room;
       const answer = await dispatchDeclaredRead(admitted, options);
-      return room ? roomAnswer(request, answer, room) : answer;
+      if (!room) return answer;
+      const reads = (await open()).roomReads;
+      if (!reads) throw new CliCommandError("dohc can't confirm what this Room's run may read.");
+      return roomAnswer(request, answer, reads);
     }
     case "workspace": {
       const { request, context } = admitted;
