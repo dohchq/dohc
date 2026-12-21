@@ -419,8 +419,14 @@ pub fn apply_reconcile_plan_cancellable(
             waits_known = true;
         }
         if cursor == waiting {
-            receipt.fail_all(&ops[cursor..=cursor]);
-            cursor += 1;
+            // A move waits whole, so its old path is never retired alone.
+            let unit = if move_at(plan, &ops, cursor).is_some() {
+                2
+            } else {
+                1
+            };
+            receipt.fail_all(&ops[cursor..cursor + unit]);
+            cursor += unit;
             waiting = next_waiting(&ops, cursor, &unretired);
             continue;
         }

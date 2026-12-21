@@ -1507,7 +1507,80 @@ async fn a_folder_moved_outside_dohc_keeps_each_files_history() {
         2,
         "both versions kept: {history:?}"
     );
-    close_workspace(&transport, handle, 600).await;
+
+    // A moved file moves again.
+    std::fs::rename(
+        scratch.path().join("solo-renamed.md"),
+        scratch.path().join("solo-again.md"),
+    )
+    .expect("rename the file again");
+    wait_for_text(&transport, &handle, "solo-renamed.md", None).await;
+    settle(&transport, &handle, 600).await;
+    assert_eq!(
+        object_at(&transport, &handle, 700, "solo-again.md").await,
+        solo
+    );
+    close_workspace(&transport, handle, 800).await;
+}
+
+/// A Collection moved outside dohc is the same Collection, with the same
+/// records, at its new folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collection_moved_outside_dohc_keeps_its_records() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(
+        scratch.path(),
+        "tasks/collection.yaml",
+        b"name: Tasks\nfields:\n  title:\n    type: text\n",
+    );
+    write_settled_file(
+        scratch.path(),
+        "tasks/first.md",
+        b"---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\ntitle: First\n---\n",
+    );
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    settle(&transport, &handle, 100).await;
+    let before = call(
+        &transport,
+        &handle,
+        200,
+        "collections.query",
+        json!({ "collectionPath": "tasks" }),
+    )
+    .await;
+    let record = object_at(&transport, &handle, 201, "tasks/first.md").await;
+
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("tasks"),
+        scratch.path().join("archive/tasks"),
+    )
+    .expect("move the Collection");
+    wait_for_text(&transport, &handle, "tasks/first.md", None).await;
+    settle(&transport, &handle, 300).await;
+
+    let after = call(
+        &transport,
+        &handle,
+        400,
+        "collections.query",
+        json!({ "collectionPath": "archive/tasks" }),
+    )
+    .await;
+    assert_eq!(
+        after["collection"]["objectId"],
+        before["collection"]["objectId"]
+    );
+    assert_eq!(after["records"][0]["id"], before["records"][0]["id"]);
+    assert_eq!(after["records"][0]["path"], json!("archive/tasks/first.md"));
+    assert_eq!(
+        object_at(&transport, &handle, 401, "archive/tasks/first.md").await,
+        record
+    );
+    close_workspace(&transport, handle, 500).await;
 }
 
 /// A folder moved while dohc was closed is a move on the next open, and its

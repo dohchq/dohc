@@ -69,7 +69,13 @@ pub(crate) fn pair_moves(
     let Some(volume) = FileIdentity::move_volume(root) else {
         return moves;
     };
-    let spellings = folded_spellings(manifest, diff);
+    let spellings = folded_spellings(
+        manifest,
+        diff,
+        candidates
+            .iter()
+            .flat_map(|(from, to)| [path_collision_key(from), path_collision_key(&to.path)]),
+    );
     let ruled_before = ruled_folders(manifest.iter().map(|(path, _)| path.as_str()));
     let ruled_now = ruled_folders(
         listing
@@ -115,18 +121,22 @@ fn backup_name(path: &str) -> bool {
         || leaf.ends_with(".orig")
 }
 
-/// How many tracked or planned paths fold to each spelling.
-fn folded_spellings(manifest: &ScanManifest, diff: &ScanDiff) -> HashMap<String, usize> {
-    let paths: BTreeSet<&str> = manifest
+/// How many tracked or planned paths fold to each of `keys`. The diff's
+/// changed and removed paths are tracked ones, and its added paths are not.
+fn folded_spellings(
+    manifest: &ScanManifest,
+    diff: &ScanDiff,
+    keys: impl Iterator<Item = String>,
+) -> HashMap<String, usize> {
+    let mut spellings: HashMap<String, usize> = keys.map(|key| (key, 0)).collect();
+    let paths = manifest
         .iter()
         .map(|(path, _)| path.as_str())
-        .chain(diff.added.iter().map(|file| file.path.as_str()))
-        .chain(diff.changed.iter().map(|file| file.path.as_str()))
-        .chain(diff.removed.iter().map(String::as_str))
-        .collect();
-    let mut spellings = HashMap::new();
+        .chain(diff.added.iter().map(|file| file.path.as_str()));
     for path in paths {
-        *spellings.entry(path_collision_key(path)).or_insert(0) += 1;
+        if let Some(count) = spellings.get_mut(&path_collision_key(path)) {
+            *count += 1;
+        }
     }
     spellings
 }
