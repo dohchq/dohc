@@ -295,8 +295,8 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
     if let RuntimeError::Domain(DomainError::WritePreconditionFailed { .. }) = error {
         return WireError::new(ErrorCode::Conflict, "write-precondition-failed");
     }
-    if let RuntimeError::Domain(DomainError::HistoryBehindDisk { .. }) = error {
-        return WireError::new(ErrorCode::Conflict, "history-behind-disk");
+    if let RuntimeError::Domain(DomainError::HistoryBehindDisk { reason, .. }) = error {
+        return WireError::new(ErrorCode::Conflict, reason.code());
     }
     // A materialization that exhausted its replace retries against a lock an
     // external program holds on the ARTIFACT. The settle committed and the
@@ -1228,6 +1228,31 @@ mod tests {
             assert_eq!(
                 (surfaced.code, surfaced.message.as_str(), surfaced.retry),
                 (code, message, Retryability::No)
+            );
+        }
+    }
+
+    /// The desktop tells a writer whether writing again helps from these names
+    /// (`historyBehindDiskReason` in the desktop capture).
+    #[test]
+    fn history_behind_disk_names_why_on_the_wire() {
+        use dohc_engine_domain::DiskNotTakenIn;
+        for (reason, message) in [
+            (DiskNotTakenIn::NameTheHash, "history-behind-disk"),
+            (DiskNotTakenIn::Held, "history-behind-disk-held"),
+            (DiskNotTakenIn::Conflict, "history-behind-disk-conflict"),
+            (DiskNotTakenIn::Missing, "history-behind-disk-missing"),
+            (DiskNotTakenIn::TooBig, "history-behind-disk-too-big"),
+            (DiskNotTakenIn::Untracked, "history-behind-disk-untracked"),
+            (DiskNotTakenIn::Refused, "history-behind-disk-refused"),
+        ] {
+            let surfaced = map_runtime(RuntimeError::Domain(DomainError::HistoryBehindDisk {
+                current_sha256: None,
+                reason,
+            }));
+            assert_eq!(
+                (surfaced.code, surfaced.message.as_str()),
+                (ErrorCode::Conflict, message)
             );
         }
     }

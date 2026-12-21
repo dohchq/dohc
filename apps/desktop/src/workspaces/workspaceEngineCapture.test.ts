@@ -1,4 +1,7 @@
-import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
+import {
+  VersionedTextStoreError,
+  type VersionedTextStoreErrorCode,
+} from "@dohc/workspace-contracts/engine";
 import type { MomentAuthor } from "@dohc/workspace-contracts";
 import type {
   MaterializeRelayPullPage,
@@ -738,6 +741,43 @@ describe("workspaceEngineCapture agent attribution", () => {
     expect(await readFile(target, "utf8")).toBe("edited outside\n");
     await engine.stop();
   });
+
+  it.each([
+    ["held", 'settles the "Outside edit not recorded" notice'],
+    ["conflict", "Ask the person which version to keep."],
+    ["missing", "plan.md is not on disk, but History still has a version of it"],
+    ["too-big", "plan.md is 15 bytes, over the 10 MB History can take in"],
+    ["untracked", "History has no version of the file at plan.md"],
+    ["refused", "History could not take in plan.md as it is on disk"],
+  ])(
+    "tells an agent writing again will not help when History cannot take in the file: %s",
+    async (reason, words) => {
+      const root = await createTestScratch("dohc-engine-capture-");
+      const code = `history-behind-disk-${reason}` as VersionedTextStoreErrorCode;
+      const behind = new Proxy(new VersionedLoopbackEngine(), {
+        get(target, property, receiver) {
+          if (property !== "sendRequest") return Reflect.get(target, property, receiver);
+          return async (request: Request) => {
+            if (request.method === VERSIONED_METHOD.textWrite)
+              throw new VersionedTextStoreError(code, code);
+            return target.sendRequest(request);
+          };
+        },
+      });
+      const engine = liveCapture(root, behind);
+      const target = join(root, "plan.md");
+      await writeFile(target, "edited outside\n");
+      const author = { kind: "agent", agentId: "test-agent", onBehalfOf: "local" } as const;
+
+      const refused = engine.writeAuthoredFile(target, "agent text\n", author);
+      await expect(refused).rejects.toMatchObject({ name: "HistoryBehindDiskError", reason });
+      await expect(refused).rejects.toThrow(words);
+      await expect(refused).rejects.toThrow("Writing again will not help");
+      await expect(refused).rejects.not.toThrow("expectedSha256");
+      expect(await readFile(target, "utf8")).toBe("edited outside\n");
+      await engine.stop();
+    },
+  );
 
   it("records the files an import adds during a run under the person, while capture records nothing", async () => {
     const root = await createTestScratch("dohc-engine-capture-");

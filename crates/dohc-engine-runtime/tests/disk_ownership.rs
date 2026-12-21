@@ -7,13 +7,14 @@
 
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_domain::{
-    CaptureIngest, CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DomainError,
-    DuplicateFile, MergeTextFileFromVersion, RenameTextFile, ResolveConflictKind,
+    CaptureIngest, CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DiskNotTakenIn,
+    DomainError, DuplicateFile, MergeTextFileFromVersion, RenameTextFile, ResolveConflictKind,
     ResolveTextConflict, RollbackTextFileMutation, WriteBinary, WriteText,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, CancellationToken, HistoryUndoResult, MergeTextFileResult,
-    NoFaults, PostCommitMaterializeOutcome as Outcome, WorkspaceSupervisor, WriteConditions,
+    NoFaults, PostCommitMaterializeOutcome as Outcome, RuntimeError, WorkspaceSupervisor,
+    WriteConditions,
 };
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
 use dohc_engine_sync::MomentMaterializationChange;
@@ -885,6 +886,207 @@ async fn agent_write_to_another_version_takes_nothing_from_disk() {
         "a version not on disk publishes: {refused:?}"
     );
     assert_eq!(fixture.moments().await, moments, "History changed");
+}
+
+/// An agent's write of "agent text" over `object` at `path`.
+async fn agent_write(
+    fixture: &Fixture,
+    path: &str,
+    object: &str,
+    key: &str,
+    conditions: WriteConditions,
+) -> Result<Outcome, RuntimeError> {
+    let agent = WriteText {
+        object_id: object.into(),
+        author_json: Some(r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#.into()),
+        ..write("main", path, "agent text", key, "api")
+    };
+    fixture
+        .actor
+        .versioned_text_publish(
+            agent,
+            fixture.root().into(),
+            conditions,
+            None,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            token(),
+        )
+        .await
+        .map(|result| result.materialize_outcome)
+}
+
+/// The hash a refusal tells the agent to name when it writes again, if the
+/// refusal says to write again with the file's current hash.
+fn told_to_write_again(result: &Result<Outcome, RuntimeError>) -> Option<Option<String>> {
+    match result {
+        Err(RuntimeError::Domain(DomainError::HistoryBehindDisk {
+            current_sha256,
+            reason: DiskNotTakenIn::NameTheHash,
+        })) => Some(current_sha256.clone()),
+        _ => None,
+    }
+}
+
+/// Why a refused write says History has not taken in the file.
+fn not_taken_in(result: &Result<Outcome, RuntimeError>) -> Option<DiskNotTakenIn> {
+    match result {
+        Err(RuntimeError::Domain(DomainError::HistoryBehindDisk { reason, .. })) => Some(*reason),
+        _ => None,
+    }
+}
+
+/// An agent does what a refusal says: write again naming the file's current
+/// hash. Panics when the refusal cannot be followed or repeats itself.
+async fn follow_refusal(
+    fixture: &Fixture,
+    path: &str,
+    object: &str,
+) -> Result<Outcome, RuntimeError> {
+    let first = agent_write(fixture, path, object, "agent-1", WriteConditions::default()).await;
+    let Some(hash) = told_to_write_again(&first) else {
+        return first;
+    };
+    let Some(hash) = hash else {
+        panic!("told to write again with the current hash of {path}, which has none: {first:?}");
+    };
+    let conditions = WriteConditions {
+        expected_sha256: Some(hash),
+        ..WriteConditions::default()
+    };
+    let second = agent_write(fixture, path, object, "agent-2", conditions).await;
+    assert!(
+        told_to_write_again(&second).is_none(),
+        "wrote again with the current hash of {path} as told, and was told the same: {second:?}"
+    );
+    second
+}
+
+/// The instruction works for a file History tracks that changed outside dohc.
+#[tokio::test]
+async fn agent_told_to_write_again_lands_over_an_outside_edit() {
+    let fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put("plan.md", b"edited outside");
+    let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
+    assert!(matches!(outcome, Ok(Outcome::Applied)), "{outcome:?}");
+}
+
+/// A file capture holds because it cannot read its Markdown.
+#[tokio::test]
+async fn agent_told_to_write_again_over_a_held_file() {
+    let mut fixture = Fixture::new().await;
+    let placed = WriteText {
+        object_id: "object-plan.md".into(),
+        ..write("main", "plan.md", "first", "first", "api")
+    };
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put("plan.md", b"edited outside");
+    fixture.hold("plan.md", "edited outside", true);
+    let outcome = follow_refusal(&fixture, "plan.md", "object-plan.md").await;
+    assert_eq!(
+        not_taken_in(&outcome),
+        Some(DiskNotTakenIn::Held),
+        "{outcome:?}"
+    );
+}
+
+/// A synced version that found an outside edit at its path and went beside it.
+#[tokio::test]
+async fn agent_told_to_write_again_over_a_conflicted_sync() {
+    let fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put("plan.md", b"edited outside");
+    let synced = WriteText {
+        object_id: "object-first".into(),
+        ..write("main", "plan.md", "synced", "synced", "sync")
+    };
+    fixture
+        .actor
+        .versioned_text_write(synced, Arc::new(NoFaults), token())
+        .await
+        .unwrap();
+    let placed = fixture
+        .actor
+        .materialize_relay_page(
+            WS.into(),
+            fixture.root().into(),
+            vec![MomentMaterializationChange {
+                version_id: "main".into(),
+                path: "plan.md".into(),
+                operation: "write",
+                content_kind: "text",
+            }],
+            Arc::new(()),
+            30,
+            token(),
+        )
+        .await;
+    assert!(
+        matches!(
+            placed,
+            Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs: 1 })
+        ),
+        "{placed:?}"
+    );
+    assert_eq!(
+        std::fs::read(fixture.disk("plan.md")).unwrap(),
+        b"edited outside"
+    );
+    let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
+    assert_eq!(
+        not_taken_in(&outcome),
+        Some(DiskNotTakenIn::Conflict),
+        "{outcome:?}"
+    );
+}
+
+/// A file History holds that is gone from disk.
+#[tokio::test]
+async fn agent_told_to_write_again_over_a_missing_file() {
+    let fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
+    let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
+    assert_eq!(
+        not_taken_in(&outcome),
+        Some(DiskNotTakenIn::Missing),
+        "{outcome:?}"
+    );
+}
+
+/// A file edited outside dohc past the size History takes in.
+#[tokio::test]
+async fn agent_told_to_write_again_over_a_file_too_big_for_history() {
+    let fixture = Fixture::new().await;
+    let placed = write("main", "plan.md", "first", "first", "api");
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put(
+        "plan.md",
+        &vec![b'a'; dohc_engine_domain::MAX_TEXT_BYTES + 1],
+    );
+    let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
+    assert_eq!(
+        not_taken_in(&outcome),
+        Some(DiskNotTakenIn::TooBig),
+        "{outcome:?}"
+    );
+}
+
+/// A file History has never taken in.
+#[tokio::test]
+async fn agent_told_to_write_again_over_a_file_history_never_tracked() {
+    let fixture = Fixture::new().await;
+    fixture.put("plan.md", b"made outside");
+    let outcome = follow_refusal(&fixture, "plan.md", "object-agent").await;
+    assert_eq!(
+        not_taken_in(&outcome),
+        Some(DiskNotTakenIn::Untracked),
+        "{outcome:?}"
+    );
 }
 
 /// The jobs at a head's path when the probes run.

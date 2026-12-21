@@ -50,7 +50,15 @@ export type VersionedTextStoreErrorCode =
   | "object-identity-mismatch"
   | "fork-base-not-found"
   // The file holds bytes History has not taken in, so the write changed nothing.
+  // The bare code means a write naming the file's current hash takes them in;
+  // each suffix names why writing again cannot.
   | "history-behind-disk"
+  | "history-behind-disk-held"
+  | "history-behind-disk-conflict"
+  | "history-behind-disk-missing"
+  | "history-behind-disk-too-big"
+  | "history-behind-disk-untracked"
+  | "history-behind-disk-refused"
   | "invalid-input"
   | "invalid-metadata"
   | "invalid-path"
