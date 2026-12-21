@@ -4329,6 +4329,16 @@ async fn materialize_ydoc_recoveries(
         .collect())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeaseReleaseOfferOutcome {
+    /// Whether a new lease-release generation arrived and woke deferred/
+    /// quarantined rescans and link-rewrite offers.
+    woke: bool,
+    /// Whether retire-candidate offering for the observed release generation
+    /// failed and remains pending retry (withholds `settled: true`).
+    offer_pending: bool,
+}
+
 /// Re-offer unrecorded paths when a document session releases its lease.
 /// New files, deleted files, and outside writes wait for sessions. All need a
 /// rescan even when nothing on disk changes after the session ends. Also wake
@@ -4343,16 +4353,6 @@ async fn materialize_ydoc_recoveries(
 /// release generation so persistent lookup errors cannot rescan every tick) from
 /// durable retire-candidate offering (`offer_seen`, advancing only after lookup
 /// and `offer_retire_candidates` both succeed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LeaseReleaseOfferOutcome {
-    /// Whether a new lease-release generation arrived and woke deferred/
-    /// quarantined rescans and link-rewrite offers.
-    woke: bool,
-    /// Whether retire-candidate offering for the observed release generation
-    /// failed and remains pending retry (withholds `settled: true`).
-    offer_pending: bool,
-}
-
 async fn offer_unrecorded_after_release_with_offer_cursor(
     actor: &ActorHandle,
     leases: &LeaseRegistry,

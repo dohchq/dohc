@@ -759,9 +759,15 @@ pub struct ReconcileController {
     /// Tracked non-marker manifest paths with `mtime_ms == 0`, mapped to the
     /// earliest timestamp (`ms`) when their own 2 s racy-write fence expires
     /// (`0` for rehydrated entries). Entries whose observed raw mtime is `0`
-    /// (evicted/unreadable) or future-dated (`> scan_started_ms`) are removed
-    /// rather than kept here, so they never loop full scans.
+    /// (unstable read) or future-dated (`> scan_started_ms`), or that land in
+    /// `listing.skipped` (evicted/over-cap), are removed so they never loop
+    /// full scans.
     unpaired_paths: BTreeMap<String, i64>,
+    /// Observed per-path fence-expiry deadlines for the currently outstanding
+    /// plan's clamped (`mtime_ms == 0`) files, preserved across acknowledgement
+    /// so slow acks never push a changed file's 2 s fence past its observed
+    /// `raw_mtime + MTIME_GRANULARITY_MARGIN_MS`.
+    pending_unpaired_deadlines: BTreeMap<String, Option<i64>>,
     /// Moves whenever an entry's (size, sha256, mtime, file identity) may
     /// have changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
@@ -825,6 +831,7 @@ impl ReconcileController {
             collision_counts: BTreeMap::new(),
             folder_collision_counts: BTreeMap::new(),
             unpaired_paths: BTreeMap::new(),
+            pending_unpaired_deadlines: BTreeMap::new(),
             manifest_revision: 0,
             identity_fill: IdentityFill::Start,
         }
@@ -879,6 +886,7 @@ impl ReconcileController {
             collision_counts: BTreeMap::new(),
             folder_collision_counts: BTreeMap::new(),
             unpaired_paths: BTreeMap::new(),
+            pending_unpaired_deadlines: BTreeMap::new(),
             manifest_revision: 0,
             identity_fill: IdentityFill::Start,
         };
@@ -1098,16 +1106,20 @@ impl ReconcileController {
         }
     }
 
-    fn insert_manifest(&mut self, path: String, entry: ManifestEntry) {
+    fn insert_manifest(
+        &mut self,
+        path: String,
+        entry: ManifestEntry,
+        unpaired_deadline: Option<i64>,
+    ) {
         let was_present = self.manifest.get(&path).is_some();
         let unpaired = entry.mtime_ms == 0 && !is_access_marker(&path);
         self.manifest.insert(path.clone(), entry);
         if !was_present {
             self.track_collision_path(&path);
         }
-        if unpaired {
-            self.unpaired_paths
-                .insert(path, now_ms().saturating_add(MTIME_GRANULARITY_MARGIN_MS));
+        if let Some(settle_at) = unpaired_deadline.filter(|_| unpaired) {
+            self.unpaired_paths.insert(path, settle_at);
         } else {
             self.unpaired_paths.remove(&path);
         }
@@ -1253,12 +1265,21 @@ impl ReconcileController {
         // Everything downstream — the refresh pass and the plan's ops — carries
         // the clamped value, never the raw observation.
         // A file identity is recorded only beside a non-zero mtime.
-        let mut raw_clamped_mtimes: BTreeMap<String, i64> = BTreeMap::new();
+        let mut pending_unpaired_deadlines: BTreeMap<String, Option<i64>> = BTreeMap::new();
         for file in &mut listing.files {
             let raw = file.mtime_ms;
             file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
             if file.mtime_ms == 0 {
-                raw_clamped_mtimes.insert(file.path.clone(), raw);
+                if !is_access_marker(&file.path) {
+                    let deadline = if raw > 0 && raw <= scan_started_ms {
+                        Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
+                    } else {
+                        // Unstable read (`raw == 0`) or future-dated (`raw > scan_started_ms`):
+                        // waiting 2 s will not pair it, so do not schedule automatic refresh.
+                        None
+                    };
+                    pending_unpaired_deadlines.insert(file.path.clone(), deadline);
+                }
                 file.file_identity = None;
             }
         }
@@ -1282,25 +1303,30 @@ impl ReconcileController {
                     entry.file_identity = file.file_identity;
                     self.manifest_revision = self.manifest_revision.wrapping_add(1);
                 }
-                if file.mtime_ms == 0 && !is_access_marker(&file.path) {
-                    let raw = raw_clamped_mtimes.get(&file.path).copied().unwrap_or(0);
-                    if raw > 0 && raw <= scan_started_ms {
-                        // Keep each file until its own 2 s fence expires so
-                        // a later scoped edit refreshes its identity for #5978.
-                        self.unpaired_paths.insert(
-                            file.path.clone(),
-                            raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS),
-                        );
-                    } else {
-                        // Evicted (`raw == 0`) or future-dated (`raw > scan_started_ms`):
-                        // waiting 2 s will not pair it, so retire it from automatic refresh.
-                        self.unpaired_paths.remove(&file.path);
-                    }
+                if file.mtime_ms == 0
+                    && !is_access_marker(&file.path)
+                    && let Some(deadline) = pending_unpaired_deadlines
+                        .get(&file.path)
+                        .copied()
+                        .flatten()
+                {
+                    // Keep each file until its own 2 s fence expires so
+                    // a later scoped edit refreshes its identity for #5978.
+                    self.unpaired_paths.insert(file.path.clone(), deadline);
                 } else {
                     self.unpaired_paths.remove(&file.path);
                 }
             }
         }
+        // Skipped files (evicted, over-cap, unowned) are never in `listing.files`
+        // and cannot be refreshed by scoped scans; drop them plus any matured
+        // unvisited entries from automatic refresh while keeping their manifest
+        // records intact.
+        for skipped in &listing.skipped {
+            self.unpaired_paths.remove(&skipped.path);
+        }
+        self.unpaired_paths
+            .retain(|_, settle_at| *settle_at > scan_started_ms);
 
         let scan_degraded = listing.degraded();
         let mut degraded_paths: Vec<String> = listing
@@ -1363,6 +1389,7 @@ impl ReconcileController {
         plan.removed_sha256 = removed_sha256;
         self.outstanding = true;
         self.outstanding_scoped = false;
+        self.pending_unpaired_deadlines = pending_unpaired_deadlines;
         self.full_scans = self.full_scans.saturating_add(1);
         Ok(ReconcileRun::Completed(Box::new(plan)))
     }
@@ -1466,12 +1493,19 @@ impl ReconcileController {
             ScopedScanOutcome::Completed(listing) => listing,
         };
 
-        let mut raw_clamped_mtimes: BTreeMap<String, i64> = BTreeMap::new();
+        let mut pending_unpaired_deadlines: BTreeMap<String, Option<i64>> = BTreeMap::new();
         for file in &mut listing.files {
             let raw = file.mtime_ms;
             file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
             if file.mtime_ms == 0 {
-                raw_clamped_mtimes.insert(file.path.clone(), raw);
+                if !is_access_marker(&file.path) {
+                    let deadline = if raw > 0 && raw <= scan_started_ms {
+                        Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
+                    } else {
+                        None
+                    };
+                    pending_unpaired_deadlines.insert(file.path.clone(), deadline);
+                }
                 file.file_identity = None;
             }
         }
@@ -1486,16 +1520,14 @@ impl ReconcileController {
                         entry.file_identity = file.file_identity;
                         self.manifest_revision = self.manifest_revision.wrapping_add(1);
                     }
-                    if file.mtime_ms == 0 && !is_access_marker(&file.path) {
-                        let raw = raw_clamped_mtimes.get(&file.path).copied().unwrap_or(0);
-                        if raw > 0 && raw <= scan_started_ms {
-                            self.unpaired_paths.insert(
-                                file.path.clone(),
-                                raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS),
-                            );
-                        } else {
-                            self.unpaired_paths.remove(&file.path);
-                        }
+                    if file.mtime_ms == 0
+                        && !is_access_marker(&file.path)
+                        && let Some(deadline) = pending_unpaired_deadlines
+                            .get(&file.path)
+                            .copied()
+                            .flatten()
+                    {
+                        self.unpaired_paths.insert(file.path.clone(), deadline);
                     } else {
                         self.unpaired_paths.remove(&file.path);
                     }
@@ -1535,6 +1567,7 @@ impl ReconcileController {
         );
         self.outstanding = true;
         self.outstanding_scoped = true;
+        self.pending_unpaired_deadlines = pending_unpaired_deadlines;
         self.scoped_scans = self.scoped_scans.saturating_add(1);
         Ok(ScopedReconcileAttempt::Completed(Box::new(plan)))
     }
@@ -1565,6 +1598,7 @@ impl ReconcileController {
             self.generation = plan.to_generation;
             self.outstanding = false;
             self.outstanding_scoped = false;
+            self.pending_unpaired_deadlines.clear();
             self.deferred_paths = result.deferred_paths.clone();
             self.update_degraded_retry_state(plan, &result.failed_applies, was_scoped);
             return Ok(());
@@ -1622,10 +1656,21 @@ impl ReconcileController {
                     // Refused above.
                     continue;
                 };
-                let (mtime_ms, file_identity) = if *size == held.size && sha256 == &held.sha256 {
+                let matched_scan = *size == held.size && sha256 == &held.sha256;
+                let (mtime_ms, file_identity) = if matched_scan {
                     (*mtime_ms, plan.file_identities.get(op.path()).copied())
                 } else {
                     (0, None)
+                };
+                let deadline = if mtime_ms > 0 {
+                    None
+                } else if matched_scan {
+                    self.pending_unpaired_deadlines
+                        .get(&held.path)
+                        .copied()
+                        .unwrap_or(Some(0))
+                } else {
+                    Some(0)
                 };
                 self.insert_manifest(
                     held.path.clone(),
@@ -1635,6 +1680,7 @@ impl ReconcileController {
                         mtime_ms,
                         file_identity,
                     },
+                    deadline,
                 );
                 continue;
             }
@@ -1688,11 +1734,21 @@ impl ReconcileController {
                     // leaves no mtime observation for what it captured, so
                     // that entry records 0 and the next scan re-hashes it once
                     // (the refresh pass then records a real pairing).
-                    let (mtime_ms, file_identity) = if *size == *op_size && *sha == op_sha.as_str()
-                    {
+                    let matched_scan = *size == *op_size && *sha == op_sha.as_str();
+                    let (mtime_ms, file_identity) = if matched_scan {
                         (*op_mtime_ms, plan.file_identities.get(path).copied())
                     } else {
                         (0, None)
+                    };
+                    let deadline = if mtime_ms > 0 {
+                        None
+                    } else if matched_scan {
+                        self.pending_unpaired_deadlines
+                            .get(path)
+                            .copied()
+                            .unwrap_or(Some(0))
+                    } else {
+                        Some(0)
                     };
                     self.insert_manifest(
                         path.clone(),
@@ -1702,6 +1758,7 @@ impl ReconcileController {
                             mtime_ms,
                             file_identity,
                         },
+                        deadline,
                     );
                 }
                 CaptureOp::Retire { path } => {
@@ -1734,6 +1791,7 @@ impl ReconcileController {
         self.generation = plan.to_generation;
         self.outstanding = false;
         self.outstanding_scoped = false;
+        self.pending_unpaired_deadlines.clear();
         self.deferred_paths = result.deferred_paths.clone();
         self.update_degraded_retry_state(plan, &result.failed_applies, was_scoped);
         Ok(())
@@ -1751,6 +1809,7 @@ impl ReconcileController {
         if self.outstanding && generation_matches && !epoch_matches {
             self.outstanding = false;
             self.outstanding_scoped = false;
+            self.pending_unpaired_deadlines.clear();
         }
         Err(FilesError::StaleReconcilePlan)
     }
@@ -3137,6 +3196,164 @@ mod scoped_reconcile_tests {
         );
         controller
             .acknowledge_capture(&move_plan, &ack_all_applied(&move_plan))
+            .unwrap();
+    }
+
+    #[test]
+    fn changed_file_preserves_observed_mtime_deadline_across_slow_ack_without_manual_override() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-slow-ack-fence").unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let a_path = root.join("notes/a.md");
+        let b_path = root.join("notes/b.md");
+        std::fs::write(&a_path, b"alpha-body").unwrap();
+        std::fs::write(&b_path, b"beta-body").unwrap();
+        // Place `notes/a.md` 1,850 ms in the past: still inside the 2,000 ms
+        // racy fence during the initial scan, but its real fence expires in ~150 ms.
+        let near_fence = std::time::SystemTime::now() - std::time::Duration::from_millis(1850);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&a_path)
+            .unwrap()
+            .set_modified(near_fence)
+            .unwrap();
+
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut controller = ReconcileController::new();
+
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("baseline");
+        };
+        // Simulate a slow acknowledgement (> 250 ms) that completes AFTER
+        // `raw_mtime + 2000 ms` has already elapsed, while `ack_time + 2000 ms`
+        // would still be ~2 s in the future.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        assert_eq!(controller.manifest.get("notes/a.md").unwrap().mtime_ms, 0);
+
+        // Immediately edit unrelated `notes/b.md` WITHOUT touching `unpaired_paths`:
+        // scoped refresh MUST pick up `notes/a.md` using its preserved observed
+        // mtime deadline and restore its `(mtime_ms, file_identity)` for #5978.
+        std::fs::write(b_path, b"beta-body-edited").unwrap();
+        controller.mark_paths_dirty(["notes/b.md".to_owned()]);
+        let ReconcileRun::Completed(scoped_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("scoped refresh");
+        };
+        assert_eq!(controller.scoped_scan_count(), 1);
+        controller
+            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
+            .unwrap();
+        assert!(
+            controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
+            "slow ack must not delay pairing past observed raw_mtime + 2 s"
+        );
+        assert!(
+            controller
+                .manifest
+                .get("notes/a.md")
+                .unwrap()
+                .file_identity
+                .is_some()
+        );
+
+        std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
+        controller.mark_dirty();
+        let ReconcileRun::Completed(move_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("move plan");
+        };
+        assert_eq!(
+            move_plan.moves.get("notes/a-moved.md").map(String::as_str),
+            Some("notes/a.md")
+        );
+    }
+
+    #[test]
+    fn rehydrated_over_cap_skipped_entries_do_not_force_repeated_full_scans() {
+        let scratch = ScratchDir::new_named("scoped-reconcile-skipped-unpaired").unwrap();
+        let root = scratch.path();
+        std::fs::write(root.join("ok.md"), b"ok").unwrap();
+        let mut seeded = vec![(
+            "ok.md".to_owned(),
+            ManifestEntry {
+                size: 2,
+                sha256: "seed-ok".to_owned(),
+                mtime_ms: 0,
+                file_identity: None,
+            },
+        )];
+        let over_cap_bytes = vec![b'x'; 64];
+        for idx in 0..70 {
+            let rel = format!("big-{idx:03}.md");
+            std::fs::write(root.join(&rel), &over_cap_bytes).unwrap();
+            seeded.push((
+                rel,
+                ManifestEntry {
+                    size: 64,
+                    sha256: format!("seed-big-{idx}"),
+                    mtime_ms: 0,
+                    file_identity: None,
+                },
+            ));
+        }
+
+        let bounds = ScanBounds {
+            max_file_bytes: 16,
+            ..ScanBounds::default()
+        };
+        let scanner = Scanner::new(bounds).unwrap();
+        let token = CancellationToken::new();
+        let mut controller =
+            ReconcileController::rehydrated(ScanManifest::from_entries(seeded), ScanGeneration(1));
+        assert_eq!(controller.unpaired_paths.len(), 71);
+
+        // Mandatory initial full scan puts the 70 over-cap files in `listing.skipped`;
+        // their manifest entries stay intact, but they leave `unpaired_paths`.
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("initial full");
+        };
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        assert_eq!(controller.full_scan_count(), 1);
+        assert!(controller.tracks_path("big-000.md"));
+        assert!(controller.tracks_path("big-069.md"));
+        assert!(
+            !controller.unpaired_paths.contains_key("big-000.md"),
+            "skipped over-cap entries must be dropped from automatic unpaired refresh"
+        );
+        assert!(
+            !controller.unpaired_paths.contains_key("big-069.md"),
+            "skipped over-cap entries must be dropped from automatic unpaired refresh"
+        );
+
+        // Editing the small tracked file now stays scoped instead of looping Full.
+        std::fs::write(root.join("ok.md"), b"ok-v2").unwrap();
+        controller.mark_paths_dirty(["ok.md".to_owned()]);
+        let ReconcileRun::Completed(scoped_plan) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("scoped edit");
+        };
+        assert_eq!(controller.scoped_scan_count(), 1);
+        assert_eq!(controller.full_scan_count(), 1);
+        controller
+            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
             .unwrap();
     }
 }
