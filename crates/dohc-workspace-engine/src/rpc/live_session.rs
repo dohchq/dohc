@@ -585,20 +585,17 @@ impl EngineService {
     ) -> Result<Opened, WireError> {
         let cancellation = OperationCancellation::new(ctx);
         let open = Arc::clone(&turn.open);
-        // The first read only derives the key (head resolution can't happen
-        // without it). The lease is then taken on that key and the state is
-        // RE-READ under it, so the second read is authoritative for the
-        // acquired session.
+        // The lightweight pre-lease probe derives the key, head presence, and
+        // pre-lease conflict/hold checks without reconstructing the Y.Doc. The
+        // lease is then taken on that key and the full state is read under it,
+        // so the second read is authoritative for the acquired session.
         let probe = open
             .actor
-            .ydoc_open_state(
+            .ydoc_open_probe(
                 open.workspace_id.clone(),
                 now_ms()?,
-                false,
-                None,
                 params.version_id.clone(),
                 params.path.clone(),
-                requested_kind,
                 cancellation.token(),
             )
             .await

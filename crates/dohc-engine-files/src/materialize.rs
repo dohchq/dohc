@@ -3413,17 +3413,47 @@ pub fn is_staged_original(
     Ok(folder == staging && staged_name_key(name) == Some(staged_key(job_id).as_str()))
 }
 
+/// Sweep-scoped lookup for staged filenames whose `job_id` exceeded
+/// [`MAX_SPELLED_JOB_ID`] and was hashed to `h<sha256>`. Built lazily on the
+/// first hashed key and reused across the sweep without removing entries, so
+/// repeated suffixes for the same job resolve from one `list_materialization_jobs`
+/// scan.
+#[derive(Default)]
+struct StagedJobLookup {
+    hashed: Option<std::collections::HashMap<String, MaterializationJob>>,
+}
+
+impl StagedJobLookup {
+    fn hashed_job(
+        &mut self,
+        store: &EngineStore,
+        key: &str,
+    ) -> Result<Option<MaterializationJob>, MaterializeError> {
+        let jobs = match &self.hashed {
+            Some(jobs) => jobs,
+            None => {
+                let mut by_key = std::collections::HashMap::new();
+                for job in store.list_materialization_jobs()? {
+                    if job.job_id.len() > MAX_SPELLED_JOB_ID {
+                        by_key.entry(staged_key(&job.job_id)).or_insert(job);
+                    }
+                }
+                self.hashed.insert(by_key)
+            }
+        };
+        Ok(jobs.get(key).cloned())
+    }
+}
+
 /// The job a staged name spells, and its id, when the store still has it. A
 /// hashed key also matches completed jobs whose staged cleanup was interrupted.
 fn staged_job(
     store: &EngineStore,
+    lookup: &mut StagedJobLookup,
     key: &str,
 ) -> Result<(Option<String>, Option<MaterializationJob>), MaterializeError> {
     if key.starts_with('h') {
-        let job = store
-            .list_materialization_jobs()?
-            .into_iter()
-            .find(|job| staged_key(&job.job_id) == key);
+        let job = lookup.hashed_job(store, key)?;
         return Ok((job.as_ref().map(|job| job.job_id.clone()), job));
     }
     let bytes: Option<Vec<u8>> = (0..key.len())
@@ -3462,6 +3492,7 @@ fn unused_staged_name(
 /// spell. A name no replace makes is left alone.
 fn rowless_staged(
     store: &EngineStore,
+    lookup: &mut StagedJobLookup,
     root: &Path,
     staging: &Path,
 ) -> Result<Vec<RowlessStaged>, MaterializeError> {
@@ -3491,7 +3522,7 @@ fn rowless_staged(
         {
             continue;
         }
-        let (job_id, job) = staged_job(store, key)?;
+        let (job_id, job) = staged_job(store, lookup, key)?;
         let job_id = job_id.unwrap_or_else(|| key.to_owned());
         found.push(RowlessStaged { name, job_id, job });
     }
@@ -3500,12 +3531,13 @@ fn rowless_staged(
 
 fn rowless_all(store: &EngineStore, root: &Path) -> Result<Vec<RowlessStaged>, MaterializeError> {
     let mut files = Vec::new();
+    let mut lookup = StagedJobLookup::default();
     let (dirs, unavailable) = all_staging_dirs(store, root)?;
     if unavailable {
         set_recovery_unavailable(root, true);
     }
     for dir in dirs {
-        files.extend(rowless_staged(store, root, &dir)?);
+        files.extend(rowless_staged(store, &mut lookup, root, &dir)?);
     }
     Ok(files)
 }
@@ -3831,7 +3863,8 @@ fn recover_displacements_in(
     workspace_id: Option<&str>,
     options: &MaterializeOptions<'_>,
 ) -> Result<(), MaterializeError> {
-    let rowless = rowless_staged(store, canonical_root, staging)?;
+    let mut lookup = StagedJobLookup::default();
+    let rowless = rowless_staged(store, &mut lookup, canonical_root, staging)?;
     // Only a storage failure stops the sweep; any other failure leaves that
     // file for the next one.
     let settle = |recovered: Result<bool, MaterializeError>, job_id: &str| match recovered {
@@ -7136,6 +7169,57 @@ mod tests {
         assert!(
             leaked.is_empty(),
             "plaintext secret temps leaked: {leaked:?}"
+        );
+    }
+
+    #[test]
+    fn staged_job_lookup_reuses_hashed_job_across_repeated_suffixes() {
+        let scratch = Scratch::new("staged-hashed-reuse");
+        let mut store = EngineStore::open(&scratch.db(), 1).expect("open store");
+        let long_job_id = format!("ydoc-mat_{}", "a".repeat(MAX_SPELLED_JOB_ID + 16));
+        let content_sha = store
+            .put_binary_blob(b"staged-content")
+            .expect("put binary blob");
+        store
+            .write_with(&NoFaults, |tx| {
+                enqueue_job(
+                    tx,
+                    &MaterializationJobSpec {
+                        job_id: long_job_id.clone(),
+                        workspace_id: "ws".to_owned(),
+                        target_path: "note.md".to_owned(),
+                        content_sha256: content_sha,
+                        preimage: Preimage::Absent,
+                        target_generation: 1,
+                        now_ms: 10,
+                    },
+                )?;
+                Ok::<_, StorageError>(())
+            })
+            .expect("enqueue long job");
+
+        let staging = scratch.root.join(STAGING_DIR);
+        std::fs::create_dir_all(&staging).expect("create staging dir");
+        let first = staged_name(&long_job_id, 0);
+        let second = staged_name(&long_job_id, 1);
+        assert!(first.starts_with('h'), "long job id must hash");
+        std::fs::write(staging.join(&first), b"first").expect("write staged 0");
+        std::fs::write(staging.join(&second), b"second").expect("write staged 1");
+
+        let mut found = rowless_all(&store, &scratch.root).expect("scan rowless staged");
+        found.sort_by(|left, right| left.name.cmp(&right.name));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].name, first);
+        assert_eq!(found[1].name, second);
+        assert_eq!(found[0].job_id, long_job_id);
+        assert_eq!(found[1].job_id, long_job_id);
+        assert_eq!(
+            found[0].job.as_ref().map(|job| job.job_id.as_str()),
+            Some(long_job_id.as_str())
+        );
+        assert_eq!(
+            found[1].job.as_ref().map(|job| job.job_id.as_str()),
+            Some(long_job_id.as_str())
         );
     }
 }

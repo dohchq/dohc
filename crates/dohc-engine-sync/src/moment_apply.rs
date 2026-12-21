@@ -1855,8 +1855,38 @@ fn holds_earlier_lineage_artifact(
         &payload.object_id,
     )
     .map_err(|_| SyncError::CoordinateDiverged)?;
+    let content_kind =
+        ContentKind::from_wire(payload.payload_after_content_kind.as_deref()).as_str();
+    let candidate_moments: std::collections::HashSet<String> = {
+        let mut moments_stmt = tx
+            .prepare_cached(
+                "SELECT moment_id FROM moments WHERE workspace_id=?1 AND version_id=?2 \
+                 AND object_id=?3 AND operation='write' AND COALESCE(sync_record_only,0)=0 \
+                 AND payload_after_path=?4 AND payload_after_content_kind=?5 \
+                 AND payload_after_blob_sha256=?6 AND moment_id GLOB 'moment-ydoc-apply-*'",
+            )
+            .map_err(SyncError::corrupt)?;
+        moments_stmt
+            .query_map(
+                params![
+                    envelope.workspace_id,
+                    payload.version_id,
+                    payload.object_id,
+                    payload.payload_after_path,
+                    content_kind,
+                    payload.payload_after_blob_sha256
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(SyncError::corrupt)?
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(SyncError::corrupt)?
+    };
+    if candidate_moments.is_empty() {
+        return Ok(false);
+    }
     let mut stmt = tx
-        .prepare(
+        .prepare_cached(
             "SELECT origin_id,origin_seq,json_extract(payload_json,'$.path') FROM replication_log \
          WHERE workspace_id=?1 AND op_kind='ydoc.update' \
            AND json_extract(payload_json,'$.versionId')=?2 \
@@ -1882,17 +1912,9 @@ fn holds_earlier_lineage_artifact(
         )
         .map_err(SyncError::corrupt)?;
     for row in rows {
-        let (origin, seq, path) = row.map_err(SyncError::corrupt)?;
-        let id = crate::ydoc_apply::ydoc_apply_moment_id(&key, &path, &origin, seq);
-        let held: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2 \
-             AND version_id=?3 AND object_id=?4 AND operation='write' AND COALESCE(sync_record_only,0)=0 \
-             AND payload_after_path=?5 AND payload_after_content_kind=?6 AND payload_after_blob_sha256=?7)",
-            params![envelope.workspace_id,id,payload.version_id,payload.object_id,payload.payload_after_path,
-                ContentKind::from_wire(payload.payload_after_content_kind.as_deref()).as_str(),payload.payload_after_blob_sha256],
-            |row| row.get(0),
-        ).map_err(SyncError::corrupt)?;
-        if held {
+        let (origin, seq, logged_path) = row.map_err(SyncError::corrupt)?;
+        let id = crate::ydoc_apply::ydoc_apply_moment_id(&key, &logged_path, &origin, seq);
+        if candidate_moments.contains(&id) {
             return Ok(true);
         }
     }

@@ -254,7 +254,11 @@ pub(crate) fn apply_replication_envelope_in_batch(
     };
     if !matches!(
         route,
-        OwnedRoute::Ydoc | OwnedRoute::LiveAudit | OwnedRoute::Moment | OwnedRoute::RelayRefused
+        OwnedRoute::Chat
+            | OwnedRoute::Ydoc
+            | OwnedRoute::LiveAudit
+            | OwnedRoute::Moment
+            | OwnedRoute::RelayRefused
     ) {
         // Other replicated routes can archive or replace Y.Doc lineages.
         cache.clear();

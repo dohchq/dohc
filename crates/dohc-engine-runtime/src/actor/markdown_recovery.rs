@@ -391,13 +391,23 @@ impl ActorHandle {
             for obligation in pending {
                 let key = &obligation.key;
                 let marker = dohc_engine_collab::read_marker(store, key)?;
-                let head = store.read_with(|conn| conn.query_row(
-                    "SELECT object_id,blob_sha256,binary_sha256 FROM snapshots \
-                     WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
-                    params![workspace, key.version_id, obligation.path],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?)))
-                    .optional().map_err(dohc_engine_storage::StorageError::corrupt_public))?;
+                let head = store.read_with(|conn| {
+                    conn.prepare_cached(
+                        "SELECT object_id,blob_sha256,binary_sha256 FROM snapshots \
+                         WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
+                    )
+                    .and_then(|mut stmt| {
+                        stmt.query_row(params![workspace, key.version_id, obligation.path], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, Option<String>>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                            ))
+                        })
+                        .optional()
+                    })
+                    .map_err(dohc_engine_storage::StorageError::corrupt_public)
+                })?;
                 let resolved = obligation.is_reopen_save() && unwritten_local_seq(store, &obligation)?.is_none();
                 let restore = if resolved { None } else {
                     store.read_with(|conn| dohc_engine_collab::live_update_application::restore_generation(conn, key))?

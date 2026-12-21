@@ -890,7 +890,62 @@ pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
     std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
+    std::sync::Arc<std::sync::Mutex<Option<PreparedPullHydration>>>,
 );
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoreMutationStamp {
+    opening: u64,
+    total_changes: u64,
+    data_version: i64,
+}
+
+fn store_mutation_stamp(store: &EngineStore) -> Result<StoreMutationStamp, RelayError> {
+    let opening = store.opening();
+    let (total_changes, data_version) = store
+        .read_with(|conn| {
+            let data_version: i64 = conn
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .map_err(SyncError::corrupt)?;
+            Ok::<_, SyncError>((conn.total_changes(), data_version))
+        })
+        .map_err(local)?;
+    Ok(StoreMutationStamp {
+        opening,
+        total_changes,
+        data_version,
+    })
+}
+
+struct MissingBlob {
+    sha256: String,
+    kinds: Vec<BlobKind>,
+    constraint: &'static str,
+    limit_bytes: usize,
+}
+
+/// Prepared ordinary pull page and its missing-blob download progress retained
+/// across `RELAY_IO_PENDING` download yields. Invalidated whenever identity,
+/// cursor, token, reference cursor, or queued ops change, and re-probed if any
+/// store mutation occurred while network I/O released the writer.
+struct PreparedPullHydration {
+    workspace_id: String,
+    identity: crate::SyncIdentity,
+    current: Option<RelayCursor>,
+    pull_token: String,
+    reference_after: Option<String>,
+    queued: Vec<ReplicationEnvelope>,
+    ops: Vec<ReplicationEnvelope>,
+    fetched_op_count: usize,
+    cursor: i64,
+    has_more: bool,
+    reference_page: (Vec<WorkReferenceMapping>, Option<String>, bool),
+    repairs: BaseRepairAnswers,
+    blob_refs: BTreeMap<String, BTreeSet<BlobKind>>,
+    pending: Vec<MissingBlob>,
+    next_blob_index: usize,
+    stamp: StoreMutationStamp,
+}
 
 /// A received canvas's recorded Comments that only this request has sent,
 /// as one batch or, with `singly`, one op at a time from the record's start.
@@ -2944,7 +2999,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         for (origin_id, max_seq) in pulled_foreign_max {
             if max_seq > read_pushed_seq(store, workspace_id, &origin_id).map_err(local)? {
-                match write_pushed_seq(
+                match crate::cursor::write_pushed_seq_tracking_backfill(
                     store,
                     workspace_id,
                     &origin_id,
@@ -2953,11 +3008,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     leases,
                     now_ms,
                 )
-                .map_err(local)?
+                .map_err(local)
                 {
-                    TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
-                    TxnOutcome::Crashed { .. } => {
+                    Ok(TxnOutcome::Committed((declined, backfilled))) => {
+                        if backfilled {
+                            cache.clear();
+                        }
+                        sharing_declined.extend(declined);
+                    }
+                    Ok(TxnOutcome::Crashed { .. }) => {
+                        cache.clear();
                         return Err(RelayError::Local("injected-crash".to_owned()));
+                    }
+                    Err(error) => {
+                        cache.clear();
+                        return Err(error);
                     }
                 }
             }
@@ -3096,6 +3161,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
+            self.continuation
+                .5
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
         } else if !self.transport.request_pending()
             && !matches!(&result, Err(RelayError::ValidationPending(_)))
             && self
@@ -3104,6 +3174,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_none()
         {
+            self.continuation
+                .5
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
             self.abandon_fetch_pull(store, workspace_id, faults)?;
         }
         result
@@ -3116,6 +3191,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         workspace_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<bool, RelayError> {
+        self.continuation
+            .5
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let mut fetching = self
             .continuation
             .1
@@ -3194,83 +3274,150 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         };
-        let mut cursor = current.as_ref().map_or(0, |value| value.cursor);
-        let mut fetched = 0_usize;
-        let mut pages = 0_usize;
-        let mut ops = Vec::new();
         let reference_after =
             work_reference_page_after(store, workspace_id, "owner").map_err(reference_error)?;
-        let mut reference_page = (Vec::new(), reference_after.clone(), false);
-        let has_more = loop {
-            let remaining = crate::model::MAX_PULL_OPS_PER_PASS
-                .checked_sub(fetched)
-                .ok_or(RelayError::InvalidResponse)?;
-            let limit = remaining.min(crate::MAX_PULL_OPS);
-            let response = self.transport.pull(PullRequest {
-                include_work_references: pages == 0,
-                reference_after: reference_after.clone(),
-                workspace_id: workspace_id.to_owned(),
-                replication_epoch: identity.replication_epoch.clone(),
-                stream_identity: identity.stream_identity.clone(),
-                cursor,
-                limit,
-            })?;
-            validate_pull_page(&response, workspace_id, cursor)?;
-            if pages == 0 {
-                reference_page = (
-                    response.work_references,
-                    response.next_reference_after,
-                    response.reference_has_more,
+        let cached = self
+            .continuation
+            .5
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .filter(|state| {
+                state.workspace_id == workspace_id
+                    && state.identity == identity
+                    && state.current == current
+                    && state.pull_token == pull_token
+                    && state.reference_after == reference_after
+                    && state.queued == queued
+            });
+        let mut hydration = match cached {
+            Some(mut state) => {
+                // Any external write (same-connection or cross-connection) while
+                // network I/O released the writer could delete or insert a blob;
+                // re-probe the page's refs before continuing downloads.
+                if store_mutation_stamp(store)? != state.stamp {
+                    state.pending = collect_missing_blobs(store, &state.blob_refs)?;
+                    state.next_blob_index = 0;
+                    state.stamp = store_mutation_stamp(store)?;
+                }
+                state
+            }
+            None => {
+                let mut cursor = current.as_ref().map_or(0, |value| value.cursor);
+                let mut fetched = 0_usize;
+                let mut pages = 0_usize;
+                let mut ops = Vec::new();
+                let mut reference_page = (Vec::new(), reference_after.clone(), false);
+                let has_more = loop {
+                    let remaining = crate::model::MAX_PULL_OPS_PER_PASS
+                        .checked_sub(fetched)
+                        .ok_or(RelayError::InvalidResponse)?;
+                    let limit = remaining.min(crate::MAX_PULL_OPS);
+                    let response = self.transport.pull(PullRequest {
+                        include_work_references: pages == 0,
+                        reference_after: reference_after.clone(),
+                        workspace_id: workspace_id.to_owned(),
+                        replication_epoch: identity.replication_epoch.clone(),
+                        stream_identity: identity.stream_identity.clone(),
+                        cursor,
+                        limit,
+                    })?;
+                    validate_pull_page(&response, workspace_id, cursor)?;
+                    if pages == 0 {
+                        reference_page = (
+                            response.work_references,
+                            response.next_reference_after,
+                            response.reference_has_more,
+                        );
+                    }
+                    if response.ops.len() > limit {
+                        return Err(RelayError::InvalidResponse);
+                    }
+                    fetched = fetched
+                        .checked_add(response.ops.len())
+                        .ok_or(RelayError::InvalidResponse)?;
+                    ops.extend(response.ops);
+                    cursor = response.next_cursor;
+                    let has_more = response.has_more;
+                    pages = pages.checked_add(1).ok_or(RelayError::InvalidResponse)?;
+                    if !has_more
+                        || fetched >= crate::model::MAX_PULL_OPS_PER_PASS
+                        || pages >= crate::model::MAX_PULL_PAGES_PER_PASS
+                    {
+                        break has_more;
+                    }
+                };
+
+                let fetched_coordinates: BTreeSet<_> = ops
+                    .iter()
+                    .map(|op| (op.origin_id.clone(), op.origin_seq))
+                    .collect();
+                let fetched_op_count = ops.len();
+                ops.extend(
+                    queued
+                        .iter()
+                        .filter(|op| {
+                            !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq))
+                        })
+                        .cloned(),
                 );
-            }
-            if response.ops.len() > limit {
-                return Err(RelayError::InvalidResponse);
-            }
-            fetched = fetched
-                .checked_add(response.ops.len())
-                .ok_or(RelayError::InvalidResponse)?;
-            ops.extend(response.ops);
-            cursor = response.next_cursor;
-            let has_more = response.has_more;
-            pages = pages.checked_add(1).ok_or(RelayError::InvalidResponse)?;
-            if !has_more
-                || fetched >= crate::model::MAX_PULL_OPS_PER_PASS
-                || pages >= crate::model::MAX_PULL_PAGES_PER_PASS
-            {
-                break has_more;
+                let mut repairs = BaseRepairAnswers::default();
+                self.repair_base_orders(
+                    store,
+                    workspace_id,
+                    &identity,
+                    faults,
+                    &ops,
+                    BaseRepairPhase::Fetch(&mut repairs),
+                )?;
+                let blob_refs = blob_refs_to_apply(store, &ops)?;
+                let pending = collect_missing_blobs(store, &blob_refs)?;
+                let stamp = store_mutation_stamp(store)?;
+                PreparedPullHydration {
+                    workspace_id: workspace_id.to_owned(),
+                    identity: identity.clone(),
+                    current: current.clone(),
+                    pull_token: pull_token.clone(),
+                    reference_after,
+                    queued,
+                    ops,
+                    fetched_op_count,
+                    cursor,
+                    has_more,
+                    reference_page,
+                    repairs,
+                    blob_refs,
+                    pending,
+                    next_blob_index: 0,
+                    stamp,
+                }
             }
         };
-
-        let fetched_coordinates: BTreeSet<_> = ops
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
-        let fetched_op_count = ops.len();
-        ops.extend(
-            queued
-                .iter()
-                .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
-                .cloned(),
-        );
-        let mut repairs = BaseRepairAnswers::default();
-        self.repair_base_orders(
+        if let Err(error) = self.hydrate_missing_blobs_resumable(
             store,
             workspace_id,
             &identity,
+            &mut hydration,
             faults,
-            &ops,
-            BaseRepairPhase::Fetch(&mut repairs),
-        )?;
-        self.hydrate_missing_blobs(store, workspace_id, &identity, &ops, faults)?;
-        ops.truncate(fetched_op_count);
+        ) {
+            if self.transport.request_pending() {
+                *self
+                    .continuation
+                    .5
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hydration);
+            }
+            return Err(error);
+        }
+        hydration.ops.truncate(hydration.fetched_op_count);
         Ok(PreparedOrdinaryPull {
             identity,
             current,
-            ops: std::sync::Mutex::new(ops),
-            cursor,
-            has_more,
-            reference_page,
-            repairs,
+            ops: std::sync::Mutex::new(hydration.ops),
+            cursor: hydration.cursor,
+            has_more: hydration.has_more,
+            reference_page: hydration.reference_page,
+            repairs: hydration.repairs,
             pull_token,
             previous_pull_token,
             apply_began: AtomicBool::new(false),
@@ -4245,13 +4392,20 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             faults,
         ) {
             Ok(drained) => {
+                if !drained.cleared.is_empty() || !drained.holds.is_empty() {
+                    cache.clear();
+                }
                 p.pass.clear_freed(&drained.cleared);
                 drained.holds
             }
             Err(SyncError::ValidationPending(pending)) => {
+                cache.clear();
                 return Ok(Applying::Suspended(pending));
             }
-            Err(error) => return Err(self.local(error)),
+            Err(error) => {
+                cache.clear();
+                return Err(self.local(error));
+            }
         };
         p.pass.replace_drain_holds(
             archived
@@ -4434,15 +4588,25 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         // that document, and one the pass reported for a lineage it frees
         // is cleared.
         if op.op_kind != "ydoc.update" || op.payload["isBaseState"] == true {
-            let drained = crate::ydoc_apply::drain_inactive_ydoc_updates(
+            let drained = match crate::ydoc_apply::drain_inactive_ydoc_updates(
                 store,
                 crate::ydoc_apply::InactiveScope::Workspace(workspace_id),
                 &cache.released_tails(store),
                 &mut p.archived_protected,
                 crate::ydoc_apply::DrainReporting::Durable,
                 faults,
-            )
-            .map_err(|error| self.local(error))?;
+            ) {
+                Ok(drained) => {
+                    if !drained.cleared.is_empty() || !drained.holds.is_empty() {
+                        cache.clear();
+                    }
+                    drained
+                }
+                Err(error) => {
+                    cache.clear();
+                    return Err(self.local(error));
+                }
+            };
             p.pass.clear_freed(&drained.cleared);
         }
         // Retained work replays under the feed it arrived on.
@@ -6344,100 +6508,131 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         ops: &[ReplicationEnvelope],
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
-        struct MissingBlob {
-            sha256: String,
-            kinds: Vec<BlobKind>,
-            constraint: &'static str,
-            limit_bytes: usize,
-        }
-
-        let mut pending = Vec::new();
-        for (sha256, kinds) in blob_refs_to_apply(store, ops)? {
-            let mut missing = Vec::new();
-            for kind in kinds {
-                if local_blob_length(store, &sha256, kind, true)?.is_none() {
-                    missing.push(kind);
-                }
-            }
-            // The loosest ceiling any missing kind allows. An empty `missing`
-            // yields no ceiling and needs no download.
-            let Some((constraint, limit_bytes)) = missing
-                .iter()
-                .copied()
-                .map(blob_ceiling)
-                .max_by_key(|(_, limit_bytes)| *limit_bytes)
-            else {
-                continue;
-            };
-            pending.push(MissingBlob {
-                sha256,
-                kinds: missing,
-                constraint,
-                limit_bytes,
-            });
-        }
-
+        let blob_refs = blob_refs_to_apply(store, ops)?;
+        let pending = collect_missing_blobs(store, &blob_refs)?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
-            let response = self
-                .transport
-                .download_blobs(BlobDownloadBatchRequest {
-                    workspace_id: workspace_id.to_owned(),
-                    replication_epoch: identity.replication_epoch.clone(),
-                    stream_identity: identity.stream_identity.clone(),
-                    blobs: chunk
-                        .iter()
-                        .map(|blob| BlobDownloadSpec {
-                            sha256: blob.sha256.clone(),
-                            limit_bytes: blob.limit_bytes,
-                        })
-                        .collect(),
-                })
-                .map_err(|error| relabel_ceiling(error, first.constraint, first.limit_bytes))?;
-            if response.results.len() != chunk.len() {
-                return Err(RelayError::InvalidResponse);
-            }
+            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, faults)?;
+        }
+        Ok(())
+    }
 
-            for (blob, result) in chunk.iter().zip(response.results) {
-                let response = result
-                    .map_err(|error| relabel_ceiling(error, blob.constraint, blob.limit_bytes))?;
-                // Refuse before hashing and before copying: a transport is not
-                // trusted to bound its own response, and no kind can accept this.
-                if response.bytes.len() > blob.limit_bytes {
-                    return Err(RelayError::BlobTooLarge {
-                        constraint: blob.constraint,
+    fn hydrate_missing_blobs_resumable(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        state: &mut PreparedPullHydration,
+        faults: &dyn FaultInjector,
+    ) -> Result<(), RelayError> {
+        while state.next_blob_index < state.pending.len() {
+            let end = (state.next_blob_index + MAX_BLOB_DOWNLOAD_BATCH).min(state.pending.len());
+            let chunk = &state.pending[state.next_blob_index..end];
+            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, faults)?;
+            state.next_blob_index = end;
+            state.stamp = store_mutation_stamp(store)?;
+        }
+        Ok(())
+    }
+
+    fn hydrate_missing_blob_chunk(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        chunk: &[MissingBlob],
+        faults: &dyn FaultInjector,
+    ) -> Result<(), RelayError> {
+        let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
+        let response = self
+            .transport
+            .download_blobs(BlobDownloadBatchRequest {
+                workspace_id: workspace_id.to_owned(),
+                replication_epoch: identity.replication_epoch.clone(),
+                stream_identity: identity.stream_identity.clone(),
+                blobs: chunk
+                    .iter()
+                    .map(|blob| BlobDownloadSpec {
+                        sha256: blob.sha256.clone(),
                         limit_bytes: blob.limit_bytes,
-                        observed: ObservedBytes::Exact(response.bytes.len()),
-                    });
-                }
-                let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
-                    .map_err(|_| RelayError::BlobInvalid)?;
-                for kind in &blob.kinds {
-                    match verified
-                        .hydrate(store, *kind, faults)
-                        .map_err(|error| match error {
-                            SyncError::BlobInvalid => RelayError::BlobInvalid,
-                            SyncError::BlobTooLarge {
-                                constraint,
-                                limit_bytes,
-                                observed_bytes,
-                            } => RelayError::BlobTooLarge {
-                                constraint,
-                                limit_bytes,
-                                observed: ObservedBytes::Exact(observed_bytes),
-                            },
-                            other => local(other),
-                        })? {
-                        TxnOutcome::Committed(()) => {}
-                        TxnOutcome::Crashed { .. } => {
-                            return Err(RelayError::Local("injected-crash".to_owned()));
-                        }
+                    })
+                    .collect(),
+            })
+            .map_err(|error| relabel_ceiling(error, first.constraint, first.limit_bytes))?;
+        if response.results.len() != chunk.len() {
+            return Err(RelayError::InvalidResponse);
+        }
+
+        for (blob, result) in chunk.iter().zip(response.results) {
+            let response = result
+                .map_err(|error| relabel_ceiling(error, blob.constraint, blob.limit_bytes))?;
+            // Refuse before hashing and before copying: a transport is not
+            // trusted to bound its own response, and no kind can accept this.
+            if response.bytes.len() > blob.limit_bytes {
+                return Err(RelayError::BlobTooLarge {
+                    constraint: blob.constraint,
+                    limit_bytes: blob.limit_bytes,
+                    observed: ObservedBytes::Exact(response.bytes.len()),
+                });
+            }
+            let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
+                .map_err(|_| RelayError::BlobInvalid)?;
+            for kind in &blob.kinds {
+                match verified
+                    .hydrate(store, *kind, faults)
+                    .map_err(|error| match error {
+                        SyncError::BlobInvalid => RelayError::BlobInvalid,
+                        SyncError::BlobTooLarge {
+                            constraint,
+                            limit_bytes,
+                            observed_bytes,
+                        } => RelayError::BlobTooLarge {
+                            constraint,
+                            limit_bytes,
+                            observed: ObservedBytes::Exact(observed_bytes),
+                        },
+                        other => local(other),
+                    })? {
+                    TxnOutcome::Committed(()) => {}
+                    TxnOutcome::Crashed { .. } => {
+                        return Err(RelayError::Local("injected-crash".to_owned()));
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+fn collect_missing_blobs(
+    store: &EngineStore,
+    blob_refs: &BTreeMap<String, BTreeSet<BlobKind>>,
+) -> Result<Vec<MissingBlob>, RelayError> {
+    let mut pending = Vec::new();
+    for (sha256, kinds) in blob_refs {
+        let mut missing = Vec::new();
+        for &kind in kinds {
+            if local_blob_length(store, sha256, kind, true)?.is_none() {
+                missing.push(kind);
+            }
+        }
+        // The loosest ceiling any missing kind allows. An empty `missing`
+        // yields no ceiling and needs no download.
+        let Some((constraint, limit_bytes)) = missing
+            .iter()
+            .copied()
+            .map(blob_ceiling)
+            .max_by_key(|(_, limit_bytes)| *limit_bytes)
+        else {
+            continue;
+        };
+        pending.push(MissingBlob {
+            sha256: sha256.clone(),
+            kinds: missing,
+            constraint,
+            limit_bytes,
+        });
+    }
+    Ok(pending)
 }
 
 /// A transport bounds a blob body without knowing which kind was asked for, so
@@ -6755,19 +6950,17 @@ fn local_blob_length(
     validate_ceiling: bool,
 ) -> Result<Option<usize>, RelayError> {
     let (constraint, limit_bytes) = blob_ceiling(kind);
+    let sql = match kind {
+        BlobKind::Text => "SELECT byte_length FROM blobs WHERE sha256=?1",
+        BlobKind::Binary | BlobKind::Ydoc => "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
+    };
     let stored: Option<i64> = store
         .read_with(|conn| {
-            let table = match kind {
-                BlobKind::Text => "blobs",
-                BlobKind::Binary | BlobKind::Ydoc => "binary_blobs",
-            };
-            conn.query_row(
-                &format!("SELECT byte_length FROM {table} WHERE sha256=?1"),
-                [sha256],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)
+            conn.prepare_cached(sql)
+                .and_then(|mut statement| {
+                    statement.query_row([sha256], |row| row.get(0)).optional()
+                })
+                .map_err(SyncError::corrupt)
         })
         .map_err(local)?;
     let Some(byte_length) = stored else {
@@ -7469,32 +7662,70 @@ fn hosted_scope_documents(scope: &HostedScope) -> Result<BTreeMap<String, String
 }
 
 fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
-    let mut queues = BTreeMap::<String, Vec<ReplicationEnvelope>>::new();
+    let total = ops.len();
+    let mut by_origin = std::collections::HashMap::<String, usize>::new();
+    let mut queues = Vec::<Vec<ReplicationEnvelope>>::new();
     for op in ops {
-        queues.entry(op.origin_id.clone()).or_default().push(op);
+        if let Some(&idx) = by_origin.get(&op.origin_id) {
+            queues[idx].push(op);
+        } else {
+            let idx = queues.len();
+            by_origin.insert(op.origin_id.clone(), idx);
+            queues.push(vec![op]);
+        }
     }
-    for queue in queues.values_mut() {
+    for queue in &mut queues {
         queue.sort_by_key(|op| op.origin_seq);
         queue.reverse();
     }
-    let mut merged = Vec::new();
-    loop {
-        let best = queues
-            .iter()
-            .filter_map(|(origin, queue)| queue.last().map(|op| (origin.clone(), op)))
-            .min_by(|(_, left), (_, right)| {
-                (left.recorded_at_ms, &left.origin_id, left.origin_seq).cmp(&(
-                    right.recorded_at_ms,
-                    &right.origin_id,
-                    right.origin_seq,
+
+    struct OriginHead {
+        op: ReplicationEnvelope,
+        queue_idx: usize,
+    }
+    impl PartialEq for OriginHead {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other) == std::cmp::Ordering::Equal
+        }
+    }
+    impl Eq for OriginHead {}
+    impl PartialOrd for OriginHead {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for OriginHead {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            // BinaryHeap is a max-heap; reverse so the smallest tuple pops first.
+            (
+                other.op.recorded_at_ms,
+                other.op.origin_id.as_str(),
+                other.op.origin_seq,
+                other.queue_idx,
+            )
+                .cmp(&(
+                    self.op.recorded_at_ms,
+                    self.op.origin_id.as_str(),
+                    self.op.origin_seq,
+                    self.queue_idx,
                 ))
-            })
-            .map(|(origin, _)| origin);
-        let Some(origin) = best else {
-            break;
-        };
-        if let Some(op) = queues.get_mut(&origin).and_then(Vec::pop) {
-            merged.push(op);
+        }
+    }
+
+    let mut heap = std::collections::BinaryHeap::with_capacity(queues.len());
+    for (queue_idx, queue) in queues.iter_mut().enumerate() {
+        if let Some(op) = queue.pop() {
+            heap.push(OriginHead { op, queue_idx });
+        }
+    }
+    let mut merged = Vec::with_capacity(total);
+    while let Some(OriginHead { op, queue_idx }) = heap.pop() {
+        merged.push(op);
+        if let Some(next_op) = queues[queue_idx].pop() {
+            heap.push(OriginHead {
+                op: next_op,
+                queue_idx,
+            });
         }
     }
     merged
@@ -10687,5 +10918,316 @@ mod conflict_resolve_blob_ref_tests {
             (state_vector_sha, BTreeSet::from([BlobKind::Ydoc])),
         ]);
         assert_eq!(refs, expected);
+    }
+}
+
+#[cfg(test)]
+mod wave2_relay_tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use dohc_engine_storage::{EngineStore, NoFaults, hex_sha256};
+    use dohc_engine_testkit::{ScratchDir, engine_db_path};
+
+    use super::*;
+
+    fn reference_merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
+        let mut queues = BTreeMap::<String, Vec<ReplicationEnvelope>>::new();
+        for op in ops {
+            queues.entry(op.origin_id.clone()).or_default().push(op);
+        }
+        for queue in queues.values_mut() {
+            queue.sort_by_key(|op| op.origin_seq);
+            queue.reverse();
+        }
+        let mut merged = Vec::new();
+        loop {
+            let best = queues
+                .iter()
+                .filter_map(|(origin, queue)| queue.last().map(|op| (origin.clone(), op)))
+                .min_by(|(_, left), (_, right)| {
+                    (left.recorded_at_ms, &left.origin_id, left.origin_seq).cmp(&(
+                        right.recorded_at_ms,
+                        &right.origin_id,
+                        right.origin_seq,
+                    ))
+                })
+                .map(|(origin, _)| origin);
+            let Some(origin) = best else {
+                break;
+            };
+            if let Some(op) = queues.get_mut(&origin).and_then(Vec::pop) {
+                merged.push(op);
+            }
+        }
+        merged
+    }
+
+    fn test_envelope(
+        origin_id: &str,
+        origin_seq: i64,
+        recorded_at_ms: i64,
+        marker: i64,
+    ) -> ReplicationEnvelope {
+        ReplicationEnvelope {
+            settlement_admission: None,
+            admitted_author_snapshot: None,
+            workspace_id: "ws-merge".to_owned(),
+            origin_id: origin_id.to_owned(),
+            origin_seq,
+            relay_seq: None,
+            op_kind: "chat.message.append".to_owned(),
+            payload: serde_json::json!({ "marker": marker }),
+            recorded_at_ms,
+        }
+    }
+
+    #[test]
+    fn merge_by_origin_heap_matches_reference_including_ties_and_duplicates() {
+        let ops = vec![
+            test_envelope("origin-c", 2, 100, 1),
+            test_envelope("origin-a", 1, 100, 2),
+            test_envelope("origin-b", 0, 100, 3),
+            // Duplicate (origin_id, origin_seq) with distinct markers to prove
+            // stable per-origin sort + reverse ordering matches reference.
+            test_envelope("origin-a", 0, 50, 4),
+            test_envelope("origin-a", 0, 100, 5),
+            test_envelope("origin-c", 0, 100, 6),
+            test_envelope("origin-b", 1, 100, 7),
+            test_envelope("origin-c", 1, 25, 8),
+            test_envelope("origin-d", 5, 100, 9),
+            test_envelope("origin-d", 2, 100, 10),
+        ];
+        let expected = reference_merge_by_origin(ops.clone());
+        let actual = merge_by_origin(ops);
+        assert_eq!(actual, expected);
+    }
+
+    struct SteppingHydrationTransport {
+        ops: Vec<ReplicationEnvelope>,
+        blobs: HashMap<String, Vec<u8>>,
+        pull_calls: AtomicUsize,
+        download_calls: AtomicUsize,
+        pending: AtomicBool,
+        yield_once_per_download: bool,
+    }
+
+    impl RelayTransport for SteppingHydrationTransport {
+        fn request_pending(&self) -> bool {
+            self.pending.load(Ordering::SeqCst)
+        }
+        fn push(&self, _req: PushRequest) -> Result<PushResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn pull(&self, _req: PullRequest) -> Result<PullResponse, RelayError> {
+            self.pull_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(PullResponse {
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops: self.ops.clone(),
+                next_cursor: self.ops.len() as i64,
+                has_more: false,
+            })
+        }
+        fn lookup_log_coordinate(
+            &self,
+            _req: LogCoordinateRequest,
+        ) -> Result<LogCoordinateResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn upload_blob(&self, _req: BlobUploadRequest) -> Result<(), RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn download_blobs(
+            &self,
+            req: BlobDownloadBatchRequest,
+        ) -> Result<BlobDownloadBatchResponse, RelayError> {
+            if self.yield_once_per_download && !self.pending.swap(true, Ordering::SeqCst) {
+                return Err(RelayError::Local("relay-io-pending".to_owned()));
+            }
+            self.pending.store(false, Ordering::SeqCst);
+            self.download_calls.fetch_add(1, Ordering::SeqCst);
+            let results = req
+                .blobs
+                .into_iter()
+                .map(|spec| {
+                    self.blobs
+                        .get(&spec.sha256)
+                        .cloned()
+                        .map(|bytes| BlobDownloadResponse { bytes })
+                        .ok_or(RelayError::BlobMissing)
+                })
+                .collect();
+            Ok(BlobDownloadBatchResponse { results })
+        }
+        fn upload_key_envelope(
+            &self,
+            _req: KeyEnvelopeRequest,
+        ) -> Result<KeyEnvelopeResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn download_key_envelope(
+            &self,
+            _req: KeyEnvelopeDownloadRequest,
+        ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn shared_channel_pull(
+            &self,
+            _req: SharedChannelRequest,
+        ) -> Result<SharedChannelResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_proposal_submit(
+            &self,
+            _req: ShareProposalSubmitRequest,
+        ) -> Result<ShareProposalSubmitResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+        fn share_collection_write(
+            &self,
+            _req: ShareCollectionWriteRequest,
+        ) -> Result<ShareCollectionWriteResponse, RelayError> {
+            Err(RelayError::InvalidResponse)
+        }
+    }
+
+    #[test]
+    fn ordinary_pull_hydration_resumes_and_reprobes_on_external_blob_deletion() {
+        let scratch = ScratchDir::new().unwrap();
+        let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
+        crate::create_claim_identity(
+            &mut store,
+            "ws-hydr",
+            "local-origin",
+            "epoch-1",
+            "stream-1",
+            1,
+            &NoFaults,
+        )
+        .unwrap();
+
+        // 10 binary blobs -> 2 download batches (8 + 2). Pre-seed blob 0 locally
+        // so the initial inventory skips it, then delete blob 0 between turns
+        // to prove StoreMutationStamp forces a re-probe and downloads it.
+        let mut ops = Vec::new();
+        let mut blobs = HashMap::new();
+        let mut shas = Vec::new();
+        for i in 0..10_usize {
+            let body = format!("blob-payload-{i:02}").into_bytes();
+            let sha = hex_sha256(&body);
+            blobs.insert(sha.clone(), body);
+            shas.push(sha.clone());
+            ops.push(ReplicationEnvelope {
+                settlement_admission: None,
+                admitted_author_snapshot: None,
+                workspace_id: "ws-hydr".to_owned(),
+                origin_id: "peer-origin".to_owned(),
+                origin_seq: i as i64,
+                relay_seq: Some((i + 1) as i64),
+                op_kind: "secret.file.put".to_owned(),
+                payload: serde_json::json!({ "ciphertextSha256": sha }),
+                recorded_at_ms: 100 + i as i64,
+            });
+        }
+        store
+            .put_binary_blob(&blobs[&shas[0]])
+            .expect("pre-seed blob 0");
+
+        let continuation = PullContinuation::default();
+        let transport = SteppingHydrationTransport {
+            ops,
+            blobs,
+            pull_calls: AtomicUsize::new(0),
+            download_calls: AtomicUsize::new(0),
+            pending: AtomicBool::new(false),
+            yield_once_per_download: true,
+        };
+        let client = RelaySyncClient::resuming(transport, continuation.clone());
+
+        // Turn 1: fetches pull page, finds 9 missing blobs (1..10), yields on batch 1.
+        let err = client
+            .fetch_pull(&mut store, "ws-hydr", &NoFaults)
+            .unwrap_err();
+        assert!(matches!(err, RelayError::Local(_)), "{err:?}");
+        assert!(
+            !continuation.is_kept(),
+            "fetch hydration slot must not flip apply continuation is_kept()"
+        );
+        assert_eq!(client.transport().pull_calls.load(Ordering::SeqCst), 1);
+
+        // Turn 2: completes batch 1 (8 blobs), then yields on batch 2 (1 blob).
+        let err = client
+            .fetch_pull(&mut store, "ws-hydr", &NoFaults)
+            .unwrap_err();
+        assert!(matches!(err, RelayError::Local(_)), "{err:?}");
+        assert_eq!(
+            client.transport().pull_calls.load(Ordering::SeqCst),
+            1,
+            "resumed fetch must not re-pull pages"
+        );
+        assert_eq!(client.transport().download_calls.load(Ordering::SeqCst), 1);
+
+        // Interleave an external deletion of pre-seeded blob 0 while writer was free.
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&shas[0]])
+                    .map_err(StorageError::persist_public)?;
+                Ok::<_, StorageError>(())
+            })
+            .unwrap();
+
+        // Turn 3+: StoreMutationStamp detects the external delete, re-probes,
+        // and downloads both the deleted blob 0 and remaining blob 9.
+        let mut prepared = None;
+        for _ in 0..4 {
+            match client.fetch_pull(&mut store, "ws-hydr", &NoFaults) {
+                Ok(page) => {
+                    prepared = Some(page);
+                    break;
+                }
+                Err(RelayError::Local(reason)) if reason == "relay-io-pending" => continue,
+                Err(other) => panic!("unexpected fetch error: {other:?}"),
+            }
+        }
+        assert!(prepared.is_some(), "fetch must finish after re-probe");
+        assert_eq!(
+            client.transport().pull_calls.load(Ordering::SeqCst),
+            1,
+            "re-probing blob inventory still reuses cached pull ops"
+        );
+        for sha in &shas {
+            assert!(
+                local_blob_length(&store, sha, BlobKind::Binary, true)
+                    .unwrap()
+                    .is_some(),
+                "every referenced blob including externally deleted {sha} must be present"
+            );
+        }
     }
 }

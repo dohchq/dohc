@@ -91,8 +91,8 @@ pub use versioned::{
 pub use versions::{ActiveVersionSwitch, HistoryPageRead};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
-    YdocOpenState, YdocResyncState, YdocSeedMaterialization, YdocSettleOutcome, YdocSettlement,
-    YdocWriteState,
+    YdocOpenProbe, YdocOpenState, YdocResyncState, YdocSeedMaterialization, YdocSettleOutcome,
+    YdocSettlement, YdocWriteState,
 };
 
 use crate::error::RuntimeError;
@@ -1386,6 +1386,10 @@ fn worker_main(
     let mut links_started = false;
     let mut links = None;
     let mut timer = None;
+    // Start true so if a workspace opens with pre-existing pending obligations
+    // and the first mutating command completes the last one (1 -> 0), recovery
+    // still wakes once to clear reported holds.
+    let mut had_pending_markdown_obligations = true;
     loop {
         // A damaged store gets no background slice either.
         if store_damaged.load(Ordering::Acquire) {
@@ -1553,7 +1557,18 @@ fn worker_main(
             .read_with(|conn| Ok::<_, StorageError>(conn.total_changes()))
             .unwrap_or(0);
         if changes_after != changes_before {
-            markdown_recovery.wake.notify_one();
+            match has_pending_markdown_obligations(&store) {
+                Ok(has_pending) => {
+                    if has_pending || had_pending_markdown_obligations {
+                        markdown_recovery.wake.notify_one();
+                    }
+                    had_pending_markdown_obligations = has_pending;
+                }
+                Err(_) => {
+                    had_pending_markdown_obligations = true;
+                    markdown_recovery.wake.notify_one();
+                }
+            }
         }
         store.request_checkpoint();
         if state.load(Ordering::Acquire) == LifecycleState::RecoveryRequired.as_u8() {
@@ -1569,6 +1584,27 @@ fn worker_main(
     // guarantees on a panic unwind).
     drop(links);
     drop(store);
+}
+
+/// Index-served check for whether any workspace in this store has a pending
+/// Markdown write obligation. Seeking per `versioned_workspaces.workspace_id`
+/// keeps the lookup on the `(workspace_id, completed, obligation_order)` index
+/// rather than scanning historical completed rows.
+pub(super) const PENDING_MARKDOWN_OBLIGATIONS_EXISTS_SQL: &str = "\
+    SELECT EXISTS(\
+        SELECT 1 FROM versioned_workspaces w \
+        WHERE EXISTS(\
+            SELECT 1 FROM markdown_write_obligations o \
+            WHERE o.workspace_id = w.workspace_id AND o.completed = 0\
+        )\
+    )";
+
+pub(super) fn has_pending_markdown_obligations(store: &EngineStore) -> Result<bool, StorageError> {
+    store.read_with(|conn| {
+        conn.prepare_cached(PENDING_MARKDOWN_OBLIGATIONS_EXISTS_SQL)
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)))
+            .map_err(StorageError::corrupt_public)
+    })
 }
 
 async fn wait_for_conversation_retry(
@@ -2033,5 +2069,112 @@ mod saturation_tests {
             WorkspaceActor::spawn_read_only(alias, identity, 1, None, HeldProofLimit::default()),
             Err(RuntimeError::WorkspaceHardlinked)
         ));
+    }
+
+    #[test]
+    fn pending_markdown_obligations_exists_uses_covering_index() {
+        let scratch = ScratchDir::new().expect("scratch");
+        let db = engine_db_path(&scratch).expect("database path");
+        let store = EngineStore::open(&db, 1).expect("open store");
+        let plan: Vec<String> = store
+            .read_with(|conn| {
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "EXPLAIN QUERY PLAN {PENDING_MARKDOWN_OBLIGATIONS_EXISTS_SQL}"
+                    ))
+                    .map_err(StorageError::corrupt_public)?;
+                stmt.query_map([], |row| row.get::<_, String>(3))
+                    .map_err(StorageError::corrupt_public)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(StorageError::corrupt_public)
+            })
+            .expect("explain query plan");
+        assert!(
+            plan.iter()
+                .any(|detail| detail.contains("markdown_write_obligations_pending")),
+            "expected covering index markdown_write_obligations_pending in plan: {plan:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn markdown_recovery_wake_suppresses_when_empty_and_wakes_on_last_completion() {
+        use dohc_engine_collab::DocKey;
+        use dohc_engine_collab::markdown_write_obligations::{
+            self as obligations, Kind, Obligation,
+        };
+        use dohc_engine_domain::{VersionedTextStore, WriteText};
+        use dohc_engine_storage::NoFaults;
+
+        let scratch = ScratchDir::new().expect("scratch");
+        let db = engine_db_path(&scratch).expect("database path");
+        let mut store = EngineStore::open(&db, 1).expect("open store");
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws-wake", "main", 1, &NoFaults)
+            .expect("main version");
+        let owed = Obligation {
+            order: 0,
+            key: DocKey::new("ws-wake", "main", "obj-1").expect("key"),
+            lineage_claim_id: String::new(),
+            operation_id: "op-1".to_owned(),
+            kind: Kind::Session,
+            path: "note.md".to_owned(),
+            retry_inputs: serde_json::json!({}),
+            held_checkpoint_sha256: Some(dohc_engine_storage::hex_sha256(b"cp")),
+            held_head_sha256: None,
+            source_sha256: None,
+            settled_head_sha256: None,
+        };
+        store
+            .write_with(&NoFaults, |tx| obligations::record_in(tx, &owed, 10))
+            .expect("record pending obligation");
+        drop(store);
+
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&db, 20).expect("open actor").actor;
+        let wake = actor.markdown_recovery_wake();
+
+        // First mutating command completes the pre-existing obligation (1 -> 0):
+        // must still wake once so recovery can clear reported holds.
+        actor
+            .complete_markdown_obligation(owed, 21)
+            .await
+            .expect("complete obligation");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), wake.notified())
+                .await
+                .is_ok(),
+            "completing the last pre-existing obligation must wake recovery once"
+        );
+
+        // Subsequent unrelated mutation while 0 obligations are pending (0 -> 0)
+        // must not wake markdown_recovery.
+        actor
+            .versioned_text_write(
+                WriteText {
+                    workspace_id: "ws-wake".to_owned(),
+                    version_id: "main".to_owned(),
+                    object_id: "obj-2".to_owned(),
+                    path: "other.md".to_owned(),
+                    text: "hello\n".to_owned(),
+                    moment_id: "m-other".to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 22,
+                    request_id: None,
+                },
+                Arc::new(NoFaults),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .expect("unrelated write");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(80), wake.notified())
+                .await
+                .is_err(),
+            "unrelated write with zero pending obligations must not wake recovery"
+        );
+        supervisor.close(&db).expect("close supervisor");
     }
 }
