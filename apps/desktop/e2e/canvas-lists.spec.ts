@@ -231,7 +231,7 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     await fields.getByLabel("Option 4", { exact: true }).fill("Wait, hold");
     await button(fields, "Save changes").click();
     await expect(fields).toBeHidden();
-    // Direct-apply adding a temporary column, then remove it through the destructive review dialog.
+    // An unused field comes straight back with Undo. A saved value requires review.
     await settings(calendar, "Fields and names");
     fields = page.getByRole("dialog", { name: "Fields and names" });
     await fields.getByLabel("Name", { exact: true }).fill("Temp");
@@ -239,6 +239,17 @@ test("canvas lists add Status to a calendar and reuse a CLI list in an attached 
     await expect(calendar.getByRole("columnheader").filter({ hasText: "Temp" })).toBeVisible();
     await settings(calendar, "Fields and names");
     fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByLabel("Change", { exact: true }).selectOption("removeField");
+    await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Temp" });
+    await button(fields, "Remove field").click();
+    const temp = calendar.getByRole("columnheader").filter({ hasText: "Temp" });
+    await expect(temp).toHaveCount(0);
+    const removal = page.getByTestId("workspace-shell-notice").filter({ hasText: "Removed Temp" });
+    await button(removal, "Undo").click();
+    await expect(temp).toBeVisible();
+    await editCell(calendar, (await fieldCells(calendar, "Temp")).first(), "Keep this");
+    await expect(await fieldCells(calendar, "Temp")).toHaveText(["Keep this"]);
+    await settings(calendar, "Fields and names");
     await fields.getByLabel("Change", { exact: true }).selectOption("removeField");
     await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Temp" });
     await button(fields, "Remove field").click();

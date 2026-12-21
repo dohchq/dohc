@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sameCursor } from "../datasetCursor";
 import {
   datasetBaseFolder,
   datasetRevisionsPreserveAccess,
@@ -44,7 +45,7 @@ import { writeDatasetTypes } from "../workspaces/datasetTypes";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { datasetOwnerOnlyError } from "./errorWords";
+import { datasetOwnerOnlyError, FieldReviewRequiredError } from "./errorWords";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
@@ -244,6 +245,19 @@ export function createDatasetHandler<
   /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
   callerKey?(caller: Caller): unknown;
 }) {
+  type PrivateField = RemovedField & { datasetPath: string; host: LocalDatasetHost };
+  // One confirmed removal per list for the life of its attachment. Keep
+  // the cursor and field identity, never the preview, records or sources.
+  type Removal = {
+    id: string;
+    field: PrivateField;
+    caller: unknown;
+    scope?: string;
+    credentialGeneration?: number;
+    cursor: LocalDatasetMigrationPreparation["expected"];
+    previousHash: string;
+  };
+  const removals = new WeakMap<AbortSignal, Map<string, Removal>>();
   const migrations = new Map<
     string,
     {
@@ -253,7 +267,7 @@ export function createDatasetHandler<
       scope?: string;
       credentialGeneration?: number;
       review: LocalDatasetMigrationPreparation;
-      unused?: RemovedField & { datasetPath: string; host: LocalDatasetHost };
+      unused?: PrivateField;
       restore?: Record<string, string>;
       clear(): void;
     }
@@ -1132,9 +1146,15 @@ export function createDatasetHandler<
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
               const reviewRequired = () =>
-                new Error("The list or its uses changed. Review this field removal again.");
+                new FieldReviewRequiredError(
+                  "The list or its uses changed. Review this field removal again.",
+                );
               const field = input.onlyIfUnused ? pending.unused : undefined;
-              if (input.onlyIfUnused && !field) throw reviewRequired();
+              if (
+                (input.onlyIfUnused || (pending.unused && pending.review.candidate.restore)) &&
+                !field
+              )
+                throw reviewRequired();
               // Consume before any authority read or SQL, including an uncertain remote reply.
               pending.clear();
               const approval = { ...input, signal: operation.signal };
@@ -1160,7 +1180,14 @@ export function createDatasetHandler<
                       migrationAuthority.assertCurrent();
                       return false;
                     });
-                    if (!unused) throw reviewRequired();
+                    if (
+                      !unused ||
+                      !sameCursor(
+                        pending.review.expected,
+                        host.approvedArtifacts(field.datasetId).cursor,
+                      )
+                    )
+                      throw reviewRequired();
                     return approveLocalDatasetMigration(
                       {
                         ...migrationAuthority,
@@ -1184,6 +1211,21 @@ export function createDatasetHandler<
               }
             });
             migrationAuthority.assertCurrent();
+            const receipts = removals.get(operation.signal);
+            receipts?.delete(candidate.datasetId);
+            if (input.onlyIfUnused && pending.unused && !pending.review.candidate.restore) {
+              const held = receipts ?? new Map<string, Removal>();
+              held.set(candidate.datasetId, {
+                id: input.preparationId,
+                field: pending.unused,
+                caller: key,
+                scope: operation.scope,
+                credentialGeneration,
+                cursor: result.cursor,
+                previousHash: pending.review.previousRevision.revisionSha256,
+              });
+              removals.set(operation.signal, held);
+            }
             dependencies.collectionRulesChanged?.(input.workspaceId, candidate.datasetId);
             return { kind: "migrated" as const, ...result };
           }
@@ -1331,6 +1373,32 @@ export function createDatasetHandler<
             };
           }
           if (input.action === "prepareHistoryRestore") {
+            const unavailable = () =>
+              new FieldReviewRequiredError(
+                "The list changed or Undo expired. Check History before restoring the field.",
+              );
+            const receipts = removals.get(operation.signal);
+            const removed = input.undoRemoval && receipts?.get(input.datasetId);
+            if (input.undoRemoval) {
+              if (
+                !removed ||
+                removed.caller !== key ||
+                removed.id !== input.undoRemoval ||
+                removed.scope !== operation.scope ||
+                removed.credentialGeneration !== credentialGeneration ||
+                removed.cursor.workspaceId !== input.workspaceId ||
+                removed.field.datasetId !== input.datasetId ||
+                request.action !== "prepareHistoryRestore" ||
+                request.datasetPath !== removed.field.datasetPath ||
+                removed.previousHash !== input.targetRevisionSha256 ||
+                removed.cursor.approvedRevisionHash !== input.changedRevisionSha256 ||
+                !privateHome()
+              )
+                throw unavailable();
+              receipts?.delete(input.datasetId);
+              if ((await privateHost(input.datasetId, operation.signal)) !== removed.field.host)
+                throw unavailable();
+            }
             if (!data.historyRevision)
               throw new Error(
                 "Saved Collection rules are unavailable. Update the host and try again.",
@@ -1338,6 +1406,7 @@ export function createDatasetHandler<
             await requireMain();
             const approved = await data.approvedArtifacts(input.datasetId);
             current();
+            if (removed && !sameCursor(removed.cursor, approved.cursor)) throw unavailable();
             if (
               !approved.active ||
               approved.revision.revision !== input.revision ||
@@ -1373,9 +1442,31 @@ export function createDatasetHandler<
                 entry?.revision === latest.headRevision &&
                 entry.schema?.previousRevisionHash === saved.revision.revisionSha256 &&
                 entry.schema.revisionHash === changed.revision.revisionSha256
-              )
-                return await preparedWithBoundApps(await prepareMigration({ undo: saved }));
+              ) {
+                const prepared = await prepareMigration({ undo: saved });
+                if (removed) {
+                  const pending = migrations.get(prepared.preparationId);
+                  if (
+                    !pending ||
+                    !sameCursor(removed.cursor, prepared.expected) ||
+                    prepared.candidate.restore?.revision !== removed.cursor.revision - 1
+                  ) {
+                    pending?.clear();
+                    await migrationAuthority.discardMigrationCandidate({
+                      workspaceId: authorityWorkspaceId,
+                      datasetId: input.datasetId,
+                      candidateId: prepared.candidate.candidateId,
+                      signal: operation.signal,
+                    });
+                    throw unavailable();
+                  }
+                  pending.unused = removed.field;
+                }
+                return await preparedWithBoundApps(prepared);
+              }
             }
+            // A notice must never generate or apply a compensating change.
+            if (removed) throw unavailable();
             const generated = generateDatasetHistoryRestore(approved, saved, changed);
             const expected = describeDatasetRevision({
               definition: generated.definition,

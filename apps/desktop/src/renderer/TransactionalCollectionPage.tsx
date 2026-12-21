@@ -1,3 +1,4 @@
+import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { WidgetViews } from "./canvas/WidgetSettings";
 import type {
@@ -584,6 +585,9 @@ type KeptEdit = { editor: Editor; draft: Record<string, Typed> };
 // A new record in the panel, with changes, that a page held when it closed without asking, as when another file
 // opens in its tab group, by workspace, Collection and table. The page opens it in the panel again.
 const keptEdits = new Map<string, KeptEdit>();
+export function hasKeptRecordDraft(workspaceId: string) {
+  return [...keptEdits.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
+}
 /** Tests start without edits and changes an earlier test's page kept. */
 export function resetKeptCollectionEditsForTests(): void {
   keptEdits.clear();
@@ -1090,6 +1094,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // A new record in the panel, with changes, when the page closes opens again once the page shows its records.
   const keptKey = JSON.stringify([workspaceId, dataset.datasetId, tableId]);
   const restoring = useRef(keptEdits.get(keptKey) ?? null);
+  useFieldRemovalBlocker(() => !!(restoring.current || editor || pendingResources.current.size));
   // The panel's new record's operation, by id in the rules now. Gone, the panel keeps what was typed but can't save it.
   const formOperation =
     (editor &&

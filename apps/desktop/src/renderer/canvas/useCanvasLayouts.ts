@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
+import { useCanvasFieldRemoval } from "../fieldRemoval";
 import { draftFiles } from "../orphanedDraftStorage";
 import { bridge } from "../bridge";
 import {
@@ -118,6 +119,16 @@ export function useCanvasLayouts(
   const copies = useRef(new Map<string, Checkpoint>());
   const stalled = useRef(new Set<string>());
   const unsafe = useRef(new Set<string>());
+  useCanvasFieldRemoval(
+    useWorkspaceSession(),
+    () =>
+      !recoveries.length &&
+      !unavailable.length &&
+      !writers.current.size &&
+      !paused.current.size &&
+      !copies.current.size &&
+      !changing.current.size,
+  );
   const apps = useRef(running);
   useLayoutEffect(() => {
     apps.current = running;

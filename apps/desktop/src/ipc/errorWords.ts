@@ -783,6 +783,14 @@ export function readCollectionsRefusal(error: unknown): CollectionsRefusalRead |
   return kind === undefined ? null : { kind, words: message };
 }
 
+/** Only a guard that stopped the transaction can send the window back to review. */
+export class FieldReviewRequiredError extends Error {
+  override name = "FieldReviewRequiredError";
+}
+export function fieldReviewRequired(error: unknown): boolean {
+  return parse(error).name === "FieldReviewRequiredError";
+}
+
 /** The sentence a field change's records refused it with, or null for any other failure. */
 export function fieldChangeRefusalWords(error: unknown): string | null {
   const { name, message } = parse(error);

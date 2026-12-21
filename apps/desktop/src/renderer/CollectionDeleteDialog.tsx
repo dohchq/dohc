@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, FileDown, Trash2 } from "lucide-react";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
+import { sameCursor } from "../datasetCursor";
 import { Overlay } from "./Overlay";
 import { modalFocusableElements } from "./modalFocus";
 import { DangerButton, GhostButton, SecondaryButton } from "./ui/controls";
@@ -277,15 +278,5 @@ function Delete(props: CollectionDeleteDialogProps) {
         />
       )}
     </>
-  );
-}
-function sameCursor(left: DatasetCursor, right: DatasetCursor) {
-  return (
-    left.workspaceId === right.workspaceId &&
-    left.datasetId === right.datasetId &&
-    left.hostEpoch === right.hostEpoch &&
-    left.approvedRevisionHash === right.approvedRevisionHash &&
-    left.revision === right.revision &&
-    left.digest === right.digest
   );
 }

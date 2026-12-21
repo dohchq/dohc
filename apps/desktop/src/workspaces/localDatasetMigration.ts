@@ -1,3 +1,4 @@
+import { sameCursor } from "../datasetCursor";
 import { createHash, randomUUID } from "node:crypto";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -38,13 +39,6 @@ const allowed = (path: string) =>
   isShareablePath(path) &&
   !isSharedWithMePath(path) &&
   !path.toLowerCase().split("/").includes(".dohc");
-const sameCursor = (a: DatasetCursor, b: DatasetCursor) =>
-  a.workspaceId === b.workspaceId &&
-  a.datasetId === b.datasetId &&
-  a.hostEpoch === b.hostEpoch &&
-  a.approvedRevisionHash === b.approvedRevisionHash &&
-  a.revision === b.revision &&
-  a.digest === b.digest;
 
 interface MigrationAuthority {
   workspaceId: string;

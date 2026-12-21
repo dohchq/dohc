@@ -820,6 +820,75 @@ it("conditionally removes a generated owner-only null column without relaxing ac
   });
 });
 
+async function removedNotes() {
+  const f = await withNotes();
+  const review = await f.remove();
+  const result = await f.apply(review);
+  if (result.kind !== "migrated") throw Error("Expected removal");
+  const undo = {
+    action: "prepareHistoryRestore",
+    datasetPath: "people/dataset.json",
+    expectedDatasetId: id(1),
+    workspaceId: "w",
+    revision: result.revision.revision,
+    revisionSha256: result.revision.revisionSha256,
+    changedRevisionSha256: result.revision.revisionSha256,
+    targetRevisionSha256: review.previousRevision.revisionSha256,
+    undoRemoval: review.preparationId,
+  };
+  const prepareUndo = async () => {
+    const prepared = await f.handler("owner", undo);
+    if (prepared.kind !== "migration-prepared") throw Error("Expected checkpoint restore");
+    return prepared;
+  };
+  const write = () =>
+    f.host.action(call(result.revision, id(6), { values: { [id(4)]: "Book" } }, "new-record"));
+  return { ...f, undo, prepareUndo, write, result, review };
+}
+
+it("restores only the approved removal's exact predecessor once, with its original field ID", async () => {
+  const f = await removedNotes();
+  await expect(f.handler("other", f.undo)).rejects.toThrow();
+  const undo = await f.prepareUndo();
+  expect(undo.candidate.restore?.revision).toBe(f.review.expected.revision);
+  expect(undo.expected).toEqual(f.result.cursor);
+  await expect(f.prepareUndo()).rejects.toThrow();
+  await expect(approve(f, undo)).rejects.toThrow();
+  expect(await f.apply(undo)).toMatchObject({
+    kind: "migrated",
+    revision: { definition: f.added.revision.definition },
+  });
+});
+
+it.each(["before", "during"])(
+  "a record saved %s Undo wins without generating fallback files",
+  async (when) => {
+    const f = await removedNotes();
+    const files = new Map(f.files);
+    const undo = when === "during" ? await f.prepareUndo() : null;
+    await f.write();
+    const current = f.host.approvedArtifacts(id(1)).cursor;
+    await expect(undo ? f.apply(undo) : f.prepareUndo()).rejects.toThrow(/changed|undo/i);
+    expect(f.files).toEqual(files);
+    expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(current);
+  },
+);
+
+it("refuses direct Undo after the caller's credentials change", async () => {
+  const f = await removedNotes();
+  f.changeCredentials();
+  await expect(f.prepareUndo()).rejects.toThrow(/undo/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(f.result.cursor);
+});
+
+it("checks private access and saved drafts again when undoing", async () => {
+  const f = await removedNotes();
+  const undo = await f.prepareUndo();
+  f.policy.drafts = true;
+  await expect(f.apply(undo)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(f.result.cursor);
+});
+
 it("skips unused field checks unless the window requests them", async () => {
   const f = await withNotes();
   const versions = vi.spyOn(f.adapter, "listVersions");
@@ -929,7 +998,7 @@ it("refuses a changed record and a replay without losing the newer value", async
     ),
   );
   const after = f.host.approvedArtifacts(id(1)).cursor;
-  await expect(f.apply(review)).rejects.toThrow(/changed/);
+  await expect(f.apply(review)).rejects.toMatchObject({ name: "FieldReviewRequiredError" });
   await expect(f.apply(review)).rejects.toThrow(/expired/);
   expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(after);
   expect((await f.remove()).unusedField).toBeUndefined();

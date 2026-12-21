@@ -604,6 +604,7 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
           onKeepCollections={busy ? undefined : keep}
           tableId={source.tableId}
           placementView={placementView}
+          directFieldRemoval
           onError={ctx.report}
           onTitle={onTitle}
           onNotice={ctx.notice}
