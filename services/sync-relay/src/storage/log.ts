@@ -792,7 +792,8 @@ export interface ChatPageInput {
 /**
  * A page of the messages in a channel's threads: those whose first create
  * names the channel. With `authorUserId`, only that account's messages, picked
- * before the limit so the page and its cursor hold no one else's.
+ * before the limit, so a page cut at the limit ends at that account's own
+ * message.
  */
 export function fetchChatMessages(
   storage: StorageContext,

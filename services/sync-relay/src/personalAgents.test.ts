@@ -1379,13 +1379,24 @@ describe("a personal agent in a canvas Room", () => {
     fromComputer(f, COMMUNITY, [
       chatChannelCreate("wire-team", { name: "Team" }),
       chatThreadCreate("thread-team", "wire-team"),
+      chatMessageAppend("from-other", "thread-team", "hi", {
+        authorUserId: OTHER,
+        authorDisplayName: "Oli",
+      }),
       chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
       chatThreadCreate("thread-room", ROOM, { lane: "chat" }),
     ]);
     await groupRule(f, "wire-team", "comment");
     await groupRule(f, ROOM, "comment");
     const agent = await signIn(f, { reach: [{ workspaceId: COMMUNITY, level: "comment" }] });
-    await ok(await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: "wire-team" }));
+    // An ordinary Group keeps everyone's messages; only a Room is filtered.
+    expect(
+      ids(
+        (await ok(
+          await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: "wire-team" }),
+        )) as ChatPage,
+      ),
+    ).toEqual(["from-other"]);
     await expectRefused(
       await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: ROOM }),
     );
