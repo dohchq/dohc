@@ -780,7 +780,10 @@ const DATASET_REQUEST_OPTIONS = [
   }),
   DATASET_RULE_OPTIONS.migrationPreviewPage,
   DATASET_RULE_OPTIONS.prepareSchemaChange,
-  DATASET_RULE_OPTIONS.approveMigration,
+  datasetAction({
+    ...DATASET_RULE_OPTIONS.approveMigration.shape,
+    onlyIfUnused: z.literal(true).optional(),
+  }),
   DATASET_RULE_OPTIONS.discardMigration,
   DATASET_RULE_OPTIONS.invoke,
   datasetAction({ ...workspace, action: z.literal("cancelInvoke"), invocationId: identity }),
@@ -894,6 +897,8 @@ export const DatasetMigrationPreparation = z
       .max(256 * 1024),
     expiresAtMs: z.number().int().positive(),
     preservesAccess: z.boolean().optional(),
+    /** The optional field a private list can remove, subject to a fresh check at approval. */
+    unusedField: identity.optional(),
     boundApps: z.array(DatasetBoundApp).max(100).optional(),
     boundAppsIncomplete: z.literal(true).optional(),
     warnings: preparationWarnings,

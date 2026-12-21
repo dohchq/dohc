@@ -1271,6 +1271,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         approvalAgent?: ApprovalAgent | null;
         signal?: AbortSignal;
       },
+      // Host-only conditions that must still hold inside this candidate's journal transaction.
+      beforeCommit?: () => void,
     ): Promise<{ revision: DatasetRevision; cursor: DatasetCursor }> {
       if (!options.supervisor.approveMigration)
         throw new DatasetHostError("invalid", "This host cannot preview Collection changes.");
@@ -1312,6 +1314,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             synchronous(() => options.accountCheckpointStage!(context, allocation));
         },
         account(allocation) {
+          if (beforeCommit) synchronous(beforeCommit);
           const row = db
             .prepare(
               "SELECT revision_json,artifacts_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",

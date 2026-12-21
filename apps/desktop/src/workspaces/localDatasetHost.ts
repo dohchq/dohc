@@ -1440,6 +1440,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     const runApproveMigrationCandidate = (
       input: Parameters<typeof host.approveMigration>[1],
       token?: symbol,
+      beforeCommit?: () => void,
     ) => {
       assertCurrent();
       if (input.workspaceId !== workspaceId)
@@ -1447,7 +1448,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       return tracked(() =>
         trackDatasetOperation(
           input.datasetId,
-          () => host.approveMigration(owner, { ...input, signal: signal(input.signal) }),
+          () =>
+            host.approveMigration(owner, { ...input, signal: signal(input.signal) }, beforeCommit),
           token,
         ),
       ).then(changed);
@@ -1701,6 +1703,32 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           ),
         ).then(changed);
       },
+      /** Even a stale grant or a restorable app can depend on the old field list. */
+      privateList(datasetId: string) {
+        assertCurrent();
+        if (
+          options.collectionsServer?.() ||
+          transfers.status(datasetId) !== null ||
+          intakesFor(datasetId).length ||
+          db
+            .prepare(
+              "SELECT 1 FROM dohc_dataset_imports WHERE workspace_id=? AND dataset_id=? AND phase<>'claimed'",
+            )
+            .get(workspaceId, datasetId)
+        )
+          return false;
+        const page = host.permissions(owner, { workspaceId, datasetId, limit: 1 });
+        if (page.permissions.length || page.nextCursor !== null) return false;
+        return !db
+          .prepare(`SELECT 1 FROM (
+          SELECT dataset_id AS id, candidate FROM local_dataset_apps
+          UNION ALL SELECT resource_id AS id, candidate FROM local_app_history WHERE kind='dataset'
+        ) WHERE id=? OR EXISTS (
+          SELECT 1 FROM json_each(candidate,'$.capabilities')
+          WHERE json_extract(value,'$.kind')='dataset' AND json_extract(value,'$.datasetId')=?
+        ) LIMIT 1`)
+          .get(datasetId, datasetId);
+      },
       withExclusiveDatasets<T>(
         datasetIds: readonly string[],
         callerSignal: AbortSignal | undefined,
@@ -1708,6 +1736,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           approve: (input: Parameters<typeof runApprove>[0]) => ReturnType<typeof runApprove>;
           approveMigrationCandidate: (
             input: Parameters<typeof runApproveMigrationCandidate>[0],
+            beforeCommit?: () => void,
           ) => ReturnType<typeof runApproveMigrationCandidate>;
         }) => Promise<T>,
       ): Promise<T> {
@@ -1744,7 +1773,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             activeSignal.throwIfAborted();
             return await work({
               approve: (input) => runApprove(input, token),
-              approveMigrationCandidate: (input) => runApproveMigrationCandidate(input, token),
+              approveMigrationCandidate: (input, beforeCommit) =>
+                runApproveMigrationCandidate(input, token, beforeCommit),
             });
           } finally {
             for (const datasetId of unique) {

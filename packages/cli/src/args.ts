@@ -2367,6 +2367,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Apply a reviewed migration.",
     notes: [
       "Take revisionSha256 and approvalDigest from the preparation. Approval applies the reviewed result without rerunning the SQL.",
+      "For an owner’s local removal with unusedField, onlyIfUnused: true requires the field to still be unused. Otherwise review the change.",
       agentLabelNote,
     ],
   },
