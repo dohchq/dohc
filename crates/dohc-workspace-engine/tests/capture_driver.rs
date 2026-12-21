@@ -1386,3 +1386,188 @@ async fn measure_initial_capture(measure_typing: bool) {
 use dohc_engine_storage::EngineStore;
 
 use serde_json::json;
+
+/// Flush capture until a pass settles.
+async fn settle(transport: &InProcessTransport<EngineService>, handle: &WorkspaceHandle, id: u64) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut id = id;
+    while call(transport, handle, id, "capture.flush", json!({})).await["settled"] != json!(true) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+}
+
+async fn object_at(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    id: u64,
+    path: &str,
+) -> String {
+    let read = call(
+        transport,
+        handle,
+        id,
+        "versionedText.read",
+        json!({ "versionId": "main", "path": path }),
+    )
+    .await;
+    read["objectId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no file at {path}: {read}"))
+        .to_owned()
+}
+
+/// What History lists for an object, as operation and path.
+async fn history_of(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    id: u64,
+    object: &str,
+) -> Vec<String> {
+    let page = call(
+        transport,
+        handle,
+        id,
+        "moments.list",
+        json!({ "versionId": "main", "objectId": object, "limit": 50, "metadataOnly": true }),
+    )
+    .await;
+    page["moments"]
+        .as_array()
+        .expect("moments")
+        .iter()
+        .map(|moment| {
+            format!(
+                "{} {}",
+                moment["operation"].as_str().unwrap_or_default(),
+                moment["path"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+/// A folder moved and a file renamed outside dohc keep each file and its
+/// History: each new path names the old object, and History shows a rename.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_moved_outside_dohc_keeps_each_files_history() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "notes/plan.md", b"Plan v1\n");
+    write_settled_file(scratch.path(), "notes/todo.md", b"Todo v1\n");
+    write_settled_file(scratch.path(), "solo.md", b"Solo v1\n");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    write_settled_file(scratch.path(), "notes/plan.md", b"Plan v2\n");
+    wait_for_text(&transport, &handle, "notes/plan.md", Some("Plan v2\n")).await;
+    settle(&transport, &handle, 100).await;
+    let plan = object_at(&transport, &handle, 200, "notes/plan.md").await;
+    let todo = object_at(&transport, &handle, 201, "notes/todo.md").await;
+    let solo = object_at(&transport, &handle, 202, "solo.md").await;
+
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("notes"),
+        scratch.path().join("archive/notes"),
+    )
+    .expect("move the folder");
+    std::fs::rename(
+        scratch.path().join("solo.md"),
+        scratch.path().join("solo-renamed.md"),
+    )
+    .expect("rename the file");
+    wait_for_text(&transport, &handle, "notes/plan.md", None).await;
+    wait_for_text(&transport, &handle, "solo.md", None).await;
+    settle(&transport, &handle, 300).await;
+
+    for (path, object) in [
+        ("archive/notes/plan.md", &plan),
+        ("archive/notes/todo.md", &todo),
+        ("solo-renamed.md", &solo),
+    ] {
+        assert_eq!(
+            &object_at(&transport, &handle, 400, path).await,
+            object,
+            "{path}"
+        );
+    }
+    let history = history_of(&transport, &handle, 500, &plan).await;
+    assert!(
+        history.contains(&"rename archive/notes/plan.md".to_owned()),
+        "{history:?}"
+    );
+    assert_eq!(
+        history
+            .iter()
+            .filter(|step| *step == "write notes/plan.md")
+            .count(),
+        2,
+        "both versions kept: {history:?}"
+    );
+    close_workspace(&transport, handle, 600).await;
+}
+
+/// A folder moved while dohc was closed is a move on the next open, and its
+/// files stay tracked at their new paths: an edit made while dohc is closed
+/// again lands on the same file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_moved_while_dohc_was_closed_keeps_each_files_history() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "notes/plan.md", b"Plan v1\n");
+    write_settled_file(scratch.path(), "notes/todo.md", b"Todo v1\n");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    settle(&transport, &handle, 100).await;
+    let plan = object_at(&transport, &handle, 200, "notes/plan.md").await;
+    let todo = object_at(&transport, &handle, 201, "notes/todo.md").await;
+    close_workspace(&transport, handle, 300).await;
+
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("notes"),
+        scratch.path().join("archive/notes"),
+    )
+    .expect("move the folder");
+    let handle = open_workspace(&transport, &scratch, 400).await;
+    wait_until_capture_ready(&transport, &handle, 401).await;
+    settle(&transport, &handle, 500).await;
+    assert_eq!(
+        object_at(&transport, &handle, 600, "archive/notes/plan.md").await,
+        plan
+    );
+    assert_eq!(
+        object_at(&transport, &handle, 601, "archive/notes/todo.md").await,
+        todo
+    );
+    assert_eq!(
+        read_text(&transport, &handle, 602, "notes/plan.md").await,
+        None
+    );
+    close_workspace(&transport, handle, 700).await;
+
+    write_settled_file(scratch.path(), "archive/notes/plan.md", b"Plan v2\n");
+    let handle = open_workspace(&transport, &scratch, 800).await;
+    wait_until_capture_ready(&transport, &handle, 801).await;
+    wait_for_text(
+        &transport,
+        &handle,
+        "archive/notes/plan.md",
+        Some("Plan v2\n"),
+    )
+    .await;
+    assert_eq!(
+        object_at(&transport, &handle, 900, "archive/notes/plan.md").await,
+        plan
+    );
+    let history = history_of(&transport, &handle, 901, &plan).await;
+    assert!(
+        history.contains(&"rename archive/notes/plan.md".to_owned()),
+        "{history:?}"
+    );
+    close_workspace(&transport, handle, 1_000).await;
+}

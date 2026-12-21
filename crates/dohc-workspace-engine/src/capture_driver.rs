@@ -725,6 +725,10 @@ const BASELINE_SETTLE_ATTEMPTS: u32 = 3;
 /// forever. The apply is cancelled at this edge and still drained in place so
 /// its worker, apply gate, and mandatory reconcile acknowledgment stay owned.
 const EARLY_IMPORT_APPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long a plan that found files moved waits before it applies. A save
+/// that renames the old file aside and then writes the new one has written
+/// it by then, so the sink finds the old path back and records no move.
+const MOVE_SECOND_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What one driver tick observed about the files layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3743,6 +3747,16 @@ async fn apply_bound_run_with_handle(
             return ApplyOutcome::FAILED;
         }
     };
+    // The tick holds the apply gate through this wait, so dohc's own file
+    // writes, a version switch and a capture hold wait with it. A cancel
+    // ends it, and the apply then leaves every path for the next pass.
+    if !plan.moves.is_empty() {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            () = tokio::time::sleep(MOVE_SECOND_LOOK) => {}
+        }
+    }
     let apply_actor = actor.clone();
     let apply_root = root.to_path_buf();
     let apply_workspace = workspace_id.to_owned();

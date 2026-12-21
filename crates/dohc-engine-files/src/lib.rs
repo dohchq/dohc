@@ -34,6 +34,7 @@ pub mod hash;
 pub mod identity;
 pub mod materialize;
 pub mod media;
+mod moves;
 pub mod observation;
 pub mod policy;
 pub mod reconcile;

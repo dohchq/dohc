@@ -6,7 +6,8 @@ use std::os::windows::io::AsRawHandle;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    FILE_ID_INFO, FILE_REMOTE_PROTOCOL_INFO, FileIdInfo, FileRemoteProtocolInfo,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
 };
 
 /// The volume serial number and 128-bit file ID of an open file: the same
@@ -31,6 +32,54 @@ pub fn volume_and_file_id(item: &File) -> io::Result<(u64, [u8; 16])> {
     Ok((id.VolumeSerialNumber, id.FileId.Identifier))
 }
 
+/// Whether the volume `item` is on keeps each file's ID through a rename
+/// and gives no other file that ID: a local NTFS or ReFS volume. A FAT or
+/// exFAT volume, or a network share, does not count.
+pub fn keeps_file_ids(item: &File) -> io::Result<bool> {
+    let handle = item.as_raw_handle() as HANDLE;
+    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: The handle is open and the output is writable for this
+    // synchronous call, which retains neither. Only an item on a network
+    // share has a remote protocol.
+    #[allow(unsafe_code)]
+    let on_share = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileRemoteProtocolInfo,
+            std::ptr::from_mut(&mut remote).cast(),
+            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        )
+    } != 0;
+    if on_share {
+        return Ok(false);
+    }
+    // The longest name Windows gives a file system, with its terminator.
+    let mut name = [0u16; 261];
+    // SAFETY: As above. Windows writes at most `name.len()` characters.
+    #[allow(unsafe_code)]
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    let name = String::from_utf16_lossy(&name[..length]);
+    Ok(matches!(name.as_str(), "NTFS" | "ReFS"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +102,14 @@ mod tests {
         let copied = volume_and_file_id(&File::open(&copy).unwrap()).unwrap();
         assert_eq!(copied.0, before.0);
         assert_ne!(copied.1, before.1);
+    }
+
+    /// The test hosts keep their temporary folders on NTFS or ReFS.
+    #[test]
+    fn a_local_ntfs_or_refs_volume_keeps_file_ids() {
+        let scratch = ScratchDir::new_named("windows-file-id-volume").unwrap();
+        let note = scratch.path().join("note.txt");
+        std::fs::write(&note, b"bytes").unwrap();
+        assert!(keeps_file_ids(&File::open(&note).unwrap()).unwrap());
     }
 }

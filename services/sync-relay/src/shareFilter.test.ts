@@ -993,3 +993,54 @@ describe("a new page under Edit", () => {
     expect(filterCollectionWriteForShare(member, [page("trip/packing/item.md")])).toEqual(REFUSED);
   });
 });
+
+describe("a rename capture recorded", () => {
+  // Capture records a file moved outside dohc as a rename with its own
+  // origin. Nothing in the relay reads a moment's origin, so it is served as
+  // a rename made in dohc is: within a shared folder as a rename, and into
+  // one not at all, so no recipient learns the path it came from.
+  const rename = (origin: string, from: string, to: string) =>
+    momentPayload({
+      operation: "rename",
+      path: to,
+      payloadBeforePath: from,
+      payloadBeforeBlobSha256: "a".repeat(64),
+      payloadAfterPath: to,
+      metadata: { origin, correlationId: "capture-pass-1" },
+    });
+
+  it("is served as the same rename made in dohc", () => {
+    for (const selector of [pathShare, memberAt("view"), memberAt("edit")]) {
+      for (const [from, to] of [
+        ["docs/a.md", "docs/archive/a.md"],
+        ["private/a.md", "docs/a.md"],
+      ] as const) {
+        expect(
+          filterOpForShare(selector, "moment.append", rename("capture", from, to)),
+          `${JSON.stringify(selector)} ${from}`,
+        ).toEqual(filterOpForShare(selector, "moment.append", rename("user", from, to)));
+      }
+    }
+  });
+
+  it("reaches a link within the shared folder and never names a path outside it", () => {
+    const within = filterOpForShare(
+      pathShare,
+      "moment.append",
+      rename("capture", "docs/a.md", "docs/archive/a.md"),
+    );
+    expect(within.allowed).toBe(true);
+    if (within.allowed) {
+      expect(within.payload).toMatchObject({
+        operation: "rename",
+        payloadBeforePath: "docs/a.md",
+        payloadAfterPath: "docs/archive/a.md",
+        metadata: { origin: "sync" },
+      });
+      expect(JSON.stringify(within.payload)).not.toContain("capture-pass-1");
+    }
+    expect(
+      filterOpForShare(pathShare, "moment.append", rename("capture", "private/a.md", "docs/a.md")),
+    ).toEqual({ allowed: false });
+  });
+});

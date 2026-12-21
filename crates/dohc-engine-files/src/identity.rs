@@ -152,6 +152,81 @@ impl FileIdentity {
             born_ns,
         })
     }
+
+    /// The volume or device the file is on.
+    pub(crate) fn volume(&self) -> u64 {
+        match self {
+            FileIdentity::Windows { volume, .. } => *volume,
+            FileIdentity::Unix { device, .. } => *device,
+        }
+    }
+
+    /// The volume the folder `root` is on, when identities there tell a
+    /// moved file from any other file: a local volume whose file system
+    /// keeps a file's identity through a rename. `None` on FAT, exFAT,
+    /// network shares and every file system not known to keep them.
+    pub(crate) fn move_volume(root: &std::path::Path) -> Option<u64> {
+        let volume = Self::of_dir(root)?.volume();
+        keeps_identities(root).then_some(volume)
+    }
+}
+
+/// How many names an open file has. `None` when the system cannot say.
+pub(crate) fn link_count(file: &std::fs::File) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        winapi_util::file::information(file)
+            .ok()
+            .map(|info| info.number_of_links())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().ok().map(|metadata| metadata.nlink())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn keeps_identities(root: &std::path::Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(root)
+        .and_then(|folder| dohc_windows_files::keeps_file_ids(&folder))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn keeps_identities(root: &std::path::Path) -> bool {
+    // ext4, btrfs, XFS and tmpfs, by their magic numbers.
+    const KEEPS: [u32; 4] = [0xef53, 0x9123_683e, 0x5846_5342, 0x0102_1994];
+    rustix::fs::statfs(root).is_ok_and(|stat| KEEPS.contains(&(stat.f_type as u32)))
+}
+
+#[cfg(target_os = "macos")]
+fn keeps_identities(root: &std::path::Path) -> bool {
+    const MNT_LOCAL: u32 = 0x1000;
+    rustix::fs::statfs(root).is_ok_and(|stat| {
+        let name: Vec<u8> = stat
+            .f_fstypename
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        stat.f_flags & MNT_LOCAL != 0 && matches!(name.as_slice(), b"apfs" | b"hfs")
+    })
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn keeps_identities(_root: &std::path::Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -255,5 +330,23 @@ mod tests {
                 assert_eq!(FileIdentity::of_regular_file(&unresolved), None);
             }
         }
+    }
+
+    /// The test hosts keep their temporary folders on a file system whose
+    /// identities capture pairs moves by, and a second name for a file
+    /// shows in its link count.
+    #[test]
+    fn the_test_hosts_pair_moves_and_count_a_files_names() {
+        let scratch = ScratchDir::new_named("file-identity-volume").unwrap();
+        let note = scratch.path().join("note.md");
+        std::fs::write(&note, b"note").unwrap();
+        let volume = FileIdentity::move_volume(scratch.path()).expect("a volume that pairs moves");
+        assert_eq!(
+            identity(&note).map(|identity| identity.volume()),
+            Some(volume)
+        );
+        assert_eq!(link_count(&std::fs::File::open(&note).unwrap()), Some(1));
+        std::fs::hard_link(&note, scratch.path().join("second.md")).unwrap();
+        assert_eq!(link_count(&std::fs::File::open(&note).unwrap()), Some(2));
     }
 }

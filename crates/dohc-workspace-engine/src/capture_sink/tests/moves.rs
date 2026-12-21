@@ -1,12 +1,18 @@
 use super::*;
 
-fn pair(from: &str, to: &str, seen: &[u8]) -> MovePair {
+/// The pair a scan would plan for the file now at `to`, which held `seen`
+/// when capture last saw it at `from`.
+fn pair(root: &Path, from: &str, to: &str, seen: &[u8]) -> MovePair {
+    let file = std::fs::File::open(root.join(to)).expect("open the moved file");
+    let metadata = file.metadata().expect("its metadata");
     MovePair {
         from: from.to_owned(),
         to: to.to_owned(),
         size: seen.len() as u64,
         sha256: hex_sha256(seen),
         media_type: "text/markdown".to_owned(),
+        file_identity: FileIdentity::of_file(&file).expect("an identity"),
+        mtime_ms: dohc_engine_files::hash::mtime_ms(&metadata),
     }
 }
 
@@ -42,7 +48,12 @@ fn a_move_capture_saw_keeps_the_file_and_its_history() {
     .expect("move the file");
 
     assert_eq!(
-        sink.move_seen(&pair("notes/a.md", "archive/a.md", b"alpha")),
+        sink.move_seen(&pair(
+            scratch.path(),
+            "notes/a.md",
+            "archive/a.md",
+            b"alpha"
+        )),
         MoveOutcome {
             to: Ok(IngestOutcome::Captured {
                 size: 5,
@@ -69,7 +80,12 @@ fn a_move_that_changed_the_bytes_is_an_add_and_a_delete() {
     std::fs::remove_file(scratch.path().join("notes/a.md")).expect("delete");
     write_file(scratch.path(), "archive/a.md", b"alpha, edited");
 
-    let outcome = sink.move_seen(&pair("notes/a.md", "archive/a.md", b"alpha"));
+    let outcome = sink.move_seen(&pair(
+        scratch.path(),
+        "notes/a.md",
+        "archive/a.md",
+        b"alpha",
+    ));
     assert_eq!(
         outcome.to,
         Ok(IngestOutcome::Captured {
@@ -94,7 +110,12 @@ fn a_copy_is_not_a_move() {
     let object = captured(&scratch, &mut sink, &db);
     write_file(scratch.path(), "archive/a.md", b"alpha");
 
-    let outcome = sink.move_seen(&pair("notes/a.md", "archive/a.md", b"alpha"));
+    let outcome = sink.move_seen(&pair(
+        scratch.path(),
+        "notes/a.md",
+        "archive/a.md",
+        b"alpha",
+    ));
     assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
     assert!(outcome.from.is_err(), "the original is still there");
 
@@ -103,4 +124,75 @@ fn a_copy_is_not_a_move() {
     assert_eq!(object_at(&db, "notes/a.md"), Some(object.clone()));
     let copy = object_at(&db, "archive/a.md").expect("copied file");
     assert_ne!(copy, object, "the copy is a new file");
+}
+
+/// The file at the new path is no longer the one the scan found there, as
+/// after a save that wrote the same bytes to a new file. History keeps the
+/// old file's record apart from the new one.
+#[test]
+fn a_new_file_with_the_same_bytes_is_not_a_move() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let object = captured(&scratch, &mut sink, &db);
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("notes/a.md"),
+        scratch.path().join("archive/a.md"),
+    )
+    .expect("move the file");
+    let seen = pair(scratch.path(), "notes/a.md", "archive/a.md", b"alpha");
+    let moved = scratch.path().join("archive/a.md");
+    let mtime = std::fs::metadata(&moved)
+        .and_then(|meta| meta.modified())
+        .expect("mtime");
+    std::fs::remove_file(&moved).expect("delete");
+    // Linux may give the new file the freed inode, born in the same tick
+    // of an older kernel's clock unless this waits one out.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    write_file(scratch.path(), "archive/a.md", b"alpha");
+    std::fs::File::options()
+        .write(true)
+        .open(&moved)
+        .and_then(|file| file.set_modified(mtime))
+        .expect("keep the mtime");
+
+    let outcome = sink.move_seen(&seen);
+    assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    let added = object_at(&db, "archive/a.md").expect("added file");
+    assert_ne!(added, object, "a new file");
+    assert_eq!(object_at(&db, "notes/a.md"), None);
+}
+
+/// A file that has another name too is not taken for a move.
+#[test]
+fn a_file_with_a_second_name_is_not_a_move() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let object = captured(&scratch, &mut sink, &db);
+    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
+    std::fs::rename(
+        scratch.path().join("notes/a.md"),
+        scratch.path().join("archive/a.md"),
+    )
+    .expect("move the file");
+    let seen = pair(scratch.path(), "notes/a.md", "archive/a.md", b"alpha");
+    std::fs::hard_link(
+        scratch.path().join("archive/a.md"),
+        scratch.path().join("archive/b.md"),
+    )
+    .expect("a second name");
+
+    let outcome = sink.move_seen(&seen);
+    assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
+
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_ne!(object_at(&db, "archive/a.md"), Some(object));
 }

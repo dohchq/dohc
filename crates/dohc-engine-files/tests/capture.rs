@@ -2,9 +2,10 @@ use crate::common;
 
 use common::Scratch;
 use dohc_engine_files::{
-    BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, FilesError,
-    IngestOutcome, IngestReason, MoveOutcome, MovePair, ReconcileController, ReconcileRun,
-    RetireOutcome, ScanBounds, Scanner, apply_reconcile_plan_cancellable, apply_then_ack,
+    BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, FileIdentity,
+    FilesError, IngestOutcome, IngestReason, MoveOutcome, MovePair, ReconcileController,
+    ReconcileRun, RetireOutcome, ScanBounds, Scanner, apply_reconcile_plan_cancellable,
+    apply_then_ack,
 };
 use dohc_engine_storage::NoFaults;
 use std::collections::{BTreeMap, BTreeSet};
@@ -458,6 +459,12 @@ fn a_move_a_sink_cannot_record_is_an_add_and_a_delete() {
         size: 5,
         sha256: "seen".to_owned(),
         media_type: "text/markdown".to_owned(),
+        file_identity: FileIdentity::Unix {
+            device: 1,
+            inode: 1,
+            born_ns: 1,
+        },
+        mtime_ms: 1,
     };
     let mut sink = IdempotentSink::default();
     sink.content.insert(pair.from.clone(), "seen".to_owned());

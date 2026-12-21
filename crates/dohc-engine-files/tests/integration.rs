@@ -12,6 +12,8 @@ mod effective_policy;
 mod materialization_metadata;
 #[path = "materialization_retention.rs"]
 mod materialization_retention;
+#[path = "moves.rs"]
+mod moves;
 #[path = "reconcile.rs"]
 mod reconcile;
 #[path = "scan.rs"]

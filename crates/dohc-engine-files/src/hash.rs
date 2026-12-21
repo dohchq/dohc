@@ -501,7 +501,7 @@ fn post_hash_identity_matches(
 /// platform cannot supply it or the time predates the epoch. A zero mtime is
 /// "no observation": it never authorizes hash reuse, so the fallback fails
 /// safe toward hashing.
-pub(crate) fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
+pub fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
     metadata
         .modified()
         .ok()

@@ -751,6 +751,22 @@ impl StoreCaptureSink {
     /// privilege; identity-by-handle needs APIs std does not expose) —
     /// candidate hardening for the composition driver.
     fn read_current(&self, path: &str, media_type: &str) -> Result<CurrentContent, CaptureError> {
+        self.read_current_of(path, media_type, None)
+    }
+
+    /// [`Self::read_current`] of a move's new path. It reads as absent once
+    /// the path names another file than the one the scan found there, or
+    /// that file changed.
+    fn read_moved(&self, pair: &MovePair) -> Result<CurrentContent, CaptureError> {
+        self.read_current_of(&pair.to, &pair.media_type, Some(pair))
+    }
+
+    fn read_current_of(
+        &self,
+        path: &str,
+        media_type: &str,
+        moved: Option<&MovePair>,
+    ) -> Result<CurrentContent, CaptureError> {
         match self.path_containment(path) {
             Containment::Contained => {}
             Containment::Absent => return Ok(CurrentContent::Absent),
@@ -762,6 +778,7 @@ impl StoreCaptureSink {
             &captured_root.canonical_path,
             path,
             media_type,
+            moved,
         )?;
         captured_root
             .still_names(&self.shadow_root)
@@ -1311,8 +1328,9 @@ impl StoreCaptureSink {
     }
 
     /// Record `pair` as a rename when History keeps the file by it: the
-    /// policy tracks both paths, the old one is gone, and the new one holds
-    /// the bytes capture last saw at the old one. The actor checks the paths,
+    /// policy tracks both paths, the old one is gone, and the new one is
+    /// still the file the scan found there, with the bytes capture last saw
+    /// at the old one and no other name. The actor checks the paths,
     /// the store and live documents. `Ok(false)` when nothing was recorded.
     /// A caller pairs only paths capture tracks as plain files, so this never
     /// reads a secret; the actor refuses any other path.
@@ -1331,7 +1349,7 @@ impl StoreCaptureSink {
             }
             Containment::Escaped => return Ok(false),
         }
-        let (content_kind, sha256) = match self.read_current(&pair.to, &pair.media_type)? {
+        let (content_kind, sha256) = match self.read_moved(pair)? {
             CurrentContent::Text(text) => ("text", hex_sha256(text.as_bytes())),
             CurrentContent::Binary(bytes) => ("binary", hex_sha256(&bytes)),
             CurrentContent::Absent | CurrentContent::NonOwnable => return Ok(false),
@@ -2129,8 +2147,13 @@ fn read_current_with_canonical_root(
     }
     match path_containment_with_root(root, path, || Ok(captured_root.canonical_path.as_path())) {
         Containment::Contained => {
-            let content =
-                read_contained_current(root, &captured_root.canonical_path, path, media_type)?;
+            let content = read_contained_current(
+                root,
+                &captured_root.canonical_path,
+                path,
+                media_type,
+                None,
+            )?;
             captured_root
                 .still_names(root)
                 .then_some(content)
@@ -2149,6 +2172,7 @@ fn read_contained_current(
     canonical_root: &Path,
     path: &str,
     media_type: &str,
+    moved: Option<&MovePair>,
 ) -> Result<CurrentContent, CaptureError> {
     let absolute = root.join(path);
     // Advisory lstat mirror of the TS refusal (symlink leaf and non-file
@@ -2172,6 +2196,11 @@ fn read_contained_current(
     let metadata = file.metadata().map_err(|_| READ_FAILED)?;
     if !metadata.file_type().is_file() {
         return Ok(CurrentContent::NonOwnable);
+    }
+    // The bytes below are read through the handle checked here, so the file
+    // cannot be swapped between the check and the read.
+    if moved.is_some_and(|pair| !pair.still_names(&file)) {
+        return Ok(CurrentContent::Absent);
     }
     // Between the capture cap and the SCAN cap (64 MiB) the scanner still
     // lists the file, so a grow-past-capture-cap lands here and retires.
