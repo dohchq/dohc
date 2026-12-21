@@ -5,7 +5,10 @@ import { randomUUID } from "expo-crypto";
 import { usePreventRemove } from "expo-router";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import {
+  KeyboardAwareScrollView,
+  type KeyboardAwareScrollViewRef,
+} from "react-native-keyboard-controller";
 import { useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
 import { askDiscardEdits, confirm } from "../confirm";
@@ -57,6 +60,7 @@ export function useListChanges(
   );
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const scroll = useRef<KeyboardAwareScrollViewRef>(null);
   const active = useRef<AbortController | null>(null);
   const tableResult =
     typeof result === "object" && result?.kind === "records" && result.page?.status === "ready"
@@ -172,6 +176,7 @@ export function useListChanges(
   const editor =
     editing && result !== null ? (
       <KeyboardAwareScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ padding: 20, gap: 16 }}
@@ -181,11 +186,6 @@ export function useListChanges(
         ) : draft && !valid ? (
           <Text style={{ color: theme.danger }}>{fields.rulesChanged}</Text>
         ) : null}
-        {problem && (
-          <Text accessibilityRole="alert" style={{ color: theme.danger }}>
-            {problem}
-          </Text>
-        )}
         {pending ? (
           <Text accessibilityRole="alert" style={{ color: theme.ink }}>
             {busy ? fields.saving : words.pendingListChange}
@@ -207,6 +207,7 @@ export function useListChanges(
                   )}
                   <FieldInput
                     field={field}
+                    maxTextHeight={144}
                     draft={form.drafts[field.fieldId]!}
                     onChange={change}
                     error={issues?.[i]}
@@ -217,6 +218,15 @@ export function useListChanges(
             })}
           </>
         ) : null}
+        {problem && (
+          <Text
+            accessibilityRole="alert"
+            style={{ color: theme.danger }}
+            onLayout={() => scroll.current?.scrollToEnd({ animated: false })}
+          >
+            {problem}
+          </Text>
+        )}
         {!busy && (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
             {valid && pending ? (
