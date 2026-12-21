@@ -1227,9 +1227,8 @@ describe("persistent feed watermark and batched stale writes", () => {
       const wrappedCache: typeof second.cache = {
         ...second.cache,
         hydrate: (s, viewId) => {
-          const inner = originalHydrate(s, viewId);
-          if (!inner) return null;
-          return gate.promise.then(() => inner);
+          if (!second.cache.hasLazy?.(s, viewId)) return null;
+          return gate.promise.then(() => originalHydrate(s, viewId));
         },
       };
 
@@ -1239,6 +1238,8 @@ describe("persistent feed watermark and batched stale writes", () => {
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
       await vi.waitFor(() => expect(data.state(views.page("a.md")).failures).toBe(1));
       expect(docCalls).toBe(1);
+      expect(data.state(views.page("a.md")).value).toBeNull();
+      expect(second.cache.get(scope, "page:a.md")).toBeUndefined();
 
       // Hydration now finishes after the network read already failed -> publishes cached fallback with error intact.
       gate.resolve();
