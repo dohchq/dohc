@@ -24,16 +24,31 @@ export interface SavedViewMeta {
   readonly prefetched?: boolean;
 }
 
-/** Two-tier cold restore: eager listing views plus metadata for on-demand views. */
+/** Two-tier cold restore: eager listing views plus metadata for on-demand views, and optional feed watermark. */
 export interface ScopeRestore {
   readonly views: readonly SavedView[];
   readonly lazy: readonly SavedViewMeta[];
+  /** Persisted workspace feed watermark, or null when absent or invalid. */
+  readonly watermark?: string | null;
+  /** False when SQLite failed to read the scope transiently (disk rows may remain untracked). */
+  readonly ok?: boolean;
 }
 
-/** One incremental write batch: dirty views to upsert and unloaded view IDs to mark stale. */
+/** One view read from cache.db, distinguishing absent/corrupt rows from transient SQLite read failures. */
+export type ViewReadResult =
+  | { readonly status: "found"; readonly view: SavedView }
+  | { readonly status: "missing" }
+  | { readonly status: "corrupt" }
+  | { readonly status: "error" };
+
+/** One incremental write batch: dirty views to upsert, unloaded view IDs to mark stale, and optional feed watermark. */
 export interface DirtyWrite {
   readonly views: readonly SavedView[];
   readonly staleIds?: readonly string[];
+  /** `undefined` leaves the watermark unchanged; a string upserts it atomically; `null` deletes it. */
+  readonly watermark?: string | null;
+  /** Runs when the write transaction fails or rolls back so the caller can restore drained dirty state. */
+  readonly onRollback?: () => void;
 }
 
 export interface CacheRows {
@@ -41,18 +56,20 @@ export interface CacheRows {
   readListings(scope: string): Promise<ScopeRestore>;
   /** One view's full row by primary key, with no write transaction. */
   readView(scope: string, viewId: string): Promise<SavedView | null>;
+  /** One view's full row by primary key, distinguishing absent/corrupt rows from transient read errors. */
+  readViewChecked?(scope: string, viewId: string): Promise<ViewReadResult>;
   /** Saves only changed views (and stale flags for unloaded views) soon. */
   write(scope: string, dirty: () => DirtyWrite): void;
   /** Fires after a committed write transaction updates `viewId` in cache.db. */
   onViewWritten?(viewId: string, listener: () => void): () => void;
   /** Saves now every scope that waits to be saved. */
   flush(): Promise<void>;
-  /** Deletes the scope's views, and drops a write of them that hasn't landed. */
-  remove(scope: string): Promise<void>;
-  /** Deletes cache.db, and drops every write that hasn't landed. */
-  removeAll(): Promise<void>;
+  /** Deletes the scope's views, and drops a write of them that hasn't landed. Resolves false when deletion failed. */
+  remove(scope: string): Promise<boolean | void>;
+  /** Deletes cache.db, and drops every write that hasn't landed. Resolves false when deletion failed. */
+  removeAll(): Promise<boolean | void>;
   /** Deletes every scope's views but those of `scopes`, and drops the others' writes that haven't landed. */
-  keep(scopes: readonly string[]): Promise<void>;
+  keep(scopes: readonly string[]): Promise<boolean | void>;
   /** The workspace list, or the chosen workspace, last saved for the account `scope`, unchecked, or null. */
   readList(scope: string): Promise<unknown>;
   /** Saves the account's workspace list, or its chosen workspace, now. Resolves false when the write failed. */
@@ -64,6 +81,10 @@ export const WRITE_MAX_DELAY_MS = 5000;
 export const WRITE_INTERVAL_MS = 30_000;
 export const SCOPE_MAX_BYTES = 10 * 1024 * 1024;
 export const TOTAL_MAX_BYTES = 25 * 1024 * 1024;
+
+const WATERMARK_PREFIX = "watermark:";
+const WATERMARK_END = "watermark;";
+const watermarkKey = (scope: string) => `${WATERMARK_PREFIX}${scope}`;
 
 const LISTING_VIEW_IDS: ReadonlySet<string> = new Set([
   "files",
@@ -104,6 +125,7 @@ export function createCacheRows(
   const pending = new Map<string, PendingJob>();
   const writeListeners = new Map<string, Set<() => void>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let timerDue: number | null = null;
   const known = new WeakMap<object, Part>();
   /**
    * Each scope's views as cache.db holds them, once a save has read the scope this run. Transaction bodies change it in
@@ -139,7 +161,6 @@ export function createCacheRows(
     last = ok.then(() => undefined);
     return ok;
   };
-  const change = (body: (sql: Sql) => Promise<unknown>) => runChange(body).then(() => undefined);
 
   /** The scope's views, read from cache.db on the scope's first save this run. */
   async function storedViews(sql: Sql, scope: string): Promise<Map<string, StoredView>> {
@@ -199,6 +220,7 @@ export function createCacheRows(
     }
     if (views.size === 0) {
       await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+      await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
     } else {
       await sql.run(
         `INSERT INTO scopes (scope, used_at, bytes) VALUES (?, ?, ?)
@@ -217,6 +239,7 @@ export function createCacheRows(
         const scope = String(row.scope);
         await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
         await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+        await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
         stored.delete(scope);
       }
     }
@@ -224,11 +247,24 @@ export function createCacheRows(
 
   /** Sets the timer for the next scope that's due. */
   function arm() {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
-    if (pending.size === 0) return;
+    if (pending.size === 0) {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      timerDue = null;
+      return;
+    }
     const next = Math.min(...[...pending.values()].map((waiting) => waiting.due));
-    timer = setTimeout(() => void save(false), Math.max(0, next - now()));
+    if (timer !== null && timerDue === next) return;
+    if (timer !== null) clearTimeout(timer);
+    timerDue = next;
+    timer = setTimeout(
+      () => {
+        timer = null;
+        timerDue = null;
+        void save(false);
+      },
+      Math.max(0, next - now()),
+    );
   }
 
   function schedule(scope: string, make: (first: number, due: number) => PendingJob) {
@@ -274,15 +310,22 @@ export function createCacheRows(
     // A batch of none waits behind the changes before it, without opening cache.db.
     if (batch.length === 0) return last;
     const committed = new Set<string>();
-    return change(async (sql) => {
+    const rollbacks: (() => void)[] = [];
+    return runChange(async (sql) => {
       await flushTouched(sql);
-      // Allocate each new order strictly above the persisted maximum so relaunches keep newer views over older ones.
-      let seq = top ?? (await topOrder(sql));
+      // Allocate each new order strictly above the persisted maximum only when at least one scope upserts views.
+      let seq: number | null = top;
       const batchViews = new Set<string>();
+      let hadViews = false;
       for (const { scope, job } of batch) {
         const usedAt = now();
-        const { views, staleIds = [] } = job.dirty();
+        const { views, staleIds = [], watermark, onRollback } = job.dirty();
+        if (onRollback) rollbacks.push(onRollback);
         const onDisk = views.length > 0 ? await storedViews(sql, scope) : null;
+        if (views.length > 0) {
+          hadViews = true;
+          seq ??= await topOrder(sql);
+        }
         for (const view of views) {
           batchViews.add(view.id);
           const part = jsonOf(view, scopeMaxBytes, known);
@@ -294,25 +337,53 @@ export function createCacheRows(
             onDisk?.delete(view.id);
             continue;
           }
-          await upsertViewRow(sql, scope, view, part, ++seq);
+          await upsertViewRow(sql, scope, view, part, ++seq!);
           onDisk?.set(view.id, {
             bytes: part.bytes,
             listing: LISTING_VIEW_IDS.has(view.id),
-            order: seq,
+            order: seq!,
           });
         }
-        for (const viewId of staleIds) {
-          await sql.run("UPDATE view_rows SET stale = 1 WHERE scope = ? AND view_id = ?", [
-            scope,
-            viewId,
-          ]);
+        if (staleIds.length === 1) {
+          await sql.run(
+            "UPDATE view_rows SET stale = 1 WHERE scope = ? AND view_id = ? AND stale = 0",
+            [scope, staleIds[0]!],
+          );
+        } else if (staleIds.length > 1) {
+          await sql.run(
+            "UPDATE view_rows SET stale = 1 WHERE scope = ? AND stale = 0 AND view_id IN (SELECT value FROM json_each(?))",
+            [scope, JSON.stringify(staleIds)],
+          );
         }
-        if (onDisk) await trimScope(sql, scope, usedAt, onDisk);
+        let scopeHasRows: boolean | null = null;
+        if (onDisk) {
+          await trimScope(sql, scope, usedAt, onDisk);
+          scopeHasRows = onDisk.size > 0;
+        }
+        if (watermark === null) {
+          await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+        } else if (watermark !== undefined) {
+          const hasScope =
+            scopeHasRows ??
+            (await sql.all("SELECT 1 FROM scopes WHERE scope = ?", [scope])).length > 0;
+          if (hasScope) {
+            await sql.run(
+              "INSERT INTO lists (scope, value) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET value = excluded.value",
+              [watermarkKey(scope), watermark],
+            );
+          } else {
+            await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
+          }
+        }
       }
-      top = seq;
-      await trimTotal(sql);
+      if (seq !== null) top = seq;
+      if (hadViews) await trimTotal(sql);
       for (const id of batchViews) committed.add(id);
-    }).then(() => {
+    }).then((ok) => {
+      if (!ok) {
+        for (const rollback of rollbacks) rollback();
+        return;
+      }
       for (const viewId of committed) {
         const set = writeListeners.get(viewId);
         if (set) for (const listener of [...set]) listener();
@@ -320,76 +391,91 @@ export function createCacheRows(
     });
   }
 
-  async function deleteCorruptScope(scope: string) {
+  async function deleteCorruptScope(scope: string): Promise<boolean> {
     touched.delete(scope);
-    await change(async (sql) => {
+    return await runChange(async (sql) => {
       await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
       await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+      await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
       stored.delete(scope);
     });
+  }
+
+  async function readViewChecked(scope: string, viewId: string): Promise<ViewReadResult> {
+    try {
+      const [row] = await store.read(
+        "SELECT view_id, value, cursor, stale, prefetched FROM view_rows WHERE scope = ? AND view_id = ?",
+        [scope, viewId],
+      );
+      if (!row) return { status: "missing" };
+      const parsedRow = savedViewRow(row);
+      if (!parsedRow) {
+        const deleted = await runChange(async (sql) => {
+          await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [scope, viewId]);
+          stored.get(scope)?.delete(viewId);
+        });
+        return deleted ? { status: "corrupt" } : { status: "error" };
+      }
+      touched.set(scope, now());
+      return { status: "found", view: parsedRow };
+    } catch {
+      forget();
+      return { status: "error" };
+    }
   }
 
   return {
     async readListings(scope) {
       try {
         const rows = await store.read(
-          `SELECT view_id, cursor, stale, prefetched, listing,
+          `SELECT view_id, cursor, stale, prefetched, listing, updated_at,
              CASE WHEN listing = 1 THEN value ELSE NULL END AS value
            FROM view_rows WHERE scope = ?
+           UNION ALL
+           SELECT '' AS view_id, value AS cursor, 0 AS stale, 0 AS prefetched, 2 AS listing, 0 AS updated_at, NULL AS value
+           FROM lists WHERE scope = ?
            ORDER BY listing DESC, updated_at DESC`,
-          [scope],
+          [scope, watermarkKey(scope)],
         );
-        if (rows.length === 0) return { views: [], lazy: [] };
         const views: SavedView[] = [];
         const lazy: SavedViewMeta[] = [];
+        let watermark: string | null = null;
         for (const row of rows) {
+          if (row.listing === 2) {
+            watermark = typeof row.cursor === "string" ? row.cursor : null;
+            continue;
+          }
           const meta = savedMetaRow(row);
           if (!meta) {
-            await deleteCorruptScope(scope);
-            return { views: [], lazy: [] };
+            const cleaned = await deleteCorruptScope(scope);
+            return { views: [], lazy: [], watermark: null, ok: cleaned };
           }
           if (row.listing === 1) {
             const value = parsed(row.value);
             if (value === null || value === undefined) {
-              await deleteCorruptScope(scope);
-              return { views: [], lazy: [] };
+              const cleaned = await deleteCorruptScope(scope);
+              return { views: [], lazy: [], watermark: null, ok: cleaned };
             }
             views.push({ ...meta, value });
           } else {
             lazy.push(meta);
           }
         }
+        if (views.length === 0 && lazy.length === 0)
+          return { views: [], lazy: [], watermark: null, ok: true };
         touched.set(scope, now());
-        return { views, lazy };
+        return { views, lazy, watermark, ok: true };
       } catch {
-        // A read that finds cache.db damaged deletes it.
+        // A read that finds cache.db damaged deletes it; a transient error leaves disk rows intact.
         forget();
-        return { views: [], lazy: [] };
+        return { views: [], lazy: [], watermark: null, ok: false };
       }
     },
 
-    async readView(scope, viewId) {
-      try {
-        const [row] = await store.read(
-          "SELECT view_id, value, cursor, stale, prefetched FROM view_rows WHERE scope = ? AND view_id = ?",
-          [scope, viewId],
-        );
-        if (!row) return null;
-        const parsedRow = savedViewRow(row);
-        if (!parsedRow) {
-          await change(async (sql) => {
-            await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [scope, viewId]);
-            stored.get(scope)?.delete(viewId);
-          });
-          return null;
-        }
-        touched.set(scope, now());
-        return parsedRow;
-      } catch {
-        forget();
-        return null;
-      }
-    },
+    readView: (scope, viewId) =>
+      readViewChecked(scope, viewId).then((res) => (res.status === "found" ? res.view : null)),
+
+    readViewChecked,
 
     write(scope, dirty) {
       schedule(scope, (first, due) => ({ dirty, first, due }));
@@ -415,9 +501,10 @@ export function createCacheRows(
       written.delete(scope);
       touched.delete(scope);
       arm();
-      return change(async (sql) => {
+      return runChange(async (sql) => {
         await sql.run("DELETE FROM view_rows WHERE scope = ?", [scope]);
         await sql.run("DELETE FROM scopes WHERE scope = ?", [scope]);
+        await sql.run("DELETE FROM lists WHERE scope = ?", [watermarkKey(scope)]);
         stored.delete(scope);
       });
     },
@@ -428,14 +515,25 @@ export function createCacheRows(
       touched.clear();
       arm();
       forget();
-      return (last = store.destroy().then(forget, forget));
+      const removed = store.destroy().then(
+        () => {
+          forget();
+          return true;
+        },
+        () => {
+          forget();
+          return false;
+        },
+      );
+      last = removed.then(() => undefined);
+      return removed;
     },
 
     keep(scopes) {
       for (const scope of [...pending.keys()]) if (!scopes.includes(scope)) pending.delete(scope);
       for (const scope of [...touched.keys()]) if (!scopes.includes(scope)) touched.delete(scope);
       arm();
-      return change(async (sql) => {
+      return runChange(async (sql) => {
         const list = JSON.stringify(scopes);
         await sql.run("DELETE FROM view_rows WHERE scope NOT IN (SELECT value FROM json_each(?))", [
           list,
@@ -443,6 +541,11 @@ export function createCacheRows(
         await sql.run("DELETE FROM scopes WHERE scope NOT IN (SELECT value FROM json_each(?))", [
           list,
         ]);
+        await sql.run(
+          `DELETE FROM lists WHERE scope >= '${WATERMARK_PREFIX}' AND scope < '${WATERMARK_END}'
+           AND substr(scope, ${WATERMARK_PREFIX.length + 1}) NOT IN (SELECT value FROM json_each(?))`,
+          [list],
+        );
         for (const scope of [...stored.keys()]) if (!scopes.includes(scope)) stored.delete(scope);
       });
     },
@@ -481,24 +584,21 @@ function parsed(text: unknown): unknown {
 }
 
 interface Part {
-  readonly flags: string;
   readonly text: string;
   readonly bytes: number;
 }
 
 function jsonOf(view: SavedView, left: number, known: WeakMap<object, Part>): Part | null {
-  const { id, value, cursor, stale } = view;
-  const prefetched = view.prefetched || undefined;
-  const flags = JSON.stringify([id, cursor, stale, prefetched === true]);
+  const { value } = view;
   const key = typeof value === "object" && value !== null ? value : null;
   const found = key && known.get(key);
-  if (found?.flags === flags) return found;
+  if (found) return found.bytes <= left ? found : null;
   if (leastJsonBytes(value, left) > left) return null;
   const text = JSON.stringify(value);
   const bytes = utf8Bytes(text);
-  const part = { flags, text, bytes };
+  const part = { text, bytes };
   if (key) known.set(key, part);
-  return part;
+  return bytes <= left ? part : null;
 }
 
 /**

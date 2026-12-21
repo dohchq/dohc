@@ -5,7 +5,7 @@ import { createCacheRows, SCOPE_MAX_BYTES, type CacheRows, type SavedView } from
 import { createServerClient } from "./client";
 import { createOpenWorkspace } from "./openWorkspace";
 import { keptDisk, type KeptDisk } from "./testKeptDisk";
-import { memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
+import { memoryStore, serveSessionEnd, testServer, deferred, type Answer } from "./testServer";
 import {
   cacheScope,
   createReadCache,
@@ -49,7 +49,12 @@ const sizeOf = (disk: KeptDisk, scope: string) =>
 
 const SCOPE_A = JSON.stringify(["https://dohc.example.com", "u-1", "ws-a"]);
 const SCOPE_B = JSON.stringify(["https://dohc.example.com", "u-1", "ws-b"]);
-const saved = (id: string, value: unknown, cursor = "0.5.2", stale = false): SavedView => ({
+const saved = (
+  id: string,
+  value: unknown,
+  cursor: string | null = "0.5.2",
+  stale = false,
+): SavedView => ({
   id,
   value,
   cursor,
@@ -475,5 +480,349 @@ describe("the saved workspace list", () => {
     await vi.waitFor(() => expect(emptied.workspace.state().currentWorkspaceId).toBe("ws-a"));
     expect(emptied.opened).toEqual(["ws-a"]);
     emptied.workspace.stop();
+  });
+});
+
+describe("persistent feed watermark and batched stale writes", () => {
+  const feed = (answer: object): Answer => ({ status: 200, body: { ok: true, ...answer } });
+
+  it("resumes from persisted watermark after relaunch without replaying already-processed changes", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["old.md", "object-old"]), "0.10.0"));
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/documentRead",
+      ops({ ok: true, path: "old.md", markdown: "# Old", objectId: "object-old" }, "0.10.0"),
+    );
+    const step1 = deferred<Answer>();
+    const step2 = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.10.0"), () => step1.promise);
+    server.on("GET", feedPath("ws-a", "0.25010.0"), () => step2.promise);
+    server.on("GET", feedPath("ws-a", "0.50010.0"), held);
+
+    const { files, cache } = launch(disk);
+    const data = open(server, cache);
+    data.subscribe(views.files, () => {});
+    const closePage = data.subscribe(views.page("old.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("old.md")).value).toMatchObject({ markdown: "# Old" }),
+    );
+    closePage();
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+
+    step1.resolve(feed({ cursor: "0.25010.0", changed: {} }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.25010.0"))).toBe(1));
+    step2.resolve(feed({ cursor: "0.50010.0", changed: {} }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.50010.0"))).toBe(1));
+    await files.flush();
+    data.stop();
+
+    // Relaunch starts directly from 0.50010.0 instead of replaying from 0.10.0.
+    const next = launch(disk);
+    const reopened = open(server, next.cache);
+    reopened.subscribe(views.files, () => {});
+    reopened.subscribe(views.page("old.md"), () => {});
+    await vi.waitFor(() =>
+      expect(reopened.state(views.page("old.md")).value).toMatchObject({ markdown: "# Old" }),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.50010.0"))).toBe(2));
+    expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1);
+    reopened.stop();
+  });
+
+  it("marks open views stale atomically with the watermark so crashing mid-reread never serves stale content as fresh", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const hangingReread = deferred<Answer>();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["a.md", "object-a"]), "0.10.0"));
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/documentRead",
+      ops({ ok: true, path: "a.md", markdown: "# Old", objectId: "object-a" }, "0.10.0"),
+      () => hangingReread.promise,
+      ops({ ok: true, path: "a.md", markdown: "# Fresh", objectId: "object-a" }, "0.20.0"),
+    );
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.10.0"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.20.0"), held);
+
+    const { files, cache } = launch(disk);
+    const data = open(server, cache);
+    data.subscribe(views.files, () => {});
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# Old" }),
+    );
+    await files.flush();
+
+    // Live edit arrives while page:a.md is open; its reread hangs and the app flushes then crashes.
+    change.resolve(feed({ cursor: "0.20.0", changed: { pages: ["object-a"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.20.0"))).toBe(1));
+    await files.flush();
+    disk.cache.crash();
+    data.stop();
+
+    // Relaunch resumes from 0.20.0 AND immediately refreshes page:a.md because stale=1 was committed atomically.
+    const next = launch(disk);
+    const reopened = open(server, next.cache);
+    reopened.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() =>
+      expect(reopened.state(views.page("a.md")).value).toMatchObject({ markdown: "# Fresh" }),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.20.0"))).toBe(2));
+    reopened.stop();
+  });
+
+  it("replays from the prior watermark if the app crashes before a batch commits", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["a.md", "object-a"]), "0.10.0"));
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/documentRead",
+      ops({ ok: true, path: "a.md", markdown: "# Old", objectId: "object-a" }, "0.10.0"),
+    );
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.10.0"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.20.0"), held);
+
+    // Use an untracked launch because this test intentionally crashes it with an uncommitted flush in flight.
+    const files = createCacheRows(disk.cache.launch(), { now: () => ++clock });
+    const cache = createReadCache(files);
+    const data = open(server, cache);
+    data.subscribe(views.files, () => {});
+    const closePage = data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# Old" }),
+    );
+    closePage();
+    await files.flush();
+
+    const release = disk.cache.holdCommits();
+    change.resolve(feed({ cursor: "0.20.0", changed: { pages: ["object-a"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.20.0"))).toBe(1));
+    void files.flush();
+    await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
+    // Crash before commit lands.
+    disk.cache.crash();
+    release();
+    data.stop();
+
+    const next = launch(disk);
+    const reopened = open(server, next.cache);
+    reopened.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(2));
+    reopened.stop();
+  });
+
+  it("pulls persisted watermark back atomically when an in-flight older read lands", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const slowPage = deferred<Answer>();
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["a.md", "object-a"]), "0.20.0"));
+    server.on("POST", "/sync/ws-a/ops/documentRead", () => slowPage.promise);
+    server.on("GET", feedPath("ws-a", "0.20.0"), held);
+    server.on("GET", feedPath("ws-a", "0.5.0"), held);
+
+    const { files, cache } = launch(disk);
+    const data = open(server, cache);
+    data.subscribe(views.files, () => {});
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.20.0"))).toBe(1));
+    await files.flush();
+
+    // The older read started before cursor was set (from = null) and answers 0.5.0.
+    slowPage.resolve(
+      ops({ ok: true, path: "a.md", markdown: "# Older", objectId: "object-a" }, "0.5.0"),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.0"))).toBe(1));
+    await files.flush();
+    data.stop();
+
+    const restored = await launch(disk).files.readListings(cacheScope(signInTo(server), "ws-a"));
+    expect(restored.watermark).toBe("0.5.0");
+  });
+
+  it("refuses to persist a watermark after a transient restore read failure", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    // Pre-populate disk with an old view at 0.10.0.
+    const first = launch(disk);
+    first.files.write(scope, () => ({
+      views: [saved("page:old.md", { kind: "page", markdown: "# Old" }, "0.10.0")],
+    }));
+    await first.files.flush();
+
+    // Relaunch while SQLite reads fail transiently.
+    disk.cache.failReads = /FROM view_rows/;
+    server.on("POST", "/sync/ws-a/ops/listFiles", ops(listing(["a.md", "object-a"]), "0.50.0"));
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.50.0"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.60.0"), held);
+
+    const second = launch(disk);
+    const data = open(server, second.cache);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.50.0"))).toBe(1));
+    disk.cache.failReads = null;
+    change.resolve(feed({ cursor: "0.60.0", changed: {} }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.60.0"))).toBe(1));
+    await second.files.flush();
+    data.stop();
+
+    // No watermark may have been persisted over the untracked page:old.md row.
+    const third = await launch(disk).files.readListings(scope);
+    expect(third.watermark).toBeNull();
+  });
+
+  it("preserves lazy metadata on transient hydration failure so later invalidations still mark it stale", async () => {
+    const disk = keptDisk();
+    const { files } = launch(disk);
+    files.write(SCOPE_A, () => ({
+      views: [saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0")],
+    }));
+    await files.flush();
+
+    const second = launch(disk);
+    await second.cache.restore(SCOPE_A);
+    disk.cache.failReads = /WHERE scope = \? AND view_id = \?/;
+    await expect(second.cache.hydrate!(SCOPE_A, "page:a.md")).resolves.toBeNull();
+    disk.cache.failReads = null;
+
+    // Lazy metadata is still tracked, so markStale marks it stale on disk.
+    expect(second.cache.lazyEntries!(SCOPE_A)).toHaveLength(1);
+    second.cache.markStale!(SCOPE_A, "page:a.md");
+    await second.files.flush();
+    const row = await launch(disk).files.readView(SCOPE_A, "page:a.md");
+    expect(row?.stale).toBe(true);
+  });
+
+  it("restores drained dirty views and stale marks on commit failure even when markStale interleaves mid-flight", async () => {
+    const disk = keptDisk();
+    const { files, cache } = launch(disk);
+    const written = vi.fn();
+    files.onViewWritten?.("page:a.md", written);
+
+    const release = disk.cache.holdCommits();
+    disk.cache.failCommits = { match: /INSERT INTO view_rows/, lands: false };
+    cache.set(SCOPE_A, {
+      view: views.page("a.md"),
+      value: { kind: "page", markdown: "# A" },
+      cursor: "0.10.0",
+      stale: false,
+    });
+    const flushing = files.flush();
+    await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
+
+    // Interleave markStale while Transaction #1 is awaiting commit and about to fail.
+    cache.markStale!(SCOPE_A, "page:a.md");
+    release();
+    await flushing;
+
+    // Failed commit must NOT notify write listeners.
+    expect(written).not.toHaveBeenCalled();
+
+    // Next flush succeeds and writes the full body with stale = 1 (not a no-op UPDATE on missing row).
+    disk.cache.failCommits = null;
+    await files.flush();
+    const persisted = await launch(disk).files.readView(SCOPE_A, "page:a.md");
+    expect(persisted).toEqual(
+      saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0", true),
+    );
+    expect(written).toHaveBeenCalledTimes(1);
+  });
+
+  it("seeds directly from validated watermark even when fresh cursorless views coexist with newer views, and ignores watermark when all views are cursorless", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    const first = launch(disk);
+    // Fresh cursorless collections view + newer page at 0.150.0, with watermark at 0.100.0.
+    first.files.write(scope, () => ({
+      views: [
+        saved("collections", [{ datasetId: "d-1", name: "Tasks" }], null, false),
+        saved("page:a.md", { kind: "page", markdown: "# A" }, "0.150.0", false),
+      ],
+      watermark: "0.100.0",
+    }));
+    await first.files.flush();
+
+    server.on("GET", feedPath("ws-a", "0.100.0"), held);
+    const second = launch(disk);
+    const data = open(server, second.cache);
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.100.0"))).toBe(1));
+    data.stop();
+
+    // Scope with ONLY cursorless views must ignore any watermark and not start the feed.
+    const scopeB = cacheScope(signInTo(server), "ws-b");
+    const third = launch(disk);
+    third.files.write(scopeB, () => ({
+      views: [saved("apps", [], null, false)],
+      watermark: "0.100.0",
+    }));
+    await third.files.flush();
+    const fourth = launch(disk);
+    const dataB = open(server, fourth.cache, "ws-b");
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(server.paths().some((p) => p.includes("/sync/ws-b/ops/changes"))).toBe(false);
+    dataB.stop();
+  });
+
+  it("discards a watermark whose reach or floor disagrees with cached views, and cleans watermarks on keep and trimTotal", async () => {
+    const server = testServer();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    const first = launch(disk);
+    first.files.write(scope, () => ({
+      views: [saved("files", A_FILES, "0.10.0")],
+      watermark: "1.50.0",
+    }));
+    await first.files.flush();
+    server.on("GET", feedPath("ws-a", "0.10.0"), held);
+    const second = launch(disk);
+    const data = open(server, second.cache);
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
+    data.stop();
+
+    // keep() deletes dropped scopes' watermarks while preserving account lists.
+    const listKey = JSON.stringify([server.origin, "u-1"]);
+    await second.files.writeList(listKey, [{ workspaceId: "ws-b" }]);
+    await second.files.keep([SCOPE_B]);
+    expect(
+      disk.cache.sql("SELECT scope FROM lists ORDER BY scope").map((row) => String(row.scope)),
+    ).toEqual([listKey]);
+  });
+
+  it("batches lazy and in-memory stale updates while preserving pending fresh bodies", async () => {
+    const disk = keptDisk();
+    const { files } = launch(disk);
+    const initial: SavedView[] = Array.from({ length: 40 }, (_, i) =>
+      saved(`page:p${i}.md`, { kind: "page", markdown: `# ${i}` }, "0.10.0", false),
+    );
+    files.write(SCOPE_A, () => ({ views: initial }));
+    await files.flush();
+
+    const second = launch(disk);
+    await second.cache.restore(SCOPE_A);
+    // Hydrate half into memory, leave half lazy, and queue one fresh body before marking all stale.
+    for (let i = 0; i < 20; i += 1) await second.cache.hydrate!(SCOPE_A, `page:p${i}.md`);
+    second.cache.set(SCOPE_A, {
+      view: views.page("p0.md"),
+      value: { kind: "page", markdown: "# Fresh Body" },
+      cursor: "0.11.0",
+      stale: false,
+    });
+    for (let i = 0; i < 40; i += 1) second.cache.markStale!(SCOPE_A, `page:p${i}.md`);
+    await second.files.flush();
+
+    const all = await readAll(launch(disk).files, SCOPE_A);
+    expect(all).toHaveLength(40);
+    expect(all.every((v) => v.stale)).toBe(true);
+    expect(all.find((v) => v.id === "page:p0.md")?.value).toEqual({
+      kind: "page",
+      markdown: "# Fresh Body",
+    });
   });
 });

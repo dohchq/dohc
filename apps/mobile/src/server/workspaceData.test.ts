@@ -694,3 +694,241 @@ describe("prefetching pages", () => {
     expect(reads(server)).toBe(3);
   });
 });
+
+describe("narrow file invalidation, reconciliation, and read coalescing", () => {
+  it("keeps unrelated pages fresh across a multi-batch file burst, and invalidates on matching object, wildcard, or silent path takeover", async () => {
+    const server = testServer();
+    let now = "0.10.0";
+    let currentFiles: [string, string][] = [
+      ["a.md", "object-a"],
+      ["b.md", "object-b"],
+      ["c.md", "object-c"],
+    ];
+    let pageBody = "# A1";
+    const filesReload = deferred<Answer>();
+    let listCalls = 0;
+    server.on("POST", "/sync/ws-narrow/ops/listFiles", () => {
+      listCalls += 1;
+      if (listCalls === 1) return ops(files(...currentFiles), now);
+      if (listCalls === 2) return filesReload.promise;
+      return ops(files(...currentFiles), now);
+    });
+    server.on("POST", "/sync/ws-narrow/ops/documentRead", ({ body }) => {
+      const path = (body as { path: string }).path;
+      if (path === "missing.md")
+        return ops({ ok: false, reason: "missing", refusal: "missing" }, now);
+      return ops({ ok: true, path, markdown: pageBody, objectId: "object-a" }, now);
+    });
+    const b1 = deferred<Answer>();
+    const b2 = deferred<Answer>();
+    const b3 = deferred<Answer>();
+    const b4 = deferred<Answer>();
+    server.on("GET", feedPath("ws-narrow", "0.10.0"), () => b1.promise);
+    server.on("GET", feedPath("ws-narrow", "0.11.0"), () => b2.promise);
+    server.on("GET", feedPath("ws-narrow", "0.12.0"), () => b3.promise);
+    server.on("GET", feedPath("ws-narrow", "0.13.0"), () => b4.promise);
+    server.on("GET", feedPath("ws-narrow", "0.14.0"), held);
+
+    const { data } = open(server, "ws-narrow");
+    data.subscribe(views.files, () => {});
+    data.subscribe(views.page("a.md"), () => {});
+    data.subscribe(views.page("missing.md"), () => {});
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# A1" }),
+    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-narrow", "0.10.0"))).toBe(1));
+
+    const docReadsFor = (path: string) =>
+      server.calls.filter(
+        (c) =>
+          c.path === "/sync/ws-narrow/ops/documentRead" &&
+          (c.body as { path: string }).path === path,
+      ).length;
+    expect(docReadsFor("a.md")).toBe(1);
+    expect(docReadsFor("missing.md")).toBe(1);
+
+    // Multi-batch burst of unrelated file changes while views.files reload is still in flight:
+    // a.md stays fresh (0 refetches), while missing.md conservatively refreshes!
+    now = "0.11.0";
+    b1.resolve(feed({ cursor: "0.11.0", changed: { files: ["object-b"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-narrow", "0.11.0"))).toBe(1));
+    now = "0.12.0";
+    b2.resolve(feed({ cursor: "0.12.0", changed: { files: ["object-c"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-narrow", "0.12.0"))).toBe(1));
+    await settled();
+    expect(docReadsFor("a.md")).toBe(1);
+    expect(docReadsFor("missing.md")).toBeGreaterThanOrEqual(2);
+
+    // Silent path takeover: views.files reload finishes mapping a.md -> object-x (even though object-a was not named).
+    pageBody = "# Replaced A";
+    currentFiles = [
+      ["a.md", "object-x"],
+      ["b.md", "object-b"],
+      ["c.md", "object-c"],
+    ];
+    filesReload.resolve(ops(files(...currentFiles), "0.12.0"));
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# Replaced A" }),
+    );
+    expect(docReadsFor("a.md")).toBe(2);
+
+    // Unnamed wildcard pages: [] or files: [] conservatively invalidates a.md.
+    now = "0.13.0";
+    pageBody = "# Wildcard";
+    b3.resolve(feed({ cursor: "0.13.0", changed: { pages: [] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# Wildcard" }),
+    );
+    expect(docReadsFor("a.md")).toBe(3);
+
+    now = "0.14.0";
+    pageBody = "# Wildcard Files";
+    b4.resolve(feed({ cursor: "0.14.0", changed: { files: [] } }));
+    await vi.waitFor(() =>
+      expect(data.state(views.page("a.md")).value).toMatchObject({ markdown: "# Wildcard Files" }),
+    );
+    expect(docReadsFor("a.md")).toBe(4);
+    data.stop();
+  });
+
+  it("coalesces feed changes onto an in-flight read and skips follow-up only when answer.cursor covers the affecting batch", async () => {
+    const server = testServer();
+    const slowGroups = deferred<Answer>();
+    const slowPage = deferred<Answer>();
+    let groupsCalls = 0;
+    server.on("POST", "/sync/ws-coal/ops/groupsFull", () => {
+      groupsCalls += 1;
+      if (groupsCalls === 1) return ops(groups(["g-1", ["t-1"]]), "0.10.0");
+      if (groupsCalls === 2) return slowGroups.promise;
+      return ops(groups(["g-1", ["t-1", "t-2"]]), "0.20.0");
+    });
+    server.on("POST", "/sync/ws-coal/ops/documentRead", () => slowPage.promise);
+    const f1 = deferred<Answer>();
+    server.on("GET", feedPath("ws-coal", "0.10.0"), () => f1.promise);
+    server.on("GET", feedPath("ws-coal", "0.20.0"), held);
+    server.on("GET", feedPath("ws-coal", "0.5.0"), held);
+
+    const { data } = open(server, "ws-coal");
+    // Start slowPage while cursor is still null so its 0.5.0 answer can later rewind store cursor.
+    data.subscribe(views.page("old.md"), () => {});
+    data.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(groupsCalls).toBe(1));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-coal", "0.10.0"))).toBe(1));
+
+    // Start an explicit refresh of chats, then receive a chat change at 0.20.0 while it is in flight.
+    const refreshing = data.refresh(views.chats);
+    await vi.waitFor(() => expect(groupsCalls).toBe(2));
+    f1.resolve(feed({ cursor: "0.20.0", changed: { chats: ["t-1"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-coal", "0.20.0"))).toBe(1));
+    // Must not start a concurrent 3rd groupsFull while #2 is still in flight.
+    expect(groupsCalls).toBe(2);
+
+    // An unrelated older read rewinds store cursor to 0.5.0; groupsFull #2 answers 0.12.0 (< 0.20.0!).
+    // Even though 0.12.0 >= 0.5.0, it does NOT cover feedAgainCursor 0.20.0, so #3 MUST run!
+    slowPage.resolve(ops({ ok: true, path: "old.md", markdown: "# Old" }, "0.5.0"));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-coal", "0.5.0"))).toBe(1));
+
+    slowGroups.resolve(ops(groups(["g-1", ["t-1"]]), "0.12.0"));
+    await refreshing;
+    await vi.waitFor(() => expect(groupsCalls).toBe(3));
+    data.stop();
+  });
+
+  it("deduplicates groupsFull on markRead echo in both orderings and keeps raw chatsRead for carry", async () => {
+    // Ordering 1: markRead POST resolves -> refresh starts -> feed echo arrives while in flight.
+    const server1 = testServer();
+    const unreadGroups = {
+      ok: true,
+      groups: [
+        {
+          id: "g-1",
+          name: "General",
+          slug: "general",
+          kind: "group",
+          threadCount: 1,
+          threads: [{ id: "t-1", title: "", messageCount: 2, unreadCount: 1, updatedAtMs: 1 }],
+        },
+        {
+          id: "g-2",
+          name: "Other",
+          slug: "other",
+          kind: "group",
+          threadCount: 1,
+          threads: [{ id: "t-2", title: "", messageCount: 1, unreadCount: 0, updatedAtMs: 1 }],
+        },
+      ],
+    };
+    const clearedGroups = {
+      ...unreadGroups,
+      groups: [
+        {
+          ...unreadGroups.groups[0]!,
+          threads: [{ id: "t-1", title: "", messageCount: 2, unreadCount: 0, updatedAtMs: 1 }],
+        },
+        unreadGroups.groups[1]!,
+      ],
+    };
+    const g1Second = deferred<Answer>();
+    let calls1 = 0;
+    server1.on("POST", "/sync/ws-m1/ops/groupsFull", () => {
+      calls1 += 1;
+      if (calls1 === 1) return ops(unreadGroups, "0.10.0");
+      return g1Second.promise;
+    });
+    server1.on("POST", "/sync/ws-m1/ops/markRead", ops({ ok: true }, "0.10.0"));
+    const feed1 = deferred<Answer>();
+    server1.on("GET", feedPath("ws-m1", "0.10.0"), () => feed1.promise);
+    server1.on("GET", feedPath("ws-m1", "0.11.0"), held);
+
+    const { data: d1 } = open(server1, "ws-m1");
+    d1.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(d1.state(views.chats).value).not.toBeNull());
+    const originalOtherGroup = d1.state(views.chats).value![1]!;
+
+    await d1.markRead("t-1", "m-2", true);
+    await vi.waitFor(() => expect(calls1).toBe(2));
+    // Optimistically cleared to 0 while refresh is in flight.
+    expect(d1.state(views.chats).value![0]!.unreadCount).toBe(0);
+
+    // Feed echoes the markRead at 0.11.0 while groupsFull #2 is in flight.
+    feed1.resolve(feed({ cursor: "0.11.0", changed: { chats: ["t-1"] } }));
+    await vi.waitFor(() => expect(count(server1, feedPath("ws-m1", "0.11.0"))).toBe(1));
+    g1Second.resolve(ops(clearedGroups, "0.11.0"));
+    await settled();
+    expect(calls1).toBe(2);
+    // Unchanged group keeps referential identity via views.chats.carry.
+    expect(d1.state(views.chats).value![1]).toBe(originalOtherGroup);
+    d1.stop();
+
+    // Ordering 2: feed echo arrives first -> reread starts -> markRead POST resolves while reread is in flight.
+    const server2 = testServer();
+    const g2Second = deferred<Answer>();
+    const markPost = deferred<Answer>();
+    let calls2 = 0;
+    server2.on("POST", "/sync/ws-m2/ops/groupsFull", () => {
+      calls2 += 1;
+      if (calls2 === 1) return ops(unreadGroups, "0.10.0");
+      return g2Second.promise;
+    });
+    server2.on("POST", "/sync/ws-m2/ops/markRead", () => markPost.promise);
+    const feed2 = deferred<Answer>();
+    server2.on("GET", feedPath("ws-m2", "0.10.0"), () => feed2.promise);
+    server2.on("GET", feedPath("ws-m2", "0.11.0"), held);
+
+    const { data: d2 } = open(server2, "ws-m2");
+    d2.subscribe(views.chats, () => {});
+    await vi.waitFor(() => expect(d2.state(views.chats).value).not.toBeNull());
+
+    const marking = d2.markRead("t-1", "m-2", true);
+    feed2.resolve(feed({ cursor: "0.11.0", changed: { chats: ["t-1"] } }));
+    await vi.waitFor(() => expect(calls2).toBe(2));
+    markPost.resolve(ops({ ok: true }, "0.10.0"));
+    await marking;
+    // Resolving the in-flight feed reread with unreadCount: 0 retires clearing without firing a 3rd groupsFull.
+    g2Second.resolve(ops(clearedGroups, "0.11.0"));
+    await settled();
+    expect(calls2).toBe(2);
+    expect(d2.state(views.chats).value![0]!.unreadCount).toBe(0);
+    d2.stop();
+  });
+});
