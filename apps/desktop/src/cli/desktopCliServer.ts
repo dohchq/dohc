@@ -370,6 +370,7 @@ interface DesktopCliServerDependencies<State> {
     agentRunSlot(workspaceId: string): AgentRunSlot;
     ownRoomMessage: NonNullable<CliServerOptions["ownRoomMessage"]>;
     roomHome: NonNullable<CliServerOptions["roomHome"]>;
+    relistRoom: NonNullable<CliServerOptions["relistRoom"]>;
     agentRunWorkspace(runId: string): string | undefined;
     agentRunBySecret(runSecret: string): AgentRunSlot;
     getStatus(
@@ -1845,6 +1846,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       agentRunSlot: (workspaceId) => activity.agentRunSlot(workspaceId),
       ownRoomMessage: (workspaceId) => activity.ownRoomMessage(workspaceId),
       roomHome: (workspaceId) => activity.roomHome(workspaceId),
+      relistRoom: (workspaceId) => activity.relistRoom(workspaceId),
       ...(dependencies.browser ? { browser: dependencies.browser } : {}),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),

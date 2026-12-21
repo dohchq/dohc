@@ -41,6 +41,8 @@ export type RosterObservation = {
   listing: RosterListing | null;
   checkedAtMs: number | null;
   freshness: "fresh" | "stale" | "unknown";
+  /** A pull started since this listing, so it may have brought a share the listing didn't see. */
+  pulled?: true;
 };
 
 export type ShareRoster = RosterListing & {
@@ -541,7 +543,12 @@ export function createShareRosters(dependencies: {
             wallNowMs() - state.checkedAtMs >= SHARE_ROSTER_FRESH_FOR_MS
           ? "stale"
           : "fresh";
-    return { listing, checkedAtMs, freshness };
+    return {
+      listing,
+      checkedAtMs,
+      freshness,
+      ...(pulledSinceListing(workspaceId, state) && { pulled: true as const }),
+    };
   }
 
   return {

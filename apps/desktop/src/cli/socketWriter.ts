@@ -5,6 +5,7 @@ import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import type { AutomationPressActor } from "@dohc/workspace-engine-client";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { PersonWriter } from "../workspaces/chatWrites";
+import type { Room } from "../workspaces/room";
 import type { LiveDocumentEditOrigin } from "../workspaces/engineYDocSessionIpc";
 import type { LocalDatasetAgent } from "../workspaces/localDatasetHost";
 import type { CliConnectedAgent, CliRunCaller } from "./cliServer";
@@ -41,6 +42,8 @@ export interface SocketWriter {
     // person's own dohc servers, so another agent writing then is not the
     // run, and the run's Undo run must not take its work.
     readonly runId: string | null;
+    // The Room whose own run this is, which it works in.
+    readonly room?: Room;
   };
 }
 
@@ -67,6 +70,7 @@ export function admitWriter(input: {
         (!run && !!slot.run.room && depth === 0)
           ? null
           : slot.run.agentRunId,
+      ...(run && slot?.run.room && { room: slot.run.room }),
     },
   };
 }
@@ -119,7 +123,7 @@ export function chatWriter(
     via: "cli",
     actor,
     ...(agentId ? { agentId } : agentName ? { agentName } : {}),
-    ...(agentId && agent.kind === "connected" ? { youRun: true as const } : {}),
+    ...(actor === "agent" && agent.room ? { ownRoom: agent.room } : {}),
     ...(actor === "agent" && reported ? { reported } : {}),
   };
 }

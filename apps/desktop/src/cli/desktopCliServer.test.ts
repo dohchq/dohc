@@ -394,6 +394,7 @@ function fixture(
       agentRunSlot: vi.fn((): AgentRunSlot => null),
       ownRoomMessage: vi.fn(() => () => false),
       roomHome: vi.fn(() => null),
+      relistRoom: vi.fn(),
       agentRunWorkspace: vi.fn(() => undefined),
       agentRunBySecret: vi.fn((): AgentRunSlot => null),
       getStatus: vi.fn(() => ({

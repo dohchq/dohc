@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ChatAgentReader, LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { cliThreadId } from "@dohc/workspace-operations/chats";
 import { forwardedMessageText, type CliForThread } from "./forwardedText";
+import type { AgentRooms } from "../workspaces/sharedRoomRequests";
 
 // Forwarding (CONTEXT.md, ADR 0016): dohc gives a person's message to the
 // agent's own thread when that message wakes the agent. The messages are the
@@ -59,6 +60,11 @@ export interface ForwardingDependencies {
   /** The workspace's name and its agents that have a thread and are on. Null when this computer no longer has the workspace. */
   workspace(workspaceId: string): Promise<{ name: string; agents: ServedAgent[] } | null>;
   chats: Pick<LinkedChatStore, "listAgentRequestsPage" | "markThreadReadByAgent" | "getThread">;
+  /**
+   * A workspace's Rooms for one pass. A request in a Room the agent takes no
+   * part in stays unread, and nothing goes.
+   */
+  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open">;
   tool: AgentThreadTool;
   /**
    * What stopped an agent's messages in a workspace, and null once they reach
@@ -164,6 +170,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     agent: ServedAgent,
     request: Request,
     live: () => boolean,
+    rooms: Pick<AgentRooms, "roomOf" | "open"> | undefined,
   ): Promise<boolean> {
     if (!live()) return false;
     const key = [workspace.id, agent.id, request.messageId].join("\n");
@@ -181,8 +188,11 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       threadId: request.threadId,
     });
     const { channel } = request;
+    const room = await rooms?.roomOf(request.threadId, channel?.id ?? null);
     // The pass ended while it read the thread: nothing new goes out.
     if (!live()) return false;
+    // Sharing is read as the message would go.
+    if (rooms && !rooms.open(room, request.createdAtMs)) return true;
     const started = await dependencies.tool.forward({
       threadId: agent.threadId,
       how:
@@ -253,10 +263,11 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     }
     if (!workspace) return true;
     let reached = true;
+    const rooms = dependencies.rooms?.(workspaceId);
     for (const agent of workspace.agents) {
       try {
         const walked = await eachUnread(workspaceId, agent, (request) =>
-          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live),
+          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live, rooms),
         );
         if (!walked) return reached;
         say(agent.id, null);

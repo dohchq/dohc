@@ -38,6 +38,7 @@ import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import {
+  agentMayTakePart,
   agentOutOfSharedRoom,
   assertPrivateRoom,
   ROOM_UNCHECKED,
@@ -76,7 +77,8 @@ import {
 // handshake name. The message shows it; without it the message is from
 // "Agent". It is only a claim, so the message's key is the unnamed agent's.
 // `agentId` names an agent you run, or the agent of a run dohc dispatched.
-// `youRun` marks an agent you run, which takes no part in a shared Room.
+// An agent's write goes in a Room only while it takes part there, except
+// in `ownRoom`, the Room whose own run writes.
 // Main knows both; the message carries that agent's id and settings name.
 // `reported` is what the agent said about itself: its MCP client's product
 // and version, and the model it stated. It sits beside the author's name and
@@ -91,7 +93,7 @@ export type ChatWriter =
       actor: "human" | "agent";
       agentName?: string;
       agentId?: string;
-      youRun?: true;
+      ownRoom?: Room;
       reported?: ChatReportedAgent;
     }
   // `local` marks a message that stays on this computer, such as a wake in
@@ -140,8 +142,9 @@ type ChatWorkspace = Pick<
 interface Admission {
   target: ChatRelayIdentityTarget;
   room?: Room;
-  // The Room an agent you run writes in, and its name.
-  agentYouRun?: { room: Room; name: string };
+  // The Room an agent writes in, whether its shares were listed for the
+  // write, and the agent's name.
+  agentRoom?: { room: Room; listed: boolean; name: string };
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -569,9 +572,12 @@ export function createChatWrites(dependencies: {
     }
     signal?.throwIfAborted();
     if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
-    const youRun = admission.agentYouRun;
-    if (youRun && roomSharing(dependencies.roomHome(place.workspaceId), youRun.room) !== "private")
-      throw new Error(agentOutOfSharedRoom(youRun.name));
+    const agent = admission.agentRoom;
+    if (
+      agent &&
+      !(agent.listed && agentMayTakePart(dependencies.roomHome(place.workspaceId), agent.room))
+    )
+      throw new Error(agentOutOfSharedRoom(agent.name));
     return write();
   }
 
@@ -657,17 +663,19 @@ export function createChatWrites(dependencies: {
     return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
   }
 
-  // An agent you run writing in a Room, which its commit checks is private.
-  async function placeAgentYouRun(
+  // The Room an agent writes in, other than its own run's, with its shares
+  // listed as for a Room post. Its commit checks the agent takes part there.
+  async function agentRoomAt(
     place: ChatWritePlace,
     admission: Admission,
     target: ChatRelayIdentityTarget,
     writer: ChatWriter,
-    input: { lane?: ChatThreadLane } = {},
-  ): Promise<void> {
-    if (writer.via !== "cli" || !writer.youRun || !writer.agentId) return;
+    input: { lane?: ChatThreadLane; signal?: AbortSignal } = {},
+  ) {
+    if (writer.via !== "cli" || writer.actor !== "agent") return undefined;
     const room = await roomAt(place, admission, target, input);
-    if (room) admission.agentYouRun = { room, name: await agentDisplayName(writer.agentId) };
+    if (!room || writer.ownRoom?.wireId === room.wireId) return undefined;
+    return { room, listed: await roomChecked(place.workspaceId, input.signal) };
   }
 
   // Lists the home's shares for a Room post, within one budget. False when
@@ -705,7 +713,7 @@ export function createChatWrites(dependencies: {
       if (synced && currentCredentials() === null) throw new AutomationChatSessionWait();
     }
     const admission = await admit(place, target, input.sessionKey);
-    await placeAgentYouRun(place, admission, target, input.writer, input);
+    const agentRoom = await agentRoomAt(place, admission, target, input.writer, input);
     const { authorUserId } = admission;
     // A synced workspace's automation waits for a session: without one its
     // message would stay on this computer and reach nobody.
@@ -727,6 +735,7 @@ export function createChatWrites(dependencies: {
       ...(input.title ? [input.title] : []),
     ]);
     const actor = await actorFor(input.writer);
+    if (agentRoom) admission.agentRoom = { ...agentRoom, name: actor.author.displayName };
     const dmAgentId = input.writer.via === "renderer" ? await dmAgentIdOf(place, admission) : null;
     const answered = new Set<string>();
     let room: Room | null = null;
@@ -1044,9 +1053,10 @@ export function createChatWrites(dependencies: {
     const aliased = (authorUserId: string | undefined): authorUserId is string =>
       authorUserId !== undefined && authorUserId !== localAuthorId;
     const admission = await admit(place, target);
-    await placeAgentYouRun(place, admission, target, input.writer);
+    const agentRoom = await agentRoomAt(place, admission, target, input.writer);
     const { authorUserId } = admission;
     const actor = await personActorFor(input.writer);
+    if (agentRoom) admission.agentRoom = { ...agentRoom, name: actor.author.displayName };
     const agentId = "authorAgentId" in actor ? actor.authorAgentId : undefined;
     const author = { ...actor.author, ...(agentId ? { agentId } : {}) };
     const existing =
@@ -1357,3 +1367,12 @@ export function deriveChatActorKey(input: {
 }
 
 export type ChatWrites = ReturnType<typeof createChatWrites>;
+
+// Whether an agent wrote a message. An unnamed agent's message names no agent,
+// so it is no agent's own.
+export function agentWroteHere(
+  message: Pick<ChatMessage, "authorAgentId" | "authorActorKey">,
+  agentId: string,
+): boolean {
+  return message.authorAgentId === agentId && message.authorActorKey !== undefined;
+}

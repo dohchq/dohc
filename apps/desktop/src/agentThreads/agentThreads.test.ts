@@ -29,8 +29,9 @@ function setup(
   const readers: unknown[] = [];
   const left = [...unread];
   const readUpTo = new Map<string, string>();
-  // The chat the requests are in, once a test makes it a canvas's Room.
-  let channels: unknown[] = [];
+  // The chat the requests are in: the agent's own, until a test makes it a canvas's Room.
+  const own = { id: "c", kind: "agent", name: "Chief", slug: "chief" };
+  let channels: unknown[] = [own];
   let home: RoomWorkspace | null = null;
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
@@ -199,6 +200,10 @@ function setup(
               },
       } as RoomWorkspace;
     },
+    // Whether the home's chats list the requests' chat.
+    chatListed: (listed: boolean) => {
+      channels = listed ? [own] : [];
+    },
     arrive: (messageId: string) => {
       left.push(messageId);
       signalChatWrite(WORKSPACE);
@@ -215,6 +220,7 @@ const started = <T extends { agentThreads: { stop(): void } }>(made: T): T => {
   return made;
 };
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+const isMessage = (input: Sent) => !/^(dohc-intro-|dohc-workspace-|remind-)/.test(input.forwardId);
 
 describe("agent threads", () => {
   it("does not connect a thread T3 Code will not let dohc message, or a workspace that is gone", async () => {
@@ -260,6 +266,58 @@ describe("agent threads", () => {
     inRoom([]);
     arrive("m2");
     await vi.waitFor(() => expect(messages()).toHaveLength(2));
+  });
+
+  it("forwards nothing from a chat dohc can't find among the home's chats", async () => {
+    const { agentThreads, order, chatListed, arrive } = started(setup({ chief }, []));
+    const messages = () => order.filter((step) => step === "sent message");
+    chatListed(false);
+    agentThreads.watch(WORKSPACE);
+    arrive("m1");
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(messages()).toEqual([]);
+
+    chatListed(true);
+    arrive("m2");
+    await vi.waitFor(() => expect(messages()).not.toEqual([]));
+  });
+
+  it("sets aside what waited in a canvas's Room when its agent connects, whatever its sharing then", async () => {
+    const made = started(setup({}, ["m1"]));
+    const { agentThreads, sent, inRoom, save } = made;
+    inRoom(null);
+    await agentThreads.connect(WORKSPACE, { id: "chief", name: "Chief", thread });
+    save({ chief });
+    inRoom([]);
+    agentThreads.watch(WORKSPACE);
+    made.arrive("m2");
+    await vi.waitFor(() => expect(sent.filter(isMessage)).toHaveLength(1));
+    await settled();
+    expect(sent.filter(isMessage).map((input) => input.message)).toEqual([
+      expect.stringContaining("body of m2"),
+    ]);
+  });
+
+  it("reminds no thread of work from a canvas's Room once the canvas is shared", async () => {
+    // In a Room that stays private, the same silence brings a reminder.
+    for (const shared of [false, true]) {
+      const { agentThreads, order, tool, inRoom } = started(setup({ chief }));
+      inRoom([]);
+      agentThreads.watch(WORKSPACE);
+      await vi.waitFor(() => expect(order).toContain("sent message"));
+      tool.state = {
+        ...tool.state,
+        working: false,
+        runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
+      };
+      if (shared) inRoom([{ status: "active", selector: { kind: "workspace" } }]);
+      agentThreads.look(WORKSPACE);
+      if (!shared) await vi.waitFor(() => expect(order).toContain("sent reminder"));
+      else {
+        for (let turn = 0; turn < 5; turn++) await settled();
+        expect(order).not.toContain("sent reminder");
+      }
+    }
   });
 
   it("forwards nothing after it stops", async () => {

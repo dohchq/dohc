@@ -2027,6 +2027,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
     roomHome,
+    relistRoom,
     onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
@@ -2718,6 +2719,8 @@ const shareRosters = createShareRosters({
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
+    // Agents' watches and threads read again what a pull held back.
+    if (roomRelists.delete(workspaceId)) signalChatWrite(workspaceId);
   },
   // A Room run stops only if the listing it asks for next gets no answer either.
   onUnanswered: (workspaceId) => {
@@ -4206,6 +4209,7 @@ const activity = {
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
   roomHome: (workspaceId: string) => roomHome(workspaceId),
+  relistRoom,
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
     const own = ownRoomMessage(roomHome(workspaceId));
@@ -5119,6 +5123,13 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   if (!agent || !profile)
     throw new Error("This agent no longer runs with Claude Code, Codex, or OpenCode.");
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
+}
+
+// The homes whose Rooms wait, after a pull, for a listing before agents take part.
+const roomRelists = new Set<string>();
+function relistRoom(workspaceId: string): void {
+  roomRelists.add(workspaceId);
+  void shareRosters.requestRefresh(workspaceId);
 }
 
 function roomSharingChanged(workspaceId: string): void {

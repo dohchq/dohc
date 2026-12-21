@@ -40,7 +40,7 @@ import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity"
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import { roomRunReads } from "../workspaces/roomReads";
-import { withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
+import { agentRooms, withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
 import type {
   CliRegistryWorkspace,
   CliRunCaller,
@@ -806,17 +806,23 @@ async function openForCaller(
       (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
     );
   const readStore = roomReads ? roomReads.store : opened.store;
+  // An agent takes part in a Room only while it is private.
+  const rooms =
+    writer.actor === "agent"
+      ? agentRooms(
+          opened.store,
+          workspace.workspaceId,
+          () => options.roomHome?.(workspace.workspaceId) ?? null,
+          {
+            ...(writer.agent.room && { own: writer.agent.room }),
+            relist: () => options.relistRoom?.(workspace.workspaceId),
+          },
+        )
+      : undefined;
   const context = {
     ...opened,
     ...(roomReads && { store: readStore, roomReads }),
-    // A Room that others may read asks an agent you run nothing.
-    ...(connected && {
-      store: withoutSharedRoomRequests(
-        readStore,
-        workspace.workspaceId,
-        () => options.roomHome?.(workspace.workspaceId) ?? null,
-      ),
-    }),
+    ...(rooms && { store: withoutSharedRoomRequests(readStore, rooms), agentRooms: rooms }),
     writer,
     ...(connected && { connected }),
     inRoomRun: !!slot?.run.room,

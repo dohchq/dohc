@@ -720,14 +720,21 @@ only messages by the agent's own account, so neither its pages nor their cursors
 people posted while the Room was shared. See the
 [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
-## An agent you run stays out of a shared Room
+## An agent stays out of a shared Room on this computer
 
-While anyone else can read a canvas's Room, or dohc can't confirm who can, an agent you run through
-dohc's CLI or MCP tools takes no part there. Its watch, inbox, unread requests and threads,
-mentions of its handle and forwarding to its thread leave the Room out. A post, reply or reaction
-it makes there is refused when the write commits. After a share ends, what was asked while it
-lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer. See the
-[CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts).
+While anyone else can read a canvas's Room, or dohc can't confirm who can, an agent that calls
+dohc's CLI or MCP tools on this computer takes no part there. That covers agents you connect,
+agents that give no name and runs started from another chat. The Room's own run is the exception and
+works in its own Room. Its watch, inbox, unread requests and threads, mentions of its handle,
+notices, forwarding to its thread and reminders leave the Room out. A post, reply or reaction it
+makes there is refused when the write commits, and it deletes only messages it wrote. dohc reads
+sharing from what this computer last listed. After it pulls changes, a request waits until dohc
+lists who can read the canvas again, and an agent's write lists first. After a share ends, what was
+asked while it lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
+Your own CLI commands work in the Room as before. Like owner-only commands, the rule sits within
+this computer's account, so it doesn't stop another process running as the same OS user from
+calling the CLI. See the [CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts) and the
+[agent thread tests](../../apps/desktop/src/agentThreads/agentThreads.test.ts).
 
 ## Dataset hosts commit authority
 

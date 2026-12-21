@@ -140,8 +140,17 @@ export const ROOM_OFF =
 export const ROOM_UNCHECKED =
   "Your agent wasn't asked, because dohc couldn't check whether this Room is shared. Ask again in a moment.";
 
-// What an agent you run is told when it would write in a Room others may read.
+// Whether an agent takes part in a Room now: only while it is private and,
+// in a synced home, dohc has listed its shares since its last pull.
+export function agentMayTakePart(workspace: RoomWorkspace | null, room: Room): boolean {
+  const pulled = !!workspace?.roster?.pulled && !!(workspace.remote || workspace.pausedRemote);
+  return roomSharing(workspace, room) === "private" && !pulled;
+}
+
+// What an agent is told when it would write in a Room it takes no part in.
 export const agentOutOfSharedRoom = (name: string) => `${name} doesn't take part in shared Rooms.`;
+// What an agent is told when it would delete another's message there.
+export const AGENT_DELETES_OWN = "An agent can delete only its own messages in a shared Room.";
 
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {

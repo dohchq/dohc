@@ -61,7 +61,8 @@ import {
 } from "./canvas";
 import { shareCanvas } from "./shareCanvas";
 import type { RoomRunReads } from "../workspaces/roomReads";
-import type { RoomWorkspace } from "../workspaces/room";
+import { AGENT_DELETES_OWN, type RoomWorkspace } from "../workspaces/room";
+import type { AgentRooms } from "../workspaces/sharedRoomRequests";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -232,7 +233,7 @@ import {
   type AdmittedCall,
   type UpdateRequest,
 } from "./socketAdmission";
-import type { ChatWrites } from "../workspaces/chatWrites";
+import { agentWroteHere, type ChatWrites } from "../workspaces/chatWrites";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
   changeAuthor,
@@ -620,6 +621,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   inRoomRun?: boolean;
   // While a Room's run works here: which chat rows its reads may show.
   roomReads?: Pick<RoomRunReads, "visible" | "heading">;
+  // For an agent caller: the Rooms it takes part in.
+  agentRooms?: AgentRooms;
   // Proven automation-chained run (depth > 0), even when targeting another workspace.
   chainedRun?: boolean;
   // The live run authenticated by the caller's runSecret, even when the request
@@ -902,9 +905,12 @@ export interface CliServerOptions {
   // The run holding the workspace's run slot, or null. A request's writer
   // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
-  // A home as its Rooms are checked, for what asks an agent you run. Without
-  // it, every Room reads as shared.
+  // A home as its Rooms are checked, for what an agent may do there.
+  // Without it, every Room reads as shared.
   roomHome?(workspaceId: string): RoomWorkspace | null;
+  // Asks for a home's shares to be listed again, through the usual pacing,
+  // when a pull keeps an agent out of its Rooms until then.
+  relistRoom?(workspaceId: string): void;
   // Which messages a Room's run may read in its Room. Without it, none.
   ownRoomMessage?(
     workspaceId: string,
@@ -2898,11 +2904,12 @@ async function dispatchWorkspace(
       if (!options.notices) throw new CliCommandError("Notices are unavailable.");
       // Only where a row opens is a path. Its title and text stay as sent.
       const paths = await callerPaths(context, request.args.cwd);
-      const notices = await roomRows(
-        await options.notices(context.workspaceId),
-        context.roomReads,
-        ({ opens }) =>
-          opens?.to === "chat" ? { threadId: opens.thread, messageId: opens.message } : undefined,
+      const opensChat = ({ opens }: AgentNotice) =>
+        opens?.to === "chat" ? { threadId: opens.thread, messageId: opens.message } : undefined;
+      const notices = await agentRows(
+        await roomRows(await options.notices(context.workspaceId), context.roomReads, opensChat),
+        context,
+        opensChat,
       );
       return {
         notices: notices.map(({ opens, ...notice }) => ({
@@ -4699,6 +4706,11 @@ async function dispatchWorkspace(
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
+      // In a Room it takes no part in, an agent deletes only what it wrote here.
+      const room = await context.agentRooms?.roomOf(target.thread.thread.id);
+      const own = agentWroteHere(target.rootMessage, context.writer.agent.id);
+      if (context.agentRooms && !own && !context.agentRooms.open(room))
+        throw new CliCommandError(AGENT_DELETES_OWN);
       try {
         await context.members({
           action: "deleteMessage",
@@ -4949,6 +4961,35 @@ async function roomRows<T>(
   return rows.filter((_, index) => shown[index]);
 }
 
+// The rows an agent caller lists: none that opens a message in a Room it
+// takes no part in.
+async function agentRows<T>(
+  rows: T[],
+  context: CliWorkspaceContext,
+  chat: (row: T) => { threadId?: string; messageId?: string } | undefined,
+): Promise<T[]> {
+  const rooms = context.agentRooms;
+  if (!rooms) return rows;
+  const placed = await Promise.all(
+    rows.map(async (row) => {
+      const at = chat(row);
+      if (!at?.threadId) return { room: null, at: undefined };
+      const { messageId } = at;
+      const [room, message] = await Promise.all([
+        rooms.roomOf(at.threadId),
+        messageId
+          ? context.store
+              .getMessage({ workspaceId: context.workspaceId, messageId })
+              .catch(() => undefined)
+          : null,
+      ]);
+      // A message that can't be read counts as sent while any share lasted.
+      return { room, at: message === undefined ? -Infinity : message?.createdAtMs };
+    }),
+  );
+  return rows.filter((_, index) => rooms.open(placed[index]!.room, placed[index]!.at));
+}
+
 type ChatRow = { kind?: string; threadId?: string; messageId?: string };
 const chatRow = (row: ChatRow) => (row.kind === undefined || row.kind === "chat" ? row : undefined);
 
@@ -5111,6 +5152,36 @@ async function watchMessages(
   // An agent you run reads as listening until the wait ends, aborts or times out.
   const endWait = context.connected ? options.agentWaiting?.(context.connected.agentId) : undefined;
   const engineIds = new WeakMap<object, string[]>();
+  // What each answer's walk returned, with each request's thread, and the
+  // seen requests it kept.
+  const walks = new WeakMap<
+    object,
+    { kept: WatchSeen[]; returned: WatchSeen[]; threads: string[] }
+  >();
+  // An answer as it goes out: a request in a Room the agent no longer takes
+  // part in stays out, and unseen.
+  const recheck = (result: CliResultByVerb["watch"]): CliResultByVerb["watch"] => {
+    const walk = walks.get(result);
+    const rooms = context.agentRooms;
+    if (!walk || !rooms) return result;
+    const keep = walk.returned.map(([at], index) => rooms.openAt(walk.threads[index]!, at));
+    if (keep.every(Boolean)) return result;
+    const returned = walk.returned.filter((_, index) => keep[index]);
+    const checked = {
+      messages: result.messages.filter((_, index) => keep[index]),
+      cursor: encode([...walk.kept, ...returned]),
+    };
+    walks.set(checked, {
+      ...walk,
+      returned,
+      threads: walk.threads.filter((_, index) => keep[index]),
+    });
+    engineIds.set(
+      checked,
+      returned.map(([, messageId]) => messageId),
+    );
+    return checked;
+  };
   const waited = waiters.wait<CliResultByVerb["watch"]>({
     signal: signals.length ? AbortSignal.any(signals) : undefined,
     timeoutMs: request.args.timeoutMs ?? CHAT_WATCH_TIMEOUT_MS,
@@ -5125,6 +5196,7 @@ async function watchMessages(
     query: async () => {
       const messages: CliResultByVerb["watch"]["messages"] = [];
       const returned: WatchSeen[] = [];
+      const threads: string[] = [];
       const met = new Set<string>();
       let bytes = 0;
       let stoppedAt: WatchSeen | null = null;
@@ -5164,6 +5236,7 @@ async function watchMessages(
           }
           messages.push(message);
           returned.push([unread.createdAtMs, unread.messageId]);
+          threads.push(unread.threadId);
           bytes += size;
         }
         const last = page.requests.at(-1);
@@ -5181,6 +5254,7 @@ async function watchMessages(
         found,
         returned.map(([, messageId]) => messageId),
       );
+      walks.set(found, { kept, returned, threads });
       return found;
     },
   });
@@ -5188,7 +5262,7 @@ async function watchMessages(
     // The run answers what it was given, so no run after it starts for those
     // requests. Only the batch this watch returns counts: a query still in
     // flight when the wait timed out or was cancelled delivered nothing.
-    const result = await waited;
+    const result = recheck(await waited);
     const delivered = engineIds.get(result);
     if (delivered !== undefined && delivered.length > 0) {
       await context.dispatchStore.coverDeliveredRequests({
@@ -5197,14 +5271,14 @@ async function watchMessages(
         messageIds: delivered,
       });
     }
-    return result;
+    return recheck(result);
   }
-  if (!endWait) return waited;
+  if (!endWait) return waited.then(recheck);
   // A refused or aborted wait clears at once; an answered one holds briefly.
   return waited.then(
     (result) => {
       endWait();
-      return result;
+      return recheck(result);
     },
     (error: unknown) => {
       endWait(false);
