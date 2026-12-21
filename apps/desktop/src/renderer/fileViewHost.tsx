@@ -14,6 +14,8 @@ export type FileViewHost = {
   liveEditingPaused: ReadonlyMap<string, "refused" | "full">;
   retryablePages: ReadonlySet<string>;
   retryRefused: (path: string) => void;
+  // Pages a live-editing step runs on: their own Try again reads as working.
+  busyPages: ReadonlySet<string>;
   // Notes a share shows that the server has no file for yet.
   pendingShare: ReadonlySet<string>;
   // Notes capture holds because the editor can't keep their Markdown as

@@ -1023,6 +1023,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                 ? () => host.retryRefused(props.path)
                 : undefined
             }
+            retryRefusedBusy={!!host?.busyPages.has(props.path)}
             pendingShare={!receivedShare && !!host?.pendingShare.has(props.path)}
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}

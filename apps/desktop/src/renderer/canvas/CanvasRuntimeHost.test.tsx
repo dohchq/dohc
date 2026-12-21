@@ -2252,6 +2252,85 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
+  it("shows a step as working, says when it takes long, and puts its result in that note's place", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const row: OwnerLiveQuarantine = {
+        objectId: "object-1",
+        path: "notes.md",
+        reason: "refused",
+        storedOn: "this-computer",
+        incident: "release:object-1",
+        recovery: "not-written",
+      };
+      let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
+      let wrote: () => void = () => undefined;
+      const stopOwnerLiveDocument = vi.fn(
+        () => new Promise((resolve) => (wrote = () => resolve({ keptEdits: "ended" }))),
+      );
+      setupBridge({ getSyncStatus: vi.fn(async () => status), stopOwnerLiveDocument });
+      renderHost(vi.fn());
+      const action = () => screen.getByTestId("owner-live-unwritten-edits-toast-action");
+      await waitFor(() => expect(action().textContent).toBe("Try again"));
+
+      // While it runs, the step reads as working and the Notice's other step waits.
+      fireEvent.click(action());
+      await waitFor(() => expect(action().textContent).toBe("Working…"));
+      expect(action()).toHaveProperty("disabled", true);
+      fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+      expect(screen.getByRole("button", { name: "Save a copy" })).toHaveProperty("disabled", true);
+
+      const slow =
+        'Writing your kept edits to "notes.md" is taking longer than usual. dohc is still waiting for the server and will show the result here.';
+      await act(async () => void (await vi.advanceTimersByTimeAsync(29_000)));
+      expect(screen.queryAllByText(slow)).toHaveLength(0);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+      await waitFor(() => expect(screen.queryAllByText(slow).length).toBeGreaterThan(0));
+
+      status = SYNCED;
+      act(() => wrote());
+      await waitFor(() =>
+        expect(
+          screen.queryAllByText('Wrote your kept edits to "notes.md".').length,
+        ).toBeGreaterThan(0),
+      );
+      expect(screen.queryAllByText(slow)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a page's own Try again as working while a Notice's step runs on that page", async () => {
+    const row: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-1",
+      recovery: "paused",
+    };
+    const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
+    let runtime: CanvasRuntimeHandle | undefined;
+    setupBridge({
+      ...agentChangeBridge(),
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, ownerLiveQuarantines: [row] })),
+      retryOwnerLiveQuarantine,
+    });
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    fireEvent.click(await screen.findByTestId("owner-live-refused-edits-toast-action"));
+    expect(retryOwnerLiveQuarantine).toHaveBeenCalledTimes(1);
+
+    act(() => runtime!.openHomeFile("notes.md"));
+    const tryAgain = await screen.findByTestId("markdown-save-state-action");
+    await waitFor(() => expect(tryAgain.textContent).toBe("Working…"));
+    expect(tryAgain).toHaveProperty("disabled", true);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    expect(screen.getByRole("button", { name: "Stop live editing" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
   it("drops a step's click until a status read started after the step is answered", async () => {
     const row: OwnerLiveQuarantine = {
       objectId: "object-1",

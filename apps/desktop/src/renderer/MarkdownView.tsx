@@ -353,6 +353,8 @@ export function MarkdownView(props: {
   // remote edits still show.
   liveEditingPaused?: "refused" | "full";
   onRetryRefused?: () => void;
+  // A live-editing step runs on this note, so its Try again reads as working.
+  retryRefusedBusy?: boolean;
   // A share shows this new note, and its first file reaches the server only
   // once its editor is left. Saved here then reads as pending share.
   pendingShare?: boolean;
@@ -1634,7 +1636,9 @@ export function MarkdownView(props: {
                           !engine.deletedWhileEditing &&
                           !readOnlyCopy &&
                           engine.readOnlyCause !== "access-ended"
-                        ? { label: "Try again", run: props.onRetryRefused }
+                        ? props.retryRefusedBusy
+                          ? { label: "Working…", run: props.onRetryRefused, busy: true }
+                          : { label: "Try again", run: props.onRetryRefused }
                         : undefined
                 }
               />
