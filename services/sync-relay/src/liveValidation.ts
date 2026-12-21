@@ -43,14 +43,24 @@ export type SettlementNormalizationResult =
       source: "call" | "registration-input";
     };
 export type LiveValidationWork = { policy: OrderedLiveUpdateCutPolicy } & (
-  | { kind: "journal"; input: Parameters<OwnerOutboxAdmission["validate"]>[0] }
+  | {
+      kind: "journal";
+      input: Parameters<OwnerOutboxAdmission["validate"]>[0];
+      /** Checked with no replay of an earlier check, and after any the child keeps is let go. */
+      fresh?: boolean;
+    }
   | { kind: "settlement"; input: SettlementNormalizationInput }
   | { kind: "activation"; input: OrdinaryActivationWork }
   | { kind: "seed"; input: { markdown: string; clients: SeedClients } }
 );
 type SeedBuild = { kind: "seed"; update: Uint8Array } | { kind: "seed-does-not-fit" };
-/** What the worker adds to a journal verdict about its own time. */
-type WorkerTiming = { replayMs?: number; projectionMs?: number; workerMs: number };
+/** What the worker adds to a journal verdict about its own time, and whether it began from a kept replay. */
+type WorkerTiming = {
+  replayMs?: number;
+  projectionMs?: number;
+  workerMs: number;
+  resumed?: boolean;
+};
 type CapacityRetry = {
   kind: "retry";
   reason: "admission-unavailable";
@@ -60,6 +70,8 @@ type Slot = {
   child: ChildProcess;
   busy: boolean;
   auxiliary: boolean;
+  /** The note whose journal the child last checked, whose replay it may keep. */
+  journal?: string;
   heapExhausted: boolean;
   exited: Promise<void>;
   /** Settles once the child has started and can read work. */
@@ -136,6 +148,8 @@ export function createLiveValidationExecutor(
 ) {
   const slots = new Set<Slot>();
   const waiters = new Set<() => void>();
+  /** How many journal checks began from a kept replay, and how many were checked again fresh. */
+  const stats = { resumed: 0, fresh: 0 };
   // When each checked input last ran out of time.
   const overran = new Map<string, number>();
   let closed = false;
@@ -246,6 +260,32 @@ export function createLiveValidationExecutor(
     hold(slot, false);
     return slot;
   }
+  /** The note a journal check is of, or undefined for other work and for a malformed check. */
+  function journalOf(work: LiveValidationWork): string | undefined {
+    if (work.kind !== "journal") return undefined;
+    const document = work.input?.document;
+    return document
+      ? JSON.stringify([
+          document.workspaceId,
+          document.mainVersionId,
+          document.objectId,
+          document.lineageClaimId,
+        ])
+      : undefined;
+  }
+  /**
+   * An idle child for the work, or a new one, or none. A journal check goes to the child that
+   * last checked its note, which may keep its replay. Any work goes to a child that keeps no
+   * replay, or to a new child, before it costs another note its replay.
+   */
+  function idleSlot(journal: string | undefined): Slot | undefined {
+    const idle = [...slots].filter((slot) => !slot.busy);
+    return (
+      (journal === undefined ? undefined : idle.find((slot) => slot.journal === journal)) ??
+      idle.find((slot) => slot.journal === undefined) ??
+      (slots.size < 2 ? spawn() : idle[0])
+    );
+  }
   async function submit<Result>(
     work: LiveValidationWork,
     tooLarge: Result,
@@ -254,10 +294,9 @@ export function createLiveValidationExecutor(
     signal?.throwIfAborted();
     if (closed) throw new Error("Live validation closed.");
     const auxiliary = work.kind === "activation" || work.kind === "seed";
+    const journal = journalOf(work);
     const slot =
-      auxiliary && [...slots].some((slot) => slot.auxiliary)
-        ? undefined
-        : ([...slots].find((slot) => !slot.busy) ?? (slots.size < 2 ? spawn() : undefined));
+      auxiliary && [...slots].some((slot) => slot.auxiliary) ? undefined : idleSlot(journal);
     if (!slot)
       return {
         kind: "retry",
@@ -266,10 +305,15 @@ export function createLiveValidationExecutor(
       };
     slot.busy = true;
     slot.auxiliary = auxiliary;
+    const fresh = work.kind === "journal" && work.fresh === true;
+    // Whether the child may have had a replay in its heap while it did this work.
+    const besideReplay = journal !== undefined && slot.journal === journal && !fresh;
+    // The child lets go of any replay before other work, and may keep this check's after it.
+    slot.journal = fresh ? undefined : journal;
     hold(slot, true);
     const startedAt = performance.now();
     const timed = work.kind === "journal" || work.kind === "settlement" ? work : undefined;
-    return new Promise<Result>((resolve, reject) => {
+    return new Promise<Result | CapacityRetry>((resolve, reject) => {
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const settle = () => {
@@ -308,8 +352,14 @@ export function createLiveValidationExecutor(
       const ended = (code: number | null, exitSignal: NodeJS.Signals | null) => {
         if (!settle()) return;
         // Node exits 134 on Windows where POSIX reports SIGABRT.
-        if ((code === 134 || exitSignal === "SIGABRT") && slot.heapExhausted) resolve(tooLarge);
-        else reject(new Error("Live validation worker exited."));
+        if (!((code === 134 || exitSignal === "SIGABRT") && slot.heapExhausted))
+          return reject(new Error("Live validation worker exited."));
+        // A check that ran out beside a kept replay is no verdict on the edit: it is checked
+        // once more with no replay, as every check was before one was kept, and that answers.
+        if (work.kind === "journal" && besideReplay) {
+          stats.fresh += 1;
+          resolve(submit({ ...work, fresh: true }, tooLarge, signal));
+        } else resolve(tooLarge);
       };
       const complete = (value: unknown) => {
         if ((value as { kind?: unknown }).kind === "ready") return;
@@ -363,6 +413,7 @@ export function createLiveValidationExecutor(
         (answer) => {
           if (answer.kind === "retry" || !("timing" in answer)) return answer;
           const { timing: steps, ...verdict } = answer;
+          if (steps?.resumed) stats.resumed += 1;
           if (timing && steps) {
             const replayMs = steps.replayMs ?? 0,
               projectionMs = steps.projectionMs ?? 0;
@@ -415,6 +466,8 @@ export function createLiveValidationExecutor(
   }
   return {
     validator,
+    /** For a test. */
+    stats,
     ordinaryActivation,
     buildSeed(markdown: string, clients: SeedClients, signal: AbortSignal) {
       return submit<SeedBuild>(

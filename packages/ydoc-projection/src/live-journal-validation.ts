@@ -1,5 +1,6 @@
 export {
   baselineHoldsBodySequence,
+  createLiveJournalReplays,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,

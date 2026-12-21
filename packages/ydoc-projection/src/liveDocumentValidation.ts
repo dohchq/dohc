@@ -40,6 +40,7 @@ import {
   readLiveUpdateAsTheCutDoes,
   validateRegistrationCutForProjection,
   validateJournalCutForProjection,
+  JournalReplays,
   MAX_OLD_SUFFIX_ENTRIES,
   MAX_UPDATE_BYTES,
   type OrderedLiveUpdateCutUsage,
@@ -486,13 +487,29 @@ function captureSuffix(value: unknown): Uint8Array[] {
   return suffix;
 }
 
-/** `timing`, when given, receives each check's replay and projection times. */
+/**
+ * Keeps the replay of the last journal cut its validator accepted. A validator given one answers
+ * a cut that holds that cut's checkpoint and rows and one row more by replaying only the new
+ * row, and gives the answer it would give without one. `clear` lets the replay go, as before
+ * any other heavy work in the same process.
+ */
+export function createLiveJournalReplays(): { clear(): void; readonly resumedCuts: number } {
+  return new JournalReplays();
+}
+
+/**
+ * `timing`, when given, receives each check's replay and projection times. `replays`, from
+ * `createLiveJournalReplays`, is not used by the engine's reader.
+ */
 export function createLiveMarkdownJournalValidator(
   policy: OrderedLiveUpdateCutPolicy,
   engineReader = false,
   timing?: LiveMarkdownJournalTiming,
+  replays?: ReturnType<typeof createLiveJournalReplays>,
 ): (input: unknown) => LiveMarkdownJournalResult {
-  const validate = journalValidator(policy, engineReader);
+  if (replays !== undefined && !(replays instanceof JournalReplays))
+    throw new TypeError("Live journal replays come from createLiveJournalReplays.");
+  const validate = journalValidator(policy, engineReader, replays);
   return (input) => validate(input, undefined, timing);
 }
 
@@ -507,6 +524,7 @@ export function createLiveMarkdownHistoryValidator(
 function journalValidator(
   policy: OrderedLiveUpdateCutPolicy,
   engineReader: boolean,
+  replays?: JournalReplays,
 ): (
   input: unknown,
   prefixes?: LiveMarkdownJournalPrefixes,
@@ -546,14 +564,44 @@ function journalValidator(
     };
   }
 
+  type Attempt =
+    | { kind: "accepted"; evidence?: LiveMarkdownJournalEvidence }
+    | { kind: "refused"; failure: Pick<OrderedLiveUpdateCutRefusal, "reason" | "stage"> };
+
+  /**
+   * One attempt at a cut. With `keeping`, a cut that began from a kept replay and came to
+   * anything but accepted is attempted again from nothing, and that attempt answers.
+   */
   function validateAttempt(
     input: LiveMarkdownJournalInput,
     includeEvidence: boolean,
     prefixes?: LiveMarkdownJournalPrefixes,
     timing?: LiveMarkdownJournalTiming,
-  ):
-    | { kind: "accepted"; evidence?: LiveMarkdownJournalEvidence }
-    | { kind: "refused"; failure: Pick<OrderedLiveUpdateCutRefusal, "reason" | "stage"> } {
+    keeping?: JournalReplays,
+  ): Attempt {
+    let resumed = false;
+    let attempt: Attempt;
+    try {
+      attempt = attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {
+        resumed = true;
+      });
+    } catch (error) {
+      if (!resumed) throw error;
+      attempt = { kind: "refused", failure: { reason: "invalid-input", stage: { kind: "call" } } };
+    }
+    if (!resumed || attempt.kind === "accepted") return attempt;
+    keeping!.clear();
+    return attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {});
+  }
+
+  function attemptOnce(
+    input: LiveMarkdownJournalInput,
+    includeEvidence: boolean,
+    prefixes: LiveMarkdownJournalPrefixes | undefined,
+    timing: LiveMarkdownJournalTiming | undefined,
+    keeping: JournalReplays | undefined,
+    began: () => void,
+  ): Attempt {
     const replayStarted = timing && performance.now();
     const result = validateJournalCutForProjection(
       {
@@ -566,12 +614,15 @@ function journalValidator(
       engineReader,
       prefixes && prefixProjection(prefixes),
       bodySequenceCut(ownedPolicy, engineReader),
+      keeping,
     );
     if (timing) timing.replayMs = performance.now() - replayStarted!;
     let failure: Pick<OrderedLiveUpdateCutRefusal, "reason" | "stage">;
     if (result.kind === "refused") failure = result;
     else {
       const { cut, topology } = result;
+      // From here a cut that began from a kept replay answers only if it is accepted.
+      if (keeping?.resumed(cut)) began();
       const projectionStarted = timing && performance.now();
       const projected = projectAndFinalize(
         cut,
@@ -582,6 +633,7 @@ function journalValidator(
           if (changesLineageEpoch(cut)) refuse("invalid-schema");
         },
         engineReader,
+        keeping,
       );
       if (timing) timing.projectionMs = performance.now() - projectionStarted!;
       if (projected.kind === "refused")
@@ -630,8 +682,15 @@ function journalValidator(
     prefixes?: LiveMarkdownJournalPrefixes,
     timing?: LiveMarkdownJournalTiming,
   ): LiveMarkdownJournalResult | ValidationOutcome {
-    // Let the completed cut become collectible before replaying its prefix.
-    const attempt = validateAttempt(input, diagnose, prefixes, timing);
+    // Let the completed cut become collectible before replaying its prefix. Only a cut that is
+    // asked for its evidence keeps or uses a replay, never one that tells where a refusal began.
+    const attempt = validateAttempt(
+      input,
+      diagnose,
+      prefixes,
+      timing,
+      diagnose && prefixes === undefined ? replays : undefined,
+    );
     if (attempt.kind === "accepted") return attempt;
     const { failure } = attempt;
     if (failure.stage.kind === "call") return refusal(failure.reason, "call");
@@ -729,9 +788,11 @@ function projectAndFinalize(
   unverifiedSource: UnverifiedSource,
   beforeProjection?: () => void,
   engineReader = false,
+  keeping?: JournalReplays,
 ): ProjectedCut {
   let pending: LiveMarkdownValidationRefusal | undefined;
   let projectedMarkdown = "";
+  let projected = false;
   let finalized: OrderedLiveUpdateCutFinalizeResult | undefined;
   try {
     beforeProjection?.();
@@ -743,6 +804,7 @@ function projectAndFinalize(
       unverifiedSource,
       engineReader,
     );
+    projected = true;
   } catch (error) {
     // A journal candidate is an owner's edit: a validator failure retries it instead of refusing it.
     if ((engineReader || unverifiedSource === "refuse") && !(error instanceof Refusal)) throw error;
@@ -755,7 +817,10 @@ function projectAndFinalize(
       pending = "projection-mutated";
     } finally {
       try {
-        if (!cut.document.isDestroyed) cut.document.destroy();
+        // An accepted cut's document goes on as the next cut's replay, if one is kept.
+        const kept =
+          keeping !== undefined && projected && finalized?.kind === "accepted" && keeping.keep(cut);
+        if (!kept && !cut.document.isDestroyed) cut.document.destroy();
       } catch (error) {
         if (engineReader) throw error;
         pending = "projection-mutated";

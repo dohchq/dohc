@@ -261,6 +261,43 @@ const CAPPED_USAGE_FIELDS = [
 
 const DECODER_USAGE_FIELDS = CAPPED_USAGE_FIELDS.slice(0, 6) as readonly (keyof DecoderUsage)[];
 
+const UNCAPPED_USAGE_FIELDS = [
+  "rawInputBytes",
+  "decoderPasses",
+  "hashedBytes",
+  "stateVectorByteVisits",
+  "measuredStateByteVisits",
+] as const;
+const USAGE_FIELDS = [...CAPPED_USAGE_FIELDS, ...UNCAPPED_USAGE_FIELDS] as const;
+
+function usageSum(
+  left: OrderedLiveUpdateCutUsage,
+  right: OrderedLiveUpdateCutUsage,
+  stage: OrderedLiveUpdateCutFailureStage,
+): OrderedLiveUpdateCutUsage {
+  const sum = { ...ZERO_USAGE } as MutableUsage;
+  for (const field of USAGE_FIELDS)
+    sum[field] = checkedPlainAdd(left[field], right[field], "capacity-refused", stage);
+  return Object.freeze(sum);
+}
+
+/** What was taken between two readings of a budget, less what `without` took of it. */
+function usageBetween(
+  after: OrderedLiveUpdateCutUsage,
+  before: OrderedLiveUpdateCutUsage,
+  stage: OrderedLiveUpdateCutFailureStage,
+  without: OrderedLiveUpdateCutUsage = ZERO_USAGE,
+): OrderedLiveUpdateCutUsage {
+  const taken = { ...ZERO_USAGE } as MutableUsage;
+  for (const field of USAGE_FIELDS)
+    taken[field] = checkedDelta(
+      checkedDelta(after[field], before[field], stage),
+      without[field],
+      stage,
+    );
+  return Object.freeze(taken);
+}
+
 const POLICY_FOR_USAGE: Record<keyof CappedUsage, keyof OrderedLiveUpdateCutPolicy> = {
   structVisits: "maxStructVisits",
   valueNodeVisits: "maxValueNodeVisits",
@@ -480,6 +517,18 @@ class ValidationBudget {
 
   snapshot(): OrderedLiveUpdateCutUsage {
     return Object.freeze({ ...this.counters });
+  }
+
+  /** Charges what an earlier cut took to read one of its inputs, as reading it again would. */
+  add(usage: OrderedLiveUpdateCutUsage, stage: OrderedLiveUpdateCutFailureStage): void {
+    for (const field of CAPPED_USAGE_FIELDS) this.chargeCapped(field, usage[field], stage);
+    for (const field of UNCAPPED_USAGE_FIELDS)
+      this.counters[field] = checkedPlainAdd(
+        this.counters[field],
+        usage[field],
+        "capacity-refused",
+        stage,
+      );
   }
 
   private chargeCapped(
@@ -3809,6 +3858,8 @@ interface ProofState {
   readonly beforeTransactionListener: BeforeTransactionListener;
   readonly destroyListener: DestroyListener;
   readonly dirtyLatch: DirtyLatch;
+  /** Told once the document is proven to be what it was before projection. */
+  readonly proven?: () => void;
 }
 
 function createFinalizer(
@@ -3847,6 +3898,7 @@ function createFinalizer(
         fail("projection-mutated", { kind: "final" });
       }
       lastUsage = state.budget.snapshot();
+      state.proven?.();
       return Object.freeze({
         kind: "accepted",
         stateUpdate: Uint8Array.from(proof.stateUpdate),
@@ -3866,6 +3918,145 @@ function createFinalizer(
       return result;
     }
   };
+}
+
+/**
+ * What an accepted journal cut leaves for the next cut of the same note, which holds the same
+ * checkpoint and rows and one row more: the replay of everything it read. Nothing here is taken
+ * on trust by the next cut. It reads its inputs' bytes against `bytes`, proves `document` against
+ * `frontier` again, and checks every row's keyed values against the document again.
+ */
+interface KeptReplay {
+  readonly policy: OrderedLiveUpdateCutPolicy;
+  /** The cut's own copies of the checkpoint's bytes and each row's, the candidate's last. */
+  readonly bytes: Uint8Array[];
+  readonly totalBytes: number;
+  readonly frontier: ReplayFrontier;
+  /** The replayed document, which nothing has changed since it was proven. */
+  readonly document: Y.Doc;
+  readonly evidence: ValidatedCutInputEvidence[];
+  /**
+   * What reading every input took, each as a row before the candidate, and what applying every
+   * one to the document was forecast to take. Each limit is a limit on such a sum, and the
+   * sums only grow, so a cut that charges these whole is refused exactly when one that reads
+   * each input again would be.
+   */
+  readonly usage: OrderedLiveUpdateCutUsage;
+  readonly forecast: DecoderUsage;
+  readonly keyed: KeyedValueEvidence[];
+}
+
+interface OfferedReplay {
+  readonly replay: KeptReplay;
+  /** Each root the document held when it was proven, as projection may declare more. */
+  readonly roots: ReadonlyMap<string, object>;
+  /** Whether the cut began from a kept replay. */
+  readonly resumed: boolean;
+  /** Whether the document was proven unchanged after projection. */
+  proven: boolean;
+}
+
+/** The most bytes of inputs, and the most structs of a document, a replay is kept for. */
+const MAX_KEPT_REPLAY_BYTES = 8 * 1024 * 1024;
+const MAX_KEPT_REPLAY_STRUCTS = 65_536;
+
+/**
+ * Keeps the replay of the last journal cut a validator accepted, so the next cut of the same
+ * note replays only its own candidate. It holds one note's replay at a time.
+ *
+ * A cut that begins from a kept replay may only accept. If it comes to anything else, at any
+ * step, the replay is let go and the cut is read again from nothing, which gives the answer. A
+ * cut of anything else lets the replay go before it reads its own inputs, so a kept replay never
+ * takes memory beside a whole cut's.
+ */
+export class JournalReplays {
+  #kept: KeptReplay | undefined;
+  readonly #offered = new WeakMap<object, OfferedReplay>();
+  /** How many cuts looked for a kept replay, and how many began from one, for a test. */
+  cuts = 0;
+  resumedCuts = 0;
+
+  /** A replay is kept for at most this many bytes of inputs and structs of its document. */
+  constructor(
+    readonly maxBytes = MAX_KEPT_REPLAY_BYTES,
+    readonly maxStructs = MAX_KEPT_REPLAY_STRUCTS,
+  ) {}
+
+  /** Whether a replay is kept, for a test. */
+  get holds(): boolean {
+    return this.#kept !== undefined;
+  }
+
+  /** Lets the kept replay go, as before any work that is not the next cut of its note. */
+  clear(): void {
+    this.#kept?.document.destroy();
+    this.#kept = undefined;
+  }
+
+  /**
+   * Takes the kept replay out for a cut whose policy is the same and whose inputs are, byte for
+   * byte, the kept replay's inputs and then one candidate. Any other cut lets it go.
+   */
+  take(snapshot: InputSnapshot, policy: OrderedLiveUpdateCutPolicy): KeptReplay | undefined {
+    this.cuts += 1;
+    const kept = this.#kept;
+    if (kept === undefined) return undefined;
+    this.#kept = undefined;
+    if (
+      snapshot.mode === "journal-candidate" &&
+      POLICY_FIELDS.every((field) => kept.policy[field] === policy[field]) &&
+      kept.bytes.length === snapshot.entries.length - 1 &&
+      kept.bytes.every((bytes, index) => bytesEqual(bytes, snapshot.entries[index]!.bytes))
+    ) {
+      this.resumedCuts += 1;
+      return kept;
+    }
+    kept.document.destroy();
+    return undefined;
+  }
+
+  /** Remembers the replay an accepted cut would leave, until the cut is kept or let go. */
+  offer(cut: object, offered: OfferedReplay): void {
+    this.#offered.set(cut, offered);
+  }
+
+  /** Whether an accepted cut began from a kept replay. */
+  resumed(cut: object): boolean {
+    return this.#offered.get(cut)?.resumed === true;
+  }
+
+  /**
+   * Keeps an accepted cut's replay once its document is proven unchanged by projection and
+   * holds the roots it held then. The document is then this store's: whoever called must not
+   * destroy it. False if it was not kept, and the document is still the caller's.
+   */
+  keep(cut: object): boolean {
+    const offered = this.#offered.get(cut);
+    this.#offered.delete(cut);
+    if (offered === undefined || !offered.proven) return false;
+    const { document } = offered.replay;
+    if (
+      document.isDestroyed ||
+      document.share.size !== offered.roots.size ||
+      [...offered.roots].some(([name, root]) => document.share.get(name) !== root)
+    )
+      return false;
+    this.clear();
+    this.#kept = offered.replay;
+    return true;
+  }
+}
+
+/** A cut's own copies of its inputs' bytes, for the replay it leaves, or undefined past `maxBytes`. */
+function replayBytes(snapshot: InputSnapshot, from: number, maxBytes: number, kept?: KeptReplay) {
+  let totalBytes = kept?.totalBytes ?? 0;
+  for (let index = from; index < snapshot.entries.length; index += 1)
+    totalBytes += snapshot.entries[index]!.bytes.byteLength;
+  if (totalBytes > maxBytes) return undefined;
+  const bytes = kept?.bytes ?? [];
+  for (let index = from; index < snapshot.entries.length; index += 1)
+    bytes.push(Uint8Array.from(snapshot.entries[index]!.bytes));
+  return { bytes, totalBytes };
 }
 
 export function validateOrderedLiveUpdateCut(
@@ -3890,21 +4081,45 @@ export function validateRegistrationCutForProjection(
   ) as RegistrationCutForProjectionResult;
 }
 
+/**
+ * With `replays`, a cut whose inputs are the last accepted cut's and one candidate more replays
+ * only that candidate, and gives what reading every input again would. `replays` is never used
+ * for the engine's reader or for a history's prefixes.
+ */
 export function validateJournalCutForProjection(
   input: Extract<OwnedLiveUpdateCutInput, { mode: "journal-candidate" }>,
   policy: OrderedLiveUpdateCutPolicy,
   fatalUnexpectedErrors = false,
   prefixes?: JournalPrefixProjection,
   bodySequence?: BodySequenceCut,
+  replays?: JournalReplays,
 ): JournalCutForProjectionResult {
-  return validateCut(
-    input,
-    policy,
-    "journal-candidate",
-    fatalUnexpectedErrors,
-    prefixes,
-    bodySequence,
-  ) as JournalCutForProjectionResult;
+  const keeping = fatalUnexpectedErrors || prefixes !== undefined ? undefined : replays;
+  if (keeping === undefined)
+    return validateCut(
+      input,
+      policy,
+      "journal-candidate",
+      fatalUnexpectedErrors,
+      prefixes,
+      bodySequence,
+    ) as JournalCutForProjectionResult;
+  const read = () =>
+    validateCut(
+      input,
+      policy,
+      "journal-candidate",
+      false,
+      undefined,
+      bodySequence,
+      keeping,
+    ) as JournalCutForProjectionResult;
+  const resumedBefore = keeping.resumedCuts;
+  const first = read();
+  // A cut that began from a kept replay may only accept. The replay is gone by now, so reading
+  // again reads every input from nothing.
+  if (first.kind === "accepted" || keeping.resumedCuts === resumedBefore) return first;
+  return read();
 }
 
 /**
@@ -3995,6 +4210,7 @@ function validateCut(
   fatalUnexpectedErrors = false,
   prefixes?: JournalPrefixProjection,
   bodySequence?: BodySequenceCut,
+  replays?: JournalReplays,
 ): OrderedLiveUpdateCutResult | RegistrationCutForProjectionResult | JournalCutForProjectionResult {
   const hostileInput: unknown = input;
   const hostilePolicy: unknown = policy;
@@ -4004,10 +4220,21 @@ function validateCut(
     const ownedPolicy = snapshotPolicy(hostilePolicy);
     budget = new ValidationBudget(ownedPolicy, fatalUnexpectedErrors);
     const snapshot = snapshotInput(hostileInput, budget, projectionMode);
+    // The replay of an earlier cut whose inputs were all of this cut's but its candidate. Its
+    // document is this cut's from here on, so a failure anywhere below destroys it.
+    const kept = replays?.take(snapshot, ownedPolicy);
+    projectionDocument = kept?.document;
+    // The inputs below this were read by that cut, and are not read again.
+    const from = kept?.bytes.length ?? 0;
+    const keeping =
+      replays === undefined ? undefined : replayBytes(snapshot, from, replays.maxBytes, kept);
     const preEvidenceUsage = budget.cappedSnapshot();
     let projectedUsage = { ...preEvidenceUsage };
-    const frontier = new ReplayFrontier();
-    const inputEvidence: ValidatedCutInputEvidence[] = [];
+    const frontier = kept?.frontier ?? new ReplayFrontier();
+    const inputEvidence: ValidatedCutInputEvidence[] = kept?.evidence ?? [];
+    // What reading each input from `from` on takes as a row before the candidate, and each
+    // list below is of those inputs alone.
+    const entryUsage: OrderedLiveUpdateCutUsage[] = [];
     let candidateCoverage:
       | {
           firstSeen: readonly LiveUpdateStructRange[];
@@ -4017,18 +4244,42 @@ function validateCut(
     const evidenceDeltas: CappedUsage[] = [];
     const applyForecasts: DecoderUsage[] = [];
     const prefixInputs: NormalizedInput[] = [];
-    const keyedValueEvidence: KeyedValueEvidence[] = [];
+    const keyedValueEvidence: KeyedValueEvidence[] = kept?.keyed ?? [];
+    // Where a limit passed while charging the kept inputs is said to have been passed. A cut
+    // that began from a kept replay never answers with a refusal, so this is never read.
+    const keptStage = (snapshot.entries[Math.max(from, 1) - 1] as InputBytes).stage;
+    if (kept !== undefined) {
+      // Charged as reading every kept input again would be, and checked against the policy.
+      budget.add(kept.usage, keptStage);
+      projectedUsage = addProjectedContribution(projectedUsage, kept.usage, ownedPolicy, keptStage);
+      projectedUsage = addProjectedContribution(
+        projectedUsage,
+        decoderAsCapped(kept.forecast),
+        ownedPolicy,
+        keptStage,
+      );
+    }
 
-    for (let index = 0; index < snapshot.entries.length; index += 1) {
+    for (let index = from; index < snapshot.entries.length; index += 1) {
       const entry = snapshot.entries[index] as InputBytes;
       const before = budget.cappedSnapshot();
+      // What reading it takes is kept only for a cut that may leave a replay.
+      const usageBefore = keeping === undefined ? undefined : budget.snapshot();
       const decoded = decodeOwnedInput(entry, budget, index === 0);
       if (prefixes !== undefined) prefixInputs.push(decoded.normalized);
       const { ranges, integrationNodes, deleteRanges } = decoded.normalized;
       keyedValueEvidence.push({ ranges, integrationNodes, deleteRanges });
-      if (entry.stage.kind === "input" && entry.stage.role === "candidate")
+      // Only a candidate's coverage is read, so a row before the candidate never took this.
+      let coverageUsage: OrderedLiveUpdateCutUsage | undefined;
+      if (entry.stage.kind === "input" && entry.stage.role === "candidate") {
+        const coverageBefore = usageBefore && budget.snapshot();
         candidateCoverage = frontier.newCoverage(decoded.normalized, budget, entry.stage);
+        if (coverageBefore)
+          coverageUsage = usageBetween(budget.snapshot(), coverageBefore, entry.stage);
+      }
       frontier.apply(decoded.normalized, budget, entry.stage);
+      if (usageBefore)
+        entryUsage.push(usageBetween(budget.snapshot(), usageBefore, entry.stage, coverageUsage));
       const after = budget.cappedSnapshot();
       const evidenceDelta = cappedDelta(after, before, entry.stage);
       projectedUsage = addProjectedContribution(
@@ -4050,26 +4301,32 @@ function validateCut(
 
     const lastStage = (snapshot.entries[snapshot.entries.length - 1] as InputBytes).stage;
     let fromParts = { ...preEvidenceUsage };
-    for (let index = 0; index < snapshot.entries.length; index += 1) {
+    let fromActual = budget.cappedSnapshot();
+    if (kept !== undefined) {
+      const forecast = decoderAsCapped(kept.forecast);
+      fromParts = addProjectedContribution(fromParts, kept.usage, ownedPolicy, keptStage);
+      fromParts = addProjectedContribution(fromParts, forecast, ownedPolicy, keptStage);
+      fromActual = addProjectedContribution(fromActual, forecast, ownedPolicy, keptStage);
+    }
+    for (let index = from; index < snapshot.entries.length; index += 1) {
       const stage = (snapshot.entries[index] as InputBytes).stage;
       fromParts = addProjectedContribution(
         fromParts,
-        evidenceDeltas[index] as CappedUsage,
+        evidenceDeltas[index - from] as CappedUsage,
         ownedPolicy,
         stage,
       );
       fromParts = addProjectedContribution(
         fromParts,
-        decoderAsCapped(applyForecasts[index] as DecoderUsage),
+        decoderAsCapped(applyForecasts[index - from] as DecoderUsage),
         ownedPolicy,
         stage,
       );
     }
-    let fromActual = budget.cappedSnapshot();
-    for (let index = 0; index < snapshot.entries.length; index += 1) {
+    for (let index = from; index < snapshot.entries.length; index += 1) {
       fromActual = addProjectedContribution(
         fromActual,
-        decoderAsCapped(applyForecasts[index] as DecoderUsage),
+        decoderAsCapped(applyForecasts[index - from] as DecoderUsage),
         ownedPolicy,
         (snapshot.entries[index] as InputBytes).stage,
       );
@@ -4080,20 +4337,31 @@ function validateCut(
     )
       fail("invalid-update", lastStage);
 
-    const document = new Y.Doc({ gc: false });
-    document.on("beforeObserverCalls", keepFormatting);
-    if (projectionMode !== undefined) projectionDocument = document;
-    document.getXmlFragment("body");
-    document.getMap("frontmatter");
-    document.getMap("meta");
+    const document = kept?.document ?? new Y.Doc({ gc: false });
+    if (kept === undefined) {
+      document.on("beforeObserverCalls", keepFormatting);
+      if (projectionMode !== undefined) projectionDocument = document;
+      document.getXmlFragment("body");
+      document.getMap("frontmatter");
+      document.getMap("meta");
+    }
     // Each prefix's own frontier proves its document, which its projection
     // must leave unchanged. Every prefix shares this cut's work budget.
     const prefixFrontier = new ReplayFrontier();
     const replayBudget = budget;
-    for (let index = 0; index < snapshot.entries.length; index += 1) {
+    // The kept document holds the kept inputs already. Applying each took one pass, and all of
+    // them what was forecast.
+    if (kept !== undefined)
+      replayBudget.add({ ...ZERO_USAGE, ...kept.forecast, decoderPasses: from }, keptStage);
+    for (let index = from; index < snapshot.entries.length; index += 1) {
       const entry = snapshot.entries[index] as InputBytes;
       const apply = () =>
-        applyOwnedInput(entry, applyForecasts[index] as DecoderUsage, document, replayBudget);
+        applyOwnedInput(
+          entry,
+          applyForecasts[index - from] as DecoderUsage,
+          document,
+          replayBudget,
+        );
       // A journal's first entry was registered, and the entries before its candidate were each a
       // candidate once. A history's entries are all new to this relay, its first one too.
       const unchecked =
@@ -4151,6 +4419,35 @@ function validateCut(
     document.on("beforeTransaction", beforeTransactionListener);
     document.on("destroy", destroyListener);
     const acceptedUsage = budget.snapshot();
+    // The replay this cut leaves, if it is small enough to keep and comes to be accepted.
+    let offered: OfferedReplay | undefined;
+    if (keeping !== undefined) {
+      let structs = 0;
+      for (const list of document.store.clients.values()) structs += list.length;
+      if (structs <= replays!.maxStructs)
+        offered = {
+          replay: {
+            policy: ownedPolicy,
+            ...keeping,
+            frontier,
+            document,
+            evidence: inputEvidence,
+            usage: entryUsage.reduce(
+              (sum, usage) => usageSum(sum, usage, lastStage),
+              kept?.usage ?? ZERO_USAGE,
+            ),
+            forecast: applyForecasts.reduce(
+              (sum, forecast) => addDecoderUsage(sum, forecast, lastStage),
+              kept?.forecast ?? zeroDecoderUsage(),
+            ),
+            keyed: keyedValueEvidence,
+          },
+          roots: new Map(document.share),
+          resumed: kept !== undefined,
+          proven: false,
+        };
+    }
+    const proved = offered;
     const finishAfterProjection = createFinalizer(
       {
         document,
@@ -4161,6 +4458,7 @@ function validateCut(
         beforeTransactionListener,
         destroyListener,
         dirtyLatch,
+        ...(proved === undefined ? {} : { proven: () => void (proved.proven = true) }),
       },
       acceptedUsage,
     );
@@ -4204,6 +4502,7 @@ function validateCut(
     if (topology !== undefined) {
       if (topology.value === undefined) fail("invalid-update", { kind: "final" });
       projectionDocument = undefined;
+      if (offered !== undefined) replays!.offer(cut, offered);
       return Object.freeze({ kind: "accepted", cut, topology: topology.value });
     }
     return Object.freeze({ kind: "accepted", cut });
