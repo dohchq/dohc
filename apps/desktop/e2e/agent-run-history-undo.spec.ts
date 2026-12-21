@@ -662,10 +662,11 @@ test("Undo run leaves out what an agent you run outside dohc saves during a Room
       }
     }
     history = await openHomeHistory(page);
+    // Each file's oldest row is the save that made it.
     const source = (path: string) =>
       history
         .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
-        .first()
+        .last()
         .getByTestId("engine-moment-source");
     for (const path of outside.slice(0, 2)) await expect(source(path)).toContainText("Helper");
     await expect(source(outside[2]!)).toContainText("Scout");
