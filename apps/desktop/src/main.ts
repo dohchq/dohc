@@ -75,6 +75,7 @@ import {
   refreshOwnerShareLabels,
   createOwnerShareLabelRefresh,
 } from "./workspaces/ownerShareLabels";
+import { listCanvasLayouts, readCanvasLayout } from "./workspaces/roomLayout";
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
 import {
   addressDatasets,
@@ -2470,6 +2471,20 @@ async function labelsForOwnerShare(
           ? (parseDohcSiteConfig(config.text).config?.title ?? null)
           : null;
       },
+      // A canvas folder that is gone keeps the folder's name, as an app without its config does.
+      canvasName: async (folder) =>
+        (
+          await lookup(() =>
+            readCanvasLayout(workspace.rootPath, folder).catch((error: unknown) => {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+              throw error;
+            }),
+          )
+        )?.layout.title ?? null,
+      roomCanvasName: async (wireId) =>
+        (await lookup(() => listCanvasLayouts(workspace.rootPath)))?.canvases.find(
+          ({ layout }) => layout.roomId === wireId,
+        )?.layout.title ?? null,
       groupName: async (wireId) =>
         (await lookup(options.groupNames ?? (() => ownerGroupNames(workspace))))?.get(wireId) ??
         null,
@@ -3512,6 +3527,7 @@ function engineForWorkspace(
             `/sync/shares/${encodeURIComponent(shareId)}`,
             { method: "PUT", body: JSON.stringify(labels) },
           ),
+        changed: () => shareRosters.sharesChanged(workspace.workspaceId),
       });
     });
   return createRelaySyncEngine({
@@ -13162,6 +13178,7 @@ function registerIpcHandlers(): AgentDoors {
                     `/sync/shares/${encodeURIComponent(shareId)}`,
                     { method: "PUT", body: JSON.stringify(labels), signal },
                   ),
+                changed: () => shareRosters.sharesChanged(workspace.workspaceId),
               });
             },
           },
