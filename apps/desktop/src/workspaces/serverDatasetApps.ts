@@ -233,7 +233,7 @@ export interface ServerOwnerDatasetCopy {
   noteServerWrite(datasetId: string, revision?: number): void;
 }
 
-function classifyServerError(error: unknown, signal?: AbortSignal): unknown {
+export function classifyServerError(error: unknown, signal?: AbortSignal): unknown {
   if (signal?.aborted) return signal.reason;
   if (
     isAppBackendRuntimeError(error) ||

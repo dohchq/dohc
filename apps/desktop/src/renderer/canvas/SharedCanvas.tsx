@@ -32,6 +32,7 @@ import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
+import { SharedCanvasApp } from "./SharedCanvasApp";
 import type { Camera, Placement, Report, Source } from "./types";
 import "./shell.css";
 
@@ -57,11 +58,9 @@ type Props = {
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
-// Widgets a shared canvas doesn't run yet. A web page would load in this
-// person's signed-in browser, and an app would run as its owner's.
-const LATER: Record<"room" | "app" | "browser", string> = {
+// A web page would load in this person's signed-in browser.
+const LATER: Record<"room" | "browser", string> = {
   room: "The Room isn't available in shared canvases yet.",
-  app: "Apps don't run in shared canvases yet.",
   browser: "Web pages don't open in shared canvases.",
 };
 
@@ -100,18 +99,29 @@ export function SharedCanvas(props: Props) {
   useCanvasListChanges(workspaceId, writable, changeReports);
 
   const value = canvas.value;
-  const { placements, lists } = useMemo(() => {
+  const { placements, lists, apps } = useMemo(() => {
     const lists = new Map<string, SharedList>();
+    const apps = new Map<string, string>();
     const placements = (value?.layout.cards ?? []).filter(isKnownCard).map((card) => {
       if (isBrowserCard(card)) return placement(card, browserCardSource(card));
       if (card.reference === "room") return placement(card, { kind: "room" });
       const source = value?.sources.get(card.reference);
+      if (!source || source.kind === "app") apps.set(card.id, card.reference);
       if (source?.kind !== "list") return placement(card, source);
       lists.set(card.id, { ...source, ...(isWorkCard(card) && { view: card.view }) });
       return placement(card, undefined);
     });
-    return { placements, lists };
+    return { placements, lists, apps };
   }, [value]);
+  const [available, setAvailable] = useState(new Map<string, string>());
+  const mark = useCallback((id: string, reference: string | null) => {
+    setAvailable((previous) => {
+      const next = new Map(previous);
+      if (reference) next.set(id, reference);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const [titles, setTitles] = useState<Record<string, string>>({});
   const stage = useRef<CanvasStageHandle>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
@@ -157,6 +167,13 @@ export function SharedCanvas(props: Props) {
             <span>{titles[id] ?? ""}</span>
           </span>
         );
+      if (!source && apps.has(id) && available.get(id) === apps.get(id))
+        return (
+          <span className="cv-heading">
+            <AppWindow size={16} />
+            <span>Shared app</span>
+          </span>
+        );
       if (!source)
         return (
           <span className="cv-heading">
@@ -179,7 +196,7 @@ export function SharedCanvas(props: Props) {
         </span>
       );
     },
-    [lists, titles],
+    [apps, available, lists, titles],
   );
   const renderBody = useCallback(
     ({ id, source, bounds }: Placement) => {
@@ -203,6 +220,19 @@ export function SharedCanvas(props: Props) {
             />
           </Suspense>
         );
+      const reference = apps.get(id);
+      if (reference && !accessEnded)
+        return (
+          <SharedCanvasApp
+            key={reference}
+            workspaceId={workspaceId}
+            placementId={id}
+            reference={reference}
+            knownApp={source?.kind === "app"}
+            revision={listRevision}
+            mark={mark}
+          />
+        );
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -217,7 +247,7 @@ export function SharedCanvas(props: Props) {
       ) : (
         <div className="cv-empty px-4">
           <p>
-            {source && source.kind !== "table"
+            {source && source.kind !== "table" && source.kind !== "app"
               ? LATER[source.kind]
               : "This item isn't part of this share."}
           </p>
@@ -232,6 +262,8 @@ export function SharedCanvas(props: Props) {
       allowsFor,
       refreshCauses,
       accessEnded,
+      apps,
+      mark,
       lists,
       writable,
       expanded,

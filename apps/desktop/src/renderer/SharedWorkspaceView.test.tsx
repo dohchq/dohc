@@ -894,6 +894,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
     ],
   };
   files = ["Notes.md", `${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/chart.html`];
+  fake("appView").mockResolvedValue({ kind: "received", publicationId: null });
   fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => {
     expect(input).toEqual({ workspaceId: ID, relativePath: `${folder}/canvas.dohc.json` });
     return { text: JSON.stringify(layout), truncated: false, contentHash: "h1" };
@@ -925,7 +926,10 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   // A received HTML file is never trusted to run on its own.
   expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
   expect(widget("Room").textContent).toContain("isn't available in shared canvases");
-  expect(widget("shop").textContent).toContain("Apps don't run in shared canvases");
+  await waitFor(() =>
+    expect(widget("shop").textContent).toContain("isn’t available in this share"),
+  );
+  expect(called("appView").every(([request]) => request.action === "inspectReceived")).toBe(true);
   expect(widget("Not shared").textContent).toContain("isn't part of this share");
   // The granted list shows through the share by its id, and the Edit share may change it.
   const list = within(canvas).getByTestId("shared-list");
@@ -980,6 +984,76 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   fireEvent.click(await screen.findByRole("button", { name: `${folder}/Plan.md` }));
   expect(inspector().dataset.path).toBe(`${folder}/Plan.md`);
   expect(inspector().dataset.editable).toBe("true");
+});
+
+it("opens only the selected shared build, and closes it when the grant disappears", async () => {
+  const id = crypto.randomUUID();
+  const placementId = crypto.randomUUID();
+  const reference = "A".repeat(43);
+  const publicationId = "b".repeat(64);
+  files = [`canvas-${id}/canvas.dohc.json`];
+  fake("readWorkspaceText").mockResolvedValue({
+    text: JSON.stringify({
+      version: 1,
+      id,
+      title: "Print fair",
+      roomId: "room-1",
+      channelName: "Print fair room",
+      cards: [
+        { id: placementId, reference, z: 1, bounds: { x: 0, y: 0, width: 400, height: 300 } },
+      ],
+    }),
+    truncated: false,
+    contentHash: "h1",
+  });
+  fake("describeWorkReferences").mockResolvedValue({
+    links: [{ reference, open: null, kind: null }],
+  });
+  let included = true;
+  fake("appView").mockImplementation(
+    async ({ action, viewId }: { action: string; viewId: string }) => {
+      if (action === "inspectReceived")
+        return { kind: "received", publicationId: included ? publicationId : null };
+      if (action === "close") return { kind: "closed", viewId };
+      return {
+        kind: "opened",
+        viewId,
+        publicationId,
+        partition: "isolated",
+        url: "http://127.0.0.1:4000/bootstrap",
+      };
+    },
+  );
+  render(show(withShare({ access: "view" })));
+  const card = await screen.findByRole("article", { name: "Shared app" });
+  expect(card.querySelector("webview")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Open app" }));
+  await waitFor(() =>
+    expect(card.querySelector("webview")?.getAttribute("partition")).toBe("isolated"),
+  );
+  const open = called("appView").find(([input]) => input.action === "openReceived")![0];
+  expect(open).toEqual({
+    action: "openReceived",
+    workspaceId: ID,
+    viewId: expect.any(String),
+    reference,
+    canvasPlacementId: placementId,
+    publicationId,
+    colorScheme: "light",
+  });
+  included = false;
+  act(() => {
+    for (const [listener] of called("onAppViewEvent"))
+      listener({ kind: "approval-ended", viewId: open.viewId });
+  });
+  await screen.findByRole("article", { name: "Not shared" });
+  expect(document.querySelector("webview")).toBeNull();
+  expect(fake("appView")).toHaveBeenCalledWith({
+    action: "close",
+    workspaceId: ID,
+    viewId: open.viewId,
+  });
+  expect(called("publishOwnerApp")).toEqual([]);
 });
 
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {
