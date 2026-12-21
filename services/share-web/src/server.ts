@@ -373,8 +373,80 @@ export interface ShareWebApplication {
   ): Promise<LinkBrowserMaterial>;
 }
 
-class ShareWebSessionStore {
-  private readonly sessions = new Map<string, ShareWebSession>();
+type ExpiryHeapEntry = { expiresAtMs: number; key: string };
+
+class ExpiryMinHeap {
+  private readonly items: ExpiryHeapEntry[] = [];
+
+  get length(): number {
+    return this.items.length;
+  }
+
+  push(expiresAtMs: number, key: string): void {
+    this.items.push({ expiresAtMs, key });
+    this.siftUp(this.items.length - 1);
+  }
+
+  peek(): ExpiryHeapEntry | undefined {
+    return this.items[0];
+  }
+
+  pop(): ExpiryHeapEntry | undefined {
+    const top = this.items[0];
+    if (!top) return undefined;
+    const last = this.items.pop()!;
+    if (this.items.length > 0) {
+      this.items[0] = last;
+      this.siftDown(0);
+    }
+    return top;
+  }
+
+  rebuild(entries: Iterable<ExpiryHeapEntry>): void {
+    this.items.length = 0;
+    for (const entry of entries) this.items.push(entry);
+    for (let i = Math.floor(this.items.length / 2) - 1; i >= 0; i--) {
+      this.siftDown(i);
+    }
+  }
+
+  private siftUp(index: number): void {
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (this.items[parent]!.expiresAtMs <= this.items[index]!.expiresAtMs) break;
+      const tmp = this.items[parent]!;
+      this.items[parent] = this.items[index]!;
+      this.items[index] = tmp;
+      index = parent;
+    }
+  }
+
+  private siftDown(index: number): void {
+    const len = this.items.length;
+    for (;;) {
+      const left = index * 2 + 1;
+      const right = left + 1;
+      let smallest = index;
+      if (left < len && this.items[left]!.expiresAtMs < this.items[smallest]!.expiresAtMs) {
+        smallest = left;
+      }
+      if (right < len && this.items[right]!.expiresAtMs < this.items[smallest]!.expiresAtMs) {
+        smallest = right;
+      }
+      if (smallest === index) break;
+      const tmp = this.items[smallest]!;
+      this.items[smallest] = this.items[index]!;
+      this.items[index] = tmp;
+      index = smallest;
+    }
+  }
+}
+
+export class ShareWebSessionStore {
+  private readonly sessions = new Map<string, { session: ShareWebSession; order: number }>();
+  private readonly sessionsByGrant = new Map<string, Set<string>>();
+  private readonly expiryHeap = new ExpiryMinHeap();
+  private nextOrder = 0;
 
   constructor(private readonly maxSessions: number) {
     if (!Number.isSafeInteger(maxSessions) || maxSessions <= 0) {
@@ -383,35 +455,50 @@ class ShareWebSessionStore {
   }
 
   deleteGrants(grantIds: readonly string[]) {
-    for (const [key, session] of this.sessions)
-      if (grantIds.includes(session.grantId)) this.sessions.delete(key);
+    for (const grantId of grantIds) {
+      const keys = this.sessionsByGrant.get(grantId);
+      if (!keys) continue;
+      for (const key of keys) this.sessions.delete(key);
+      this.sessionsByGrant.delete(grantId);
+    }
+    this.maybeCompactHeap();
   }
 
   set(token: string, session: ShareWebSession, nowMs: number): void {
     this.prune(nowMs);
-    while (this.countForGrant(session.grantId) >= MAX_SESSIONS_PER_GRANT) {
+    const key = sessionKey(session.discriminator, token);
+    if (this.sessions.has(key)) this.removeKey(key);
+    while ((this.sessionsByGrant.get(session.grantId)?.size ?? 0) >= MAX_SESSIONS_PER_GRANT) {
       if (!this.evictOldestFromGrant(session.grantId)) break;
     }
     while (this.sessions.size >= this.maxSessions) {
       if (!this.evictOldestFromLargestGrant()) break;
     }
-    this.sessions.set(sessionKey(session.discriminator, token), session);
+    this.sessions.set(key, { session, order: ++this.nextOrder });
+    let grantKeys = this.sessionsByGrant.get(session.grantId);
+    if (!grantKeys) {
+      grantKeys = new Set();
+      this.sessionsByGrant.set(session.grantId, grantKeys);
+    }
+    grantKeys.add(key);
+    this.expiryHeap.push(session.expiresAtMs, key);
+    this.maybeCompactHeap();
   }
 
   get(discriminator: string, token: string, nowMs: number): ShareWebSession | null {
     const key = sessionKey(discriminator, token);
-    const session = this.sessions.get(key);
-    if (!session || session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs) {
-      if (session) this.sessions.delete(key);
+    const entry = this.sessions.get(key);
+    if (!entry || entry.session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs) {
+      if (entry) this.removeKey(key);
       return null;
     }
-    return session;
+    return entry.session;
   }
 
   deleteIfCapability(discriminator: string, token: string, capabilityToken: string): void {
     const key = sessionKey(discriminator, token);
-    if (this.sessions.get(key)?.capabilityToken === capabilityToken) {
-      this.sessions.delete(key);
+    if (this.sessions.get(key)?.session.capabilityToken === capabilityToken) {
+      this.removeKey(key);
     }
   }
 
@@ -422,58 +509,88 @@ class ShareWebSessionStore {
     capabilityToken: string,
     expiresAtMs: number,
   ): ShareWebSession | null {
-    const session = this.sessions.get(sessionKey(discriminator, token));
-    if (!session || session.capabilityToken !== expectedCapabilityToken) return null;
-    session.capabilityToken = capabilityToken;
-    session.expiresAtMs = expiresAtMs;
-    return session;
+    const key = sessionKey(discriminator, token);
+    const entry = this.sessions.get(key);
+    if (!entry || entry.session.capabilityToken !== expectedCapabilityToken) return null;
+    entry.session.capabilityToken = capabilityToken;
+    entry.session.expiresAtMs = expiresAtMs;
+    this.expiryHeap.push(expiresAtMs, key);
+    this.maybeCompactHeap();
+    return entry.session;
   }
 
   isCurrent(discriminator: string, token: string, capabilityToken: string, nowMs: number): boolean {
     return this.get(discriminator, token, nowMs)?.capabilityToken === capabilityToken;
   }
 
-  private prune(nowMs: number): void {
-    for (const [key, session] of this.sessions) {
-      if (session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs) {
-        this.sessions.delete(key);
-      }
+  private removeKey(key: string): boolean {
+    const entry = this.sessions.get(key);
+    if (!entry) return false;
+    this.sessions.delete(key);
+    const grantKeys = this.sessionsByGrant.get(entry.session.grantId);
+    if (grantKeys) {
+      grantKeys.delete(key);
+      if (grantKeys.size === 0) this.sessionsByGrant.delete(entry.session.grantId);
+    }
+    return true;
+  }
+
+  private maybeCompactHeap(): void {
+    if (this.expiryHeap.length > Math.max(256, this.sessions.size * 2)) {
+      this.expiryHeap.rebuild(
+        (function* (sessions: Map<string, { session: ShareWebSession; order: number }>) {
+          for (const [key, entry] of sessions) {
+            yield { expiresAtMs: entry.session.expiresAtMs, key };
+          }
+        })(this.sessions),
+      );
     }
   }
 
-  private countForGrant(grantId: string): number {
-    let count = 0;
-    for (const session of this.sessions.values()) {
-      if (session.grantId === grantId) count += 1;
+  private prune(nowMs: number): void {
+    const cutoff = nowMs - LINK_SESSION_RENEWAL_GRACE_MS;
+    while (true) {
+      const top = this.expiryHeap.peek();
+      if (!top || top.expiresAtMs >= cutoff) break;
+      this.expiryHeap.pop();
+      const entry = this.sessions.get(top.key);
+      if (!entry || entry.session.expiresAtMs !== top.expiresAtMs) continue;
+      if (entry.session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs) {
+        this.removeKey(top.key);
+      }
     }
-    return count;
+    this.maybeCompactHeap();
   }
 
   private evictOldestFromGrant(grantId: string): boolean {
-    for (const [key, session] of this.sessions) {
-      if (session.grantId !== grantId) continue;
-      this.sessions.delete(key);
-      return true;
-    }
-    return false;
+    const grantKeys = this.sessionsByGrant.get(grantId);
+    const oldestKey = grantKeys?.values().next().value;
+    return oldestKey !== undefined ? this.removeKey(oldestKey) : false;
   }
 
   private evictOldestFromLargestGrant(): boolean {
-    const grants = new Map<string, { count: number; oldestKey: string }>();
-    for (const [key, session] of this.sessions) {
-      const grant = grants.get(session.grantId);
-      if (grant) {
-        grant.count += 1;
-      } else {
-        grants.set(session.grantId, { count: 1, oldestKey: key });
+    if (this.sessions.size === 0) return false;
+    // Fast path when every grant holds a single session: oldest global session wins.
+    if (this.sessionsByGrant.size === this.sessions.size) {
+      const oldestKey = this.sessions.keys().next().value;
+      return oldestKey !== undefined ? this.removeKey(oldestKey) : false;
+    }
+    let largestCount = 0;
+    let largestOrder = Number.POSITIVE_INFINITY;
+    let largestKey: string | null = null;
+    for (const grantKeys of this.sessionsByGrant.values()) {
+      const count = grantKeys.size;
+      if (count < largestCount) continue;
+      const oldestKey = grantKeys.values().next().value;
+      if (oldestKey === undefined) continue;
+      const order = this.sessions.get(oldestKey)!.order;
+      if (count > largestCount || order < largestOrder) {
+        largestCount = count;
+        largestOrder = order;
+        largestKey = oldestKey;
       }
     }
-
-    let largest: { count: number; oldestKey: string } | null = null;
-    for (const grant of grants.values()) {
-      if (!largest || grant.count > largest.count) largest = grant;
-    }
-    return largest ? this.sessions.delete(largest.oldestKey) : false;
+    return largestKey !== null ? this.removeKey(largestKey) : false;
   }
 }
 
@@ -483,49 +600,88 @@ function hashesMatch(left: string, right: string): boolean {
   return a.byteLength === b.byteLength && timingSafeEqual(a, b);
 }
 
-class DirectMcpSessionStore {
-  private readonly sessions = new Map<string, DirectMcpSession>();
+export class DirectMcpSessionStore {
+  private readonly sessions = new Map<string, { session: DirectMcpSession; order: number }>();
+  private readonly sessionsByGrant = new Map<string, Set<string>>();
+  private readonly sessionsByIp = new Map<string, Set<string>>();
+  private readonly expiryHeap = new ExpiryMinHeap();
+  private readonly idleHeap = new ExpiryMinHeap();
+  private nextOrder = 0;
 
   set(session: DirectMcpSession, nowMs: number): void {
     this.prune(nowMs);
-    while (this.countForIp(session.clientIpHash) >= MAX_DIRECT_MCP_SESSIONS_PER_IP) {
+    if (this.sessions.has(session.id)) this.removeId(session.id);
+    while (
+      (this.sessionsByIp.get(session.clientIpHash)?.size ?? 0) >= MAX_DIRECT_MCP_SESSIONS_PER_IP
+    ) {
       if (!this.evictOldestFromIp(session.clientIpHash)) break;
     }
-    while (this.countForGrant(session.grantId) >= MAX_DIRECT_MCP_SESSIONS_PER_GRANT) {
+    while (
+      (this.sessionsByGrant.get(session.grantId)?.size ?? 0) >= MAX_DIRECT_MCP_SESSIONS_PER_GRANT
+    ) {
       if (!this.evictOldestFromGrant(session.grantId)) break;
     }
     while (this.sessions.size >= MAX_DIRECT_MCP_SESSIONS) {
       if (!this.evictOldestFromLargestGrant()) break;
     }
-    this.sessions.set(session.id, session);
+    this.sessions.set(session.id, { session, order: ++this.nextOrder });
+    let grantIds = this.sessionsByGrant.get(session.grantId);
+    if (!grantIds) {
+      grantIds = new Set();
+      this.sessionsByGrant.set(session.grantId, grantIds);
+    }
+    grantIds.add(session.id);
+    let ipIds = this.sessionsByIp.get(session.clientIpHash);
+    if (!ipIds) {
+      ipIds = new Set();
+      this.sessionsByIp.set(session.clientIpHash, ipIds);
+    }
+    ipIds.add(session.id);
+    this.expiryHeap.push(session.expiresAtMs, session.id);
+    this.idleHeap.push(session.lastUsedAtMs, session.id);
+    this.maybeCompactHeap();
   }
 
   get(id: string, secretHash: string, nowMs: number): DirectMcpSession | null {
-    const session = this.sessions.get(id);
-    if (!session) return null;
-    if (this.isExpired(session, nowMs)) {
-      this.sessions.delete(id);
+    const entry = this.sessions.get(id);
+    if (!entry) return null;
+    if (this.isExpired(entry.session, nowMs)) {
+      this.removeId(id);
       return null;
     }
-    if (!hashesMatch(session.secretHash, secretHash)) return null;
+    if (!hashesMatch(entry.session.secretHash, secretHash)) return null;
+    entry.session.lastUsedAtMs = nowMs;
+    entry.order = ++this.nextOrder;
     this.sessions.delete(id);
-    session.lastUsedAtMs = nowMs;
-    this.sessions.set(id, session);
-    return session;
+    this.sessions.set(id, entry);
+    const grantIds = this.sessionsByGrant.get(entry.session.grantId);
+    if (grantIds) {
+      grantIds.delete(id);
+      grantIds.add(id);
+    }
+    const ipIds = this.sessionsByIp.get(entry.session.clientIpHash);
+    if (ipIds) {
+      ipIds.delete(id);
+      ipIds.add(id);
+    }
+    this.idleHeap.push(nowMs, id);
+    this.maybeCompactHeap();
+    return entry.session;
   }
 
   isCurrent(id: string, secretHash: string, capabilityToken: string, nowMs: number): boolean {
-    const session = this.sessions.get(id);
-    if (!session || this.isExpired(session, nowMs)) return false;
+    const entry = this.sessions.get(id);
+    if (!entry || this.isExpired(entry.session, nowMs)) return false;
     return (
-      hashesMatch(session.secretHash, secretHash) && session.capabilityToken === capabilityToken
+      hashesMatch(entry.session.secretHash, secretHash) &&
+      entry.session.capabilityToken === capabilityToken
     );
   }
 
   hasGrant(id: string, secretHash: string, grantId: string, nowMs: number): boolean {
-    const session = this.sessions.get(id);
-    if (!session || this.isExpired(session, nowMs)) return false;
-    return hashesMatch(session.secretHash, secretHash) && session.grantId === grantId;
+    const entry = this.sessions.get(id);
+    if (!entry || this.isExpired(entry.session, nowMs)) return false;
+    return hashesMatch(entry.session.secretHash, secretHash) && entry.session.grantId === grantId;
   }
 
   replaceCapability(
@@ -534,26 +690,70 @@ class DirectMcpSessionStore {
     capabilityToken: string,
     expiresAtMs: number,
   ): DirectMcpSession | null {
-    const session = this.sessions.get(id);
-    if (!session || session.capabilityToken !== expectedCapabilityToken) return null;
-    session.capabilityToken = capabilityToken;
-    session.expiresAtMs = expiresAtMs;
-    return session;
+    const entry = this.sessions.get(id);
+    if (!entry || entry.session.capabilityToken !== expectedCapabilityToken) return null;
+    entry.session.capabilityToken = capabilityToken;
+    entry.session.expiresAtMs = expiresAtMs;
+    this.expiryHeap.push(expiresAtMs, id);
+    this.maybeCompactHeap();
+    return entry.session;
   }
 
   deleteIfCapability(id: string, capabilityToken: string): void {
-    const session = this.sessions.get(id);
-    if (session?.capabilityToken === capabilityToken) this.sessions.delete(id);
+    const entry = this.sessions.get(id);
+    if (entry?.session.capabilityToken === capabilityToken) this.removeId(id);
   }
 
   deleteForSecret(id: string, secretHash: string): void {
-    const session = this.sessions.get(id);
-    if (session && hashesMatch(session.secretHash, secretHash)) this.sessions.delete(id);
+    const entry = this.sessions.get(id);
+    if (entry && hashesMatch(entry.session.secretHash, secretHash)) this.removeId(id);
   }
 
   deleteGrants(grantIds: readonly string[]): void {
-    for (const [id, session] of this.sessions) {
-      if (grantIds.includes(session.grantId)) this.sessions.delete(id);
+    for (const grantId of grantIds) {
+      const ids = this.sessionsByGrant.get(grantId);
+      if (!ids) continue;
+      for (const id of [...ids]) this.removeId(id);
+    }
+    this.maybeCompactHeap();
+  }
+
+  private removeId(id: string): boolean {
+    const entry = this.sessions.get(id);
+    if (!entry) return false;
+    this.sessions.delete(id);
+    const grantIds = this.sessionsByGrant.get(entry.session.grantId);
+    if (grantIds) {
+      grantIds.delete(id);
+      if (grantIds.size === 0) this.sessionsByGrant.delete(entry.session.grantId);
+    }
+    const ipIds = this.sessionsByIp.get(entry.session.clientIpHash);
+    if (ipIds) {
+      ipIds.delete(id);
+      if (ipIds.size === 0) this.sessionsByIp.delete(entry.session.clientIpHash);
+    }
+    return true;
+  }
+
+  private maybeCompactHeap(): void {
+    const limit = Math.max(256, this.sessions.size * 2);
+    if (this.expiryHeap.length > limit) {
+      this.expiryHeap.rebuild(
+        (function* (sessions: Map<string, { session: DirectMcpSession; order: number }>) {
+          for (const [id, entry] of sessions) {
+            yield { expiresAtMs: entry.session.expiresAtMs, key: id };
+          }
+        })(this.sessions),
+      );
+    }
+    if (this.idleHeap.length > limit) {
+      this.idleHeap.rebuild(
+        (function* (sessions: Map<string, { session: DirectMcpSession; order: number }>) {
+          for (const [id, entry] of sessions) {
+            yield { expiresAtMs: entry.session.lastUsedAtMs, key: id };
+          }
+        })(this.sessions),
+      );
     }
   }
 
@@ -565,62 +765,65 @@ class DirectMcpSessionStore {
   }
 
   private prune(nowMs: number): void {
-    for (const [id, session] of this.sessions) {
-      if (this.isExpired(session, nowMs)) {
-        this.sessions.delete(id);
+    const expiryCutoff = nowMs - LINK_SESSION_RENEWAL_GRACE_MS;
+    while (true) {
+      const top = this.expiryHeap.peek();
+      if (!top || top.expiresAtMs >= expiryCutoff) break;
+      this.expiryHeap.pop();
+      const entry = this.sessions.get(top.key);
+      if (!entry || entry.session.expiresAtMs !== top.expiresAtMs) continue;
+      if (entry.session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < nowMs) {
+        this.removeId(top.key);
       }
     }
-  }
-
-  private countForIp(clientIpHash: string): number {
-    let count = 0;
-    for (const session of this.sessions.values()) {
-      if (session.clientIpHash === clientIpHash) count += 1;
+    const idleCutoff = nowMs - DIRECT_MCP_SESSION_IDLE_MS;
+    while (true) {
+      const top = this.idleHeap.peek();
+      if (!top || top.expiresAtMs >= idleCutoff) break;
+      this.idleHeap.pop();
+      const entry = this.sessions.get(top.key);
+      if (!entry || entry.session.lastUsedAtMs !== top.expiresAtMs) continue;
+      if (nowMs - entry.session.lastUsedAtMs > DIRECT_MCP_SESSION_IDLE_MS) {
+        this.removeId(top.key);
+      }
     }
-    return count;
+    this.maybeCompactHeap();
   }
 
   private evictOldestFromIp(clientIpHash: string): boolean {
-    for (const [id, session] of this.sessions) {
-      if (session.clientIpHash !== clientIpHash) continue;
-      this.sessions.delete(id);
-      return true;
-    }
-    return false;
-  }
-
-  private countForGrant(grantId: string): number {
-    let count = 0;
-    for (const session of this.sessions.values()) {
-      if (session.grantId === grantId) count += 1;
-    }
-    return count;
+    const ipIds = this.sessionsByIp.get(clientIpHash);
+    const oldestId = ipIds?.values().next().value;
+    return oldestId !== undefined ? this.removeId(oldestId) : false;
   }
 
   private evictOldestFromGrant(grantId: string): boolean {
-    for (const [id, session] of this.sessions) {
-      if (session.grantId !== grantId) continue;
-      this.sessions.delete(id);
-      return true;
-    }
-    return false;
+    const grantIds = this.sessionsByGrant.get(grantId);
+    const oldestId = grantIds?.values().next().value;
+    return oldestId !== undefined ? this.removeId(oldestId) : false;
   }
 
   private evictOldestFromLargestGrant(): boolean {
-    const grants = new Map<string, { count: number; oldestId: string }>();
-    for (const [id, session] of this.sessions) {
-      const grant = grants.get(session.grantId);
-      if (grant) {
-        grant.count += 1;
-      } else {
-        grants.set(session.grantId, { count: 1, oldestId: id });
+    if (this.sessions.size === 0) return false;
+    if (this.sessionsByGrant.size === this.sessions.size) {
+      const oldestId = this.sessions.keys().next().value;
+      return oldestId !== undefined ? this.removeId(oldestId) : false;
+    }
+    let largestCount = 0;
+    let largestOrder = Number.POSITIVE_INFINITY;
+    let largestId: string | null = null;
+    for (const grantIds of this.sessionsByGrant.values()) {
+      const count = grantIds.size;
+      if (count < largestCount) continue;
+      const oldestId = grantIds.values().next().value;
+      if (oldestId === undefined) continue;
+      const order = this.sessions.get(oldestId)!.order;
+      if (count > largestCount || order < largestOrder) {
+        largestCount = count;
+        largestOrder = order;
+        largestId = oldestId;
       }
     }
-    let largest: { count: number; oldestId: string } | null = null;
-    for (const grant of grants.values()) {
-      if (!largest || grant.count > largest.count) largest = grant;
-    }
-    return largest ? this.sessions.delete(largest.oldestId) : false;
+    return largestId !== null ? this.removeId(largestId) : false;
   }
 }
 

@@ -43,7 +43,7 @@ import {
 } from "@dohc/workspace-operations/chat-writes";
 import { failure, OperationError } from "@dohc/workspace-operations/chats";
 import { currentAccountFeedCursor } from "./accountFeed";
-import { serverChats, type MissingResult } from "./accountOperations";
+import { isThreadNotFound, serverChats, type MissingResult } from "./accountOperations";
 import type { AutomationReplica } from "./automationReplicas";
 import { stableJsonStringify } from "./canonicalJson";
 import {
@@ -647,8 +647,19 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
   const { workspaceId } = copy;
   const chats = serverChats(storage, copy, workspaceId);
   const adapter = new ChatsLiveAdapter(copy.client, copy.workspace, { workspaceId });
-  const visible = async (threadId: string): Promise<ChatThread | undefined> =>
-    (await chats.store.listThreads({ workspaceId })).find((each) => each.id === threadId);
+  const visibleExact = async (threadId: string): Promise<ChatThread | undefined> => {
+    try {
+      return (await chats.exact!.getThread({ workspaceId, threadId })).thread;
+    } catch (error) {
+      if (isThreadNotFound(error)) return undefined;
+      throw error;
+    }
+  };
+  const rawThread = (threadId: string) =>
+    adapter.getThread({ workspaceId, threadId }).catch((error: unknown) => {
+      if (isThreadNotFound(error)) return null;
+      throw error;
+    });
   const rawMessage = (messageId: string) =>
     adapter.getMessage({ workspaceId, messageId }).catch((error: unknown) => {
       if (messageNotFound(error)) return null;
@@ -656,15 +667,25 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
     });
   return {
     async thread(threadId: string): Promise<ChatThread> {
-      const found = await visible(threadId);
-      if (found === undefined) throw threadMissing(threadId);
-      return found;
+      const exact = await visibleExact(threadId);
+      if (exact !== undefined) return exact;
+      // Preserve equal read work between missing and hidden targets on negative outcomes.
+      const listed = (await chats.store.listThreads({ workspaceId })).find(
+        (each) => each.id === threadId,
+      );
+      if (listed === undefined) throw threadMissing(threadId);
+      return listed;
     },
     async message(messageId: string): Promise<ChatMessage> {
-      const [found, listed] = await Promise.all([
-        rawMessage(messageId),
-        chats.store.listThreads({ workspaceId }),
-      ]);
+      const found = await rawMessage(messageId);
+      if (found !== null) {
+        if ((await visibleExact(found.threadId)) !== undefined) return found;
+      } else {
+        // Run the same exact thread probe as a hidden message before falling back.
+        await rawThread(messageId);
+      }
+      // Preserve equal read work between missing and hidden targets on negative outcomes.
+      const listed = await chats.store.listThreads({ workspaceId });
       if (found === null || !listed.some((each) => each.id === found.threadId))
         throw messageMissing(messageId);
       return found;
@@ -771,14 +792,13 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
     },
     // IDs a write would create. One a hidden row already holds answers as missing, so no engine conflict reveals it.
     async unclaimed(ids: { threadId?: string; messageId: string }): Promise<void> {
-      if (
-        ids.threadId !== undefined &&
-        (await adapter.listThreads({ workspaceId })).some((each) => each.id === ids.threadId) &&
-        (await visible(ids.threadId)) === undefined
-      )
-        throw threadMissing(ids.threadId);
+      if (ids.threadId !== undefined) {
+        const existing = await rawThread(ids.threadId);
+        if (existing !== null && (await visibleExact(ids.threadId)) === undefined)
+          throw threadMissing(ids.threadId);
+      }
       const held = await rawMessage(ids.messageId);
-      if (held !== null && (await visible(held.threadId)) === undefined)
+      if (held !== null && (await visibleExact(held.threadId)) === undefined)
         throw messageMissing(ids.messageId);
     },
   };
@@ -1338,8 +1358,12 @@ async function replayStages(
       return;
     case "comment":
       if (absent("post")) {
-        const exists = (await adapter.listThreads({ workspaceId })).some(
-          (each) => each.id === write.threadId,
+        const exists = await adapter.getThread({ workspaceId, threadId: write.threadId }).then(
+          () => true,
+          (error: unknown) => {
+            if (isThreadNotFound(error)) return false;
+            throw error;
+          },
         );
         if (!exists) {
           try {

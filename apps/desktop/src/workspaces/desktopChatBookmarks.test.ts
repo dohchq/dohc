@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  ChatBookmark,
-  ChatChannelSummary,
-  ChatMessage,
-} from "@dohc/workspace-contracts/engine";
+import type { ChatBookmark, ChatMessage } from "@dohc/workspace-contracts/engine";
 import { deferred } from "../testing/deferred";
 import { createDesktopChatBookmarks } from "./desktopChatBookmarks";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
@@ -54,32 +50,37 @@ function fixture() {
   const store = {
     findBookmark: vi.fn(async () => row as ChatBookmark | null),
     listPendingBookmarks: vi.fn(async () => (row.projectionState === "pending" ? [row] : [])),
-    listThreads: vi.fn(async () => [
-      {
-        id: "thread",
-        workspaceId: "workspace",
-        title: "Chat",
-        channelId: "channel",
-        createdAtMs: 100,
-        updatedAtMs: 100,
-      },
-    ]),
+    getThread: vi.fn(async ({ threadId }: { workspaceId: string; threadId: string }) => {
+      if (threadId !== "thread") throw new Error("thread-not-found");
+      return {
+        thread: {
+          id: "thread",
+          workspaceId: "workspace",
+          title: "Chat",
+          channelId: "channel",
+          createdAtMs: 100,
+          updatedAtMs: 100,
+        },
+        channel: {
+          id: "channel",
+          workspaceId: "workspace",
+          name: "General",
+          slug: "general",
+          kind: "channel" as const,
+          type: "posts" as const,
+          purpose: "",
+          createdAtMs: 100,
+          updatedAtMs: 100,
+        },
+        messageCount: messages.length,
+      };
+    }),
+    getMessage: vi.fn(async ({ messageId }: { workspaceId: string; messageId: string }) => {
+      const found = messages.find((entry) => entry.id === messageId);
+      if (!found) throw new Error("message-not-found");
+      return found;
+    }),
     listMessages: vi.fn(async () => messages),
-    listChannels: vi.fn(async (): Promise<ChatChannelSummary[]> => [
-      {
-        id: "channel",
-        workspaceId: "workspace",
-        name: "General",
-        slug: "general",
-        kind: "channel",
-        type: "posts",
-        purpose: "",
-        createdAtMs: 100,
-        updatedAtMs: 100,
-        threadCount: 1,
-        unreadCount: 0,
-      },
-    ]),
     markBookmarkReady: vi.fn(async (input: ReadyInput) => {
       row = {
         ...row,

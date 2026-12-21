@@ -49,7 +49,8 @@ export function createDatasetFiles(
     PRIMARY KEY(workspace_id,dataset_id,file_id),
     UNIQUE(workspace_id,dataset_id,principal_key,app_id,retry_key),
     FOREIGN KEY(workspace_id,dataset_id) REFERENCES sync_relay_dataset_usage(workspace_id,dataset_id) ON DELETE CASCADE) STRICT;
-    CREATE INDEX IF NOT EXISTS sync_relay_dataset_files_staged ON sync_relay_dataset_files(workspace_id,dataset_id,expires_at_ms) WHERE attached_revision IS NULL;`),
+    CREATE INDEX IF NOT EXISTS sync_relay_dataset_files_staged ON sync_relay_dataset_files(workspace_id,dataset_id,expires_at_ms) WHERE attached_revision IS NULL;
+    CREATE INDEX IF NOT EXISTS sync_relay_dataset_files_sha256 ON sync_relay_dataset_files(workspace_id,json_extract(metadata,'$.sha256'));`),
   );
   function read(scope: Scope, fileId: string): FileRow | undefined {
     if (!DATASET_FILE_ID.test(fileId)) throw badRequest("Invalid dataset file.");

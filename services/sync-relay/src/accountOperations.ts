@@ -14,7 +14,12 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import type { ChatChannelType, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
-import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import {
+  ChatsLiveAdapter,
+  DaemonRefusalError,
+  VersionedLiveAdapter,
+} from "@dohc/workspace-engine-client";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import {
   failure,
   groupForCli,
@@ -444,16 +449,42 @@ async function answer(
   }
 }
 
+function engineNotFound(error: unknown, kind: "thread-not-found" | "message-not-found"): boolean {
+  if (error instanceof DaemonRefusalError)
+    return error.wireCode === "INVALID_PARAMS" && error.message === kind;
+  if (error instanceof EngineRequestError && error.wireError !== undefined)
+    return error.wireError.code === "INVALID_PARAMS" && error.wireError.message === kind;
+  return error instanceof Error && error.message === kind;
+}
+
+/** Whether an engine error reports that no such thread exists. */
+export function isThreadNotFound(error: unknown): boolean {
+  return engineNotFound(error, "thread-not-found");
+}
+
+function isMessageNotFound(error: unknown): boolean {
+  return engineNotFound(error, "message-not-found");
+}
+
 /**
  * Whether a chat read that failed found no such chat: a thread the store doesn't list, which takes in a thread on a
  * secret file, or a group no name or ID resolves to. An engine that fails on the way says nothing about the chat.
  */
 async function chatMissing(host: ChatsHost, args: ParsedChatArgs): Promise<boolean> {
   try {
-    if ("threadId" in args)
+    if ("threadId" in args) {
+      if (host.exact) {
+        try {
+          await host.exact.getThread({ workspaceId: host.workspaceId, threadId: args.threadId });
+          return false;
+        } catch (error) {
+          if (!isThreadNotFound(error)) return false;
+        }
+      }
       return !(await host.store.listThreads({ workspaceId: host.workspaceId })).some(
         (thread) => thread.id === args.threadId,
       );
+    }
     const channels = (await host.store.listChannels({ workspaceId: host.workspaceId })).map(
       (engine) => ({ engine, cli: groupForCli(engine) }),
     );
@@ -496,6 +527,7 @@ export function serverChats(
   member: PhoneMember | null = null,
 ): ChatsHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+  const adapter = new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId });
   const chats = replicaChatStore(replica);
   const known = new Map<string, Placement>();
   // Each object is placed once in this read. An object the copy doesn't hold
@@ -536,9 +568,11 @@ export function serverChats(
     }
     return known;
   };
+  const filtered = withoutSecretFiles(chats, place, member, adapter);
   return {
     workspaceId,
-    store: withoutSecretFiles(chats, place, member),
+    store: filtered.store,
+    exact: filtered.exact,
     fileObjectId: async (path) => {
       if (!pathShown(member, path)) return null;
       const [found] = (
@@ -550,12 +584,7 @@ export function serverChats(
       const placement = (await place([objectId])).get(objectId);
       return placement?.kind === "placed" ? placement.path : null;
     },
-    dispatch: (threadId) =>
-      readThreadDispatchState(
-        new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId }),
-        workspaceId,
-        threadId,
-      ),
+    dispatch: (threadId) => readThreadDispatchState(adapter, workspaceId, threadId),
     writable: false,
     provisioned: () => undefined,
     errorDetail: "operation-only",
@@ -571,7 +600,8 @@ function withoutSecretFiles(
   store: ChatReadStore,
   place: Place,
   member: PhoneMember | null,
-): ChatReadStore {
+  adapter: ChatsLiveAdapter,
+): { store: ChatReadStore; exact: NonNullable<ChatsHost["exact"]> } {
   const hidden = (
     placed: ReadonlyMap<string, Placement>,
     objectId: string | undefined,
@@ -588,8 +618,9 @@ function withoutSecretFiles(
       }
       return shown;
     }));
-  const shownChannels = async (workspaceId: string) =>
-    new Set((await shownRows(workspaceId)).map((row) => row.id));
+  let shownChannelIds: Promise<ReadonlySet<string>> | undefined;
+  const shownChannels = (workspaceId: string) =>
+    (shownChannelIds ??= shownRows(workspaceId).then((rows) => new Set(rows.map((row) => row.id))));
   const channelHidden = async (workspaceId: string, channelId: string | undefined) =>
     member !== null &&
     (channelId === undefined || !(await shownChannels(workspaceId)).has(channelId));
@@ -613,9 +644,75 @@ function withoutSecretFiles(
     for (const thread of kept) listed.add(thread.id);
     return kept;
   };
+  const exact: NonNullable<ChatsHost["exact"]> = {
+    getThread: async (input) => {
+      // Load visible channels for Members before the lookup so missing and
+      // hidden targets perform the exact same reads.
+      const shown = member !== null ? await shownChannels(input.workspaceId) : null;
+      let found: Awaited<ReturnType<ChatsLiveAdapter["getThread"]>>;
+      try {
+        found = await adapter.getThread(input);
+      } catch (error) {
+        if (isThreadNotFound(error)) throw new Error("thread-not-found");
+        throw error;
+      }
+      // File-linked threads stay on the list path so exact lookup never adds a
+      // resolveFiles round trip for hidden targets or diverges from listThreads
+      // on linkedFile.pathHint.
+      if (found.thread.linkedFile) throw new Error("thread-not-found");
+      if (
+        shown !== null &&
+        (found.thread.channelId === undefined || !shown.has(found.thread.channelId))
+      )
+        throw new Error("thread-not-found");
+      listed.add(found.thread.id);
+      const rawChannel = found.channel;
+      let channel = null;
+      if (rawChannel && (shown === null || shown.has(rawChannel.channelId))) {
+        const { channelId, ...rest } = rawChannel;
+        channel = { ...rest, id: channelId };
+      }
+      return { ...found, channel };
+    },
+    getMessage: async (input) => {
+      if (member !== null) await shownChannels(input.workspaceId);
+      let found: ChatMessage;
+      try {
+        found = await adapter.getMessage(input);
+      } catch (error) {
+        if (isMessageNotFound(error)) {
+          // Run the same exact thread lookup as a hidden message so missing and
+          // hidden message targets perform identical engine reads.
+          await adapter
+            .getThread({ workspaceId: input.workspaceId, threadId: input.messageId })
+            .catch((threadError: unknown) => {
+              if (!isThreadNotFound(threadError)) throw threadError;
+            });
+          throw new Error("message-not-found");
+        }
+        throw error;
+      }
+      try {
+        await exact.getThread({ workspaceId: input.workspaceId, threadId: found.threadId });
+      } catch (error) {
+        if (isThreadNotFound(error)) throw new Error("message-not-found");
+        throw error;
+      }
+      const [shown] = await messages([found]);
+      return shown!;
+    },
+  };
   const admit = async (workspaceId: string, threadId: string): Promise<void> => {
+    if (listed.has(threadId)) return;
+    // Fast path for visible threads via exact lookup; fall back on miss/hidden so Members
+    // cannot distinguish a hidden thread from a missing one by read work.
+    try {
+      await exact.getThread({ workspaceId, threadId });
+      return;
+    } catch (error) {
+      if (!isThreadNotFound(error)) throw error;
+    }
     if (
-      listed.has(threadId) ||
       (await threads(await store.listThreads({ workspaceId }))).some(
         (thread) => thread.id === threadId,
       )
@@ -637,45 +734,48 @@ function withoutSecretFiles(
     }));
   };
   return {
-    ...store,
-    listChannels: async (input) =>
-      member === null ? await store.listChannels(input) : await shownRows(input.workspaceId),
-    getThreadProjection: async (input) => {
-      if (member !== null) await admit(input.workspaceId, input.threadId);
-      return await store.getThreadProjection(input);
+    store: {
+      ...store,
+      listChannels: async (input) =>
+        member === null ? await store.listChannels(input) : await shownRows(input.workspaceId),
+      getThreadProjection: async (input) => {
+        if (member !== null) await admit(input.workspaceId, input.threadId);
+        return await store.getThreadProjection(input);
+      },
+      listThreads: async (input) => await threads(await store.listThreads(input)),
+      listThreadsForFile: async (input) => await threads(await store.listThreadsForFile(input)),
+      listChannelThreads: async (input) => {
+        if (await channelHidden(input.workspaceId, input.channelId)) return [];
+        const summaries = await store.listChannelThreads(input);
+        const kept = new Set(await threads(summaries.map((summary) => summary.thread)));
+        return summaries.filter((summary) => kept.has(summary.thread));
+      },
+      listAgentUnreadThreads: async (workspaceId, reader) =>
+        await threads(await store.listAgentUnreadThreads(workspaceId, reader)),
+      listMessages: async (input) => {
+        if (member !== null) await admit(input.workspaceId, input.threadId);
+        return await messages(await store.listMessages(input));
+      },
+      listThreadDecisions: async (workspaceId, threadId) => {
+        await admit(workspaceId, threadId);
+        return await store.listThreadDecisions(workspaceId, threadId);
+      },
+      listReactions: async (input) => {
+        await admit(input.workspaceId, input.threadId);
+        return await store.listReactions(input);
+      },
+      listGroupStream: async (input) => {
+        if (await channelHidden(input.workspaceId, input.channelId))
+          throw new OperationError(`chat channel not found: ${input.channelId}`);
+        const page = await store.listGroupStream(input);
+        const shown = await messages(page.items.map((item) => item.message));
+        return {
+          ...page,
+          items: page.items.map((item, index) => ({ ...item, message: shown[index]! })),
+        };
+      },
     },
-    listThreads: async (input) => await threads(await store.listThreads(input)),
-    listThreadsForFile: async (input) => await threads(await store.listThreadsForFile(input)),
-    listChannelThreads: async (input) => {
-      if (await channelHidden(input.workspaceId, input.channelId)) return [];
-      const summaries = await store.listChannelThreads(input);
-      const kept = new Set(await threads(summaries.map((summary) => summary.thread)));
-      return summaries.filter((summary) => kept.has(summary.thread));
-    },
-    listAgentUnreadThreads: async (workspaceId, reader) =>
-      await threads(await store.listAgentUnreadThreads(workspaceId, reader)),
-    listMessages: async (input) => {
-      if (member !== null) await admit(input.workspaceId, input.threadId);
-      return await messages(await store.listMessages(input));
-    },
-    listThreadDecisions: async (workspaceId, threadId) => {
-      await admit(workspaceId, threadId);
-      return await store.listThreadDecisions(workspaceId, threadId);
-    },
-    listReactions: async (input) => {
-      await admit(input.workspaceId, input.threadId);
-      return await store.listReactions(input);
-    },
-    listGroupStream: async (input) => {
-      if (await channelHidden(input.workspaceId, input.channelId))
-        throw new OperationError(`chat channel not found: ${input.channelId}`);
-      const page = await store.listGroupStream(input);
-      const shown = await messages(page.items.map((item) => item.message));
-      return {
-        ...page,
-        items: page.items.map((item, index) => ({ ...item, message: shown[index]! })),
-      };
-    },
+    exact,
   };
 }
 

@@ -121,6 +121,7 @@ function fixture(
       channel: null,
       messageCount: 1,
     })),
+    getMessage: vi.fn<DesktopLinkedChatStore["getMessage"]>(async () => message),
     listMessagesPage: vi.fn(async () => ({ messages: [] })),
     sendMessage: vi.fn<DesktopLinkedChatStore["sendMessage"]>(
       async ({ automation: _automation, authorActorKey, ...input }) => ({

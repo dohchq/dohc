@@ -68,6 +68,7 @@ const MIGRATION = "service-host-enrollments-v2";
 const DRAIN_MIGRATION = "service-host-enrollments-v3";
 const DEMAND_MIGRATION = "service-host-enrollments-v4";
 const RECORD_MIGRATION = "service-host-enrollments-v5";
+const UNDRAINED_INDEX_MIGRATION = "service-host-enrollments-v6";
 const SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
   workspace_id TEXT NOT NULL,
   object_id TEXT NOT NULL,
@@ -200,6 +201,8 @@ const ACTIVE_INDEX = "idx_sync_relay_service_host_enrollments_active";
 const ACTIVE_INDEX_SQL = `CREATE INDEX ${ACTIVE_INDEX} ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=0`;
 const RETIRED_INDEX = "idx_sync_relay_service_host_enrollments_retired";
 const RETIRED_INDEX_SQL = `CREATE INDEX ${RETIRED_INDEX} ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=1`;
+const UNDRAINED_RETIRED_INDEX = "idx_sync_relay_service_host_enrollments_undrained_retired";
+const UNDRAINED_RETIRED_INDEX_SQL = `CREATE INDEX ${UNDRAINED_RETIRED_INDEX} ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=1 AND host_drained_at_ms IS NULL`;
 const CANDIDATE_INDEX = "idx_sync_relay_shares_service_candidates";
 const CANDIDATE_INDEX_SQL = `CREATE INDEX ${CANDIDATE_INDEX} ON sync_relay_shares(workspace_id,share_id)`;
 
@@ -444,7 +447,8 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
   const marked = isMarked(MIGRATION),
     drainMarked = isMarked(DRAIN_MIGRATION),
     demandMarked = isMarked(DEMAND_MIGRATION),
-    recordMarked = isMarked(RECORD_MIGRATION);
+    recordMarked = isMarked(RECORD_MIGRATION),
+    undrainedMarked = isMarked(UNDRAINED_INDEX_MIGRATION);
   const existing = () =>
     db.prepare("SELECT type,sql FROM sqlite_schema WHERE name=?").get(SERVICE_HOST_ENROLLMENTS);
   const exact = (sql: string) => {
@@ -458,11 +462,15 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
   };
   if (recordMarked) {
     if (!exact(SQL)) throw new Error("Service host enrollment storage is damaged.");
+    if (!undrainedMarked) {
+      assertServiceHostEnrollmentConstraints(db, false);
+      db.exec(UNDRAINED_RETIRED_INDEX_SQL);
+    }
   } else if (demandMarked) {
     if (!exact(V4_SQL)) throw new Error("Service host enrollment storage is damaged.");
-    assertServiceHostEnrollmentConstraints(db);
+    assertServiceHostEnrollmentConstraints(db, false);
   } else if (marked && !drainMarked && exact(V2_SQL)) {
-    assertServiceHostEnrollmentConstraints(db);
+    assertServiceHostEnrollmentConstraints(db, false);
     db.exec(`ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO ${SERVICE_HOST_ENROLLMENTS}_v2;
       ${V4_SQL};
       INSERT INTO ${SERVICE_HOST_ENROLLMENTS}(workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,owner_stop,enabled,retired,created_at_ms,updated_at_ms,host_drained_at_ms,accounted_bytes)
@@ -474,7 +482,7 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
   } else if (marked || drainMarked) {
     // A v2 store can already hold the v3 layout.
     if (!exact(V3_SQL)) throw new Error("Service host enrollment storage is damaged.");
-    assertServiceHostEnrollmentConstraints(db);
+    assertServiceHostEnrollmentConstraints(db, false);
     // No table references enrollments, so the table moves alone.
     db.exec(`ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO ${SERVICE_HOST_ENROLLMENTS}_v3;
       ${V4_SQL};
@@ -486,7 +494,7 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
       ${RETIRED_INDEX_SQL};`);
   } else if (isMarked(V1_MIGRATION)) {
     if (!exact(V1_SQL)) throw new Error("Service host enrollment storage is damaged.");
-    assertServiceHostEnrollmentConstraints(db);
+    assertServiceHostEnrollmentConstraints(db, false);
     // A v1 retired row could come from Stop or from revocation; both stay retired until Resume, as before.
     db.exec(`ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO ${SERVICE_HOST_ENROLLMENTS}_v1;
       ${V4_SQL};
@@ -503,6 +511,7 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
     db.exec(SQL);
     db.exec(ACTIVE_INDEX_SQL);
     db.exec(RETIRED_INDEX_SQL);
+    db.exec(UNDRAINED_RETIRED_INDEX_SQL);
     db.exec(CANDIDATE_INDEX_SQL);
   }
   if (!recordMarked && exact(V4_SQL)) {
@@ -520,15 +529,17 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
       FROM ${SERVICE_HOST_ENROLLMENTS}_v4 e`).run(Date.now());
     db.exec(`DROP TABLE ${SERVICE_HOST_ENROLLMENTS}_v4;
       ${ACTIVE_INDEX_SQL};
-      ${RETIRED_INDEX_SQL};`);
+      ${RETIRED_INDEX_SQL};
+      ${UNDRAINED_RETIRED_INDEX_SQL};`);
   }
   if (!exact(SQL)) throw new Error("Service host enrollment storage is damaged.");
-  assertServiceHostEnrollmentConstraints(db);
+  assertServiceHostEnrollmentConstraints(db, true);
   for (const [migration, done] of [
     [MIGRATION, marked],
     [DRAIN_MIGRATION, drainMarked],
     [DEMAND_MIGRATION, demandMarked],
     [RECORD_MIGRATION, recordMarked],
+    [UNDRAINED_INDEX_MIGRATION, undrainedMarked],
   ] as const) {
     if (!done)
       db.prepare(
@@ -536,8 +547,11 @@ export function initializeServiceHostEnrollmentSchema(db: SqliteDb): void {
       ).run(migration, Date.now());
   }
 }
-/** All enrollment layouts share these indexes, so one check covers them. */
-function assertServiceHostEnrollmentConstraints(db: SqliteDb): void {
+/** All enrollment layouts share these indexes, plus the v6 partial index for undrained retired rows. */
+function assertServiceHostEnrollmentConstraints(
+  db: SqliteDb,
+  requireUndrainedIndex: boolean,
+): void {
   const indexes = db.prepare(`PRAGMA index_list(${SERVICE_HOST_ENROLLMENTS})`).all();
   const activeIndex = db
     .prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?")
@@ -545,13 +559,21 @@ function assertServiceHostEnrollmentConstraints(db: SqliteDb): void {
   const retiredIndex = db
     .prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?")
     .get(RETIRED_INDEX);
+  const undrainedRetiredIndex = requireUndrainedIndex
+    ? db
+        .prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?")
+        .get(UNDRAINED_RETIRED_INDEX)
+    : undefined;
   const candidateIndex = db
     .prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?")
     .get(CANDIDATE_INDEX);
+  const expectedCount = requireUndrainedIndex ? 5 : 4;
   if (
-    indexes.length !== 4 ||
+    indexes.length !== expectedCount ||
     indexes.some((index) =>
-      index.name === ACTIVE_INDEX || index.name === RETIRED_INDEX
+      index.name === ACTIVE_INDEX ||
+      index.name === RETIRED_INDEX ||
+      (requireUndrainedIndex && index.name === UNDRAINED_RETIRED_INDEX)
         ? index.unique !== 0 || index.partial !== 1 || index.origin !== "c"
         : index.unique !== 1 ||
           index.partial !== 0 ||
@@ -562,6 +584,10 @@ function assertServiceHostEnrollmentConstraints(db: SqliteDb): void {
     typeof retiredIndex?.sql !== "string" ||
     retiredIndex.sql.replace(/\s+/g, " ").trim() !==
       RETIRED_INDEX_SQL.replace(/\s+/g, " ").trim() ||
+    (requireUndrainedIndex &&
+      (typeof undrainedRetiredIndex?.sql !== "string" ||
+        undrainedRetiredIndex.sql.replace(/\s+/g, " ").trim() !==
+          UNDRAINED_RETIRED_INDEX_SQL.replace(/\s+/g, " ").trim())) ||
     typeof candidateIndex?.sql !== "string" ||
     candidateIndex.sql.replace(/\s+/g, " ").trim() !==
       CANDIDATE_INDEX_SQL.replace(/\s+/g, " ").trim() ||
@@ -1062,6 +1088,41 @@ function holdIdleRetired(storage: object, workspaceId: string, objectId: string)
   expiry.unref?.();
   holds.set(key, expiry);
 }
+const enrollmentWakeObservers = new WeakMap<object, Set<() => void>>();
+const pendingEnrollmentWakes = new WeakSet<object>();
+
+/**
+ * Hears in-memory enrollment gate changes (idle-retire hold expiry, mutation fence
+ * acquire/release) that affect discovery eligibility without changing SQLite tables.
+ */
+export function observeServiceHostEnrollmentWake(storage: object, wake: () => void): () => void {
+  let listeners = enrollmentWakeObservers.get(storage);
+  if (!listeners) {
+    listeners = new Set();
+    enrollmentWakeObservers.set(storage, listeners);
+  }
+  listeners.add(wake);
+  return () => {
+    listeners.delete(wake);
+    if (listeners.size === 0) enrollmentWakeObservers.delete(storage);
+  };
+}
+
+function notifyServiceHostEnrollmentWake(storage: object): void {
+  if (!enrollmentWakeObservers.has(storage) || pendingEnrollmentWakes.has(storage)) return;
+  pendingEnrollmentWakes.add(storage);
+  queueMicrotask(() => {
+    pendingEnrollmentWakes.delete(storage);
+    for (const listener of [...(enrollmentWakeObservers.get(storage) ?? [])]) {
+      try {
+        listener();
+      } catch {
+        /* One host cannot suppress another host's wake. */
+      }
+    }
+  });
+}
+
 export function endIdleRetireHold(
   storage: object,
   workspaceId: string,
@@ -1075,7 +1136,10 @@ export function endIdleRetireHold(
   clearTimeout(expiry);
   holds!.delete(key);
   if (holds!.size === 0) idleRetireHolds.delete(storage);
-  if (wake) notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+  if (wake) {
+    notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+    notifyServiceHostEnrollmentWake(storage);
+  }
 }
 export function endIdleRetireHolds(storage: object): void {
   idleRetireHolds.get(storage)?.forEach((expiry) => clearTimeout(expiry));
@@ -2161,7 +2225,8 @@ export function listUndrainedServiceHostEnrollments(
       .all(SERVICE_HOST_MAX_DOCUMENTS)
       .map(row);
     const retired = storage.db
-      .prepare(`SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} WHERE host_drained_at_ms IS NULL AND retired=1
+      .prepare(`SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} INDEXED BY ${UNDRAINED_RETIRED_INDEX}
+      WHERE host_drained_at_ms IS NULL AND retired=1
       AND (workspace_id,path)>(?,?) ORDER BY workspace_id,path LIMIT ?`)
       .all(workspaceId, path, SERVICE_HOST_MAX_DOCUMENTS + 1);
     // The host opens an engine handle for each workspace named. The page names
@@ -2442,7 +2507,10 @@ function acquireMutationFence(storage: object, workspaceId: string, objectId: st
   const key = mutationFenceKey(workspaceId, objectId);
   const before = map.get(key) ?? 0;
   map.set(key, before + 1);
-  if (before === 0) notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+  if (before === 0) {
+    notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+    notifyServiceHostEnrollmentWake(storage);
+  }
   let released = false;
   return () => {
     if (released) return;
@@ -2451,6 +2519,7 @@ function acquireMutationFence(storage: object, workspaceId: string, objectId: st
     if (count <= 1) {
       map.delete(key);
       notifyRelayWrite(storage, NO_LIVE_AUTHORITY);
+      notifyServiceHostEnrollmentWake(storage);
     } else map.set(key, count - 1);
     if (map.size === 0) mutationFences.delete(storage);
   };

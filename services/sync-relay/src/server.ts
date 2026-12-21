@@ -513,6 +513,25 @@ export function createSyncRelayHandler({
         token.finish();
       }
     });
+  const lookupRecordedUserDisplayNames = (ids: readonly string[]) =>
+    readAccountDisplayNames(ids, {
+      lookupUserDisplayNames:
+        lookupUserDisplayNames &&
+        (async (batch) => {
+          const names = await lookupUserDisplayNames(batch);
+          // As with a single lookup, clear the recorded name for a missing account.
+          return new Map(batch.map((id) => [id, names.get(id) ?? null]));
+        }),
+      lookupUserDisplayName: lookupAccountDisplayName,
+      beginLookup: () => storage.beginAccountNameLookup(),
+      onResolved: (names, generation) => {
+        try {
+          storage.recordAccountNames(names, nowMs(), generation);
+        } catch (error) {
+          console.error("[sync-relay] account name record failed", serverLogLine(error));
+        }
+      },
+    });
   const refreshMentionAccountNames = createMentionAccountNameRefresher({
     storage,
     lookupUserDisplayNames,
@@ -685,23 +704,62 @@ export function createSyncRelayHandler({
   // delivery work, so sharing takes the same time whether or not the
   // address has an account.
   const deliverPendingShareNotices = async (userId: string): Promise<void> => {
-    const labels = new Map<string, Promise<{ senderLabel: string; senderEmail: string | null }>>();
-    for (const { grantId, granterUserId, showsGranterEmail } of storage.pendingShareNotices(
-      userId,
-    )) {
-      try {
-        const key = `${showsGranterEmail ? "email" : "name"}:${granterUserId}`;
-        let label = labels.get(key);
-        if (label === undefined) {
-          label = (async () => {
-            const senderEmail = showsGranterEmail
-              ? ((await lookupUserEmail?.(granterUserId)) ?? null)
-              : null;
-            return { senderLabel: await shareSenderLabel(granterUserId, senderEmail), senderEmail };
-          })();
-          labels.set(key, label);
+    const pending = storage.pendingShareNotices(userId);
+    if (pending.length === 0) return;
+    const granterIds = [...new Set(pending.map((row) => row.granterUserId))];
+    const emailGranterIds = [
+      ...new Set(pending.filter((row) => row.showsGranterEmail).map((row) => row.granterUserId)),
+    ];
+    const [names, emailLookup] = await Promise.all([
+      lookupRecordedUserDisplayNames(granterIds).catch((error: unknown) => {
+        console.error("[sync-relay] share notice failed", serverLogLine(error));
+        return new Map<string, string | null>();
+      }),
+      (async (): Promise<{
+        emails: ReadonlyMap<string, string | null>;
+        failedIds: ReadonlySet<string>;
+      }> => {
+        if (emailGranterIds.length === 0) return { emails: new Map(), failedIds: new Set() };
+        if (lookupUserEmails) {
+          const emails = new Map<string, string | null>();
+          const failedIds = new Set<string>();
+          const batchSize = 200;
+          for (let start = 0; start < emailGranterIds.length; start += batchSize) {
+            const batch = emailGranterIds.slice(start, start + batchSize);
+            try {
+              const found = await lookupUserEmails(batch);
+              for (const [id, email] of found) emails.set(id, email);
+            } catch (error) {
+              console.error("[sync-relay] share notice failed", serverLogLine(error));
+              for (const id of batch) failedIds.add(id);
+            }
+          }
+          return { emails, failedIds };
         }
-        storage.noticeShareReceived({ grantId, ...(await label), nowMs: nowMs() });
+        if (!lookupUserEmail) return { emails: new Map(), failedIds: new Set() };
+        const emails = new Map<string, string | null>();
+        const failedIds = new Set<string>();
+        await Promise.all(
+          emailGranterIds.map(async (granterUserId) => {
+            try {
+              emails.set(granterUserId, (await lookupUserEmail(granterUserId)) ?? null);
+            } catch (error) {
+              console.error("[sync-relay] share notice failed", serverLogLine(error));
+              failedIds.add(granterUserId);
+            }
+          }),
+        );
+        return { emails, failedIds };
+      })(),
+    ]);
+    for (const { grantId, granterUserId, showsGranterEmail } of pending) {
+      if (showsGranterEmail && emailLookup.failedIds.has(granterUserId)) continue;
+      try {
+        const senderEmail = showsGranterEmail
+          ? (emailLookup.emails.get(granterUserId) ?? null)
+          : null;
+        const senderLabel = formatShareSender(names.get(granterUserId) ?? null, senderEmail);
+        storage.noticeShareReceived({ grantId, senderLabel, senderEmail, nowMs: nowMs() });
       } catch (error) {
         console.error("[sync-relay] share notice failed", serverLogLine(error));
       }
@@ -1095,7 +1153,9 @@ export function createSyncRelayHandler({
     claimPendingShares,
     resolveUserIdByEmail,
     lookupUserEmail,
+    lookupUserEmails,
     lookupUserDisplayName,
+    lookupRecordedDisplayNames: lookupRecordedUserDisplayNames,
     linkKey,
     shareWebOrigin,
     hasValidRelayExchangeKey,
@@ -1204,19 +1264,7 @@ export function createSyncRelayHandler({
       linkKey,
       shareWebOrigin,
       lookupUserDisplayName,
-      (ids) =>
-        readAccountDisplayNames(ids, {
-          lookupUserDisplayNames:
-            lookupUserDisplayNames &&
-            (async (batch) => {
-              const names = await lookupUserDisplayNames(batch);
-              // As with a single lookup, clear the recorded name for a missing account.
-              return new Map(batch.map((id) => [id, names.get(id) ?? null]));
-            }),
-          lookupUserDisplayName: lookupAccountDisplayName,
-          beginLookup: () => storage.beginAccountNameLookup(),
-          onResolved: (names, generation) => storage.recordAccountNames(names, nowMs(), generation),
-        }),
+      lookupRecordedUserDisplayNames,
     );
   const { respondToShareInventory, respondToWorkspaceLinkInventory } =
     shareInventoryRoutes(claimPendingShares);

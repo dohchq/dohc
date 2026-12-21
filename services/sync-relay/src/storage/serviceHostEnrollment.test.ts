@@ -310,6 +310,7 @@ function downgradeToV1(
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v3';
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v4';
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v5';
+    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v6';
     COMMIT;`);
   if (marker)
     f.raw
@@ -352,6 +353,7 @@ function downgradeToV3(f: Awaited<ReturnType<typeof fixture>>, sql = V3_SQL) {
     CREATE INDEX idx_sync_relay_service_host_enrollments_retired ON ${SERVICE_HOST_ENROLLMENTS}(workspace_id,path) WHERE retired=1;
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v4';
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v5';
+    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v6';
     COMMIT;`);
 }
 
@@ -424,6 +426,7 @@ it("migrates v3 enrollments with their shares and no hosting demand, and refuses
     "service-host-enrollments-v3",
     "service-host-enrollments-v4",
     "service-host-enrollments-v5",
+    "service-host-enrollments-v6",
   ]);
   downgradeToV3(damaged, V3_SQL.replace("STRICT", ""));
   expect(() => openSyncRelayStorage(damaged.path, damaged.config)).toThrow(
@@ -511,6 +514,7 @@ it("migrates v1 enrollments in place and keeps the enabled document hosted", asy
     "service-host-enrollments-v3",
     "service-host-enrollments-v4",
     "service-host-enrollments-v5",
+    "service-host-enrollments-v6",
   ]);
 });
 
@@ -861,5 +865,41 @@ it("rebinds a stopped, drained, moved enrollment on Resume by new or old path wi
     });
     expect(changedOnRetry).toBe(false);
     expect(retried.path).toBe(targetPath);
+  }
+});
+
+it("upgrades v5 enrollments to v6 partial undrained-retired index and uses it in listUndrainedServiceHostEnrollments", async () => {
+  const f = await fixture();
+  f.enroll();
+  f.storage.setServiceHostEnrollmentEnabled({
+    ...f.input,
+    enabled: false,
+    retire: true,
+    nowMs: 20,
+  });
+  // Downgrade to v5 (drop v6 index and migration marker).
+  f.raw.exec(`BEGIN;
+    DROP INDEX idx_sync_relay_service_host_enrollments_undrained_retired;
+    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v6';
+    COMMIT;`);
+  const reopened = openSyncRelayStorage(f.path, f.config);
+  try {
+    const plan = f.raw
+      .prepare(
+        `EXPLAIN QUERY PLAN SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} INDEXED BY idx_sync_relay_service_host_enrollments_undrained_retired
+         WHERE host_drained_at_ms IS NULL AND retired=1 AND (workspace_id,path)>(?,?)
+         ORDER BY workspace_id,path LIMIT 65`,
+      )
+      .all("", "");
+    expect(plan).toContainEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining(
+          "idx_sync_relay_service_host_enrollments_undrained_retired",
+        ),
+      }),
+    );
+    expect(reopened.listUndrainedServiceHostEnrollments().documents).toHaveLength(1);
+  } finally {
+    reopened.close();
   }
 });

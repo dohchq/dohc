@@ -44,6 +44,10 @@ export class TokenBucketLimiter {
       if (this.buckets.size >= this.maxKeys) this.evictOldest();
       bucket = { tokens: this.capacity, updatedAtMs: nowMs };
       this.buckets.set(key, bucket);
+    } else {
+      // Refresh Map insertion order so the head entry is always the least recently touched.
+      this.buckets.delete(key);
+      this.buckets.set(key, bucket);
     }
     const elapsedSeconds = Math.max(0, nowMs - bucket.updatedAtMs) / 1_000;
     bucket.tokens = Math.min(this.capacity, bucket.tokens + elapsedSeconds * this.refillPerSecond);
@@ -52,14 +56,7 @@ export class TokenBucketLimiter {
   }
 
   private evictOldest(): void {
-    let oldestKey: string | null = null;
-    let oldestMs = Number.POSITIVE_INFINITY;
-    for (const [key, bucket] of this.buckets) {
-      if (bucket.updatedAtMs < oldestMs) {
-        oldestKey = key;
-        oldestMs = bucket.updatedAtMs;
-      }
-    }
-    if (oldestKey !== null) this.buckets.delete(oldestKey);
+    const oldestKey = this.buckets.keys().next().value;
+    if (oldestKey !== undefined) this.buckets.delete(oldestKey);
   }
 }

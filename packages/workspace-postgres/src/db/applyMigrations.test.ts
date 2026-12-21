@@ -109,6 +109,18 @@ describe.skipIf(!pgAvailable)("applyMigrations bootstraps the full Postgres sche
       `select id from "${schema}".dohc_migrations order by id`,
     );
     expect(ledger.rows.map((r) => r.id)).toEqual(migrations.map((m) => m.id));
+
+    const indexes = await client.query<{ indexname: string; indexdef: string }>(
+      `select indexname, indexdef from pg_indexes where schemaname = $1 order by indexname`,
+      [schema],
+    );
+    const byName = new Map(indexes.rows.map((r) => [r.indexname, r.indexdef]));
+    expect(byName.get("user_verified_lower_email_idx")).toContain("lower(email)");
+    expect(byName.get("user_verified_lower_email_idx")).toContain('"emailVerified" = true');
+    expect(byName.get("app_auth_users_scope_id")).toContain("(workspace_id, app_scope_id, id)");
+    expect(byName.get("app_auth_codes_workspace_id")).toContain("(workspace_id)");
+    expect(byName.get("deviceCode_userId_idx")).toContain('"userId"');
+    expect(byName.get("deviceCode_userId_idx")).toContain('"userId" IS NOT NULL');
   });
 
   it("is idempotent: a second run applies nothing", async () => {
@@ -167,6 +179,7 @@ describe.skipIf(!pgAvailable)("applyMigrations bootstraps the full Postgres sche
         "0006_session_created_on_database_clock",
         "0007_session_client_kind",
         "0008_app_sign_in",
+        "0009_performance_indexes",
       ]);
 
       for (const table of RETIRED_TABLES) {
