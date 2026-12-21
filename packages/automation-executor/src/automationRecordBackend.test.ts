@@ -492,12 +492,12 @@ async function fixture(sourceDataset = false, targetDataset = true) {
           },
         },
       };
-  const run = (automation: Automation) => {
+  const run = (automation: Automation, runSignal: AbortSignal = signal) => {
     const input = {
       automation,
       collection: { path: "Source", name: "Source" },
       roster: currentRoster,
-      signal,
+      signal: runSignal,
       stopped: signal,
     };
     return held.source === "document"
@@ -1073,4 +1073,37 @@ it("reads document bound refs with bounded concurrency, preserves order and miss
   expect(failed).toEqual({ kind: "failed", error: "first-error", timedOut: false });
   expect(activeAtThrow).toBe(0);
   f.dependencies.withReads = origWithReads;
+
+  // Verify aborting mid-batch throws instead of returning a silently truncated record set.
+  const f3 = await fixture(true, false);
+  const controller = new AbortController();
+  let readsStarted = 0;
+  f3.dependencies.withReads = async (work) =>
+    work({
+      queryCollectionRecords: async () => ({
+        collection: collectionMeta,
+        records: [...docs.values()],
+        groups: [],
+        nextCursor: null,
+      }),
+      getCollectionRecord: async ({ recordId }) => {
+        readsStarted += 1;
+        if (readsStarted === 3) controller.abort();
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return {
+          collection: collectionMeta,
+          record: docs.get(recordId)!,
+          history: [],
+          nextBeforeHistoryId: null,
+        };
+      },
+    });
+  const aborted = await f3.run(
+    automation(
+      find("Target", false) +
+        '      - set:\n          Status: "=found.length"\n        operation: rows.edit\n',
+    ),
+    controller.signal,
+  );
+  expect(aborted).toMatchObject({ kind: "failed", timedOut: true });
 });

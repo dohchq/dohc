@@ -20,10 +20,6 @@ export type GuestEvaluate = (
   source: string,
   resultChars: number,
   itemKind?: "expression" | "text",
-  seed0?: number,
-  seed1?: number,
-  seed2?: number,
-  seed3?: number,
 ) => string;
 
 /**
@@ -31,7 +27,7 @@ export type GuestEvaluate = (
  * It returns a function that evaluates the source and returns the outcome as JSON, or that outcome
  * already when the scope cannot be read. For `text`, the source is the parts as JSON.
  * When `kind` is `"formula"`, the prepared context serves both `"expression"` and `"text"` items
- * (via `itemKind`) and reseeds `Math.random` from the host-supplied per-item CSPRNG seed.
+ * (via `itemKind`), while the host reseeds QuickJS's native `Math.random` state before each item.
  * A reply longer than `resultChars` reports `too_large`.
  * The worker sends this function's source text to the guest, so it must not use anything declared outside it.
  * The client validates `scope.now` and the worker refuses bindings named after globals before the call.
@@ -370,34 +366,6 @@ export function automationGuest(scopeJson: string, kind: GuestMode): GuestEvalua
     }
   };
   if (kind === "code") unavailable(names);
-  // In snapshot-reused formula sessions, Math.random is backed by a closed-over xoshiro128** state
-  // reseeded from Node's CSPRNG before each item runs, before Math is frozen.
-  let rng0 = 1,
-    rng1 = 2,
-    rng2 = 3,
-    rng3 = 4;
-  if (kind === "formula") {
-    const imul = Math.imul;
-    const next32 = () => {
-      const x = imul(rng1, 5);
-      const out = imul((x << 7) | (x >>> 25), 9) >>> 0;
-      const t = rng1 << 9;
-      rng2 ^= rng0;
-      rng3 ^= rng1;
-      rng1 ^= rng2;
-      rng0 ^= rng3;
-      rng2 ^= t;
-      rng3 = (rng3 << 11) | (rng3 >>> 21);
-      return out;
-    };
-    const random = () => ((next32() >>> 5) * 67108864 + (next32() >>> 6)) / 9007199254740992;
-    Object.defineProperty(Math, "random", {
-      value: random,
-      writable: false,
-      enumerable: false,
-      configurable: false,
-    });
-  }
   try {
     // SharedArrayBuffer's grow returns heap memory without clearing it, so authored code never gets it.
     if (!Reflect.deleteProperty(globalThis, "SharedArrayBuffer"))
@@ -470,14 +438,7 @@ export function automationGuest(scopeJson: string, kind: GuestMode): GuestEvalua
         .join("");
   };
 
-  return (source, resultChars, itemKind, seed0, seed1, seed2, seed3) => {
-    if (seed0 !== undefined) {
-      rng0 = seed0 | 0;
-      rng1 = (seed1 ?? 0) | 0;
-      rng2 = (seed2 ?? 0) | 0;
-      rng3 = (seed3 ?? 0) | 0;
-      if ((rng0 | rng1 | rng2 | rng3) === 0) rng0 = 1;
-    }
+  return (source, resultChars, itemKind) => {
     const activeKind = kind === "formula" ? (itemKind ?? "expression") : kind;
     let run: () => unknown;
     try {

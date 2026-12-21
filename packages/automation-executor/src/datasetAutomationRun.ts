@@ -419,8 +419,9 @@ export async function readDatasetRecord(
  * Multiple records by id through `call` using adaptive primary-key range paging
  * over the existing generated read contract (`after` + `limit`). Dense sets of
  * 500 records resolve in ~5 invocations instead of 500; sparse sets fall back to
- * single-record reads without exceeding 1 call per id, and wide rows that hit a
- * query/result size limit halve the page size down to 1.
+ * single-record reads after two low-density probes, and wide rows that hit a
+ * query/result size limit halve the page size down to 1 (adding at most a few
+ * bounded retry calls).
  */
 export async function readDatasetRecords(
   call: (operationId: string, input: JsonObject) => Promise<DatasetInvocationResult>,
@@ -483,7 +484,7 @@ export async function readDatasetRecords(
     // absent from the returned page it no longer exists in the table.
     remaining.delete(id);
     index += 1;
-    if (rows.length === limit && hits <= 1) sparseStreak += 1;
+    if (rows.length === limit && (hits <= 1 || hits * 10 < rows.length)) sparseStreak += 1;
     else if (hits > 1) sparseStreak = 0;
   }
   return found;

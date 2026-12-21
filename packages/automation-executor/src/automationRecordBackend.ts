@@ -67,6 +67,7 @@ import {
   newRun,
   readDocumentRecord,
   readsChats,
+  DEADLINE_ERROR,
   LOST_COLLECTION_ERROR,
   RETIRED_DIRECT_MESSAGE_ERROR,
   RULES_CHANGED_ERROR,
@@ -1049,6 +1050,7 @@ export async function prepareRecordBackend(
             );
             await Promise.all(workers);
             if (firstError !== null) throw (firstError as { index: number; error: unknown }).error;
+            if (signal.aborted) throw new Error(DEADLINE_ERROR);
             return true as const;
           };
           const finished =
@@ -1124,11 +1126,9 @@ export async function prepareRecordBackend(
                   change.id !== null
                 ) {
                   const key = codeRecordKey(change.collection, change.id, change.table);
-                  if (!records.has(key)) {
-                    const list = documentByCollection.get(change.collection) ?? [];
-                    list.push({ id: change.id, key });
-                    documentByCollection.set(change.collection, list);
-                  }
+                  const list = documentByCollection.get(change.collection) ?? [];
+                  list.push({ id: change.id, key });
+                  documentByCollection.set(change.collection, list);
                 }
               }
               for (const [collectionPath, entries] of documentByCollection) {

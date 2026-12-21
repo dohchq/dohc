@@ -1117,20 +1117,56 @@ describe("snapshot-reused formula sessions", () => {
     ]);
   });
 
-  it("reseeds Math.random() freshly for every item in a batch and across runs", async () => {
+  it("reseeds native Math.random() freshly for every item in a batch and across runs at full native speed", async () => {
     const batch1 = await values([
       "Math.random()",
       "Math.random()",
       "Math.random()",
       "Math.random()",
+      "Math.random()",
+      "Math.random()",
+      "(() => { let total = 0; for (let i = 0; i < 400000; i++) total += Math.random(); return total > 0; })()",
     ]);
-    const batch2 = await values(["Math.random()", "Math.random()"]);
-    for (const sample of [...batch1, ...batch2]) {
+    const batch2 = await values([
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+      "Math.random()",
+    ]);
+    expect(batch1[6]).toBe(true);
+    const samples = [...batch1.slice(0, 6), ...batch2];
+    for (const sample of samples) {
       expect(typeof sample).toBe("number");
       expect(sample as number).toBeGreaterThanOrEqual(0);
       expect(sample as number).toBeLessThan(1);
     }
-    expect(new Set([...batch1, ...batch2]).size).toBe(6);
+    expect(new Set(samples).size).toBe(12);
+  });
+
+  it("matches single-item behavior for caught OOM allocations in snapshot-reused batches", async () => {
+    const caughtOom =
+      '(() => { try { return new Uint8Array(25 << 20).length; } catch { return "fallback"; } })()';
+    expect(await value(caughtOom)).toEqual({ ok: true, value: "fallback" });
+    const batched = await evaluator.evaluate(scope, [
+      expression("1"),
+      expression("2"),
+      expression("3"),
+      expression("4"),
+      expression("5"),
+      expression(caughtOom),
+      expression("record.Name"),
+    ]);
+    expect(batched).toEqual([
+      { ok: true, value: 1 },
+      { ok: true, value: 2 },
+      { ok: true, value: 3 },
+      { ok: true, value: 4 },
+      { ok: true, value: 5 },
+      { ok: true, value: "fallback" },
+      { ok: true, value: "Ana Lopez" },
+    ]);
   });
 
   it("recovers cleanly after timeout, stack overflow, OOM, and oversized first item without restarting the worker", async () => {
@@ -1167,7 +1203,11 @@ describe("snapshot-reused formula sessions", () => {
         rows: Array.from({ length: 200 }, (_, i) => ({ id: i, text: "x".repeat(400) })),
       },
     };
-    const session = await createFormulaSession(JSON.stringify(largeScope));
+    let clockReads = 0;
+    const session = await createFormulaSession(JSON.stringify(largeScope), () => {
+      clockReads += 1;
+      return clockReads * 0.01;
+    });
     const oversized = session.evaluate({
       kind: "expression",
       source: "x".repeat(AUTOMATION_LIMITS.sourceBytes + 1),
@@ -1177,7 +1217,9 @@ describe("snapshot-reused formula sessions", () => {
       prepareMs: 0,
       runMs: 0,
     });
+    expect(clockReads).toBe(0);
     const first = session.evaluate({ kind: "expression", source: "rows.length" });
+    const readsAfterFirst = clockReads;
     const second = session.evaluate({
       kind: "text",
       parts: [
@@ -1185,9 +1227,12 @@ describe("snapshot-reused formula sessions", () => {
         { kind: "expression", expression: "rows.length" },
       ],
     });
+    const readsForSecond = clockReads - readsAfterFirst;
     expect(first.result).toEqual({ ok: true, value: 200 });
     expect(second.result).toEqual({ ok: true, value: "count=200" });
-    expect(second.prepareMs).toBeLessThan(first.prepareMs);
+    // First item evaluates GUEST_SOURCE + scope (checks prepare interrupt handler many times);
+    // second item restores the snapshot without re-running scope preparation.
+    expect(readsForSecond).toBeLessThan(readsAfterFirst);
 
     // Clean prepare failure falls back without poisoning later items.
     const bad = await createFormulaSession("not json");

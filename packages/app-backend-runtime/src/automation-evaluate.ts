@@ -2,7 +2,7 @@ import { randomFillSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core";
-import type { QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten-core";
+import type { QuickJSContext, QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten-core";
 import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import { en } from "zod/locales";
 import * as z from "zod/mini";
@@ -151,14 +151,44 @@ interface Allocator {
   _free(pointer: number): void;
 }
 
-const seedBuf = new Uint32Array(4);
-function nextSeeds(): [number, number, number, number] {
+const seedBuf = new BigUint64Array(1);
+
+// Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() at full C speed.
+function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
+  const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
+  if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
+    throw new Error("QuickJS context pointer missing.");
+  const rand = vm.evalCode("(() => Math.random())");
+  if (rand.error) throw new Error("QuickJS random probe failed.");
+  const sample = (seed?: bigint, view?: DataView) => {
+    if (view && seed !== undefined) view.setBigUint64(0, seed, true);
+    const res = vm.callFunction(rand.value, vm.undefined);
+    if (res.error) throw new Error("QuickJS random probe failed.");
+    return res.value.consume(vm.getNumber);
+  };
+  try {
+    sample();
+    const before = raw.slice(ctxPtr, ctxPtr + 512);
+    sample();
+    for (let slot = 0; slot < 512; slot += 8) {
+      if (raw.subarray(ctxPtr + slot, ctxPtr + slot + 8).every((b, i) => b === before[slot + i]))
+        continue;
+      const view = new DataView(raw.buffer, ctxPtr + slot, 8),
+        saved = view.getBigUint64(0, true),
+        a = sample(0x123456789abcdef1n, view);
+      if (a === sample(0x123456789abcdef1n, view) && a !== sample(0xfedcba9876543211n, view))
+        return view;
+      view.setBigUint64(0, saved, true);
+    }
+    throw new Error("QuickJS's random state layout changed.");
+  } finally {
+    rand.value.dispose();
+  }
+}
+
+function reseedRandomState(view: DataView): void {
   randomFillSync(seedBuf);
-  const s0 = seedBuf[0]!,
-    s1 = seedBuf[1]!,
-    s2 = seedBuf[2]!,
-    s3 = seedBuf[3]!;
-  return (s0 | s1 | s2 | s3) === 0 ? [1, 2, 3, 4] : [s0, s1, s2, s3];
+  view.setBigUint64(0, seedBuf[0] || 1n, true);
 }
 
 function captureSnapshot(raw: Uint8Array): Uint8Array {
@@ -243,6 +273,7 @@ export async function createFormulaSession(
   // Prime cached static handles before capturing the snapshot.
   void [vm.undefined, vm.null, vm.true, vm.false, vm.global];
   const raw = new Uint8Array(wasmMemory.buffer);
+  const randomState = locateRandomState(vm, raw);
   const room = (text: string): boolean => {
     const pointer = heap._malloc(3 * Buffer.byteLength(text) + 4096);
     if (pointer) heap._free(pointer);
@@ -380,17 +411,13 @@ export async function createFormulaSession(
         failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
       );
     }
-    const [s0, s1, s2, s3] = nextSeeds();
+    reseedRandomState(randomState);
     let cleanRun = false;
     try {
       const args = [
         vm.newString(source),
         vm.newNumber(AUTOMATION_LIMITS.resultBytes),
         vm.newString(item.kind),
-        vm.newNumber(s0),
-        vm.newNumber(s1),
-        vm.newNumber(s2),
-        vm.newNumber(s3),
       ];
       if (args.some((handle) => handle.value === 0)) {
         for (const handle of args) if (handle.value !== 0) handle.dispose();
@@ -402,6 +429,7 @@ export async function createFormulaSession(
       let interrupted = false;
       state.shouldInterrupt = () => (interrupted ||= clock() >= deadline);
       const result = vm.callFunction(preparedFn!, vm.undefined, ...args);
+      state.shouldInterrupt = () => false;
       for (const handle of args) handle.dispose();
       if (state.tainted) {
         unusable = true;
@@ -421,13 +449,16 @@ export async function createFormulaSession(
           cleanRun = true;
           return done(timeout());
         }
-        if (state.exhausted) {
+        // Only classify host string copy OOM as memory; caught guest OOMs that returned a normal
+        // value preserve the exact same behavior as evaluateItem.
+        state.exhausted = false;
+        const reply = vm.typeof(result.value) === "string" ? vm.getString(result.value) : "";
+        if (state.exhausted && reply === "") {
           cleanRun = true;
           return done(
             failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
           );
         }
-        const reply = vm.typeof(result.value) === "string" ? vm.getString(result.value) : "";
         if (Buffer.byteLength(reply) > AUTOMATION_LIMITS.resultBytes) {
           cleanRun = true;
           return done(

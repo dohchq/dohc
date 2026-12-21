@@ -3674,78 +3674,82 @@ export class CollectionAutomations {
   async reportRefusedSharedUpdates(report: (run: StoredRun) => Promise<void>): Promise<void> {
     const failures: unknown[] = [];
     const waiting = await this.options.store.sharedWaiting();
-    const byAutomation = new Map<string, string[]>();
-    for (const listed of waiting) {
-      const list = byAutomation.get(listed.automationId);
-      if (list === undefined) byAutomation.set(listed.automationId, [listed.claimId]);
-      else list.push(listed.claimId);
-    }
-    const loadedByAutomation = new Map<
-      string,
-      Awaited<ReturnType<AutomationRunStore["runsForClaims"]>> | { error: unknown }
-    >();
-    for (const [automationId, claimIds] of byAutomation) {
-      try {
-        loadedByAutomation.set(
-          automationId,
-          await this.options.store.runsForClaims(automationId, claimIds),
-        );
-      } catch (error) {
-        loadedByAutomation.set(automationId, { error });
+    const pageSize = 50;
+    for (let offset = 0; offset < waiting.length; offset += pageSize) {
+      const slice = waiting.slice(offset, offset + pageSize);
+      const byAutomation = new Map<string, string[]>();
+      for (const listed of slice) {
+        const list = byAutomation.get(listed.automationId);
+        if (list === undefined) byAutomation.set(listed.automationId, [listed.claimId]);
+        else list.push(listed.claimId);
       }
-    }
-    for (const listed of waiting) {
-      try {
-        const batch = loadedByAutomation.get(listed.automationId);
-        if (batch !== undefined && "error" in batch) throw batch.error;
-        const found = batch?.get(listed.claimId) ?? { runs: [], unreadable: false };
-        const run = found.runs.find((stored) => stored.keySeed === listed.keySeed);
-        if (run === undefined) {
-          if (!found.unreadable) await this.options.store.settleSharedWaiting(listed, 0);
-          continue;
-        }
-        const writes = run.applied.flatMap((step) =>
-          step.writes.flatMap((write) =>
-            write.kind === "field" && write.sharedFileUpdate ? [write] : [],
-          ),
-        );
-        const ended = new Map(
-          (run.sharedSettlements ?? []).map((status) => [
-            sharedFileUpdateKey(status.draft),
-            status.state,
-          ]),
-        );
-        const open = writes.filter(
-          (write) => !ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)),
-        );
-        if (open.length > 0) {
-          const states = await this.options.withEngine((engine) =>
-            engine.sharedFileUpdateStates(open.map((write) => write.sharedFileUpdate!)),
+      const loadedByAutomation = new Map<
+        string,
+        Awaited<ReturnType<AutomationRunStore["runsForClaims"]>> | { error: unknown }
+      >();
+      for (const [automationId, claimIds] of byAutomation) {
+        try {
+          loadedByAutomation.set(
+            automationId,
+            await this.options.store.runsForClaims(automationId, claimIds),
           );
-          const settlements =
-            states === null || states.length !== open.length
-              ? []
-              : open.flatMap((write, index) => {
-                  const state = states[index]!;
-                  return state === "pending" ? [] : [{ draft: write.sharedFileUpdate!, state }];
-                });
-          if (settlements.length > 0) {
-            await this.options.store.updateState(run, { sharedSettlements: settlements });
-            for (const { draft, state } of settlements)
-              ended.set(sharedFileUpdateKey(draft), state);
-          }
+        } catch (error) {
+          loadedByAutomation.set(automationId, { error });
         }
-        const refused = writes.filter(
-          (write) => ended.get(sharedFileUpdateKey(write.sharedFileUpdate!)) === "not-accepted",
-        );
-        if (refused.length > 0 && !listed.told) await report(run);
-        const done =
-          run.finishedAtMs !== null &&
-          writes.every((write) => ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)));
-        if (done || (refused.length > 0 && !listed.told))
-          await this.options.store.settleSharedWaiting(listed, done ? run.applied.length : null);
-      } catch (error) {
-        failures.push(error);
+      }
+      for (const listed of slice) {
+        try {
+          const batch = loadedByAutomation.get(listed.automationId);
+          if (batch !== undefined && "error" in batch) throw batch.error;
+          const found = batch?.get(listed.claimId) ?? { runs: [], unreadable: false };
+          const run = found.runs.find((stored) => stored.keySeed === listed.keySeed);
+          if (run === undefined) {
+            if (!found.unreadable) await this.options.store.settleSharedWaiting(listed, 0);
+            continue;
+          }
+          const writes = run.applied.flatMap((step) =>
+            step.writes.flatMap((write) =>
+              write.kind === "field" && write.sharedFileUpdate ? [write] : [],
+            ),
+          );
+          const ended = new Map(
+            (run.sharedSettlements ?? []).map((status) => [
+              sharedFileUpdateKey(status.draft),
+              status.state,
+            ]),
+          );
+          const open = writes.filter(
+            (write) => !ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)),
+          );
+          if (open.length > 0) {
+            const states = await this.options.withEngine((engine) =>
+              engine.sharedFileUpdateStates(open.map((write) => write.sharedFileUpdate!)),
+            );
+            const settlements =
+              states === null || states.length !== open.length
+                ? []
+                : open.flatMap((write, index) => {
+                    const state = states[index]!;
+                    return state === "pending" ? [] : [{ draft: write.sharedFileUpdate!, state }];
+                  });
+            if (settlements.length > 0) {
+              await this.options.store.updateState(run, { sharedSettlements: settlements });
+              for (const { draft, state } of settlements)
+                ended.set(sharedFileUpdateKey(draft), state);
+            }
+          }
+          const refused = writes.filter(
+            (write) => ended.get(sharedFileUpdateKey(write.sharedFileUpdate!)) === "not-accepted",
+          );
+          if (refused.length > 0 && !listed.told) await report(run);
+          const done =
+            run.finishedAtMs !== null &&
+            writes.every((write) => ended.has(sharedFileUpdateKey(write.sharedFileUpdate!)));
+          if (done || (refused.length > 0 && !listed.told))
+            await this.options.store.settleSharedWaiting(listed, done ? run.applied.length : null);
+        } catch (error) {
+          failures.push(error);
+        }
       }
     }
     if (failures.length > 0) throw failures[0];
@@ -7843,18 +7847,22 @@ export class CollectionAutomations {
             ? write.kind === "message" && message === `message:${write.messageId}`
             : write.kind === "created" && write.recordId === claim.recordId),
       );
-    // The newest candidate matches in the common case, so check it alone before batching the rest.
+    // The newest candidate matches in the common case, so check it alone, then scan the rest in
+    // small batches with early exit so peak memory stays bounded.
     const [first, ...rest] = candidates;
     if (first === undefined) return null;
     if (matches((await this.options.store.runsOf(automationId, first.claimId)).runs))
       return first.claimId;
-    if (rest.length === 0) return null;
-    const loaded = await this.options.store.runsForClaims(
-      automationId,
-      rest.map((candidate) => candidate.claimId),
-    );
-    for (const candidate of rest) {
-      if (matches(loaded.get(candidate.claimId)?.runs ?? [])) return candidate.claimId;
+    const chunkSize = 10;
+    for (let offset = 0; offset < rest.length; offset += chunkSize) {
+      const slice = rest.slice(offset, offset + chunkSize);
+      const loaded = await this.options.store.runsForClaims(
+        automationId,
+        slice.map((candidate) => candidate.claimId),
+      );
+      for (const candidate of slice) {
+        if (matches(loaded.get(candidate.claimId)?.runs ?? [])) return candidate.claimId;
+      }
     }
     return null;
   }

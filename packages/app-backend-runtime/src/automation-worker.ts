@@ -108,17 +108,21 @@ async function answer(request: AutomationWorkerRequest): Promise<void> {
     return reply({ kind: "refused", message: "The automation could not continue. Try again." });
   const active = prepared;
   const hasCode = items.some((item) => item.kind === "code");
-  const useSession = !hasCode && (active.session !== undefined || items.length > 1);
-  if (useSession && (active.session === undefined || active.session.unusable)) {
+  const largeScope = Buffer.byteLength(active.scopeJson) >= 8 * 1024;
+  // Snapshot setup breaks even around 6 items for small scopes and 2 items for large scopes.
+  const wantSession =
+    !hasCode &&
+    (active.session !== undefined || items.length >= 6 || (largeScope && items.length >= 2));
+  if (wantSession && (active.session === undefined || active.session.unusable)) {
     active.quickjs = undefined;
     try {
       active.session = await createFormulaSession(active.scopeJson);
     } catch {
-      return reply({ kind: "restart" });
+      // Fall back to a fresh one-shot runtime if snapshot probes are unavailable.
+      active.session = undefined;
     }
   }
-  if (!useSession && active.quickjs === undefined) {
-    active.session = undefined;
+  if (active.session === undefined && active.quickjs === undefined) {
     try {
       active.quickjs = await newQuickJS();
     } catch {
