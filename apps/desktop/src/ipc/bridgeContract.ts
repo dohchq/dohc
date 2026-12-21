@@ -3381,6 +3381,9 @@ export type FileCommentRecord = z.infer<typeof FileCommentRecord>;
 
 export const ListFileCommentsResult = z.object({
   fileObjectId: OPAQUE_ID.nullable(),
+  // Whether this viewer's comment on the file would be admitted now, which
+  // also decides reply and resolve. Main and the relay check every write.
+  canComment: z.boolean(),
   comments: z.array(FileCommentRecord),
 });
 export type ListFileCommentsResult = z.infer<typeof ListFileCommentsResult>;

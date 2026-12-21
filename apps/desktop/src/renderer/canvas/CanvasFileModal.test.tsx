@@ -115,7 +115,7 @@ const session =
 
 // A file the window shows reads its comments; these files have none.
 const NO_COMMENTS = {
-  listFileComments: async () => ({ fileObjectId: null, comments: [] }),
+  listFileComments: async () => ({ fileObjectId: null, canComment: false, comments: [] }),
   onWorkspaceActivity: () => () => undefined,
 };
 
