@@ -1,9 +1,14 @@
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rmdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_FILE_WRITE_BYTES } from "@dohc/cli/protocol";
 import { createTestScratch } from "./testTemp";
-import { type WorkspaceEngineCapture } from "./workspaceEngineCapture";
+import {
+  AuthoredTextChangedError,
+  HistoryBehindDiskError,
+  type WorkspaceEngineCapture,
+} from "./workspaceEngineCapture";
 import { decodeFileWriteContent, writeWorkspaceFilesAs } from "./workspaceFileWrites";
 
 const author = { kind: "agent", agentId: "Test agent", onBehalfOf: "local", depth: 3 } as const;
@@ -150,4 +155,28 @@ describe("workspace file write admission", () => {
     for (const value of ["!", "Zg", "Zh==", "Zg==\n"])
       expect(() => decodeFileWriteContent(value)).toThrow("base64");
   });
+});
+
+describe("a write that found the file changed", () => {
+  const onDisk = createHash("sha256").update("outside").digest("hex");
+  it.each([
+    ["changed since dohc read it", new AuthoredTextChangedError("plan.txt"), onDisk],
+    ["name-the-hash", new HistoryBehindDiskError("plan.txt", "name-the-hash"), onDisk],
+    ["untracked", new HistoryBehindDiskError("plan.txt", "untracked"), onDisk],
+    ["refused", new HistoryBehindDiskError("plan.txt", "refused"), onDisk],
+    ["missing", new HistoryBehindDiskError("plan.txt", "missing"), null],
+    ["held", new HistoryBehindDiskError("plan.txt", "held"), undefined],
+    ["conflict", new HistoryBehindDiskError("plan.txt", "conflict"), undefined],
+    ["too-big", new HistoryBehindDiskError("plan.txt", "too-big"), undefined],
+  ])(
+    "names the hash to write against only when writing again can help: %s",
+    async (_, error, hash) => {
+      const f = await fixture();
+      if (hash !== null) await writeFile(join(f.rootPath, "plan.txt"), "outside");
+      f.capture.writeAuthoredFile.mockRejectedValueOnce(error);
+      const result = await f.run([file("plan.txt")]);
+      expect(result).toMatchObject({ ok: false, path: "plan.txt", reason: error.message });
+      expect(result.ok ? "written" : result.currentSha256).toBe(hash);
+    },
+  );
 });

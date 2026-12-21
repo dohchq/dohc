@@ -20,6 +20,7 @@ import {
 } from "./workspaceEnginePolicyFile";
 import {
   AuthoredTextChangedError,
+  HistoryBehindDiskError,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
@@ -160,8 +161,11 @@ export async function writeWorkspaceFilesAs<
     }
     return { ok: true, written };
   } catch (error) {
+    // The hash invites a write against it, so it is named only where that can succeed.
     const currentSha256 =
-      error instanceof AuthoredTextChangedError && failedAbsolute
+      error instanceof AuthoredTextChangedError &&
+      !(error instanceof HistoryBehindDiskError && !error.writeAgainHelps) &&
+      failedAbsolute
         ? await currentFileHash(failedAbsolute).catch(() => null)
         : undefined;
     return {

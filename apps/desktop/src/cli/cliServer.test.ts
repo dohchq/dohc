@@ -5,6 +5,7 @@ import {
   requestDeclaredTool,
 } from "@dohc/mcp/tools";
 import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
+import { HistoryBehindDiskError } from "../workspaces/workspaceEngineCapture";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
 import {
@@ -1603,6 +1604,27 @@ describe("CLI socket server", () => {
       references: [],
       widgets: [],
     });
+    // A sync set a version of the layout aside, so placing again cannot help.
+    const setAside = new HistoryBehindDiskError(secondPath, "conflict");
+    const refusedWrite = vi.fn(async (): Promise<never> => {
+      throw setAside;
+    });
+    context.writeFiles = (files, origin, requestId, guard) =>
+      writeWorkspaceFilesAs(
+        {
+          workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
+          state: {},
+          signal: new AbortController().signal,
+          assertCurrent: vi.fn(),
+        },
+        files,
+        agentWriteAuthor(origin),
+        { capture: { writeAuthoredFile: refusedWrite }, requestId, ...guard },
+      );
+    await expect(
+      invokeAny("canvasPlace", { ...external, reference, canvas: secondFolder }),
+    ).rejects.toThrow(setAside.message);
+    expect(refusedWrite).toHaveBeenCalledTimes(1);
     context.writeFiles = async (files, origin, _id, guard) => {
       const file = files[0]!;
       expect(guard?.expectedVersionId).toBe("main");
