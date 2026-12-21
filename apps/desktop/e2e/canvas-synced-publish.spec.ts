@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
+import { fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
@@ -13,8 +14,11 @@ import {
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
+  canvasWidget,
   createCanvas,
   createTempWorkspace,
+  placeCanvasApp,
+  placeCanvasTable,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -64,11 +68,14 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       token,
     });
     shared = await startSharedDatasetBrowser({ relayUrl: relay.baseUrl, exchangeKey });
-    desktop = await launchDesktopApp({
-      workspace,
-      env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
-    });
-    const { page, app } = desktop;
+    const launch = () =>
+      launchDesktopApp({
+        workspace,
+        env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
+      });
+    desktop = await launch();
+    const { app } = desktop;
+    let page = desktop.page;
     await expect(
       page.getByRole("button", { name: "New canvas", exact: true }).first(),
     ).toBeVisible();
@@ -130,14 +137,8 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
 
     await test.step("Place the app widget on a synced Canvas", async () => {
       await createCanvas(page);
-      await page.getByRole("button", { name: "Add", exact: true }).click();
-      const search = page.getByLabel("Search library");
-      await search.fill(APP);
-      await page.getByRole("button", { name: new RegExp(`^Add .+, app, ${APP}$`) }).click();
-      await expect(search).toBeHidden();
-      await expect(
-        page.locator('article[data-cv-kind="app"]').filter({ visible: true }),
-      ).toBeVisible();
+      await placeCanvasTable(page, LIST);
+      await placeCanvasApp(page, APP);
     });
 
     const appUrl =
@@ -155,6 +156,9 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         await expect(dialog.getByRole("button", { name: "Remove approval" })).toHaveCount(0);
         const linkRow = dialog.getByTestId("app-publish-link");
         await expect(linkRow).toBeVisible();
+        await expect(linkRow).toContainText("files in");
+        await expect(linkRow).toContainText(APP);
+        await dialog.screenshot({ path: info.outputPath("synced-folder-scope.png") });
         await linkRow.getByRole("button", { name: "Create link", exact: true }).click();
         await dialog.getByRole("button", { name: "Publish", exact: true }).click();
         await expect(
@@ -181,7 +185,10 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         return url;
       });
 
-    await test.step("A visitor opens the published link and submits a response", async () => {
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+    await desktop.close();
+    desktop = null;
+    await test.step("A visitor submits while the synced owner is closed", async () => {
       const guest = await shared!.browser.newPage();
       guest.on("pageerror", (error) => shared!.failures.push(error.message));
       await openAppLink(guest, appUrl);
@@ -192,18 +199,53 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await guest.close();
     });
 
-    await test.step("Settings → Published apps lists the synced publication and reopens it", async () => {
+    desktop = await launch();
+    page = desktop.page;
+    const expectOneOrder = async () => {
+      const names = await fieldCells(canvasWidget(page, LIST), "Name");
+      await expect(names.filter({ hasText: "Synced Canvas Visitor" })).toHaveCount(1);
+    };
+    await test.step("The synced owner reopens the canvas and sees one response", expectOneOrder);
+
+    await test.step("Settings → Published apps reopens the synced publication and stops an active visitor", async () => {
       await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
       await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
       await page.getByRole("button", { name: /Published apps/ }).click();
       const row = page.getByRole("button", { name: new RegExp(`${APP}.*Published`) });
       await expect(row).toBeVisible();
+      await expect(row).toContainText("Anyone with the link");
       await page.screenshot({ path: info.outputPath("2-synced-settings-published-apps.png") });
       await row.click();
       const dialog = page.getByTestId("app-publication-dialog");
       await expect(dialog).toBeVisible();
       await expect(dialog.getByTestId("app-publish-link-state")).toHaveText("Published");
+      const guest = await shared!.browser.newPage();
+      await openAppLink(guest, appUrl);
+      await expect(
+        guest.frameLocator("iframe").getByLabel("Name", { exact: false }),
+      ).toBeEditable();
+      await dialog.getByRole("button", { name: "Unpublish for anyone with the link" }).click();
+      await expect(page.getByText(/share link still works/i)).toBeVisible();
+      await page.getByRole("button", { name: "Unpublish app", exact: true }).click();
+      await expect(dialog.getByTestId("app-publish-link-state")).toHaveText("Not published");
+      await expect(guest.getByText("This app session ended. Reopen the share link.")).toBeVisible({
+        timeout: 45_000,
+      });
+      await guest.close();
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    });
+
+    await test.step("The old link refuses a new launch and the owner keeps one order", async () => {
+      const fresh = await shared!.browser.newPage();
+      const response = fresh.waitForResponse("**/api/apps/launch");
+      await openAppLink(fresh, appUrl);
+      expect((await response).status()).toBe(404);
+      await expect(
+        fresh.getByRole("status").filter({ hasText: "Could not open the app." }),
+      ).toBeVisible();
+      await expect(fresh.locator('iframe[title="Shared app"]')).toHaveCount(0);
+      await fresh.close();
+      await expectOneOrder();
     });
 
     expect(shared.failures).toEqual([]);

@@ -414,7 +414,11 @@ function StagedCollectionsBox({ collections }: { collections: StagedProposal["co
   );
 }
 
-type RowState = { status: { text: string; published: boolean | null }; actions: ReactNode };
+type RowState = {
+  status: { text: string; published: boolean | null };
+  actions: ReactNode;
+  note?: string;
+};
 
 /** One audience on the Publish box: who can open the app, whether it is live for them, and what to do next. */
 function AudienceRow(props: RowState & { icon: LucideIcon; testId: string; label: string }) {
@@ -433,6 +437,7 @@ function AudienceRow(props: RowState & { icon: LucideIcon; testId: string; label
           {Mark ? <Mark size={12} aria-hidden className={published ? "text-success" : ""} /> : null}
           <span className="truncate">{text}</span>
         </p>
+        {props.note && <p className="m-0 mt-1 break-words text-[12px] text-muted">{props.note}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">{props.actions}</div>
     </li>
@@ -536,13 +541,19 @@ function PublicationDialog(
   const [filesOpen, setFilesOpen] = useState(false);
   // Links and publications need this workspace synced; approval for this device does not. A failed check counts as
   // synced for link loaders so they report their own errors, while external-call cards distinguish pending/failed host checks.
-  const [cloudHost, setCloudHost] = useState<"pending" | "local" | "server" | "failed">("pending");
+  const [cloudHost, setCloudHost] = useState<"pending" | "local" | "paused" | "server" | "failed">(
+    "pending",
+  );
   const [cloudHostReload, setCloudHostReload] = useState(0);
-  const synced = cloudHost === "pending" ? null : cloudHost !== "local";
+  const synced = cloudHost === "pending" ? null : cloudHost !== "local" && cloudHost !== "paused";
+  const publishGuidance =
+    cloudHost === "paused"
+      ? "Resume sync to publish this app."
+      : "You can publish a form from its widget’s Publish app menu without syncing. Other apps need workspace sync.";
   const externalRunHost =
     cloudHost === "server"
       ? true
-      : cloudHost === "local"
+      : synced === false
         ? false
         : cloudHost === "pending"
           ? ("checking" as const)
@@ -784,7 +795,9 @@ function PublicationDialog(
     setCloudHost("pending");
     void (async () => {
       const status = await api.cloudStatus({ workspaceId: props.workspaceId });
-      if (current) setCloudHost(status.workspaceSynced !== false ? "server" : "local");
+      if (!current) return;
+      if (status.workspaceSynced !== false) setCloudHost("server");
+      else setCloudHost(status.workspaceServerUrl ? "paused" : "local");
     })().catch(() => {
       if (current) setCloudHost("failed");
     });
@@ -1661,6 +1674,7 @@ function PublicationDialog(
   const current = (rows: OwnPublication[]) =>
     sourceRevision === null || rows.some((row) => row.sourceRevision === sourceRevision);
   const folderLabel = props.appRoot.split("/").pop() || props.appRoot;
+  const folderScope = `Anyone with the link can view files in ${props.appRoot}, even if you cancel before publishing the app.`;
   const newLinkNote = `dohc made a view link to ${folderLabel}. Only you have it until you copy it.`;
   // A link made for this folder alone. The quick path reuses it instead of making another.
   const folderLink =
@@ -1838,13 +1852,15 @@ function PublicationDialog(
         false,
         rowButton("Try again", () => setReload((value) => value + 1)),
       );
-    return rowState(
-      "Not published",
-      null,
-      <SecondaryButton size="row" disabled={rowBusy || loading} onClick={() => publishOnLink([])}>
-        {folderLink ? "Publish" : "Create link"}
-      </SecondaryButton>,
-    );
+    return {
+      status: { text: "Not published", published: null },
+      note: folderLink || loading ? undefined : folderScope,
+      actions: (
+        <SecondaryButton size="row" disabled={rowBusy || loading} onClick={() => publishOnLink([])}>
+          {folderLink ? "Publish" : "Create link"}
+        </SecondaryButton>
+      ),
+    };
   };
   const membersRowState = (): RowState => {
     const rows = live(true);
@@ -2324,7 +2340,7 @@ function PublicationDialog(
                 </p>
               ) : (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
-                  Sync this workspace to publish it.
+                  {publishGuidance}
                 </p>
               ) : null}
               {status}
@@ -2865,8 +2881,7 @@ function PublicationDialog(
                 <h3 className="m-0 text-[13px] font-medium text-ink">Publish this app</h3>
                 {synced === false ? (
                   <p className="mb-0 mt-1 text-[12px] text-muted">
-                    Sync this workspace to publish this app. Opening on this device does not need
-                    sync.
+                    {publishGuidance} Opening on this device does not need sync.
                   </p>
                 ) : null}
               </div>
@@ -2912,9 +2927,7 @@ function PublicationDialog(
               )}
               {synced === false || folderLink || outsideFolder ? null : (
                 <div className="flex items-center justify-between gap-3">
-                  <p className="m-0 text-[12px] text-muted">
-                    Make a view link to {folderLabel} and review the app on it.
-                  </p>
+                  <p className="m-0 min-w-0 break-words text-[12px] text-muted">{folderScope}</p>
                   <SecondaryButton
                     disabled={!!busy || responsesBusy || loading || !!loadError}
                     onClick={() =>
@@ -3005,7 +3018,14 @@ function PublicationDialog(
             })();
           }}
         >
-          <p>This stops new access through dohc. It cannot remove copies sent elsewhere.</p>
+          <p>
+            {firstWithdraw.audience === "workspace"
+              ? "This stops access through the workspace. Apps published on links stay available."
+              : firstWithdraw.linkCurrent
+                ? "This stops app access on this link. The share link still works for the files it shares."
+                : "This stops access through this publication."}{" "}
+            Copies sent elsewhere stay with their recipients.
+          </p>
           <p>
             {!firstWithdraw.linkCurrent
               ? "This publication belongs to a changed link. Choose a current link to publish the app again."

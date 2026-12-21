@@ -251,6 +251,30 @@ describe("owner app publication", () => {
     api.dataset.mockImplementation(datasetAnswer);
   });
 
+  it("directs a paused home to resume sync instead of sending it back to Publish app", async () => {
+    api.cloudStatus.mockResolvedValue({
+      connected: true,
+      settled: true,
+      workspaceSynced: false,
+      workspaceServerUrl: "https://sync.example.test",
+    });
+    render(
+      <OwnerAppReviewDialog
+        workspaceId="ws-trip"
+        appRoot="trip"
+        title="Trip"
+        publishOnly
+        visible
+        onClose={vi.fn()}
+        onReopen={vi.fn()}
+      />,
+    );
+    expect((await screen.findByTestId("app-publish-unsynced")).textContent).toContain(
+      "Resume sync",
+    );
+    expect(screen.queryByTestId("app-publish-link")).toBeNull();
+  });
+
   it("reviews exact source and network consequences before approval", async () => {
     render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await review();
@@ -1011,6 +1035,19 @@ describe("owner app publication", () => {
         });
       }
       const linkRow = () => screen.getByTestId("app-publish-link");
+
+      it("shows the folder scope before either Create link action", async () => {
+        publishBox();
+        renderLocal();
+        await openLocal();
+        await within(linkRow()).findByRole("button", { name: "Create link" });
+        expect(linkRow().textContent).toContain("files in trip");
+        await userEvent.setup().click(screen.getByRole("button", { name: "Manage publications" }));
+        await screen.findByRole("button", { name: "Create view link" });
+        expect(screen.getByText(/files in trip/)).toBeTruthy();
+        expect(actions("createLink")).toEqual([]);
+        expect(actions("approve")).toEqual([]);
+      });
 
       it("reuses a view link to exactly the app folder and says anyone who has it can open the app", async () => {
         publishBox({ links: [row] });
