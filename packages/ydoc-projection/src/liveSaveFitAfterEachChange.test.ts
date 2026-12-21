@@ -17,6 +17,7 @@ import {
   WORKER_LIVE_VALIDATION_POLICY,
 } from "./liveValidationPolicy.js";
 import {
+  MAX_UPDATE_BYTES,
   readLiveUpdateAsTheCutDoes,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutUsage,
@@ -119,6 +120,66 @@ function someChange(editor: ReturnType<typeof editorOf>, pick: (below: number) =
   });
 }
 
+type Id = { client: number; clock: number };
+/** One item of letters as an editor can send it, placed after `origin` or first in `parent`. */
+interface SentLetters {
+  text: string;
+  origin?: Id;
+  parent?: string;
+}
+function varUint(out: number[], value: number) {
+  for (; value > 127; value = Math.floor(value / 128)) out.push(128 | (value % 128));
+  out.push(value);
+}
+/**
+ * A hand-written update of letters, and of whole clocks deleted. Yjs's own writer never sends an
+ * item of no length, an item the reader already holds, or a deletion with nothing else.
+ */
+function sent(
+  lists: { client: number; clock: number; items: SentLetters[] }[],
+  deleted: { client: number; clocks: [clock: number, length: number][] }[] = [],
+): Uint8Array {
+  const out: number[] = [];
+  varUint(out, lists.length);
+  for (const list of lists) {
+    varUint(out, list.items.length);
+    varUint(out, list.client);
+    varUint(out, list.clock);
+    for (const item of list.items) {
+      out.push(4 | (item.origin ? 0x80 : 0));
+      if (item.origin) {
+        varUint(out, item.origin.client);
+        varUint(out, item.origin.clock);
+      } else {
+        const parent = Buffer.from(item.parent ?? "body");
+        varUint(out, 1);
+        varUint(out, parent.length);
+        out.push(...parent);
+      }
+      const text = Buffer.from(item.text);
+      varUint(out, text.length);
+      out.push(...text);
+    }
+  }
+  varUint(out, deleted.length);
+  for (const { client, clocks } of deleted) {
+    varUint(out, client);
+    varUint(out, clocks.length);
+    for (const [clock, length] of clocks) {
+      varUint(out, clock);
+      varUint(out, length);
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+/** What one read of the whole note takes, in the save's counters. */
+function wholeRead(copy: Y.Doc, limits = policy) {
+  const read = readLiveUpdateAsTheCutDoes(Y.encodeStateAsUpdate(copy), limits);
+  if (read.kind !== "read") throw new Error("The note was not read.");
+  return read.usage;
+}
+
 /** Asks both ways after a change and expects one answer. */
 function ask(
   copy: Y.Doc,
@@ -168,6 +229,7 @@ function expectCountedNoLess(
         ? bodySequenceEngineNodes(copy)
         : read.usage.structVisits,
     marks,
+    pairs: [...read.insidePairs.values()].reduce((sum, points) => sum + points.length, 0),
     stateBytesNow: state.byteLength,
   };
   for (const [count, held] of Object.entries(holds))
@@ -338,9 +400,18 @@ it("reads the whole note again after two changes, a change it could not place, o
   Y.applyUpdate(copy, earlier);
   ask(copy, [], policy, 100, work, "the later change it waited for");
   expect(work.wholeNoteReads).toBe(7);
+  // What a note holds does not depend on the policy it is asked under, and its limits do.
   Y.applyUpdate(copy, type());
   ask(copy, [], { ...policy, maxIndexOperations: 99_000_000 }, 100, work, "another policy");
+  expect(work.wholeNoteReads).toBe(7);
+  Y.applyUpdate(copy, type());
+  const unknown = { ...policy, maxWords: 1 } as OrderedLiveUpdateCutPolicy;
+  expect(ask(copy, [], unknown, 100, work, "a policy with an unknown limit")).toBe("near");
   expect(work.wholeNoteReads).toBe(8);
+  // No change at all since the last answer is read whole too.
+  ask(copy, [], policy, 100, work, "at first again");
+  ask(copy, [], policy, 100, work, "no change");
+  expect(work.wholeNoteReads).toBe(10);
   // A note that collects what it deletes is never counted from one change.
   const collecting = new Y.Doc();
   Y.applyUpdate(collecting, Y.encodeStateAsUpdate(editor.page));
@@ -352,11 +423,9 @@ it("reads the whole note again after two changes, a change it could not place, o
   for (const doc of [collecting, editor.page, copy, note]) doc.destroy();
 });
 
-for (const [name, make] of Object.entries(notes))
+for (const name of Object.keys(notes))
   it(`writes the Markdown of ${name} stored in 64 KiB or less, which letters alone take past its limit`, () => {
     // Each new line typed 60 quotes deep is written with all 60 marks before it.
-    const note = make(7);
-    const quoted = editorOf(note, 8);
     const deep = name === "a one-sequence note" ? markdownToYDoc : formatOneNote;
     const nested = deep(`${"> ".repeat(60)}quoted\n`, { clientID: 7 });
     const copy = copyOf(nested);
@@ -376,7 +445,8 @@ for (const [name, make] of Object.entries(notes))
     expect(Y.encodeStateAsUpdate(copy).byteLength).toBeLessThan(64 * 1024);
     // The lines that fitted were counted from the change, with the Markdown written each time.
     expect(work.wholeNoteReads).toBe(3);
-    for (const doc of [copy, editor.page, nested, quoted.page, note]) doc.destroy();
+    expect(work.markdownWrites).toBe(3);
+    for (const doc of [copy, editor.page, nested]) doc.destroy();
   }, 120_000);
 
 it("stops writing a note's Markdown once the letters typed surely take it past 64 KiB", () => {
@@ -394,16 +464,25 @@ it("stops writing a note's Markdown once the letters typed surely take it past 6
   const text = editor.page.getText("sequence");
   const work: LiveSaveFitWork = { wholeNoteReads: 0 };
   const changes: Reads[] = [];
-  // More saved Markdown than a note past the size may have: only a note at or under it fits.
+  // The most saved Markdown a note past the size may have.
   const saved = LIVE_MARKDOWN_MAX_BYTES / 2;
   const fits = [ask(copy, changes, policy, saved, work, "at first")];
+  const writes: number[] = [];
   for (let step = 0; step < 40; step++) {
     const change = editor.change(() => text.insert(5 + 3 * step, "wxyz"))!;
     Y.applyUpdate(copy, change);
     changes.push(readsOf(change));
     fits.push(ask(copy, changes, policy, saved + (step < 30 ? 0 : 1), work, `letters ${step}`));
+    writes.push(work.markdownWrites ?? 0);
   }
   expect(Y.encodeStateAsUpdate(copy).byteLength).toBeGreaterThan(64 * 1024);
+  // The Markdown was written for the first few letters, and for none once they had surely taken
+  // the note past the size.
+  expect(writes[0]).toBe(1);
+  expect(writes.at(-1)).toBeLessThan(6);
+  expect(writes.at(-1)).toBe(writes[5]);
+  // One whole read at first, and one for each answer the saved Markdown made near.
+  expect(work.wholeNoteReads).toBe(11);
   // Past the size the saved Markdown decides, so one byte more of it is near.
   expect(fits.slice(0, 31).every((fit) => fit === "fits")).toBe(true);
   expect(fits.slice(31).every((fit) => fit === "near")).toBe(true);
@@ -517,6 +596,252 @@ it("counts the searches among an editor's surrogate pairs that letters add", () 
   expect(fits.length).toBeGreaterThan(2);
   for (const doc of [copy, editor.page, note]) doc.destroy();
 });
+
+/** The first live item of letters an editor wrote into the note's text. */
+function lettersOf(copy: Y.Doc, client: number, least = 1): Y.Item {
+  for (const text of textsOf(copy))
+    for (let item = text._start; item; item = item.right)
+      if (
+        !item.deleted &&
+        item.id.client === client &&
+        item.content instanceof Y.ContentString &&
+        item.length >= least
+      )
+        return item;
+  throw new Error("The note holds no such letters.");
+}
+
+it("reads the whole note after a deletion of letters alone, which can add to what it holds", () => {
+  // Two letters under links that read the same: the second joins the first's run, and costs the
+  // writer an attribute more once it starts its own.
+  const note = markdownToYDoc("Body\n", { clientID: 7 });
+  const editor = editorOf(note, 8);
+  const text = editor.page.getText("sequence");
+  editor.change(() => {
+    text.insert(1, "a", { link: { href: "x" } });
+    text.insert(2, "b", { link: { href: "x", spelling: null } });
+  });
+  const copy = copyOf(editor.page);
+  const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+  expect(ask(copy, [], policy, 100, work, "at first")).toBe("fits");
+  const nodes = bodySequenceEngineNodes(copy);
+  const first = [...copy.store.clients.get(8)!].find(
+    (struct) =>
+      struct instanceof Y.Item &&
+      struct.content instanceof Y.ContentString &&
+      struct.content.str === "a",
+  )!;
+  Y.applyUpdate(copy, sent([], [{ client: 8, clocks: [[first.id.clock, 1]] }]));
+  expect(bodySequenceEngineNodes(copy)).toBeGreaterThan(nodes);
+  ask(copy, [], policy, 100, work, "the first letter deleted");
+  expect(work.wholeNoteReads).toBe(2);
+
+  // Eleven letters deleted apart from each other: the save sorts each deletion it reads.
+  const plain = markdownToYDoc("A line of plain letters to delete from\n", { clientID: 7 });
+  const held = copyOf(plain);
+  const other: LiveSaveFitWork = { wholeNoteReads: 0 };
+  expect(ask(held, [], policy, 100, other, "at first")).toBe("fits");
+  const sorted = wholeRead(held).indexOperations;
+  const letters = lettersOf(held, 7, 24);
+  const apart = Array.from(
+    { length: 11 },
+    (_, each) => [letters.id.clock + 2 * each, 1] as [number, number],
+  );
+  Y.applyUpdate(held, sent([], [{ client: 7, clocks: apart }]));
+  expect(wholeRead(held).indexOperations).toBeGreaterThan(sorted);
+  ask(held, [], policy, 100, other, "eleven letters deleted");
+  expect(other.wholeNoteReads).toBe(2);
+  for (const doc of [copy, editor.page, note, held, plain]) doc.destroy();
+});
+
+it("reads the whole note when its own editor types the two halves of a surrogate pair", () => {
+  // Yjs writes each half it holds as U+FFFD, and joins the two halves it holds into one pair.
+  const note = markdownToYDoc("Body\n", { clientID: 7 });
+  const typed = copyOf(note);
+  typed.clientID = 8;
+  const limits = { ...policy, maxIndexOperations: 1 };
+  const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+  expect(ask(typed, [], limits, 100, work, "at first")).toBe("fits");
+  typed.getText("sequence").insert(1, "\ud83d");
+  expect(ask(typed, [], limits, 100, work, "the first half")).toBe("fits");
+  typed.getText("sequence").insert(2, "\ude00");
+  expect(ask(typed, [], limits, 100, work, "the second half")).toBe("near");
+  expect(work.wholeNoteReads).toBe(3);
+  for (const doc of [typed, note]) doc.destroy();
+});
+
+for (const [name, make] of Object.entries(notes))
+  it(`counts a letter typed between the two halves of a pair in ${name}`, () => {
+    const note = make(7);
+    const editor = editorOf(note, 8);
+    const text = textsOf(editor.page)[0]!;
+    editor.change(() => text.insert(1, "😀"));
+    const copy = copyOf(editor.page);
+    const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+    expect(ask(copy, [], policy, 100, work, "at first")).toBe("fits");
+    const bytes = wholeRead(copy).decodedPayloadByteVisits;
+    const change = editor.change(() => text.insert(2, "x"))!;
+    Y.applyUpdate(copy, change);
+    expect(ask(copy, [readsOf(change)], policy, 100, work, "a letter in the pair")).toBe("fits");
+    // Each half is written as three bytes where the pair was four.
+    expect(wholeRead(copy).decodedPayloadByteVisits).toBe(bytes + 1 + 2);
+    expect(work.counted?.bytes).toBe(bytes + 1 + 2);
+    expect(work.wholeNoteReads).toBe(1);
+    for (const doc of [copy, editor.page, note]) doc.destroy();
+  });
+
+for (const [name, make] of Object.entries(notes))
+  it(`counts letters typed inside text of ${name} that another editor deleted`, () => {
+    const note = make(7);
+    const deleting = editorOf(note, 8);
+    const typing = editorOf(note, 9);
+    const at = (page: Y.Doc) => textsOf(page).reduce((a, b) => (b.length > a.length ? b : a));
+    const deleted = deleting.change(() => at(deleting.page).delete(2, 6))!;
+    // Typed before the deletion reached this editor, so the letter goes inside the deleted text.
+    const letter = typing.change(() => at(typing.page).insert(5, "k"))!;
+    const copy = copyOf(note);
+    const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+    ask(copy, [], policy, 100, work, "at first");
+    Y.applyUpdate(copy, deleted);
+    ask(copy, [], policy, 100, work, "the deletion");
+    const deletions = wholeRead(copy).deleteIntervalVisits;
+    Y.applyUpdate(copy, letter);
+    expect(ask(copy, [readsOf(letter)], policy, 100, work, "a letter inside it")).toBe("fits");
+    // The deleted item is two items now, and still one deletion.
+    expect(wholeRead(copy).deleteIntervalVisits).toBe(deletions);
+    expect(work.counted?.deleteIntervals).toBe(deletions);
+    expect(work.wholeNoteReads).toBe(2);
+    for (const doc of [copy, deleting.page, typing.page, note]) doc.destroy();
+  });
+
+for (const [name, make] of Object.entries(notes))
+  it(`reads ${name} whole once it stores an item of no length, which no change's bytes show`, () => {
+    for (const how of ["beside", "alone", "before"] as const) {
+      const alone = how === "alone";
+      const note = make(7);
+      const copy = copyOf(note);
+      const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+      expect(ask(copy, [], policy, 100, work, "at first")).toBe("fits");
+      const structs = wholeRead(copy).structVisits;
+      const empty = {
+        client: 7,
+        clock: Y.getState(copy.store, 7),
+        items: [{ text: "", parent: "body" }],
+      };
+      const letter = {
+        client: 99,
+        clock: 0,
+        items: [{ text: "x", origin: { ...lettersOf(copy, 7).id } }],
+      };
+      const bytes = sent([letter, empty]);
+      // The room reads each change before its copy takes it, and refuses this one.
+      expect(liveEditReads(bytes, policy)).toMatchObject({ reason: "invalid-update" });
+      // Alone, the empty item changes no editor's clock, and Yjs gives no bytes for it at all.
+      const seen: Uint8Array[] = [];
+      copy.on("update", (update: Uint8Array) => seen.push(update));
+      if (alone) {
+        Y.applyUpdate(copy, sent([empty]));
+        expect(seen).toHaveLength(0);
+        Y.applyUpdate(copy, sent([letter]));
+      } else if (how === "before")
+        // Before a letter of its own editor, where the bytes begin at the letter.
+        Y.applyUpdate(copy, sent([{ ...empty, items: [...empty.items, ...letter.items] }]));
+      else Y.applyUpdate(copy, bytes);
+      expect(seen.map((update) => Y.decodeUpdate(update).structs.length)).toEqual([1]);
+      // The letter, the empty item, and any item the letter split.
+      expect(liveNoteWeight(copy).structs).toBeGreaterThanOrEqual(structs + 2);
+      // The whole read refuses the note for the item, and so does the answer after the change.
+      expect(ask(copy, [], policy, 100, work, `an empty item ${how} a letter`)).toBe("near");
+      expect(work.wholeNoteReads).toBe(2);
+      for (const doc of [copy, note]) doc.destroy();
+    }
+  });
+
+for (const [name, make] of Object.entries(notes))
+  it(`counts the items of ${name} that a change splits by sending items it already holds`, () => {
+    const pairs = 64;
+    const build = () => {
+      const note = make(7);
+      const editor = editorOf(note, 8);
+      const from = Y.getState(editor.page.store, 8);
+      editor.change(() => textsOf(editor.page)[0]!.insert(1, "😀".repeat(pairs)));
+      const copy = copyOf(editor.page);
+      // The editor's own pairs sent again, each item placed after the first half of a pair. Yjs
+      // takes none of them, and splits the text it holds at each place they name.
+      const again = Array.from({ length: pairs }, (_, pair) => ({
+        text: "zz",
+        origin: { client: 8, clock: from + 2 * pair },
+      }));
+      const bytes = sent([
+        { client: 99, clock: 0, items: [{ text: "x", origin: { ...lettersOf(copy, 7).id } }] },
+        { client: 8, clock: from, items: again },
+      ]);
+      for (const doc of [editor.page, note]) doc.destroy();
+      return { copy, bytes };
+    };
+    const dry = build();
+    const before = wholeRead(dry.copy).decodedPayloadByteVisits;
+    Y.applyUpdate(dry.copy, dry.bytes);
+    // Every pair was split, and each half is written as three bytes where the pair was four.
+    expect(wholeRead(dry.copy).decodedPayloadByteVisits).toBe(before + 1 + 2 * pairs);
+    // The least bytes under which the note fits afterwards, and one fewer.
+    let low = 1,
+      high = policy.maxDecodedPayloadByteVisits;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const limits = { ...policy, maxDecodedPayloadByteVisits: middle };
+      if (liveSaveFit(dry.copy, [], limits, 100) === "fits") high = middle;
+      else low = middle + 1;
+    }
+    dry.copy.destroy();
+    for (const [limit, fit] of [
+      [policy.maxDecodedPayloadByteVisits, "fits"],
+      [low, "fits"],
+      [low - 1, "near"],
+    ] as const) {
+      const { copy, bytes } = build();
+      const limits = { ...policy, maxDecodedPayloadByteVisits: limit };
+      const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+      expect(ask(copy, [], limits, 100, work, "at first")).toBe("fits");
+      Y.applyUpdate(copy, bytes);
+      expect(ask(copy, [], limits, 100, work, `items sent again under ${limit}`)).toBe(fit);
+      // With room to spare the answer is from the change, with every split counted.
+      if (limit === policy.maxDecodedPayloadByteVisits) {
+        expect(work.wholeNoteReads).toBe(1);
+        expect(work.counted?.bytes).toBeGreaterThanOrEqual(before + 1 + 2 * pairs);
+      }
+      copy.destroy();
+    }
+  });
+
+it("agrees with liveSaveFit as letters take a note's stored state past the largest update", () => {
+  const note = markdownToYDoc("Body\n", { clientID: 7 });
+  const seeded = editorOf(note, 8);
+  const body = seeded.page.getText("sequence");
+  const stored = () => Y.encodeStateAsUpdate(seeded.page).byteLength;
+  // One item of letters a few bytes short of the largest update, then letters joined to it.
+  seeded.change(() => body.insert(1, "a".repeat(MAX_UPDATE_BYTES - 4_096)));
+  const end = () => MAX_UPDATE_BYTES - 4_096 + 1;
+  seeded.change(() => body.insert(end(), "b".repeat(MAX_UPDATE_BYTES - 60 - stored())));
+  expect(MAX_UPDATE_BYTES - stored()).toBeGreaterThan(40);
+  expect(MAX_UPDATE_BYTES - stored()).toBeLessThan(80);
+  const copy = copyOf(seeded.page);
+  const editor = editorOf(seeded.page, 9);
+  const text = editor.page.getText("sequence");
+  const work: LiveSaveFitWork = { wholeNoteReads: 0 };
+  const changes: Reads[] = [];
+  const fits = [ask(copy, changes, policy, 100, work, "at first")];
+  for (let step = 0; step < 6 && fits.at(-1) === "fits"; step++) {
+    const change = editor.change(() => text.insert(3 + step, "cccccccc"))!;
+    Y.applyUpdate(copy, change);
+    changes.push(readsOf(change));
+    fits.push(ask(copy, changes, policy, 100, work, `letters ${step}`));
+  }
+  expect(fits.at(-1)).toBe("near");
+  expect(fits.length).toBeGreaterThan(2);
+  expect(Y.encodeStateAsUpdate(copy).byteLength).toBeGreaterThan(MAX_UPDATE_BYTES);
+  for (const doc of [copy, editor.page, seeded.page, note]) doc.destroy();
+}, 240_000);
 
 const COUNTERS = [
   "maxStructVisits",

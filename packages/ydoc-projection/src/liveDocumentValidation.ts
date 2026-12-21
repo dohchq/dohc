@@ -1067,7 +1067,6 @@ export function liveSaveFit(
  * `pairs` is how many surrogate pairs its text holds, each inside one struct.
  */
 interface NoteHeld {
-  readonly policy: OrderedLiveUpdateCutPolicy;
   readonly bodySequence: boolean;
   readonly structs: number;
   readonly elements: number;
@@ -1138,7 +1137,6 @@ function measuredSaveFit(
   let pairs = 0;
   for (const points of read.insidePairs.values()) pairs += points.length;
   const held: NoteHeld = {
-    policy,
     bodySequence,
     structs: read.usage.structVisits,
     elements: weight.elements,
@@ -1182,21 +1180,27 @@ function writtenMarkdownFits(note: Y.Doc): boolean {
 }
 
 /**
- * What `liveSaveFitAfterEachChange` did, for a test: how often it read the whole note, and what
- * it counted the note as holding the last time it answered without reading it.
+ * What `liveSaveFitAfterEachChange` did, for a test: how often it read the whole note, how often
+ * it wrote the note's Markdown without reading it whole, and what it counted the note as holding
+ * the last time it answered without reading it.
  */
 export interface LiveSaveFitWork {
   wholeNoteReads: number;
+  markdownWrites?: number;
   counted?: Readonly<Record<LiveNoteCount, number>>;
 }
-export type LiveNoteCount = Exclude<keyof NoteHeld, "policy" | "bodySequence">;
+export type LiveNoteCount = Exclude<keyof NoteHeld, "bodySequence">;
 
 interface FollowedNote {
   /** What the note held when it last fitted, as no less than it holds now. */
   held?: NoteHeld;
-  /** The changes the note took since it was last asked about, and the last one's bytes. */
+  /** The changes the note took since it was last asked about. */
   changes: number;
+  /** The one change's bytes, and how many items the note split in two while taking it. */
   change?: Uint8Array;
+  splits: number;
+  /** The note stored an item of no length, which no change's bytes show. */
+  emptyItem: boolean;
 }
 const followedNotes = new WeakMap<Y.Doc, FollowedNote>();
 
@@ -1207,11 +1211,13 @@ const followedNotes = new WeakMap<Y.Doc, FollowedNote>();
  * note again, if that alone shows the note fits. Any other change, any count that reaches a limit,
  * and a note whose Markdown must be written, is answered by `liveSaveFit` itself.
  *
- * What the change added is counted as no less than it is. A new item can split the item its text
- * goes into in two, and a split inside a surrogate pair writes each half as three bytes. A body
- * that is one sequence gains at most two runs of letters, each with every mark and link attribute,
- * and one paragraph. Nothing a change of letters alone adds is a mark, an element or a deletion.
- * A change that holds half of a surrogate pair is not counted this way, since it can join one.
+ * What the change added is counted as no less than it is. It is read from the bytes Yjs gives for
+ * the change, and two things Yjs does that those bytes leave out are counted from the note: each
+ * item it split in two, where a split inside a surrogate pair writes each half as three bytes, and
+ * an item of no length, which is never counted this way. A body that is one sequence gains at most
+ * two runs of letters, each with every mark and link attribute, and one paragraph. Nothing a
+ * change of letters alone adds is a mark, an element or a deletion. A change that holds half of a
+ * surrogate pair, or the mark Yjs writes for one, is not counted this way, since it can join one.
  */
 export function liveSaveFitAfterEachChange(
   note: Y.Doc,
@@ -1222,21 +1228,24 @@ export function liveSaveFitAfterEachChange(
 ): "fits" | "full" | "near" {
   let followed = followedNotes.get(note);
   if (!followed) {
-    const state: FollowedNote = { changes: 0 };
+    const state: FollowedNote = { changes: 0, splits: 0, emptyItem: false };
     followed = state;
     followedNotes.set(note, state);
-    note.on("update", (change: Uint8Array) => {
+    note.on("update", (change: Uint8Array, _origin: unknown, _doc: Y.Doc, taken: Y.Transaction) => {
       state.changes += 1;
-      state.change = change;
+      // Only one change's bytes are ever read, so no others are kept.
+      state.change = state.changes === 1 ? change : undefined;
+      state.splits = taken._mergeStructs.length;
+      state.emptyItem = storedEmptyItem(note, taken);
     });
   }
-  const { held, change } = followed;
-  const one = followed.changes === 1;
+  // The bytes are kept for one change alone, so none are held after none or several.
+  const { held, change, splits, emptyItem } = followed;
   followed.changes = 0;
   followed.change = undefined;
-  if (held && one && change && samePolicy(held.policy, policy)) {
-    const now = afterLetters(held, note, change);
-    if (now && lettersFit(now, note, changes, policy, markdownBytes)) {
+  if (held && change && !emptyItem) {
+    const now = afterLetters(held, note, change, splits, policy);
+    if (now && lettersFit(now, note, changes, policy, markdownBytes, work)) {
       followed.held = now;
       if (work) work.counted = now;
       return "fits";
@@ -1248,18 +1257,39 @@ export function liveSaveFitAfterEachChange(
   return exact.fit;
 }
 
-function samePolicy(held: OrderedLiveUpdateCutPolicy, asked: OrderedLiveUpdateCutPolicy): boolean {
-  return held === asked || POLICY_FIELDS.every((field) => held[field] === asked[field]);
+/**
+ * Whether the note stored an item of no length while it took a change. Yjs stores one at the end
+ * of its editor's items without moving that editor's clock, so the change's bytes hold it only
+ * when it follows an item the same change added.
+ */
+function storedEmptyItem(note: Y.Doc, taken: Y.Transaction): boolean {
+  for (const [client, structs] of note.store.clients) {
+    if (structs.at(-1)?.length === 0) return true;
+    const before = taken.beforeState.get(client) ?? 0;
+    if ((taken.afterState.get(client) ?? 0) === before) continue;
+    const first = Y.findIndexSS(structs, before);
+    if (first > 0 && structs[first - 1]!.length === 0) return true;
+  }
+  return false;
 }
 
 let lettersBodyNodes: number | undefined;
 
-/** What the note holds after a change that only added letters, or undefined for any other. */
-function afterLetters(held: NoteHeld, note: Y.Doc, change: Uint8Array): NoteHeld | undefined {
+/**
+ * What the note holds after a change that only added letters and split `splits` items, or
+ * undefined for any other.
+ */
+function afterLetters(
+  held: NoteHeld,
+  note: Y.Doc,
+  change: Uint8Array,
+  splits: number,
+  policy: OrderedLiveUpdateCutPolicy,
+): NoteHeld | undefined {
   // A change that waits for another is in the stored note and in none of its lists.
   if (note.gc || note.store.pendingStructs !== null || note.store.pendingDs !== null)
     return undefined;
-  const read = readLiveUpdateAsTheCutDoes(change, held.policy);
+  const read = readLiveUpdateAsTheCutDoes(change, policy);
   if (read.kind !== "read" || read.deletes.length > 0 || read.structs.length === 0)
     return undefined;
   let lettersBytes = 0;
@@ -1269,7 +1299,8 @@ function afterLetters(held: NoteHeld, note: Y.Doc, change: Uint8Array): NoteHeld
     const text = struct.content.str;
     for (let at = 0; at < text.length; at += 1) {
       const unit = text.charCodeAt(at);
-      if (unit >= 0xd800 && unit <= 0xdfff) return undefined;
+      // Yjs writes half a pair it holds as U+FFFD, and two halves it holds can join.
+      if ((unit >= 0xd800 && unit <= 0xdfff) || unit === 0xfffd) return undefined;
       lettersBytes += unit < 0x80 ? 1 : unit < 0x800 ? 2 : 3;
     }
   }
@@ -1290,19 +1321,19 @@ function afterLetters(held: NoteHeld, note: Y.Doc, change: Uint8Array): NoteHeld
     ...held,
     structs,
     values: held.values + read.usage.valueNodeVisits,
-    bytes: held.bytes + read.usage.decodedPayloadByteVisits + 4 * added,
+    bytes: held.bytes + read.usage.decodedPayloadByteVisits + 2 * splits,
     structClients: note.store.clients.size,
     indexOperations: held.readIndexOperations + searches,
     // Letters set no key and delete nothing, so the note is of the format it was counted as.
     body: held.bodySequence ? held.body + lettersBodyNodes * added : structs,
     // The stored note gains each letter's bytes, whether its item stands alone or joins another.
     stateBytes: held.stateBytes + lettersBytes,
-    stateBytesNow: held.stateBytesNow + change.byteLength + LETTERS_STATE_BYTES * added,
+    stateBytesNow: held.stateBytesNow + change.byteLength + SPLIT_STATE_BYTES * (splits + 1),
   };
 }
 
-/** No less than the bytes a note's stored state gains for the two items one new item can split. */
-const LETTERS_STATE_BYTES = 160;
+/** No less than the bytes a note's stored state gains for one item split in two. */
+const SPLIT_STATE_BYTES = 64;
 
 function lettersFit(
   now: NoteHeld,
@@ -1310,6 +1341,7 @@ function lettersFit(
   changes: readonly (OrderedLiveUpdateCutUsage | undefined)[],
   policy: OrderedLiveUpdateCutPolicy,
   markdownBytes: number | undefined,
+  work: LiveSaveFitWork | undefined,
 ): boolean {
   if (changes.includes(undefined) || !fitsLiveNoteCapacity(now, policy)) return false;
   // One read of the whole note stays inside the policy and the largest update.
@@ -1328,7 +1360,9 @@ function lettersFit(
     return false;
   // A note surely stored past the size fits by its saved Markdown, and any other by both rules.
   if ((markdownBytes ?? Infinity) > LIVE_MARKDOWN_MAX_BYTES / 2) return false;
-  return now.stateBytes > ROOM_MARKDOWN_NOTE_MAX_BYTES || writtenMarkdownFits(note);
+  if (now.stateBytes > ROOM_MARKDOWN_NOTE_MAX_BYTES) return true;
+  if (work) work.markdownWrites = (work.markdownWrites ?? 0) + 1;
+  return writtenMarkdownFits(note);
 }
 
 /**
