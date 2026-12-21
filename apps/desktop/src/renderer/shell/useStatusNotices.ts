@@ -47,6 +47,9 @@ export interface StatusSteps {
   // For kept edits a Stop could not write: write them again, or save a copy.
   writeKeptEditsAgain?: (() => void) | undefined;
   saveKeptEditsCopy?: (() => void) | undefined;
+  // The live-editing steps running, by name, and the pages they act on. A
+  // running step reads as working, and the other steps for its pages wait.
+  runningLive?: { steps: ReadonlySet<string>; pages: ReadonlySet<string> } | undefined;
   openSharingDeclined?: ((versionId: string, objectId: string) => void) | undefined;
   connectServer?: (() => void) | undefined;
   signInAgain?: (() => void) | undefined;
@@ -443,6 +446,7 @@ export function useStatusNotices(input: {
     stopRefusedPages,
     writeKeptEditsAgain,
     saveKeptEditsCopy,
+    runningLive,
     openSharingDeclined,
     connectServer,
     signInAgain,
@@ -558,6 +562,18 @@ export function useStatusNotices(input: {
     const next: StatusNotice[] = [];
     const state = status?.state;
     const conflictCount = status?.conflictCount ?? 0;
+    // A live-editing step that runs reads as working, and the others for its pages wait.
+    const liveStep = (
+      name: string,
+      action: NoticeAction,
+      paths: readonly string[] = [],
+    ): NoticeAction =>
+      // It runs where the row is, so Notices stays open on Working… and its result.
+      runningLive?.steps.has(name)
+        ? { ...action, label: "Working…", busy: true, disabled: true, stays: true }
+        : paths.some((path) => runningLive?.pages.has(path))
+          ? { ...action, disabled: true, stays: true }
+          : { ...action, stays: true };
     // Above the sync states: the local save is fine, and this says what is
     // not — live editing for the owner's own documents.
     if (liveDelivery && liveDeliveryKey) {
@@ -569,7 +585,11 @@ export function useStatusNotices(input: {
           : liveDelivery.recovery === "resume"
             ? resumeLiveEditing
             : undefined;
-      const action = tryAgain && { label: "Try again", onClick: tryAgain };
+      const action =
+        tryAgain &&
+        (tryAgain === resumeLiveEditing
+          ? liveStep("resume", { label: "Try again", onClick: tryAgain })
+          : { label: "Try again", onClick: tryAgain });
       next.push({
         id: "owner-live-delivery",
         tone: "warning",
@@ -601,7 +621,9 @@ export function useStatusNotices(input: {
         tone: "warning",
         title: OWNER_LIVE_REFUSALS_TITLE,
         body: OWNER_LIVE_REFUSALS_BODY,
-        ...(retryLiveShares ? { actions: [{ label: "Try again", onClick: retryLiveShares }] } : {}),
+        ...(retryLiveShares
+          ? { actions: [liveStep("shares", { label: "Try again", onClick: retryLiveShares })] }
+          : {}),
         onRead: () => tell(refusalsPlace, refusalsKey),
         revision: refusalsKey,
         copy: { report: refusalsDetails },
@@ -667,6 +689,7 @@ export function useStatusNotices(input: {
       const retry = refused.some(canRetryRefused) ? retryRefusedEdits : undefined;
       const stoppable = refused.filter(canStopRefused);
       const stop = stoppable.length ? stopRefusedPages : undefined;
+      const paths = refused.map((row) => row.path);
       keptEditsNotice({
         id: "owner-live-refused-edits",
         title: REFUSED_EDITS_TITLE,
@@ -677,8 +700,8 @@ export function useStatusNotices(input: {
         ),
         rows: refused,
         actions: [
-          retry ? { label: "Try again", onClick: retry } : null,
-          stop ? { label: "Stop live editing", onClick: stop } : null,
+          retry ? liveStep("retry:", { label: "Try again", onClick: retry }, paths) : null,
+          stop ? liveStep("stop", { label: "Stop live editing", onClick: stop }, paths) : null,
         ],
         key: refusedKey,
         place: refusedPlace,
@@ -688,6 +711,7 @@ export function useStatusNotices(input: {
     if (unwrittenKey) {
       const write = unwritten.some(canWriteKeptEditsAgain) ? writeKeptEditsAgain : undefined;
       const copy = saveKeptEditsCopy;
+      const paths = unwritten.map((row) => row.path);
       keptEditsNotice({
         id: "owner-live-unwritten-edits",
         title: UNWRITTEN_EDITS_TITLE,
@@ -698,8 +722,8 @@ export function useStatusNotices(input: {
         ),
         rows: unwritten,
         actions: [
-          write ? { label: "Try again", onClick: write } : null,
-          copy ? { label: "Save a copy", onClick: copy } : null,
+          write ? liveStep("write", { label: "Try again", onClick: write }, paths) : null,
+          copy ? liveStep("copy", { label: "Save a copy", onClick: copy }, paths) : null,
         ],
         key: unwrittenKey,
         place: unwrittenPlace,
@@ -929,6 +953,7 @@ export function useStatusNotices(input: {
     stopRefusedPages,
     writeKeptEditsAgain,
     saveKeptEditsCopy,
+    runningLive,
     openSharingDeclined,
     connectServer,
     signInAgain,

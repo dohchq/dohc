@@ -1454,6 +1454,7 @@ export function CanvasRuntimeHost(props: {
   // must not repaint every open page.
   const fileViewFacts = JSON.stringify({
     retryable: notices.retryablePages,
+    busy: [...notices.busyPages],
     paused: liveEditingPausedEntries(
       syncStatus?.ownerLivePausedPaths,
       syncStatus?.ownerLiveQuarantines,
@@ -1477,6 +1478,7 @@ export function CanvasRuntimeHost(props: {
   const fileViewHost = useMemo(() => {
     const facts = JSON.parse(fileViewFacts) as {
       retryable: string[];
+      busy: string[];
       paused: ReturnType<typeof liveEditingPausedEntries>;
       pendingShare: string[];
       held: string[];
@@ -1487,6 +1489,7 @@ export function CanvasRuntimeHost(props: {
       liveEditingPaused: new Map(facts.paused),
       retryablePages: new Set(facts.retryable),
       retryRefused: retryRefusedPage,
+      busyPages: new Set(facts.busy),
       pendingShare: new Set(facts.pendingShare),
       captureHeld: new Set(facts.held),
       retryHeldCapture: (path: string) => void retryHeldCapture(path),

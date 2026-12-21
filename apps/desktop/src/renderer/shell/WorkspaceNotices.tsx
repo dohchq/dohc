@@ -107,6 +107,8 @@ export interface WorkspaceNoticesHandle {
   // Pages whose refused live edits can be tried again now, and a page's own Try again.
   retryablePages: readonly string[];
   retryRefusedPage: (path: string) => void;
+  // Pages a live-editing step is running on, whose own Try again reads as working.
+  busyPages: ReadonlySet<string>;
   refreshKeptCopies: ReturnType<typeof useKeptCopyNotices>;
   refreshActivityNotices: () => void;
   onHistoryRestored: (momentId?: string) => void;
@@ -386,6 +388,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     reportError: reportShellError,
     showSuccess: showSuccessNotice,
     showWarning: showWarningNotice,
+    clearNotice: clearIdentity,
     openFile,
   });
 
@@ -673,6 +676,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
   // The row asking for a newer dohc offers the title bar's next update step.
   const updateStep = desktopUpdate.step;
   const updateAction = updateStep?.action;
+  const liveRunning = useMemo(
+    () => ({ steps: liveSteps.runningSteps, pages: liveSteps.busyPages }),
+    [liveSteps.runningSteps, liveSteps.busyPages],
+  );
   const statusNotices = useStatusNotices({
     workspaceId,
     status: syncStatus,
@@ -690,6 +697,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       stopRefusedPages: liveSteps.stopRefusedPages,
       writeKeptEditsAgain: liveSteps.writeKeptEditsAgain,
       saveKeptEditsCopy: liveSteps.saveKeptEditsCopy,
+      runningLive: liveRunning,
       openSharingDeclined,
       connectServer: props.onConnectServer ? () => latest.current.onConnectServer?.() : undefined,
       signInAgain: props.onSignInAgain,
@@ -1078,6 +1086,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       retryHeldCapture,
       retryablePages: liveSteps.retryablePages,
       retryRefusedPage: liveSteps.retryRefusedPage,
+      busyPages: liveSteps.busyPages,
       refreshKeptCopies,
       refreshActivityNotices,
       onHistoryRestored,
@@ -1110,6 +1119,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       retryHeldCapture,
       liveSteps.retryablePages,
       liveSteps.retryRefusedPage,
+      liveSteps.busyPages,
       refreshKeptCopies,
       refreshActivityNotices,
       onHistoryRestored,

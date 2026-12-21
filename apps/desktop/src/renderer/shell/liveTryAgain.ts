@@ -1,6 +1,7 @@
 import type {
   OwnerLiveQuarantine,
   SaveOwnerLiveRecoveryCopyResult,
+  StopOwnerLiveDocumentResult,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 
@@ -11,6 +12,8 @@ export interface LiveTryAgain {
   failed: { names: readonly string[]; error: unknown }[];
   // What a step that worked tells the person, such as where a copy is.
   told?: LiveTold[];
+  // The files whose step the answer says did what it set out to.
+  done?: string[];
 }
 export type LiveTold =
   | { tone: "success"; message: string; open: string }
@@ -23,7 +26,7 @@ export type LiveTold =
  * it is opened.
  */
 export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAgain> {
-  const result: LiveTryAgain = { tried: 0, failed: [] };
+  const result: LiveTryAgain = { tried: 0, failed: [], done: [] };
   // Each page repeats the live documents ahead of its retired ones.
   const seen = new Set<string>();
   let cursor: string | null = null;
@@ -39,7 +42,9 @@ export async function resumeLiveEditing(workspaceId: string): Promise<LiveTryAga
       seen.add(document.path);
       result.tried += 1;
       try {
-        await bridge().resumeOwnerLiveDocument({ workspaceId, path: document.path });
+        const answer = await bridge().resumeOwnerLiveDocument({ workspaceId, path: document.path });
+        // An ended document stays off: it moved or was replaced since the list.
+        if (!answer.ended) result.done!.push(document.path);
       } catch (error) {
         result.failed.push({ names: [document.path], error });
       }
@@ -90,18 +95,21 @@ export const unwrittenKeptEdits = (row: OwnerLiveQuarantine): boolean =>
 export const canWriteKeptEditsAgain = (row: OwnerLiveQuarantine): boolean =>
   unwrittenKeptEdits(row) && row.recovery === "not-written";
 
-// Runs `step` for each row `takes`, naming each one that fails by its file.
+// Runs `step` for each row `takes`, naming each one that fails by its file,
+// and each one whose answer says it `worked`.
 async function eachRow(
   rows: readonly OwnerLiveQuarantine[],
   takes: (row: OwnerLiveQuarantine) => boolean,
   step: (row: OwnerLiveQuarantine) => Promise<unknown>,
   tell?: (row: OwnerLiveQuarantine, answer: unknown) => LiveTold,
+  worked: (answer: unknown) => boolean = () => true,
 ): Promise<LiveTryAgain> {
-  const result: LiveTryAgain = { tried: 0, failed: [], told: [] };
+  const result: LiveTryAgain = { tried: 0, failed: [], told: [], done: [] };
   for (const row of rows.filter(takes)) {
     result.tried += 1;
     try {
       const answer = await step(row);
+      if (worked(answer)) result.done!.push(row.path);
       if (tell) result.told!.push(tell(row, answer));
     } catch (error) {
       result.failed.push({ names: [row.path], error });
@@ -126,14 +134,19 @@ export const stopRefusedPages = (workspaceId: string, rows: readonly OwnerLiveQu
     bridge().stopOwnerLiveDocument({ workspaceId, path: row.path, objectId: row.objectId }),
   );
 
-/** Tries again to write the kept edits a Stop took into each page's file. */
+/** Tries again to write the kept edits a Stop took into each page's file. Only "recovered" says it wrote them. */
 export const writeKeptEditsAgain = (workspaceId: string, rows: readonly OwnerLiveQuarantine[]) =>
-  eachRow(rows, canWriteKeptEditsAgain, (row) =>
-    bridge().stopOwnerLiveDocument({
-      workspaceId,
-      path: row.path,
-      again: { objectId: row.objectId, recovery: "not-written" },
-    }),
+  eachRow(
+    rows,
+    canWriteKeptEditsAgain,
+    (row) =>
+      bridge().stopOwnerLiveDocument({
+        workspaceId,
+        path: row.path,
+        again: { objectId: row.objectId, recovery: "not-written" },
+      }),
+    undefined,
+    (answer) => (answer as StopOwnerLiveDocumentResult).keptEdits === "recovered",
   );
 
 /** Saves a copy of the kept edits next to each page's file a Stop could not write. */

@@ -375,8 +375,7 @@ describe("live editing Notices", () => {
     );
     await user.click(within(row()).getByRole("button", { name: "Try again" }));
     expect(onRetryRefusedEdits).toHaveBeenCalledTimes(1);
-    // An action closes Notices.
-    await user.click(screen.getByTestId("notice-center-toggle"));
+    // A step runs where its row is, so Notices stays open on it.
     await user.click(within(row()).getByRole("button", { name: "Stop live editing" }));
     expect(onStopRefusedPages).toHaveBeenCalledTimes(1);
 
@@ -384,7 +383,6 @@ describe("live editing Notices", () => {
     rerender(
       noticeElement({ syncStatus: refused("retrying"), onRetryRefusedEdits, onStopRefusedPages }),
     );
-    await user.click(screen.getByTestId("notice-center-toggle"));
     expect(row().textContent).toContain(
       "The server refused live edits to Plan.md. Your edits are kept.",
     );
@@ -485,6 +483,7 @@ describe("live editing Notices", () => {
     await user.click(within(row()).getByRole("button", { name: "Try again" }));
     expect(onWriteKeptEditsAgain).toHaveBeenCalledTimes(1);
 
+    // Notices stays open on the row its step ran from.
     rerender(
       noticeElement({
         syncStatus: keptEditsStatus({ recovery: "cannot-write", incident: "release:object-1" }),
@@ -492,7 +491,6 @@ describe("live editing Notices", () => {
         onSaveKeptEditsCopy,
       }),
     );
-    await user.click(screen.getByTestId("notice-center-toggle"));
     expect(row().textContent).toContain(
       "dohc stopped live editing for Plan.md but could not put your kept edits in the file. Save a copy to keep them next to the file.",
     );

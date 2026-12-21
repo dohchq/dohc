@@ -2184,6 +2184,8 @@ export function NoticeCenter(props: {
                               <button
                                 type="button"
                                 data-testid={toast.actionTestId}
+                                disabled={action.disabled}
+                                aria-busy={action.busy || undefined}
                                 onClick={action.onClick}
                                 className={ACTION_CLASS}
                               >

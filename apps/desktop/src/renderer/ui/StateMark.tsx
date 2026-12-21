@@ -219,7 +219,7 @@ export function StateMark(props: {
   truncate?: boolean;
   quietWhenCalm?: boolean;
   slow?: boolean;
-  action?: { label: string; run: () => void };
+  action?: { label: string; run: () => void; busy?: boolean };
 }) {
   const storedKey =
     typeof props.shown === "string" ? props.shown : saveStatePresentationKey(props.shown);
@@ -344,7 +344,9 @@ export function StateMark(props: {
       size="compact"
       data-testid={`${props.testId}-action`}
       onClick={props.action.run}
-      className="shrink-0 whitespace-nowrap"
+      disabled={props.action.busy}
+      aria-busy={props.action.busy || undefined}
+      className="shrink-0 whitespace-nowrap aria-busy:cursor-wait"
     >
       {props.action.label}
     </SecondaryButton>
