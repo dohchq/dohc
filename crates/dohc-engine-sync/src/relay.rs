@@ -536,8 +536,7 @@ pub const SHARE_COMMENT_LEVEL_LOWERED: &str =
 
 /// Why a post that was waiting to go is never sent: its Room became
 /// read-only for this person first.
-pub const SHARE_CHAT_WITHHELD: &str =
-    "This Room became read-only for you before this message was sent. dohc kept it here and won't send it.";
+pub const SHARE_CHAT_WITHHELD: &str = "This Room became read-only for you before this message was sent. dohc kept it here and won't send it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareViewChangedPath {

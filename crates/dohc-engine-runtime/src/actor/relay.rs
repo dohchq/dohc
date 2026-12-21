@@ -2207,7 +2207,13 @@ fn run_relay_operation(
             channel_wire_id,
             withhold,
         } => if withhold {
-            client.withhold_shared_channel(store, &workspace_id, &share_id, &channel_wire_id, &NoFaults)
+            client.withhold_shared_channel(
+                store,
+                &workspace_id,
+                &share_id,
+                &channel_wire_id,
+                &NoFaults,
+            )
         } else {
             client.push_shared_channel(store, &workspace_id, &share_id, &channel_wire_id, &NoFaults)
         }

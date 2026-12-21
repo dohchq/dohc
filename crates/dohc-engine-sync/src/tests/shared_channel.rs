@@ -1557,6 +1557,9 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
         .expect("shared push calls");
     assert_eq!(pushes.len(), 1);
     assert_eq!(pushes[0].ops.len(), 1);
-    assert_eq!(pushes[0].ops[0].origin_seq, 0, "the withheld post took no relay sequence");
+    assert_eq!(
+        pushes[0].ops[0].origin_seq, 0,
+        "the withheld post took no relay sequence"
+    );
     assert_eq!(pushes[0].ops[0].recorded_at_ms, 1_002);
 }
