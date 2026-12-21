@@ -11,6 +11,7 @@ import {
   documentEditTextSchema,
   versionResolutionSchema,
   parseCliResult,
+  UNREADABLE_CLI_RESULT,
   isDeclaredVerb,
   DECLARED_WRITES,
   isDeclaredWriteVerb,
@@ -880,7 +881,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         try {
           result = parseCliResult(command.verb, rawResult);
         } catch {
-          throw new DohcCliError("desktop app returned an invalid response");
+          throw new DohcCliError(UNREADABLE_CLI_RESULT);
         }
       } else {
         result = await sendCliRequest<typeof command.verb>(request, {

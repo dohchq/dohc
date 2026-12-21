@@ -2,7 +2,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLI_PROTOCOL_VERSION, cliRequestSchema, type CliRequestWithoutToken } from "./protocol";
+import {
+  CLI_PROTOCOL_VERSION,
+  cliRequestSchema,
+  UNREADABLE_CLI_RESULT,
+  type CliRequestWithoutToken,
+} from "./protocol";
 import { executeCli } from "./index";
 
 // buildCliRequest resolves the incoming cwd, and resolve() is drive-qualified on
@@ -207,7 +212,33 @@ describe("executeCli", () => {
     expect(result).toEqual({
       exitCode: 1,
       stdout: "",
-      stderr: "dohc: desktop app returned an invalid response\n",
+      stderr: `dohc: ${UNREADABLE_CLI_RESULT}\n`,
     });
+  });
+
+  it("says the app did it and to restart when a newer app's answer can't be read", async () => {
+    const stateDir = await tempStateDir();
+    const result = await executeCli({
+      argv: ["share", "canvas", "Fair", "--to", "sam@dohc.test"],
+      env: {},
+      client: {
+        stateDir,
+        platform: "linux",
+        transport: async () => ({
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          ok: true,
+          result: {
+            canvas: { folder: "canvas-1", title: "Fair" },
+            shareId: "share-1",
+            grantId: "grant-1",
+            access: "view",
+            fieldFromANewerApp: "x",
+          },
+        }),
+      },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("The dohc app did this");
+    expect(result.stderr).toContain("Restart your agent's dohc MCP server, or update the CLI");
   });
 });

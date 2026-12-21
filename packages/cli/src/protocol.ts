@@ -82,6 +82,11 @@ export function cliVersionMismatch(client: number, app: number): string {
     : "CLI/app version mismatch: the running dohc app is older than this dohc CLI or MCP server. Update or restart dohc.";
 }
 
+// The app finished the request, but its answer has something this CLI or MCP
+// server doesn't know, as when the app was updated after the server started.
+export const UNREADABLE_CLI_RESULT =
+  "The dohc app did this, but this dohc CLI or MCP server can't read its answer. It may be older than the app. Restart your agent's dohc MCP server, or update the CLI, then check what changed before you try again.";
+
 // Who runs a CLI command. The CLI never writes as an automation.
 const cliActorSchema = z.enum(["human", "agent"]);
 export type CliActor = z.infer<typeof cliActorSchema>;
