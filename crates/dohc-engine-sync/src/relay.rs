@@ -11121,7 +11121,7 @@ mod wave2_relay_tests {
     fn ordinary_pull_hydration_resumes_and_reprobes_on_external_blob_deletion() {
         let scratch = ScratchDir::new().unwrap();
         let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
-        crate::create_claim_identity(
+        crate::adopt_join_identity(
             &mut store,
             "ws-hydr",
             "local-origin",

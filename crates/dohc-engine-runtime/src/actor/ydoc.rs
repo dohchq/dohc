@@ -27,7 +27,7 @@ use dohc_engine_collab::{
     quarantine_owner_outbox, record_owner_outbox_refusal, retry_owner_outbox,
 };
 use dohc_engine_domain::{
-    ChangeAttribution, DomainError, ProjectedWriteText, VersionedTextStore,
+    ChangeAttribution, DomainError, ProjectedWriteText, VersionedTextStore, WriteResult,
     collection_record_id_mismatch_in_tx, derive_capture_object_id, enqueue_write,
     is_collection_record_bound_in_tx, select_snapshot_by_path_in_tx,
     validate_addressable_plaintext_path, validate_plaintext_storable_path,
@@ -6452,9 +6452,9 @@ mod wave2_open_and_cache_tests {
             .run(move |store, cache| {
                 // B must still be a cache hit!
                 assert!(
-                    store
-                        .read_with(|conn| cache.doc_for_consumer(conn, &kb3))?
-                        .is_some(),
+                    store.read_with(|conn| {
+                        Ok::<_, CollabError>(cache.doc_for_consumer(conn, &kb3)?.is_some())
+                    })?,
                     "binary write on A must not evict unrelated B"
                 );
                 // Rebuild A through a separate scratch cache so if
@@ -6481,9 +6481,9 @@ mod wave2_open_and_cache_tests {
                 )?;
                 dohc_engine_collab::maybe_compact(store, &ka3, 0, &NoFaults, 10)?;
                 assert!(
-                    store
-                        .read_with(|conn| cache.doc_for_consumer(conn, &ka3))?
-                        .is_none(),
+                    !store.read_with(|conn| {
+                        Ok::<_, CollabError>(cache.doc_for_consumer(conn, &ka3)?.is_some())
+                    })?,
                     "evicted A must miss even after rebuilding identical (1, 1) coordinates"
                 );
                 dohc_engine_collab::record_local_update(
@@ -6549,7 +6549,7 @@ mod wave2_open_and_cache_tests {
                 store.write_with(&NoFaults, |tx| {
                     tx.execute(
                         "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
-                         VALUES ('ws-hold', 'v2', 'branch', 'v2', 4)",
+                         VALUES ('ws-hold', 'v2', 'named', 'v2', 4)",
                         [],
                     )
                     .map_err(StorageError::persist_public)?;
@@ -6610,7 +6610,7 @@ mod wave2_open_and_cache_tests {
                     author_json: None,
                     now_ms: 6,
                     request_id: None,
-                    claim_foreign_head: false,
+                    claim_foreign_head: true,
                 },
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
@@ -6623,12 +6623,12 @@ mod wave2_open_and_cache_tests {
         let (hk2, ok2) = (held_key.clone(), other_key.clone());
         let (held_cached, other_cached) = actor
             .run(move |store, cache| {
-                let held_hit = store
-                    .read_with(|conn| cache.doc_for_consumer(conn, &hk2))?
-                    .is_some();
-                let other_hit = store
-                    .read_with(|conn| cache.doc_for_consumer(conn, &ok2))?
-                    .is_some();
+                let held_hit = store.read_with(|conn| {
+                    Ok::<_, CollabError>(cache.doc_for_consumer(conn, &hk2)?.is_some())
+                })?;
+                let other_hit = store.read_with(|conn| {
+                    Ok::<_, CollabError>(cache.doc_for_consumer(conn, &ok2)?.is_some())
+                })?;
                 Ok((held_hit, other_hit))
             })
             .await
