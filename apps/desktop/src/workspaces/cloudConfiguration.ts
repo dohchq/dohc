@@ -1,6 +1,16 @@
 const MAX_CLOUD_ORIGIN_LENGTH = 2048;
 
 export const DRIVE_SERVER_ORIGIN = "https://drive.dohc.computer";
+export const DRIVE_CONNECTION_FAILED = "Could not connect to dohc Drive.";
+
+// Copy details can name the step and status without an address, body or device code.
+export function driveConnectionError(
+  stage: "discovery" | "code" | "token" | "session",
+  status?: number,
+) {
+  const code = `drive-${stage}-${status === undefined ? "network" : `http-${status}`}`;
+  return Object.assign(new Error(DRIVE_CONNECTION_FAILED), { code });
+}
 
 // The e2e switch that lets a debug engine sync with a plain http server on
 // this machine. Without it, every server must use https.

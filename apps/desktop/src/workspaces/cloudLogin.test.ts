@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { ipcWireError, readError } from "../ipc/errorWords";
 import type { CloudCredentials, DeletedAccount } from "./cloudCredentialStore";
 import { createCloudLogin, type CloudLoginStore, type InvalidSessionMarker } from "./cloudLogin";
+import { DRIVE_SERVER_ORIGIN } from "./cloudConfiguration";
 import { deferred } from "../testing/deferred";
 
 function memoryStore(): CloudLoginStore & {
@@ -73,6 +75,160 @@ const DEVICE = {
 };
 
 describe("cloud device-flow login", () => {
+  it("keeps the discovery advice for self-hosted servers", async () => {
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async () => new Response(null, { status: 521 }),
+    });
+    await expect(login.start("https://cloud.test")).rejects.toThrow("Check the server setup.");
+  });
+
+  it("reports an unreachable Drive without blaming the server address", async () => {
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async () => {
+        throw new TypeError("fixture@example.test could not reach /device?user_code=SECRET");
+      },
+    });
+    const error = await login.start(DRIVE_SERVER_ORIGIN).catch((cause: unknown) => cause);
+    expect(readError(String(ipcWireError(error)))).toMatchObject({
+      words: "Could not connect to dohc Drive.",
+      cause: "Error [drive-discovery-network]: Could not connect to dohc Drive.",
+    });
+  });
+
+  it.each([
+    ["dohc-server", 521],
+    ["code", 521],
+    ["code", 403],
+    ["code", 408],
+    ["token", 521],
+    ["token", 429],
+    ["get-session", 521],
+    ["dohc-server", 200],
+    ["code", 200],
+    ["token", 200],
+    ["get-session", 200],
+  ] as const)("reports a Drive connection failure during %s on HTTP %i", async (stage, status) => {
+    const store = memoryStore();
+    const origin = DRIVE_SERVER_ORIGIN;
+    const login = createCloudLogin({
+      store,
+      fetch: async (url) => {
+        const step = new URL(String(url)).pathname.split("/").pop();
+        if (step === stage)
+          return status === 200
+            ? new Response("<html>Sign in to Wi-Fi</html>")
+            : Response.json(
+                {
+                  error: "unavailable",
+                  email: "fixture@example.test",
+                  verification_uri: "/device?user_code=SECRET",
+                },
+                { status },
+              );
+        if (step === "dohc-server")
+          return Response.json({
+            version: 1,
+            authUrl: origin,
+            shareUrl: origin,
+            relayUrl: origin,
+          });
+        if (step === "code")
+          return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+        if (step === "token") return Response.json({ access_token: "fixture" });
+        throw new Error("Unexpected request");
+      },
+    });
+    const attempt = async () => {
+      await login.start(origin);
+      return login.poll();
+    };
+    const error = await attempt().catch((cause: unknown) => cause);
+    const where =
+      stage === "dohc-server" ? "discovery" : stage === "get-session" ? "session" : stage;
+    expect(readError(String(ipcWireError(error)))).toMatchObject({
+      words: "Could not connect to dohc Drive.",
+      cause: `Error [drive-${where}-http-${status}]: Could not connect to dohc Drive.`,
+    });
+    expect(store.saved).toBeNull();
+  });
+
+  it.each(["offline", "descriptor", "refused", "code body", "poll", "poll body"])(
+    "reports cancellation when a replaced Drive request fails (%s)",
+    async (failure) => {
+      const waiting = deferred();
+      const resume = deferred();
+      const self = fakeFetch({
+        "/api/auth/device/code": () => ({ body: DEVICE }),
+        "/api/auth/device/token": () => ({ status: 400, body: { error: "authorization_pending" } }),
+      });
+      const pause = () => {
+        waiting.resolve();
+        return resume.promise;
+      };
+      const login = createCloudLogin({
+        store: memoryStore(),
+        fetch: async (url, init) => {
+          const { origin, pathname } = new URL(String(url));
+          if (origin !== DRIVE_SERVER_ORIGIN) return self.impl(url, init);
+          if (pathname.endsWith("dohc-server")) {
+            if (failure === "offline" || failure === "descriptor") {
+              await pause();
+              if (failure === "offline") throw new TypeError("offline");
+              return Response.json({});
+            }
+            return Response.json({
+              version: 1,
+              authUrl: origin,
+              relayUrl: origin,
+              shareUrl: origin,
+            });
+          }
+          if (pathname.endsWith("/code") && failure.startsWith("poll"))
+            return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+          if (failure.endsWith("body")) {
+            const response = new Response("unreadable");
+            response.json = async () => {
+              await pause();
+              throw new SyntaxError("invalid body");
+            };
+            return response;
+          }
+          await pause();
+          return new Response(null, { status: failure === "refused" ? 403 : 521 });
+        },
+      });
+      const first = login.start(DRIVE_SERVER_ORIGIN).then(({ attempt }) => login.poll({ attempt }));
+      await waiting.promise;
+      const second = await login.start("https://cloud.test");
+      resume.resolve();
+      await expect(first).rejects.toThrow("Server sign-in was cancelled.");
+      await expect(login.poll({ attempt: second.attempt })).resolves.toEqual({ status: "pending" });
+    },
+  );
+
+  it.each([
+    ["access_denied", "denied"],
+    ["expired_token", "expired"],
+    ["authorization_pending", "pending"],
+  ])("keeps the Drive device response for %s", async (error, status) => {
+    const origin = DRIVE_SERVER_ORIGIN;
+    const login = createCloudLogin({
+      store: memoryStore(),
+      fetch: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/dohc-server"))
+          return Response.json({ version: 1, authUrl: origin, shareUrl: origin, relayUrl: origin });
+        if (path.endsWith("/code"))
+          return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+        return Response.json({ error }, { status: 400 });
+      },
+    });
+    await login.start(origin);
+    await expect(login.poll()).resolves.toMatchObject({ status });
+  });
+
   it.each(["https://other.test/device?user_code=ABCD1234"])(
     "rejects a verification address outside the selected server: %s",
     async (verificationUri) => {
