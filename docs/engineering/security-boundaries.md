@@ -660,7 +660,8 @@ See the [personal agent tests](../../services/sync-relay/src/personalAgents.test
 
 A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
 account's personal agent takes no part there. That covers a live grant, link, invite or membership
-on the workspace, on the Room, or on a path at, inside or holding the canvas folder. A selector the
+on the workspace, on the Room, or on a path at, inside or holding the canvas folder, and a
+workspace invite link that is on. A selector the
 relay can't read counts as shared. The relay sends the agent no wake from the Room, its chat read
 answers not found, a wait drops a Room message whose share began while it held, and a post there,
 in a new thread or a reply, is refused with `personal_agent_room_shared`. Once no one

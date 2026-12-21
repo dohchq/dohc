@@ -204,8 +204,9 @@ export function personalChannelLevel(
  * Whether a channel is a canvas's Room, a Group whose folder is a canvas
  * folder, and whether anyone else can read it now: a live grant or link,
  * an invite or a membership included, on the workspace, on the Room, or on a
- * path at, inside or holding the canvas folder. A selector the relay can't
- * read counts as shared. Null when the channel is no Room.
+ * path at, inside or holding the canvas folder, or a workspace invite link
+ * that is on. A selector the relay can't read counts as shared. Null when the
+ * channel is no Room.
  */
 export function roomSharing(
   storage: StorageContext,
@@ -221,6 +222,12 @@ export function roomSharing(
     const key = pathCollisionKey(path);
     return key === canvas || key.startsWith(`${canvas}/`) || canvas.startsWith(`${key}/`);
   };
+  const inviteLinkOn = storage.db
+    .prepare(
+      "SELECT 1 FROM sync_relay_workspace_invite_links WHERE workspace_id = ? AND enabled = 1",
+    )
+    .get(workspaceId);
+  if (inviteLinkOn) return "shared";
   const shared = storage.db
     .prepare(
       `SELECT DISTINCT s.selector_json FROM sync_relay_shares s

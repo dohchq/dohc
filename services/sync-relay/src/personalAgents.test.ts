@@ -1275,6 +1275,14 @@ describe("a personal agent in a canvas Room", () => {
     await ok(await f.h(request(OWNER, `/sync/shares/${file.shareId}/revoke`, { method: "POST" })));
     expect(await roomChat()).toEqual(["private"]);
 
+    // A workspace invite link that is on counts before anyone joins through it.
+    const inviteLink = (action: string) =>
+      send(OWNER, `/sync/${WS_A}/members/invite-link`, { action, workspaceName: "Home" });
+    await ok(await inviteLink("turn-on"));
+    await expectRefused(await read());
+    await ok(await inviteLink("turn-off"));
+    expect(await roomChat()).toEqual(["private"]);
+
     const canvas = await shareOf([CANVAS]);
     await ok(await send(OWNER, `/sync/${WS_A}/shares/${canvas.shareId}/links`, { access: "view" }));
     await ok(
