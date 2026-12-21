@@ -251,12 +251,21 @@ const accessConfirmKey = (grantId: string) => `access\0${grantId}`;
 const NEVER_CHECKED: RelayShareTarget = { kind: "version", versionId: "main" };
 export const leaveConfirmKey = (shareId: string) => `leave\0${shareId}`;
 
-function shareTargetOf(row: AccessShareRow): RelayShareTarget | null {
+export function shareTargetOf(row: AccessShareRow): RelayShareTarget | null {
   const files = filesOf(row);
   if (!files) return null;
   const [first, ...rest] = files.paths;
   if (first === undefined) return { kind: "version", versionId: files.versionId ?? "main" };
-  return files.versionId === null ? { kind: "paths", paths: [first, ...rest] } : null;
+  if (files.versionId !== null) return null;
+  // A canvas opens in its own sheet, with its Room and lists, as Share canvas… does.
+  if (sharesCanvas(files.paths))
+    return {
+      kind: "paths",
+      paths: [first],
+      ...(row.subjectName ? { label: row.subjectName } : {}),
+      canvas: { id: first.slice("canvas-".length) },
+    };
+  return { kind: "paths", paths: [first, ...rest] };
 }
 
 // Who can do what, as a row's second line says it, wrapped whole. The title names each.
