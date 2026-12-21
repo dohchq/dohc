@@ -12689,6 +12689,11 @@ function registerIpcHandlers(): AgentDoors {
             versionId: active.versionId,
             autoUpdate:
               canAutoUpdateApp(active) &&
+              !localPublication.isDirect(
+                operation.signal,
+                active.publicationId,
+                active.authorityRevision,
+              ) &&
               (await automaticSourceAllowed(operation.workspace.workspaceId).catch(() => false)),
             agent: active.agent === true,
             signIn:

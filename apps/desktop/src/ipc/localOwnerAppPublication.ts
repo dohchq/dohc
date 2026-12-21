@@ -196,10 +196,14 @@ export function createLocalOwnerAppPublicationHandler<
       signal: AbortSignal;
       digest: string;
       expectedAuthorityRevision?: number;
+      direct: boolean;
       clear(): void;
     }
   >();
-  const preparing = new Set<string>();
+  const preparing = new Set<string | symbol>();
+  // All views of this first approval must launch the inspected files, even if the
+  // source changed while Open was in flight. A later approval or attachment is independent.
+  const direct = new WeakMap<AbortSignal, Map<string, number>>();
   const MAX_PENDING_PER_CALLER = 2;
   const pruneCallerPending = (
     callerKey: string,
@@ -521,6 +525,7 @@ export function createLocalOwnerAppPublicationHandler<
         entry.clear();
         return { kind: "cancelled" };
       }
+      if (entry.direct) entry.clear();
       if (input.candidateDigest !== entry.digest)
         throw new Error("The app candidate changed. Review it again.");
       if (entry.expectedAuthorityRevision !== undefined && (await activeVersionId()) !== "main")
@@ -529,9 +534,26 @@ export function createLocalOwnerAppPublicationHandler<
             ? "Switch to Main to open this app."
             : "Switch to Main to restore an earlier app version.",
         );
-      entry.clear();
+      if (!entry.direct) entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
       current();
+      if (entry.direct) {
+        const { appRoot } = entry.prepared.candidate;
+        const reviews = await handle(
+          { action: "listStaged", workspaceId, appRoot },
+          callerKey,
+          operation,
+        );
+        current();
+        if (
+          !fromWindow ||
+          !writableLocalHome(operation.workspace) ||
+          reviews?.kind !== "stagedListed" ||
+          reviews.stages.length ||
+          local.apps.list(appRoot, "main").length
+        )
+          throw new Error("Check App access before opening this app.");
+      }
       const result =
         entry.expectedAuthorityRevision === undefined
           ? await local.apps.activate(entry.prepared, operation.signal, agent)
@@ -542,6 +564,11 @@ export function createLocalOwnerAppPublicationHandler<
               entry.expectedAuthorityRevision,
               room?.check,
             );
+      if (entry.direct) {
+        const pins = direct.get(operation.signal) ?? new Map<string, number>();
+        pins.set(result.publicationId, result.authorityRevision);
+        direct.set(operation.signal, pins);
+      }
       current();
       return OwnerAppPublicationResult.parse({
         kind: "published",
@@ -623,7 +650,8 @@ export function createLocalOwnerAppPublicationHandler<
       input.action === "prepareLocal" && "opening" in input ? input.opening : undefined;
     if (opening && (!fromWindow || versionId !== "main" || deps.appSource))
       throw new Error("Open this app on Main in the owning home.");
-    const preparingKey = opening === "inspect" ? JSON.stringify([callerKey, appRoot]) : callerKey;
+    // A widget may still be inspecting the same page when the person clicks Open.
+    const preparingKey = opening === "inspect" ? Symbol() : callerKey;
     if (preparing.has(preparingKey))
       throw new Error("This caller is already preparing an app. Wait for it to finish.");
     if (opening !== "inspect") pruneCallerPending(callerKey, workspaceId, appRoot, versionId);
@@ -829,7 +857,24 @@ export function createLocalOwnerAppPublicationHandler<
             candidateDigest: digest,
             capabilities: shown,
           });
-        if (opening !== digest) throw new Error("The app changed. Check its access again.");
+        if (
+          typeof opening === "object" &&
+          (!writableLocalHome(operation.workspace) ||
+            candidate.versionId !== "main" ||
+            candidate.appRoot !== appRoot ||
+            candidate.entryPath !== appRoot + "/index.html" ||
+            candidate.capabilities.length ||
+            candidate.inputs.some(
+              ({ path }) =>
+                !path.startsWith(appRoot + "/") || path === appRoot + "/app.publish.json",
+            ))
+        )
+          throw new Error("Check App access before opening this app.");
+        if ((typeof opening === "object" ? opening.direct : opening) !== digest)
+          throw new Error("The app changed. Check its access again.");
+        if (typeof opening === "object" && (await activeVersionId()) !== "main")
+          throw new Error("Switch to Main to open this app.");
+        current();
       }
       const clear = () => {
         pending.delete(approvalId);
@@ -846,6 +891,7 @@ export function createLocalOwnerAppPublicationHandler<
         signal: operation.signal,
         digest,
         expectedAuthorityRevision,
+        direct: typeof opening === "object",
         clear,
       });
       operation.signal.addEventListener("abort", clear, { once: true });
@@ -871,6 +917,9 @@ export function createLocalOwnerAppPublicationHandler<
     }
   };
   return Object.assign(handle, {
+    isDirect(signal: AbortSignal, publicationId: string, revision: number) {
+      return direct.get(signal)?.get(publicationId) === revision;
+    },
     /** Hands a preparation to its own caller once, for an upload in place of a local approval. */
     take(approvalId: string, callerKey: string, signal: AbortSignal): Prepared {
       const entry = pending.get(approvalId);

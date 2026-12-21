@@ -675,7 +675,11 @@ async function placeFromLibrary(page: Page, search: string, entry: RegExp): Prom
 
 /** Places the app at this root from the Library and returns its widget on the current canvas. */
 export function placeCanvasApp(page: Page, appRoot: string): Promise<Locator> {
-  return placeFromLibrary(page, appRoot, new RegExp(`^Add (.+), app, ${escapeRegExp(appRoot)}$`));
+  return placeFromLibrary(
+    page,
+    appRoot,
+    new RegExp(`^(?:Add|Open) (.+), app, ${escapeRegExp(appRoot)}(?:, Can use the internet)?$`),
+  );
 }
 
 /** Places a list's table, by its name and its list's name, from the Library on the current canvas. */
