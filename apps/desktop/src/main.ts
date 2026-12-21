@@ -81,6 +81,7 @@ import {
   invalidateDatasetAddresses,
   isDatasetDescriptor,
   unclaimedDatasetFolders,
+  uniqueDatasetPaths,
 } from "./workspaces/datasetAddress";
 import { createChatDispatchNotices } from "./agents/chatDispatchNotices";
 import {
@@ -11031,6 +11032,26 @@ function registerIpcHandlers(): AgentDoors {
     withRendererWorkspaceOperation,
     exactRendererWorkspaceReferences,
     workspaceFileListings,
+    waitingList: async ({ workspace, signal }, visible) => {
+      const remote = collectionsServer(workspace);
+      if (!remote) return;
+      await warmCredentialCache();
+      const generation = credentialCacheGeneration;
+      if (cachedCredentials && !workspaceRemoteMatchesCredentials(remote, cachedCredentials))
+        return;
+      const key = datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId });
+      const origin = cachedCredentials?.relayUrl
+        ? new URL(cachedCredentials.relayUrl).origin
+        : await ownerDatasetCopies.signedOutOrigin(key);
+      if (!origin) return;
+      const paths = await withEngineAdapter(workspace, (adapter) =>
+        uniqueDatasetPaths(adapter, workspace.workspaceId, signal),
+      );
+      if (!paths) return;
+      const show = (path: string) => !isSharedWithMePath(path) && visible(path);
+      const path = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
+      if (generation === credentialCacheGeneration) return path;
+    },
     canUseCachedFileListing: (workspace) =>
       canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId),
     lookupOwnedWorkspaceFilesFor,

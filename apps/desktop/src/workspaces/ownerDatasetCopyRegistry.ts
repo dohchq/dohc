@@ -399,6 +399,27 @@ export function createOwnerDatasetCopyRegistry(options: {
       barrier = barrier.catch(() => undefined).then(() => sweep([], []));
       return barrier;
     },
+    async firstWaitingList(
+      { workspaceId, rootPath }: { workspaceId: string; rootPath: string },
+      key: string,
+      origin: string,
+      paths: ReadonlyMap<string, string | null>,
+      eligible: (path: string) => boolean = () => true,
+    ) {
+      const folder = await realFolder(join(resolve(rootPath), ...COPIES));
+      if (!folder || folder === "missing" || !folder.real || !owns(key)) return;
+      const copies = new Set(await readdir(folder.folder));
+      for (const [datasetId, path] of paths) {
+        if (!path || !eligible(path) || !owns(key)) continue;
+        const name = `${ownerTag(key)}-${hash([resolve(rootPath), workspaceId, datasetId, origin, key]).slice(0, 16)}`;
+        if (!copies.has(name)) continue;
+        const copy = await realFolder(join(folder.folder, name));
+        if (!copy || copy === "missing" || !copy.real) continue;
+        const binding = hash([{ workspaceId, datasetId }, key, origin]);
+        if ((await pendingOfflineWriteKeysInFolder(copy.folder, binding)).length && owns(key))
+          return path;
+      }
+    },
     async pendingOfflineWriteKeysForOtherAccount(nextOwnerKey: string): Promise<Set<string>> {
       await barrier.catch(() => undefined);
       if (!loaded) await load();

@@ -40,9 +40,12 @@ async function parseOfflineWritesFile(filePath: string): Promise<StoredFile | nu
 }
 
 /** Collects valid queued offline Collection write keys stored inside one copy directory. */
-export async function pendingOfflineWriteKeysInFolder(directory: string): Promise<string[]> {
+export async function pendingOfflineWriteKeysInFolder(
+  directory: string,
+  binding?: string,
+): Promise<string[]> {
   const stored = await parseOfflineWritesFile(join(directory, OFFLINE_WRITES_FILE));
-  if (!stored) return [];
+  if (!stored || (binding && stored.binding !== binding)) return [];
   const keys: string[] = [];
   for (const table of Object.values(stored.tables)) {
     for (const write of table.writes) keys.push(write.key);

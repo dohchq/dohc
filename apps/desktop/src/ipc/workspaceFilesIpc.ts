@@ -7,6 +7,7 @@ import { documentPreviews } from "../workspaces/documentPreviews";
 import { MAX_CANVAS_FILE_BYTES } from "../workspaces/workspaceEngineCaptureLimits";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
+import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import type { OperationHandlers } from "./operationTable";
 import type { workspaceFileOperations } from "./workspaceFileOperations";
@@ -91,6 +92,10 @@ export function createWorkspaceFilesIpc<
   workspaceFileListings: Pick<WorkspaceFileListingCache, "list"> &
     Partial<Pick<WorkspaceFileListingCache, "invalidate">>;
   canUseCachedFileListing?: (workspace: Workspace) => boolean;
+  waitingList?: (
+    operation: Operation,
+    visible: (path: string) => boolean,
+  ) => Promise<string | undefined>;
   workspaceFileMutations: WorkspaceFileMutationOwner<Event>;
   listOwnedWorkspaceFilesFor(workspace: Workspace): Promise<WorkspacePathListing>;
   lookupOwnedWorkspaceFilesFor(
@@ -295,6 +300,22 @@ export function createWorkspaceFilesIpc<
                 load: async () => await listOwnedWorkspaceFilesFor(workspace),
               });
       const visibility = await readWorkspaceListingVisibility(workspace);
+      if (input.includeListDelivery && !workspace.shareView && visibility.status === "ready") {
+        const policy = prepareVisibilityPolicy(visibility.rules);
+        const files = new Set(listing.files.map((file) => file.path));
+        const visible = (p: string) =>
+          files.has(p) &&
+          policy(p).visibility === "visible" &&
+          classifyEngineFilePathForRead(p, process.platform).kind === "tracked";
+        const path = await dependencies.waitingList?.(operation, visible);
+        operation.assertCurrent();
+        if (path) {
+          const marked = listing.files.map((file) =>
+            file.path === path ? { ...file, listChangesWaiting: true as const } : file,
+          );
+          return { ...listing, visibility, files: marked };
+        }
+      }
       // registerOperations parses this against the operation's result schema
       // (ListWorkspaceFilesResult); a mature home lists thousands of entries.
       return { ...listing, visibility };

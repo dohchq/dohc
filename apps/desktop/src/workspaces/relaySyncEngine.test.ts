@@ -348,6 +348,16 @@ describe("relaySyncEngine", () => {
       sharingDeclined: [],
     };
 
+    it("keeps a reopened backlog pending until the last push, even without a new edit", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce(more);
+      await sync.start();
+      expect(sync.snapshot().pendingChangeCount).toBeGreaterThan(0);
+      await vi.advanceTimersToNextTimerAsync();
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    });
+
     it("drains until a push leaves nothing behind, and refuses once sync stopped", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();

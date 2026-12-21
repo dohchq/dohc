@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import { DOCUMENT_END } from "./helpers/keys";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,6 +12,9 @@ import { readHistoryMoments } from "./helpers/history";
 import { withEngineDb } from "./helpers/engineDb";
 import { spawnSyncRelay } from "./helpers/syncRelay";
 import {
+  canvasWidget,
+  createCanvas,
+  createCanvasList,
   cleanupDesktopWorkspace,
   closeHomeFile,
   createTempWorkspace,
@@ -301,6 +305,12 @@ test("@two-client two desktops that open a document offline each show the other'
     await typeAtEnd(right.page, " Right offline.");
     await expect.poll(() => disk(first)).toContain("Left offline.");
     await expect.poll(() => disk(second)).toContain("Right offline.");
+    for (const desktop of [left, right]) {
+      const mark = desktop.page.getByTestId("sync-status");
+      await expect(mark).toHaveAttribute("data-state", "sync-failed", { timeout: 60_000 });
+      await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
+      await expect(mark.locator("button")).toHaveAttribute("aria-label", /try sync again/i);
+    }
     relay = await spawnSyncRelay({ dbPath: relayDb, port: relayPort });
 
     const typed = ["Starting together.", "Typed on the left.", "Left offline.", "Right offline."];
@@ -341,6 +351,12 @@ test("@two-client two desktops that open a document offline each show the other'
         .poll(async () => (await syncState(desktop.page, workspaceId)).sync.state)
         .toBe("synced");
       expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
+      await expect(desktop.page.getByTestId("sync-status")).toHaveAccessibleName(
+        /Files synced as of/,
+      );
+      await expect(desktop.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
+        "Live editing unavailable",
+      );
     }
   } finally {
     try {
@@ -352,6 +368,146 @@ test("@two-client two desktops that open a document offline each show the other'
       await cleanupDesktopWorkspace(right, second);
       try {
         if (left) await left.close();
+      } finally {
+        try {
+          await relay?.stop();
+        } finally {
+          await first.cleanup();
+        }
+      }
+    }
+  }
+});
+
+test("@two-client a reopened offline list keeps a rejected value without replacing a newer edit", async () => {
+  test.setTimeout(300_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const workspaceId = "two-desktop-list-delivery";
+  let left: Desktop | null = null;
+  let right: Desktop | null = null;
+  let relay: Relay | null = null;
+  try {
+    relay = await seedSharedWorkspace(workspaceId, first, second);
+    left = await joinWorkspace(first, workspaceId, relay.baseUrl);
+    const stockCanvas = await createCanvas(left.page);
+    const list = await createCanvasList(left.page, "Stock");
+    await createRecord(list, "Lantern");
+    await left.page.keyboard.press("Escape");
+    const names = await fieldCells(list, "Name");
+    await expect(names).toHaveText(["Lantern"]);
+    await expect(left.page.locator(".cv-saving")).toBeEmpty();
+    await expect(left.page.getByTestId("sync-status")).toHaveAccessibleName(/Files synced as of/, {
+      timeout: 60_000,
+    });
+    const address = await left.page.evaluate(async (workspaceId) => {
+      const result = await window.dohcDesktop!.dataset({
+        workspaceId,
+        action: "describe",
+        datasetPath: "Stock/dataset.json",
+      });
+      if (result.kind !== "description" || !result.copy) throw Error("Stock has no server copy");
+      return {
+        workspaceId,
+        datasetId: result.dataset.datasetId,
+        tableId: result.dataset.tables[0]!.tableId,
+      };
+    }, workspaceId);
+    const pending = (page: Page) =>
+      page.evaluate(
+        async (address) =>
+          (await window.dohcDesktop!.readOfflineCollectionWrites(address)).writes.length,
+        address,
+      );
+    right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+    const other = canvasWidget(right.page, "Stock");
+    await expect(other).toContainText("Lantern", { timeout: 60_000 });
+    const { port, dbPath } = relay;
+    await relay.stop();
+    relay = null;
+    await expect(other).toContainText(/Offline .*changes sync when/, { timeout: 60_000 });
+    await expect(list).toContainText(/Offline .*changes sync when/, { timeout: 60_000 });
+    await writeWorkspaceFiles(second, [
+      { path: "Restock.txt", contents: "Confirm order before Friday." },
+    ]);
+    const offline = right.page.getByTestId("sync-status");
+    await expect(offline).toHaveAccessibleName(/try sync again/i, { timeout: 60_000 });
+    await right.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("offline-files.png") });
+    await editCell(list, names.first(), "Left draft");
+    await expect(list).toContainText("1 change queued");
+    await expect.poll(() => pending(left!.page)).toBe(1);
+    // Reopen on another canvas. No mounted Stock widget can tell the shell
+    // about the persisted edit until the person follows the status mark.
+    await createCanvas(left.page);
+    await expect(left.page.locator(".cv-saving")).toBeEmpty();
+    await expect(left.page.getByTestId("sync-status").locator('[data-dot="synced"]')).toHaveCount(
+      0,
+    );
+    await left.close();
+    left = null;
+
+    relay = await spawnSyncRelay({ dbPath, port });
+    await expect(other).toContainText(/saved on this device/i, { timeout: 60_000 });
+    const otherNames = await fieldCells(other, "Name");
+    await editCell(other, otherNames.first(), "Newer value");
+    await expect(other.getByRole("button", { name: "Undo last edit" })).toBeEnabled({
+      timeout: 60_000,
+    });
+    await expect(otherNames).toHaveText(["Newer value"]);
+    left = await launchDesktopApp({ workspace: first });
+    await waitForWorkspaceReady(left.page);
+    await expect(canvasWidget(left.page, "Stock")).toHaveCount(0);
+    await waitForWorkspaceFile(left.page, workspaceId, "Restock.txt");
+    expect(await readFile(join(first.rootPath, "Restock.txt"), "utf8")).toBe(
+      "Confirm order before Friday.",
+    );
+    const mark = left.page.getByTestId("sync-status");
+    await expect(mark).toHaveAccessibleName(/List changes waiting/, { timeout: 60_000 });
+    await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
+    await mark.getByRole("button").click();
+    const reopened = left.page.getByTestId("canvas-file-modal");
+    await expect(reopened).toContainText("Newer value", { timeout: 60_000 });
+    await closeHomeFile(left.page);
+    await expect(mark).toHaveAccessibleName(/Check list changes/, { timeout: 60_000 });
+    await expect(left.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
+      "Live editing unavailable",
+    );
+    await expect(mark.locator('[data-dot="synced"]')).toHaveCount(0);
+    await left.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("list-rejected.png") });
+    await mark.getByRole("button").click();
+    await expect(left.page.getByText(/did not save a change to Stock/).first()).toBeVisible();
+    await left.page.keyboard.press("Escape");
+    await left.page
+      .getByRole("navigation", { name: "Open canvases" })
+      .getByRole("button", { name: stockCanvas, exact: true })
+      .click();
+    // Resolving this refused edit requires an explicit new edit. Nothing
+    // should have retried it against the newer record in the meantime.
+    const stock = canvasWidget(left.page, "Stock");
+    const current = await fieldCells(stock, "Name");
+    await expect(current.first().locator('[data-cell-status="refused"]')).toHaveCount(1);
+    await current.first().click();
+    await left.page.keyboard.press("F2");
+    const editor = stock.locator("[data-cell-editor] input");
+    await expect(editor).toHaveValue("Left draft");
+    await editor.fill("Agreed value");
+    await editor.press("Enter");
+    await expect.poll(() => pending(left!.page)).toBe(0);
+    await expect(otherNames).toHaveText(["Agreed value"], { timeout: 60_000 });
+    await expect(mark).toHaveAccessibleName(/Files synced as of/, { timeout: 60_000 });
+    await left.page
+      .locator(".cv-tools")
+      .screenshot({ path: test.info().outputPath("files-confirmed.png") });
+  } finally {
+    try {
+      await cleanupDesktopWorkspace(right, second);
+    } finally {
+      try {
+        await left?.close();
       } finally {
         try {
           await relay?.stop();

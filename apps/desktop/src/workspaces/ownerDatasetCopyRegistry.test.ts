@@ -11,6 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -118,6 +119,78 @@ async function fixture({ opened = true, workspaces = (rootPath: string) => [root
   return { registry, input, lifetime, record, onLeftover };
 }
 const other = datasetCopyOwnerKey({ serverUrl: "https://account", userId: "other" });
+it("finds only a queued list bound to this home, server and current or signed-out owner", async () => {
+  const { registry, input } = await fixture();
+  await registry.get(input);
+  const { directory, scope, ownerKey, origin } = mocks.open.mock.calls[0]![0];
+  const path = "Stock/dataset.json";
+  const paths = new Map([[input.datasetId, path]]);
+  const check = () => registry.firstWaitingList(input, ownerKey, origin, paths);
+  const save = (binding: string, writes: unknown[]) =>
+    writeFile(
+      join(directory, "offline-writes.json"),
+      JSON.stringify({
+        version: 1,
+        binding,
+        tables: { stock: { hostEpoch: null, writes } },
+      }),
+      { mode: 0o600 },
+    );
+  const binding = createHash("sha256")
+    .update(JSON.stringify([scope, ownerKey, origin]))
+    .digest("hex");
+  const edit = {
+    key: "11111111-1111-4111-8111-111111111111",
+    kind: "create",
+    record: null,
+    operationId: "add",
+    values: {},
+    baseVersion: 0,
+    label: "Add",
+    undo: false,
+  };
+  await save("wrong", [edit]);
+  expect(await check()).toBeUndefined();
+  await save(binding, [edit]);
+  expect(await check()).toBe(path);
+  const next = { ...input, datasetId: "00000000-0000-4000-8000-000000000002" };
+  await registry.get(next);
+  const second = mocks.open.mock.calls[1]![0];
+  const secondBinding = createHash("sha256")
+    .update(JSON.stringify([second.scope, ownerKey, origin]))
+    .digest("hex");
+  await writeFile(
+    join(second.directory, "offline-writes.json"),
+    JSON.stringify({
+      version: 1,
+      binding: secondBinding,
+      tables: { orders: { hostEpoch: null, writes: [edit] } },
+    }),
+    { mode: 0o600 },
+  );
+  const both = new Map(paths).set(next.datasetId, "Orders/dataset.json");
+  expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toBe(
+    "Orders/dataset.json",
+  );
+  expect(
+    await registry.firstWaitingList(input, ownerKey, origin, both, () => false),
+  ).toBeUndefined();
+  expect(
+    await registry.firstWaitingList({ ...input, workspaceId: "another" }, ownerKey, origin, paths),
+  ).toBeUndefined();
+  expect(await registry.firstWaitingList(input, ownerKey, "https://other", paths)).toBeUndefined();
+  expect(await registry.firstWaitingList(input, other, origin, paths)).toBeUndefined();
+  expect(
+    await registry.firstWaitingList(input, ownerKey, origin, new Map([[input.datasetId, null]])),
+  ).toBeUndefined();
+  await registry.credentialsChanged(null);
+  expect(await check()).toBe(path);
+  await save(binding, []);
+  expect(await check()).toBeUndefined();
+  await save(binding, [edit]);
+  await registry.credentialsChanged(other, origin);
+  expect(await check()).toBeUndefined();
+});
 it("keeps an account's copies through a sign-out, and opens them signed out for that account alone", async () => {
   const f = await fixture();
   await f.registry.get(f.input);

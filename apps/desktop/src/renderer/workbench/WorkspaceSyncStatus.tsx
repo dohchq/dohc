@@ -1,14 +1,17 @@
 import { Clock, CloudCheck, CloudOff, TriangleAlert } from "lucide-react";
 import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import { queueHoldsNote } from "../fileViewHost";
+import { unwrittenKeptEdits } from "../shell/liveTryAgain";
 import { formatChatTime } from "../time";
+import type { TableDelivery } from "../transactionalWriteQueue";
 import { usePendingPhase } from "../ui/useShownAfter";
 
 // A pass in flight is syncing, never saving: the files are already on disk.
 const SYNC_LABEL: Record<SyncStatusResult["state"], string> = {
   synced: "Saved on this computer",
   syncing: "Syncing…",
-  "local-changes": "Local changes",
+  "local-changes": "Changes waiting to sync",
   conflict: "Conflict",
   "sync-failed": "Sync failed",
   "not-connected": "Connect server to sync",
@@ -183,14 +186,51 @@ export function titleBarNamesServer(
   );
 }
 
-// A file that couldn't save outranks every state but those that stop sync
-// for the whole workspace, which keep the title bar. A busy server does not
-// stop sync.
+// A failed save needs attention even during a server outage.
 function saveFailedLabel(syncStatus: SyncStatusResult | null, failedSaves: number): string | null {
   if (failedSaves === 0 || syncStatus?.updateRequired) return null;
   if (syncStatus?.state === "conflict") return null;
-  if (syncStatus?.state === "sync-failed" && !syncWaitsOnBusyServer(syncStatus)) return null;
   return `Could not save ${failedSaves} ${failedSaves === 1 ? "file" : "files"}`;
+}
+
+function mark(dot: DotKind, label: string, action?: () => void, detail = label) {
+  return { dot, label, action, detail };
+}
+
+// A file sync pass does not settle the list queue or a live page. Use
+// coarse states here. Individual edits and paths stay in their editors.
+function outstanding(
+  status: SyncStatusResult | null,
+  list: TableDelivery,
+  notices?: () => void,
+  reviewList?: () => void,
+) {
+  if (list === "attention") return mark("attention", "Check list changes", reviewList);
+  if (!status) return;
+  if (
+    status.heldFiles?.length ||
+    status.ownerAdmissionPending?.length ||
+    status.sharingDeclined?.length ||
+    status.fileObservationFailure ||
+    status.historyCaptureFailed
+  )
+    return mark("attention", "Check file changes", notices);
+  if (
+    status.ownerLiveQuarantines?.some((row) => queueHoldsNote(row) || unwrittenKeptEdits(row)) ||
+    status.ownerLiveStopFailures?.length ||
+    status.ownerLivePausedPaths?.length ||
+    status.hasOwnerLiveRefusals
+  )
+    return mark("attention", "Check page changes", notices);
+  if (status.collectionsWaitingForSync) {
+    const reopen = status.collectionsWaitingForSync === "reopen";
+    return mark(reopen ? "attention" : "waiting", "List updates waiting", notices);
+  }
+  if (list === "waiting") return mark("waiting", "List changes waiting", reviewList);
+  if (status.notSentWhileOpen?.length || status.pendingShareWhileOpen?.length)
+    return mark("waiting", "Pages waiting", undefined, "Leave the open pages to sync them.");
+  if (status.ownerPendingShare?.length) return mark("waiting", "Page changes waiting");
+  if (list === "pending") return mark("ring", "Saving list changes…");
 }
 
 // The workspace's save and sync state. An editor's own edits in flight show
@@ -206,6 +246,12 @@ export function WorkspaceSyncStatus({
   onConnectServer,
   onSignInAgain,
   onOpenNotices,
+  onRetrySync,
+  onCheckStatus,
+  listCheck,
+  listDelivery = null,
+  onReviewList,
+  onOpenPage,
 }: {
   syncStatus: SyncStatusResult | null;
   failedSaves: number;
@@ -220,103 +266,82 @@ export function WorkspaceSyncStatus({
   onConnectServer?: () => void;
   onSignInAgain?: () => void;
   onOpenNotices?: () => void;
+  onRetrySync?: () => void;
+  onCheckStatus?: () => void;
+  listCheck?: "checking" | (() => void);
+  listDelivery?: TableDelivery;
+  onReviewList?: () => void;
+  onOpenPage?: (path: string) => void;
 }) {
   const state = syncStatus?.state;
   const saveFailed = saveFailedLabel(syncStatus, failedSaves);
-  const checking = !syncStatus && !ended && !otherAccount && !saveFailed;
+  const checking =
+    !syncStatus && !ended && !otherAccount && !saveFailed && !onCheckStatus && !listDelivery;
   const phase = usePendingPhase(checking);
   const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
-  const syncedAtMs = state === "synced" ? syncStatus?.lastSyncedAtMs : null;
-  const conflictCount = state === "conflict" ? (syncStatus?.conflictCount ?? 0) : 0;
-  // A failed sync names the server when the server is what failed.
-  const busy = syncWaitsOnBusyServer(syncStatus);
-  const stateLabel = ended
-    ? ENDED_LABEL
-    : otherAccount
-      ? OTHER_ACCOUNT_LABEL
-      : state === "sync-failed" && syncNamesServer(syncStatus)
-        ? "Server unreachable"
-        : busy
-          ? SERVER_BUSY_LABEL
-          : notRunning
-            ? NOT_RUNNING_LABEL
-            : syncedAtMs
-              ? "Synced"
-              : state
-                ? SYNC_LABEL[state]
-                : null;
-  const label = stateLabel
-    ? `${stateLabel}${conflictCount > 0 ? ` (${conflictCount})` : ""}`
-    : phase === "stalled"
-      ? UNAVAILABLE_LABEL
-      : CHECKING_LABEL;
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
-  const shownLabel = folderMissing
-    ? FOLDER_MISSING_LABEL
-    : (saveFailed ??
-      (syncStatus?.updateRequired
-        ? UPDATE_REQUIRED_LABEL[syncStatus.updateRequired]
-        : state === "syncing" && syncStatus?.claimingIdentity
-          ? "Setting up sync…"
-          : label));
-  const stateDescription = folderMissing
-    ? FOLDER_MISSING_DESCRIPTION
-    : ended
-      ? ENDED_DESCRIPTION
-      : otherAccount
-        ? OTHER_ACCOUNT_DESCRIPTION
-        : busy
-          ? SERVER_BUSY_DESCRIPTION
-          : notRunning
-            ? NOT_RUNNING_DESCRIPTION
-            : syncedAtMs
-              ? `Synced as of ${formatChatTime(syncedAtMs).label}.`
-              : state
-                ? SYNC_DESCRIPTION[state]
-                : phase === "stalled"
-                  ? UNAVAILABLE_DESCRIPTION
-                  : undefined;
+  const last = syncStatus?.lastSyncedAtMs && formatChatTime(syncStatus.lastSyncedAtMs).label;
+  function delivery() {
+    if (folderMissing)
+      return mark("attention", FOLDER_MISSING_LABEL, undefined, FOLDER_MISSING_DESCRIPTION);
+    if (ended) return mark("off", ENDED_LABEL, undefined, ENDED_DESCRIPTION);
+    if (otherAccount)
+      return mark("attention", OTHER_ACCOUNT_LABEL, undefined, OTHER_ACCOUNT_DESCRIPTION);
+    if (saveFailed) return mark("attention", saveFailed, onOpenNotices);
+    const update = syncStatus?.updateRequired;
+    if (update) return mark("attention", UPDATE_REQUIRED_LABEL[update], onOpenSyncSettings);
+    if (onCheckStatus) return mark("stalled", "Check sync status", onCheckStatus);
+    if (notRunning)
+      return mark("attention", NOT_RUNNING_LABEL, onOpenNotices, NOT_RUNNING_DESCRIPTION);
+    if (!state || state === "synced" || state === "local-changes") {
+      const pending = outstanding(syncStatus, listDelivery, onOpenNotices, onReviewList);
+      if (pending) return pending;
+      if (syncStatus?.syncPause) return mark("off", "Sync paused", onOpenSyncSettings);
+      const pause = syncStatus?.ownerLivePauses?.[0];
+      if (pause) return mark("attention", "Page sharing paused", () => onOpenPage?.(pause.path));
+    }
+    if (!state)
+      return phase === "stalled"
+        ? mark("stalled", UNAVAILABLE_LABEL, undefined, UNAVAILABLE_DESCRIPTION)
+        : mark("waiting", CHECKING_LABEL);
+    if (state === "conflict") {
+      const count = syncStatus?.conflictCount;
+      return mark("attention", count ? `Conflict (${count})` : "Conflict", onOpenConflicts);
+    }
+    if (state === "sync-failed") {
+      if (syncWaitsOnBusyServer(syncStatus))
+        return mark("ring", SERVER_BUSY_LABEL, undefined, SERVER_BUSY_DESCRIPTION);
+      const label = syncNamesServer(syncStatus) ? "Server unreachable" : SYNC_LABEL[state];
+      return mark("attention", label, onRetrySync, `${label}. Try sync again.`);
+    }
+    if (state === "syncing" && syncStatus?.claimingIdentity)
+      return mark("ring", "Setting up sync…");
+    if (state === "synced" && listCheck)
+      return listCheck === "checking"
+        ? mark("ring", CHECKING_LABEL)
+        : mark("stalled", "Check list status", listCheck);
+    if (state === "synced" && last)
+      return mark("synced", "Files synced", undefined, `Files synced as of ${last}.`);
+    const action =
+      state === "not-connected"
+        ? (onConnectServer ?? onOpenSyncSettings)
+        : state === "sign-in-expired"
+          ? (onSignInAgain ?? onOpenSyncSettings)
+          : state === "account-unconfirmed" || state === "update-required"
+            ? onOpenSyncSettings
+            : undefined;
+    return mark(SYNC_DOT[state], SYNC_LABEL[state], action, SYNC_DESCRIPTION[state]);
+  }
+  const { label: shownLabel, detail: summary, dot, action } = delivery();
   const description =
-    (shownLabel === label || folderMissing ? stateDescription : undefined) ?? shownLabel;
-  const dot: DotKind = folderMissing
-    ? "attention"
-    : ended
-      ? "off"
-      : saveFailed || syncStatus?.updateRequired || otherAccount
-        ? "attention"
-        : busy
-          ? "ring"
-          : notRunning
-            ? "attention"
-            : syncedAtMs
-              ? "synced"
-              : state
-                ? SYNC_DOT[state]
-                : phase === "stalled"
-                  ? "stalled"
-                  : "waiting";
-  // A state that needs the person, waits on the person to connect, or has
-  // waited too long says so in words beside the mark.
+    last && dot !== "synced" && state !== "conflict" && !ended && !otherAccount && !folderMissing
+      ? `${summary.replace(/[.…]$/, "")}. Last file sync at ${last}.`
+      : summary;
   const worded =
-    folderMissing || (!ended && (dot === "attention" || dot === "off" || dot === "stalled"));
+    !ended &&
+    (dot === "attention" || dot === "off" || dot === "stalled" || (dot === "waiting" && !checking));
   const labelClass = worded ? "max-[1100px]:sr-only" : "sr-only";
-  // Nothing here fixes an ended membership or another signed-in account.
-  const action =
-    ended || otherAccount || folderMissing
-      ? undefined
-      : saveFailed || notRunning
-        ? onOpenNotices
-        : state === "conflict"
-          ? onOpenConflicts
-          : state === "not-connected"
-            ? (onConnectServer ?? onOpenSyncSettings)
-            : state === "sign-in-expired"
-              ? (onSignInAgain ?? onOpenSyncSettings)
-              : state === "account-unconfirmed" ||
-                  state === "update-required" ||
-                  (state === "sync-failed" && !busy)
-                ? onOpenSyncSettings
-                : undefined;
+
   // Absent means this workspace has nothing to say about live delivery, so
   // the title bar says nothing either. Live editing waits on a server the
   // title bar already names.
@@ -350,6 +375,7 @@ export function WorkspaceSyncStatus({
         {action ? (
           <button
             type="button"
+            aria-label={action === onRetrySync ? `${shownLabel}. Try sync again` : undefined}
             onClick={action}
             className={`titlebar-no-drag flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${worded ? "px-1.5" : "w-5 justify-center"}`}
           >

@@ -36,6 +36,7 @@ export function forgetCollectionsWaitingNoticesForTests(): void {
 // asks main for the sync retry; after a pause main repeats the reopen.
 export function useCollectionsWaitingNotice(input: {
   workspaceId: string;
+  openRequest: number;
   // `undefined` while the status is still loading: unknown, not ended.
   waiting: Waiting | null | undefined;
   paused: boolean;
@@ -180,7 +181,10 @@ export function useCollectionsWaitingNotice(input: {
   }, [reportFailure, retryCloudSync, settle]);
   retryRef.current = retry;
 
+  const lastOpen = useRef(input.openRequest);
   useEffect(() => {
+    const reopened = lastOpen.current !== input.openRequest;
+    lastOpen.current = input.openRequest;
     // A status still loading says nothing. Only a status with no wait ends
     // one, so a remount does not forget what was shown or dismissed.
     if (waiting === undefined) return;
@@ -192,11 +196,11 @@ export function useCollectionsWaitingNotice(input: {
     }
     if (filedRef.current === `${workspaceId}\0${waiting}`) return;
     const shown = shownWaits.get(workspaceId);
-    if (shown?.waiting === waiting && shown.dismissed) return;
+    if (shown?.waiting === waiting && shown.dismissed && !reopened) return;
     const toast = shown?.waiting !== waiting;
     shownWaits.set(workspaceId, { waiting, dismissed: false });
     file(workspaceId, waiting, toast);
-  }, [clear, file, paused, waiting, workspaceId]);
+  }, [clear, file, paused, waiting, workspaceId, input.openRequest]);
 
   const noteDismissed = useCallback(() => {
     const shown = shownWaits.get(workspaceRef.current);
