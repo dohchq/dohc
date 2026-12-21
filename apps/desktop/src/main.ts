@@ -8508,7 +8508,7 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
   const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
   const { files } = await createShareViewFilesForOperation(operation).list(
     { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-    { under: canvas.folder, projectedOnly: true },
+    { under: canvas.folder, projectedOnly: true, includeIcons: false },
   );
   assertCurrent();
   operation.assertCurrent();
@@ -8750,8 +8750,12 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   joinedPages: {
     role: memberRoleOf,
     folderHoldsFile: async (workspaceId, folder) =>
-      (await shareViewFiles.list({ kind: "standalone", workspaceId }, { under: folder })).files
-        .length > 0,
+      (
+        await shareViewFiles.list(
+          { kind: "standalone", workspaceId },
+          { under: folder, includeIcons: false },
+        )
+      ).files.length > 0,
     create: (workspace, path, markdown) =>
       workspaceFileMutations.createShareViewPage(workspace, path, markdown),
   },

@@ -6,7 +6,7 @@ import {
 } from "./workspaceAuthorityOwner";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
-import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
+import { ShareUnavailableError, SharedChannelReadOnlyError } from "@dohc/workspace-contracts/relay";
 import { SHARED_CHANNEL_SYNC_PASS_ROWS } from "./sharedChannels";
 import { deferred } from "../testing/deferred";
 
@@ -157,6 +157,148 @@ describe("desktop shared-channel pass composition", () => {
         relay: expect.objectContaining({ token: "token", baseUrl: "https://relay.test" }),
       }),
     );
+  });
+
+  describe("a chat target's pass", () => {
+    const idle = { fetched: 0, applied: 0, skipped: 0, nextCursor: 0 };
+    const target = { channelId: "channel" } as const;
+    const pulled = (h: ReturnType<typeof harness>) =>
+      h.pull.mock.calls.map(([input]) => input.shareId);
+    // The lane empties once no pass waits or runs.
+    const settled = (h: ReturnType<typeof harness>) =>
+      vi.waitFor(() => expect(h.state.operationLanes.size).toBe(0));
+
+    it("resolves once its own channel has synced, then covers the rotation's rows in their order", async () => {
+      const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 3 }, (_, index) =>
+        joined(`share-${index}`, { access: "read-write" }),
+      );
+      // The harness resolves every target to the first row.
+      const h = harness([live[2]!, ...live.filter((_, index) => index !== 2)]);
+      h.state.sharedChannelSyncCursor = live[0]!.channelWireId;
+      const held = deferred<typeof idle>();
+      const answered: string[] = [];
+      h.pull.mockImplementation(async (input) => {
+        if (input.shareId !== live[2]!.shareId) await held.promise;
+        answered.push(input.shareId);
+        return idle;
+      });
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
+
+      // Every other row waits on the relay, and the target's pass does not wait on them.
+      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
+        live.length - 1,
+      );
+      expect(answered).toEqual([live[2]!.shareId]);
+      expect(h.push.mock.calls[0]?.[0].shareId).toBe(live[2]!.shareId);
+      expect(h.state.sharedChannelSyncCursor).toBe(live[0]!.channelWireId);
+      expect(info).not.toHaveBeenCalled();
+
+      held.resolve(idle);
+      await settled(h);
+      // After the cursor, without the target's channel, wrapping, and no further than the pass's rows.
+      const rotation = [...live.slice(1, 2), ...live.slice(3), live[0]!].slice(
+        0,
+        SHARED_CHANNEL_SYNC_PASS_ROWS,
+      );
+      expect(pulled(h)).toEqual([live[2]!.shareId, ...rotation.map((row) => row.shareId)]);
+      expect(h.state.sharedChannelSyncCursor).toBe(rotation.at(-1)!.channelWireId);
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(
+          `covered ${live.length - 2} of ${live.length} joined channels this pass`,
+        ),
+      );
+      info.mockRestore();
+    });
+
+    it("starts one rotation however many targets are named while it waits or runs", async () => {
+      const h = harness([joined("one"), joined("two"), joined("three")]);
+      const held = deferred<typeof idle>();
+      h.pull.mockImplementation(async (input) =>
+        input.shareId === "one" ? idle : await held.promise,
+      );
+      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      const second = h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      const third = h.rendererPassForChannel();
+      held.resolve(idle);
+      await Promise.all([second, third]);
+      await settled(h);
+      expect(pulled(h)).toEqual(["one", "two", "three", "one", "one"]);
+
+      // A target named once that rotation is done starts the next.
+      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      await settled(h);
+      expect(pulled(h).slice(5)).toEqual(["one", "two", "three"]);
+    });
+
+    it("ends and downgrades the rotation's rows and tells the renderer after it has resolved", async () => {
+      const h = harness([joined("one"), joined("gone"), joined("stale", { access: "read-write" })]);
+      const held = deferred<typeof idle>();
+      h.pull.mockImplementation(async (input) => {
+        if (input.shareId === "one") return idle;
+        await held.promise;
+        if (input.shareId === "gone") throw new ShareUnavailableError();
+        input.onApplied?.();
+        return { ...idle, fetched: 1, applied: 1 };
+      });
+      h.push.mockRejectedValueOnce(new SharedChannelReadOnlyError());
+      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(2);
+      expect(h.notify).not.toHaveBeenCalled();
+      held.resolve(idle);
+      await settled(h);
+      expect(h.workspace.sharedChannels).toEqual([
+        joined("one"),
+        { ...joined("gone"), ended: true },
+        joined("stale", { access: "read-only" }),
+      ]);
+      expect(h.notify).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "workspace",
+        chatChanged: true,
+      });
+      expect(h.project).toHaveBeenCalledOnce();
+    });
+
+    it("starts no rotation for the only row, or after a pass that stopped before its rows", async () => {
+      const alone = harness([joined("one")]);
+      await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
+        0,
+      );
+      expect(alone.state.operationLanes.size).toBe(0);
+      expect(alone.warm).toHaveBeenCalledOnce();
+
+      const h = harness([joined("one"), joined("two")]);
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      h.warm.mockRejectedValueOnce(new Error("keychain locked"));
+      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(2);
+      expect(h.state.operationLanes.size).toBe(0);
+      expect(h.pull).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it("stops the rotation when the workspace closes, and the close waits for it", async () => {
+      const h = harness([joined("one"), joined("two"), joined("three")]);
+      const started = deferred();
+      const held = deferred<typeof idle>();
+      h.pull.mockImplementation(async (input) => {
+        if (input.shareId === "one") return idle;
+        started.resolve();
+        return await held.promise;
+      });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
+      await started.promise;
+      let closed = false;
+      const closing = h.authorities.invalidate("workspace").then(() => {
+        closed = true;
+      });
+      await Promise.resolve();
+      expect(closed).toBe(false);
+      held.resolve({ ...idle, fetched: 1, applied: 1 });
+      await closing;
+      expect(pulled(h)).toEqual(["one", "two"]);
+      expect(h.state.sharedChannelSyncCursor).toBeNull();
+      expect(h.notify).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
   });
 
   it("rechecks a relay-ended row before the pass and syncs it once it resumes", async () => {

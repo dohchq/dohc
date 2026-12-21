@@ -175,6 +175,29 @@ describe("chat", () => {
     expect(read.messages[1]).not.toHaveProperty("authorUserId");
     expect(read.messages[0]).not.toHaveProperty("deletedAtMs");
   });
+
+  it("reads one thread by its id where the host can, and the same thread as the list gives", async () => {
+    const build = () => {
+      const store = new MemoryChatStore();
+      store.addThread({
+        id: "thread-file",
+        linkedFile: { objectId: "object-a", linkedAtMs: 1, pathHint: "notes/a.md" },
+      });
+      store.addMessage({ id: "message-1", threadId: "thread-file" });
+      return store;
+    };
+    const files = { "notes/a.md": "object-a" };
+    const store = build();
+    const host = memoryHost(store, { files, exact: true });
+    expect(await readChat(host, { threadId: "thread-file" })).toEqual(
+      await readChat(memoryHost(build(), { files }), { threadId: "thread-file" }),
+    );
+    expect(store.log).not.toContain("listThreads");
+    expect(await readChat(host, { threadId: "thread-gone" })).toEqual({
+      ok: false,
+      reason: "chat thread not found: thread-gone",
+    });
+  });
 });
 
 describe("show", () => {
@@ -214,5 +237,75 @@ describe("show", () => {
     await expect(showChat(host, { target: "msg_", peek: true })).rejects.toThrow(
       "dohc: ambiguous thread or message prefix 'msg_'",
     );
+  });
+
+  // Each target as a host with no exact reads answers it, through the lists.
+  async function throughLists(target: string) {
+    return await showChat(memoryHost(branchStore(), { writable: false }), { target, peek: true });
+  }
+
+  it.each(["th_plan", "thread-plan", "msg_2", "message-2", "th_note", "msg_note-1"])(
+    "reads %s alone where the host reads by id, and shows what the lists show",
+    async (target) => {
+      const withFile = () => {
+        const store = branchStore();
+        store.addThread({ id: "thread-note", linkedFile: { objectId: "object-a", linkedAtMs: 1 } });
+        store.addMessage({ id: "message-note-1", threadId: "thread-note" });
+        store.addThread({ id: "thread-other", channelId: "channel-trip" });
+        store.addMessage({ id: "message-other-1", threadId: "thread-other" });
+        return store;
+      };
+      const store = withFile();
+      const shown = await showChat(memoryHost(store, { writable: false, exact: true }), {
+        target,
+        peek: true,
+      });
+      expect(shown).toEqual(
+        await showChat(memoryHost(withFile(), { writable: false }), { target, peek: true }),
+      );
+      expect(store.log).not.toContain("listThreads");
+      expect(store.log).not.toContain("listChannelThreads");
+      expect(store.log.filter((call) => call === "listMessages")).toHaveLength(1);
+    },
+  );
+
+  it("still reads the lists for a prefix, a missing id and an id two things share", async () => {
+    const store = branchStore();
+    const host = memoryHost(store, { writable: false, exact: true });
+    const prefix = await showChat(host, { target: "th_pl", peek: true });
+    expect(prefix).toEqual(await throughLists("th_pl"));
+    expect(store.log).toContain("listThreads");
+    await expect(showChat(host, { target: "th_nothing", peek: true })).rejects.toThrow(
+      "dohc: no such thread or message: th_nothing",
+    );
+    await expect(showChat(host, { target: "msg_", peek: true })).rejects.toThrow(
+      "dohc: ambiguous thread or message prefix 'msg_'",
+    );
+    // A thread and a message under one id: neither wins.
+    store.addMessage({ id: "thread-plan", threadId: "thread-plan" });
+    await expect(showChat(host, { target: "thread-plan", peek: true })).rejects.toThrow(
+      "dohc: ambiguous thread or message prefix 'thread-plan': th_plan, thread-plan",
+    );
+  });
+
+  it("shows the group an id names before any thread, and reads no thread by id", async () => {
+    const store = branchStore();
+    store.addThread({ id: "ch_trip", channelId: "channel-trip" });
+    const shown = await showChat(memoryHost(store, { writable: false, exact: true }), {
+      target: "ch_trip",
+      peek: true,
+    });
+    expect(shown).toHaveProperty("stream.group.id", "ch_trip");
+    expect(store.log).not.toContain("getThread");
+  });
+
+  it("never reads by id on a host that hides threads from its lists", async () => {
+    const store = branchStore();
+    const host = memoryHost(store, { writable: false });
+    await showChat(host, { target: "th_plan", peek: true });
+    await showChat(host, { target: "msg_2", peek: true });
+    await readChat(host, { threadId: "thread-plan" });
+    expect(store.log).not.toContain("getThread");
+    expect(store.log).not.toContain("getMessage");
   });
 });

@@ -556,6 +556,39 @@ describe("the handoff to reads", () => {
     expect(records(disk)).toEqual([]);
     stop();
   });
+
+  it("deletes a shown reaction with the earlier saved ones to its message and emoji, and keeps every other", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("react"), SAVED("thread-1"));
+    const { outbox, stop } = launch(disk, server);
+    await ready(outbox);
+    const reactTo = (messageId: string, emoji: string, state: "added" | "removed") =>
+      outbox.enqueue({
+        workspaceId: "ws-1",
+        write: { operation: "react", args: { messageId, emoji, state } },
+        thread: "thread-x",
+      });
+    await reactTo("message-x", "👍", "added");
+    await reactTo("message-y", "👍", "added");
+    // The same emoji as the relay stores it, taken off and put back.
+    await reactTo("message-x", " 👍 ", "removed");
+    await reactTo("message-x", "👍", "added");
+    await reactTo("message-x", "🎉", "added");
+    // Taken off after the newest one a read shows.
+    await reactTo("message-y", "👍", "removed");
+    await vi.waitFor(() => expect(stages(outbox)).toEqual(Array(6).fill("saved")));
+
+    const mine = (emoji: string) =>
+      ({ emoji, authorId: "u-1", authorKind: "human", authorName: "Ice", atMs: 1 }) as const;
+    outbox.handoff(ME, "ws-1", [
+      message("message-x", { reactions: [mine("👍")] }),
+      message("message-y", { reactions: [mine("👍")] }),
+    ]);
+    await vi.waitFor(() => expect(records(disk)).toEqual([5, 6]));
+    expect(outbox.state().records.map((entry) => entry.sequence)).toEqual([5, 6]);
+    stop();
+  });
 });
 
 describe("account isolation", () => {

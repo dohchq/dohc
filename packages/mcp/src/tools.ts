@@ -821,8 +821,13 @@ function pathMatchesQuery(
   return caseSensitive ? path.includes(query) : path.toLowerCase().includes(query.toLowerCase());
 }
 
-function fixedStringIndexes(line: string, query: string, caseSensitive: boolean): number[] {
-  const indexes: number[] = [];
+// Each match is found as the caller asks for it, so a search that has its
+// results stops looking, however many more a long line holds.
+function* fixedStringIndexes(
+  line: string,
+  query: string,
+  caseSensitive: boolean,
+): Generator<number, void> {
   const haystack = caseSensitive ? line : line.toLowerCase();
   const needle = caseSensitive ? query : query.toLowerCase();
   for (
@@ -830,21 +835,20 @@ function fixedStringIndexes(line: string, query: string, caseSensitive: boolean)
     index !== -1;
     index = haystack.indexOf(needle, index + Math.max(1, needle.length))
   ) {
-    indexes.push(index);
+    yield index;
   }
-  return indexes;
 }
 
-function regexIndexes(line: string, regex: RegExp): number[] {
-  const indexes: number[] = [];
+function* regexIndexes(line: string, regex: RegExp): Generator<number, void> {
   regex.lastIndex = 0;
   for (;;) {
     const match = regex.exec(line);
     if (!match) break;
-    indexes.push(match.index);
-    if (match[0].length === 0) regex.lastIndex += 1;
+    // Kept across the yield: testing a path resets the same regex.
+    const next = match[0].length === 0 ? regex.lastIndex + 1 : regex.lastIndex;
+    yield match.index;
+    regex.lastIndex = next;
   }
-  return indexes;
 }
 
 function previewLine(line: string, matchIndex: number): string {
@@ -921,7 +925,13 @@ export async function searchWorkspaceFiles(
     return true;
   }
 
-  async function searchFile(absolute: string, relativePath: string): Promise<boolean> {
+  // `size` is the file's own, from its lstat. A path search reads nothing of
+  // the file and passes none.
+  async function searchFile(
+    absolute: string,
+    relativePath: string,
+    size: number | null,
+  ): Promise<boolean> {
     // Secret floor: never search protected files — neither their
     // contents nor a path hit that would carry a preview. The skip is
     // reported honestly instead of silently vanishing.
@@ -932,7 +942,6 @@ export async function searchWorkspaceFiles(
       });
       return true;
     }
-    const info = await stat(absolute);
     const mediaType = mediaTypeForPath(relativePath) ?? "application/octet-stream";
 
     if (mode !== "content" && pathMatchesQuery(relativePath, args.query, caseSensitive, regex)) {
@@ -941,9 +950,9 @@ export async function searchWorkspaceFiles(
       }
     }
 
-    if (mode === "path") return true;
-    if (info.size > maxFileBytes) {
-      skipped.push({ path: relativePath, reason: `file exceeds maxFileBytes (${info.size})` });
+    if (mode === "path" || size === null) return true;
+    if (size > maxFileBytes) {
+      skipped.push({ path: relativePath, reason: `file exceeds maxFileBytes (${size})` });
       return true;
     }
 
@@ -990,7 +999,7 @@ export async function searchWorkspaceFiles(
       return true;
     }
     if (info.isSymbolicLink()) return true;
-    if (info.isFile()) return searchFile(absolute, prefix);
+    if (info.isFile()) return searchFile(absolute, prefix, info.size);
     if (!info.isDirectory()) {
       skipped.push({ path: prefix || ".", reason: "not a file or directory" });
       return true;
@@ -1006,7 +1015,14 @@ export async function searchWorkspaceFiles(
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
       if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
-      if (!(await walk(child, rel))) return false;
+      // A path search reads only a file's name, and its directory entry says
+      // it is a regular file. Every other entry, and one whose type the file
+      // system leaves out, is checked itself.
+      const more =
+        mode === "path" && dirent.isFile()
+          ? await searchFile(child, rel, null)
+          : await walk(child, rel);
+      if (!more) return false;
     }
     return true;
   }

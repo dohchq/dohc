@@ -72,6 +72,8 @@ import {
   cliMessageId,
   cliThreadId,
   exactChannel,
+  findThread,
+  findThreadOrMessage,
   FILES_GROUP,
   groupForCli,
   listChannelThreads,
@@ -87,7 +89,6 @@ import {
   resolveChannel,
   resolveMessageInThread,
   resolveThread,
-  resolveThreadOrMessage,
   showChat,
   threadCounts,
   type ChatsHost,
@@ -1206,8 +1207,7 @@ async function readReplyThread(
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "thread-not-found") throw error;
   }
-  const threadId = resolveThread(input, await loadThreads(chats, await loadChannels(chats))).thread
-    .id;
+  const threadId = (await findThread(chats, await loadChannels(chats), input)).thread.id;
   const messages = await context.store.listMessages({ workspaceId: context.workspaceId, threadId });
   return { threadId, messages };
 }
@@ -1520,6 +1520,8 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",
+    // The workspace's own store hides no thread from its lists.
+    exact: context.store,
   };
 }
 
@@ -2312,19 +2314,11 @@ async function makeLink(
       return made("chat", { kind: "chat", channelId: channel.engine.id });
     }
     case "thread": {
-      const thread = resolveThread(
-        target.thread,
-        await loadThreads(chats, await loadChannels(chats)),
-      );
+      const thread = await findThread(chats, await loadChannels(chats), target.thread);
       return made("thread", { kind: "thread", threadId: thread.thread.id });
     }
     case "message": {
-      const threads = await loadThreads(chats, await loadChannels(chats));
-      const found = resolveThreadOrMessage(
-        target.message,
-        threads,
-        await loadMessagesByThread(chats, threads),
-      );
+      const found = await findThreadOrMessage(chats, await loadChannels(chats), target.message);
       if (!found.rootMessage) throw new CliCommandError(`no such message: ${target.message}`);
       return made("message", { kind: "message", messageId: found.rootMessage.id });
     }
@@ -4637,9 +4631,7 @@ async function dispatchWorkspace(
     }
 
     case "react": {
-      const threads = await loadThreads(chats, channels);
-      const messagesByThread = await loadMessagesByThread(chats, threads);
-      const target = resolveThreadOrMessage(request.args.message, threads, messagesByThread);
+      const target = await findThreadOrMessage(chats, channels, request.args.message);
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
@@ -4666,9 +4658,7 @@ async function dispatchWorkspace(
       // workspace that never synced, or another share view, has none.
       if ((context.readOnly && !context.joined) || !context.members)
         throw new CliCommandError("Delete messages in a workspace that syncs, or one you joined.");
-      const threads = await loadThreads(chats, channels);
-      const messagesByThread = await loadMessagesByThread(chats, threads);
-      const target = resolveThreadOrMessage(request.args.message, threads, messagesByThread);
+      const target = await findThreadOrMessage(chats, channels, request.args.message);
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
@@ -5003,7 +4993,7 @@ async function watchMessages(
       channelId = group.engine.id;
     }
     if (request.args.thread !== undefined)
-      threadId = resolveThread(request.args.thread, await loadThreads(chats, channels)).thread.id;
+      threadId = (await findThread(chats, channels, request.args.thread)).thread.id;
   }
   const empty = { messages: [], cursor: request.args.cursor ?? encode([]) };
   const seenIds = new Set(seen.map(([, messageId]) => messageId));
