@@ -153,7 +153,8 @@ impl Fixture {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while self.read(|db| {
             db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM link_pending) OR EXISTS(SELECT 1 FROM link_gc)",
+                "SELECT EXISTS(SELECT 1 FROM link_pending) OR EXISTS(SELECT 1 FROM link_gc) \
+                 OR EXISTS(SELECT 1 FROM link_index_state WHERE seed_phase<>'ready')",
                 [],
                 |row| row.get::<_, bool>(0),
             )
@@ -177,8 +178,8 @@ impl Fixture {
     }
 
     /// Every row of every stored table, once the link index has caught up.
-    /// It indexes captured text on its own thread and clock, so its rows can
-    /// change after a capture with no command in between.
+    /// It indexes a new store, and then each capture, on its own thread and
+    /// clock, so its rows can change with no command in between.
     fn durable(&self) -> Durable {
         self.wait_for_the_link_index();
         self.read(|db| {
