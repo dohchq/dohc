@@ -301,7 +301,14 @@
     & button {justify-content:flex-start;padding:10px;gap:12px;border-radius:11px;color:var(--cv-muted)}
     & button[aria-pressed=true]{color:var(--cv-ink);background:var(--cv-hover);font-weight:620}
     & button:last-child {margin-top:12px}
-    &::after {content:"";flex:none;margin-top:auto;height:88px;border-radius:12px;background:72% 50%/cover url("../../../../site/public/library.png");image-rendering:pixelated}
+    &::after {
+      content:"";flex:none;margin-top:auto;height:88px;border-radius:12px;
+      background:
+        url("../../../../site/public/cam-covers.png") center / auto 88% no-repeat,
+        url("../../../../site/public/inline-six.png") center / auto 88% no-repeat,
+        url("../../../../site/public/bench.png") center 75% / auto 146% no-repeat;
+      image-rendering:pixelated;
+    }
   }
   & .cv-add-results {
     display:grid;align-content:start;grid-template-columns:repeat(auto-fill,minmax(min(182px,100%),1fr));
