@@ -4422,14 +4422,11 @@ async fn offer_unrecorded_after_release_with_offer_cursor(
         .await
         .unwrap_or(NarrowReleaseLookup::FallbackToSeed);
 
-        match narrow {
-            NarrowReleaseLookup::Paths(paths) => {
-                if paths.is_empty() || files.offer_retire_candidates(paths).await.is_ok() {
-                    offer_seen.store(generation, Ordering::Release);
-                }
-                return woke;
+        if let NarrowReleaseLookup::Paths(paths) = narrow {
+            if paths.is_empty() || files.offer_retire_candidates(paths).await.is_ok() {
+                offer_seen.store(generation, Ordering::Release);
             }
-            NarrowReleaseLookup::FallbackToSeed => {}
+            return woke;
         }
     }
 

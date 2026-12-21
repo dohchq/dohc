@@ -22,8 +22,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use crate::DocKey;
 use crate::error::CollabError;
+use crate::DocKey;
 
 /// Maximum number of recent session lease releases retained per scoped
 /// workspace before readers must fall back to a full workspace seed check.

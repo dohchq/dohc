@@ -418,9 +418,11 @@ impl ObservationWalker {
             if token.is_cancelled() {
                 return Ok(false);
             }
-            match root_folder.probe_relative(path) {
-                RelativeProbe::File { facts, .. } if !facts.hard_linked => {}
-                _ => return self.observe(root, token),
+            if !matches!(
+                root_folder.probe_relative(path),
+                RelativeProbe::File { facts, .. } if !facts.hard_linked
+            ) {
+                return self.observe(root, token);
             }
         }
 
@@ -1730,12 +1732,21 @@ mod tests {
     fn scoped_observation_preserves_racy_visibility_policy_and_multi_spelling_groups() {
         let f = Fixture::new();
         f.write("notes/a.md", "a1");
-        f.write(".dohc/visibility.toml", "default = \"private\"\n");
+        // Fixture caps reads at 4 bytes; keep policy within the cap so it enters `state.racy`.
+        f.write(".dohc/visibility.toml", "a=1\n");
         f.scan(&f.cursor());
-        // `.dohc/visibility.toml` is freshly written -> in `state.racy`.
+        assert!(
+            f.feed
+                .state
+                .lock()
+                .unwrap()
+                .racy
+                .contains_key(".dohc/visibility.toml"),
+            "freshly written .dohc/visibility.toml should be tracked in state.racy"
+        );
         let full_before = f.feed.full_observation_count();
         let cursor = f.cursor();
-        f.write("notes/a.md", "a2-edit");
+        f.write("notes/a.md", "a2!");
         assert!(
             f.scanner
                 .observe_paths(

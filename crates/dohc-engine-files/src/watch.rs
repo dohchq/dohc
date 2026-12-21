@@ -736,14 +736,18 @@ fn classify_event_burst(
     if event.need_rescan() || event.paths.is_empty() || !root.is_absolute() {
         return WatchBurst::Full;
     }
-    match event.kind {
+    let escalates_kind = matches!(
+        event.kind,
         EventKind::Any
-        | EventKind::Other
-        | EventKind::Create(CreateKind::Folder)
-        | EventKind::Remove(RemoveKind::Folder) => return WatchBurst::Full,
-        #[cfg(target_os = "linux")]
-        EventKind::Modify(ModifyKind::Name(_)) => return WatchBurst::Full,
-        _ => {}
+            | EventKind::Other
+            | EventKind::Create(CreateKind::Folder)
+            | EventKind::Remove(RemoveKind::Folder)
+    );
+    #[cfg(target_os = "linux")]
+    let escalates_kind =
+        escalates_kind || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+    if escalates_kind {
+        return WatchBurst::Full;
     }
     let mut paths = BTreeSet::new();
     for path in &event.paths {
@@ -994,7 +998,7 @@ fn watcher_thread(
             && !unavailable.load(Ordering::Acquire)
         {
             watched_root = WatchedRoot::bind(&root);
-            attempt_reattach(&mut watcher, &root, unavailable, &*dirty);
+            attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
             state.record_burst_kind(&WatchBurst::Full);
         }
         if overflow_pending.swap(false, Ordering::AcqRel)
@@ -1018,7 +1022,7 @@ fn watcher_thread(
             if !unavailable.load(Ordering::Acquire) && !watched_root.still_bound(&root) {
                 state.disruptions.fetch_add(1, Ordering::AcqRel);
                 watched_root = WatchedRoot::bind(&root);
-                attempt_reattach(&mut watcher, &root, unavailable, &*dirty);
+                attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
                 state.record_burst_kind(&WatchBurst::Full);
             }
         }
