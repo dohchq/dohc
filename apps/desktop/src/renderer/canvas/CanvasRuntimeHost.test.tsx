@@ -2604,6 +2604,82 @@ describe("CanvasRuntimeHost", () => {
       );
     },
   );
+  it("offers no Undo run to a Room, or from an earlier Notice's Undo, while History is paused", async () => {
+    let status: SyncStatusResult = SYNCED;
+    const planUndoAgentRun = vi.fn(() => new Promise(() => undefined));
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      planUndoAgentRun,
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+    await waitFor(() => expect(runtime?.undoAgentRun).toBeDefined());
+    // A Notice keeps the opener it was given.
+    const open = runtime!.undoAgentRun!;
+
+    status = { ...SYNCED, historyCaptureFailed: true, engineStoreRefused: null };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(runtime!.undoAgentRun).toBeUndefined());
+    act(() => open({ agentRunId: "run-1", agentName: "Nova" }));
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    expect(screen.queryByTestId("agent-run-undo-dialog")).toBeNull();
+    expect(planUndoAgentRun).not.toHaveBeenCalled();
+
+    // Once History records again, Undo run opens.
+    status = SYNCED;
+    act(() => emitActivity([]));
+    await waitFor(() => expect(runtime!.undoAgentRun).toBeDefined());
+    act(() => runtime!.undoAgentRun!({ agentRunId: "run-1", agentName: "Nova" }));
+    await screen.findByTestId("agent-run-undo-dialog");
+  });
+  it("keeps Undo off the Notice of an Undo run confirmed after History pauses", async () => {
+    let status: SyncStatusResult = SYNCED;
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      planUndoAgentRun: vi.fn(async () => ({
+        agentRunId: "run-1",
+        agentName: "Nova",
+        planToken: "plan-token-1",
+        truncated: false,
+        scannedChanges: 1,
+        restorable: [
+          {
+            objectId: "obj-plan",
+            path: "notes/plan.md",
+            earliestMomentId: "m-1",
+            latestMomentId: "m-1",
+            momentCount: 1,
+            action: "restore" as const,
+          },
+        ],
+        skipped: [],
+      })),
+      undoAgentRun: vi.fn(async () => ({
+        agentRunId: "run-1",
+        correlationId: "restore-agent-run-1",
+        truncated: false,
+        restored: [{ path: "notes/plan.md", restored: "text" as const, restoredMomentId: "r-1" }],
+        skipped: [],
+        failed: [],
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(runtime?.undoAgentRun).toBeDefined());
+    act(() => runtime!.undoAgentRun!({ agentRunId: "run-1", agentName: "Nova" }));
+    const dialog = await screen.findByTestId("agent-run-undo-dialog");
+    const confirm = await within(dialog).findByTestId("agent-run-undo-confirm");
+
+    status = { ...SYNCED, historyCaptureFailed: true, engineStoreRefused: null };
+    act(() => emitActivity([]));
+    await waitFor(() => expect(runtime!.undoAgentRun).toBeUndefined());
+    fireEvent.click(confirm);
+    const notice = await screen.findByTestId("workspace-shell-notice");
+    await waitFor(() => expect(notice.textContent).toContain("Undid 1 file."));
+    expect(within(notice).queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(api.undoAgentRun).toHaveBeenCalledTimes(1);
+  });
   it.each([
     ["can't record", { historyRecordingUnavailable: true }],
     ["has paused", { historyCaptureFailed: true }],

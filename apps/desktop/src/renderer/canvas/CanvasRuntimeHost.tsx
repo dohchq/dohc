@@ -176,7 +176,8 @@ export interface CanvasRuntimeHandle {
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget) => void;
   openToEditFor: (path: string) => (() => void) | undefined;
-  undoAgentRun: (target: { agentRunId: string; agentName: string | null }) => void;
+  // Absent while History can't undo, as History offers none then.
+  undoAgentRun: ((target: { agentRunId: string; agentName: string | null }) => void) | undefined;
   registerDesk: (desk: CanvasDeskCallbacks | null) => void;
   manageWorkspaces: () => void;
 }
@@ -872,7 +873,12 @@ export function CanvasRuntimeHost(props: {
 
   // Undo run, opened from a Room's Run details, from History, or from the
   // Notice an undo left, to put that undo back. It lives here so the Notice's
-  // Undo still works after the Room closes.
+  // Undo still works after the Room closes. None of them opens it while
+  // History can't record, since History may be missing changes the undo
+  // would need.
+  const historyCanUndo = !isHistoryPaused(syncStatus) && !syncStatus?.engineStoreRefused;
+  const historyCanUndoRef = useRef(historyCanUndo);
+  historyCanUndoRef.current = historyCanUndo;
   const [agentRunUndo, setAgentRunUndo] = useState<{
     agentRunId: string;
     agentName: string | null;
@@ -880,7 +886,7 @@ export function CanvasRuntimeHost(props: {
   } | null>(null);
   const undoAgentRun = useCallback(
     (target: { agentRunId: string; agentName: string | null; kind?: AgentRunUndoKind }) => {
-      if (!stoppedRef.current) setAgentRunUndo(target);
+      if (!stoppedRef.current && historyCanUndoRef.current) setAgentRunUndo(target);
     },
     [stoppedRef],
   );
@@ -896,9 +902,6 @@ export function CanvasRuntimeHost(props: {
     (agentRunId: string, agentName: string | null) => undoAgentRun({ agentRunId, agentName }),
     [undoAgentRun],
   );
-  // History offers no undo while it can't record, since it may be missing
-  // changes the undo would need.
-  const historyCanUndo = !isHistoryPaused(syncStatus) && !syncStatus?.engineStoreRefused;
 
   // Lineage gate + version rounds (CLI / MCP version switches).
   const beginLineageOperation = useCallback(async () => {
@@ -1359,7 +1362,7 @@ export function CanvasRuntimeHost(props: {
           });
       },
       openToEditFor,
-      undoAgentRun,
+      undoAgentRun: historyCanUndo ? undoAgentRun : undefined,
       registerDesk,
       manageWorkspaces,
     }),
@@ -1381,6 +1384,7 @@ export function CanvasRuntimeHost(props: {
       openRebuildEngineStore,
       openNoticeTarget,
       openToEditFor,
+      historyCanUndo,
       undoAgentRun,
       registerDesk,
       manageWorkspaces,
@@ -1623,8 +1627,11 @@ export function CanvasRuntimeHost(props: {
           onBeforeRestore={beginLineageOperation}
           onRestored={onWorkspaceStateChanged}
           onSuccessNotice={notices.showSuccess}
-          onUndoRestore={undoRestoreBatch}
-          onReopen={() => undoAgentRun(agentRunUndo)}
+          // While History is paused it offers no undo, so neither do this
+          // dialog's Undo and Try again.
+          {...(historyCanUndo
+            ? { onUndoRestore: undoRestoreBatch, onReopen: () => undoAgentRun(agentRunUndo) }
+            : {})}
           onError={(fallback, error, retry, identity) =>
             notices.reportError(fallback, error, retry, undefined, identity)
           }
