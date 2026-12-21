@@ -3,7 +3,12 @@ import { afterEach, expect, it } from "vitest";
 import { closeTestStorages, testStorage } from "../testing";
 import type { StorageContext } from "./context";
 import { SyncRelayQuotaExceededError } from "./errors";
-import { stageFilePartsInTransaction, verifyFilePartsInTransaction } from "./fileParts";
+import {
+  FilePartsError,
+  type FileParts,
+  stageFilePartsInTransaction,
+  verifyFilePartsInTransaction,
+} from "./fileParts";
 import { workspaceUsageBytes } from "./workspaces";
 
 afterEach(closeTestStorages);
@@ -22,9 +27,9 @@ async function fixture(blobGraceMs = 100, workspaceQuotaBytes?: number) {
     storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 0 });
   const put = (content: Buffer, workspaceId = "w") =>
     storage.putBlob({ workspaceId, sha256: sha256Hex(content), content, createdAtMs: 1 });
-  const stage = (input: ReturnType<typeof file>, at = 100) =>
+  const stage = (input: FileParts, at = 100) =>
     storage.tx(() => stageFilePartsInTransaction(storage.db, "w", input, at));
-  const verify = (input: ReturnType<typeof file>) =>
+  const verify = (input: FileParts) =>
     storage.tx(() => verifyFilePartsInTransaction(storage.db, "w", input));
   const collect = (nowMs: number) => storage.collectUnreferencedBlobs("w", { nowMs });
   return { storage, put, stage, verify, collect };
@@ -45,6 +50,7 @@ it("inventory alone lets parts expire, staging renews grace only until the new d
   expect(stage(input)).toEqual([]);
   const changes = () => storage.db.prepare("SELECT total_changes() AS n").get()?.n;
   const before = changes();
+  stage(input, 100);
   stage(input, 99);
   expect(changes()).toBe(before);
   expect((await collect(199)).removed).toBe(0);
@@ -126,6 +132,28 @@ it("refuses damaged rows instead of asking for an upload that cannot repair them
   expect((await collect(101)).removed).toBe(2);
 });
 
+it("rejects a valid stored part in a slot of the wrong size before renewing anything", async () => {
+  const { put, stage, verify, collect } = await fixture();
+  const input = file(block, tail);
+  put(block);
+  put(tail);
+  const wrongSize = { ...input, byteLength: input.byteLength + 1 };
+  for (const check of [stage, verify])
+    expect(() => check(wrongSize)).toThrow(expect.objectContaining({ reason: "invalid" }));
+  expect((await collect(101)).removed).toBe(2);
+});
+
+it("reports invalid coordinates consistently", async () => {
+  const { storage, stage } = await fixture();
+  const input = file(block, tail);
+  const invalid = expect.objectContaining({ name: "FilePartsError", reason: "invalid" });
+  for (const at of [-1, 1.5, NaN]) expect(() => stage(input, at)).toThrow(invalid);
+  expect(() => storage.tx(() => verifyFilePartsInTransaction(storage.db, "", input))).toThrow(
+    invalid,
+  );
+  expect(() => stage(JSON.parse("null"))).toThrow(FilePartsError);
+});
+
 it("rejects inconsistent geometry and unbounded work before refreshing any part", async () => {
   const { stage, verify, collect, put } = await fixture();
   const input = file(block, tail);
@@ -147,7 +175,6 @@ it("rejects inconsistent geometry and unbounded work before refreshing any part"
     /65 parts.*64 parts/,
   );
   expect(() => stage({ ...input, byteLength: 67108865 })).toThrow(/67108865 bytes.*67108864 bytes/);
-  expect(() => stage(input, -1)).toThrow();
   expect((await collect(101)).removed).toBe(1);
 });
 

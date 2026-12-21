@@ -8,26 +8,34 @@ import type { SqliteDb } from "./types";
 const PART_BYTES = 1024 * 1024;
 const MAX_PARTS = 64;
 
-type FileParts = {
+export type FileParts = {
   readonly sha256: string;
   readonly byteLength: number;
   readonly partSha256s: readonly string[];
 };
 
-class FilePartsError extends Error {
+export class FilePartsError extends Error {
   constructor(
     readonly reason: "invalid" | "missing" | "corrupt",
     message: string,
   ) {
     super(message);
+    this.name = "FilePartsError";
   }
 }
 
 function inspectParts(db: SqliteDb, workspaceId: string, input: FileParts) {
   if (!db.isTransaction) throw new Error("File parts require a relay transaction");
-  parseWorkspaceId(workspaceId);
+  try {
+    parseWorkspaceId(workspaceId);
+  } catch {
+    throw new FilePartsError("invalid", "Invalid file workspace");
+  }
+  if (!input || typeof input !== "object") throw new FilePartsError("invalid", "Invalid file");
   const { sha256, byteLength, partSha256s } = input;
-  if (!Number.isSafeInteger(byteLength) || byteLength <= PART_BYTES)
+  if (!Number.isSafeInteger(byteLength))
+    throw new FilePartsError("invalid", "File length must be a safe integer in bytes");
+  if (byteLength <= PART_BYTES)
     throw new FilePartsError("invalid", "A multipart file requires at least two parts");
   if (byteLength > MAX_PARTS * PART_BYTES)
     throw new FilePartsError(
