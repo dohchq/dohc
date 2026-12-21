@@ -832,7 +832,20 @@ describe("file-chat share filter", () => {
     const writes = [
       ["chat.thread.create", JSON.stringify({ ...JSON.parse(threadCreate()), threadId: "new" })],
       ["chat.message.append", message("thread-in")],
-      ["chat.reaction.set", message("thread-in")],
+      [
+        "chat.reaction.set",
+        JSON.stringify({
+          reactionId: "r-1",
+          messageId: "m-1",
+          threadId: "thread-in",
+          emoji: "✅",
+          authorId: "user-a",
+          authorKind: "human",
+          authorDisplayName: "A",
+          state: "added",
+          atMs: 13,
+        }),
+      ],
     ] as const;
     for (const access of ["comment", "edit"] as const) {
       const pinned: ShareSelector = { ...share(access), versionId: "v1" };
