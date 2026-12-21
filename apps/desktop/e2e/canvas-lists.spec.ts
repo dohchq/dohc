@@ -369,6 +369,9 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await settings(stock.nth(1), "Table", "menuitemradio");
     await expect(await fieldCells(stock.nth(1), "Name")).toHaveText(["Blue shirt", "Red shirt"]);
     await expect(page.locator(".cv-saving")).toBeEmpty();
+    // Compare the two tables from the same view even when Undo pans to the restored one.
+    await button(page, "Fit to canvas").click();
+    await expect(stock.nth(0)).toBeInViewport({ ratio: 1 });
     const before = await stock.nth(0).boundingBox();
 
     await settings(stock.nth(0), "Remove from canvas");
@@ -384,7 +387,8 @@ test("canvas Undo brings back a removed table beside another table of the same l
     );
     const restored = stock.nth(kept);
     await expect(await fieldCells(restored, "Name")).toHaveText(["Blue shirt"]);
-    expect(await restored.boundingBox()).toEqual(before);
+    await button(page, "Fit to canvas").click();
+    await expect.poll(() => restored.boundingBox()).toEqual(before);
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await page.screenshot({ path: info.outputPath("undo.png") });
 
