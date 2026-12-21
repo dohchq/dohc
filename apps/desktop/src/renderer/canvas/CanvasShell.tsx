@@ -114,7 +114,7 @@ import {
   useCollectionWritesBlockingAdmission,
 } from "../collections/recordFieldWrites";
 import { useCanvasListChanges } from "./canvasListChanges";
-import { CanvasLive, openStandaloneApp } from "./CanvasLive";
+import { CanvasLive, type OpenAppRequest } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
 import { addAnswerToRoom, CanvasRoom, EarlierChats, initializeRoomAgent } from "./CanvasRoom";
@@ -943,7 +943,7 @@ function Desk({
     const inUse = active && target.canvas === id ? appKey(target.canvas, active) : null;
     setRunning((before) => startView(before, target, limit, inUse));
   }
-  const [openingApp, setOpeningApp] = useState<{ key: string; root: string }>();
+  const [openingApp, setOpeningApp] = useState<OpenAppRequest>();
   const openRequest = useRef(0);
   // App access can take over before the Library has even resolved the widget reference.
   const cancelAppOpen = useCallback(() => {
@@ -979,14 +979,26 @@ function Desk({
     if (!direct) return;
     const request = ++openRequest.current;
     const active = () => live.current && request === openRequest.current;
-    setOpeningApp({ key, root });
-    void openStandaloneApp(workspaceId, root, active)
-      .catch((error) => {
-        if (active()) report("Could not open this version. Check App access.", error, null);
-      })
-      .finally(() => {
-        if (active()) setOpeningApp(undefined);
-      });
+    let consumed = false;
+    setOpeningApp({
+      key,
+      root,
+      consume(start) {
+        if (consumed || !active()) return;
+        consumed = true;
+        if (!start) {
+          setOpeningApp(undefined);
+          return;
+        }
+        void start(active)
+          .catch((error) => {
+            if (active()) report("Could not open this version. Check App access.", error, null);
+          })
+          .finally(() => {
+            if (active()) setOpeningApp(undefined);
+          });
+      },
+    });
   }
   // A widget's file rereads once the lookup says where the file is now, and
   // only while the file is still there, so a widget whose file moved shows
@@ -2516,7 +2528,8 @@ function Desk({
                 return (
                   <CanvasLive
                     ctx={contextForCard}
-                    openingApp={openingApp?.key === key}
+                    openingApp={openingApp?.key === key ? openingApp : undefined}
+                    openRequest={openRequest}
                     cancelAppOpen={cancelAppOpen}
                     placement={p}
                     expanded={expanded === p.id}

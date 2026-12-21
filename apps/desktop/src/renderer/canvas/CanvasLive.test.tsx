@@ -131,7 +131,7 @@ it("stops an Open request on earlier decisions, list access, repairs or a retire
   expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
 });
 
-it("offers the location choice in Apps and on a placed app before approval", async () => {
+it("keeps list storage recovery on the placed app that needs it, out of Apps discovery", async () => {
   const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
   const refusal = { kind: "unclaimed", words: "Choose a computer." } as const;
   let kept = false;
@@ -156,7 +156,8 @@ it("offers the location choice in Apps and on a placed app before approval", asy
     </WorkspaceSessionProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Apps" }));
-  expect(await screen.findByRole("button", { name: "Use this computer" })).toBeTruthy();
+  await screen.findByText(/No apps|No matches|No results/i);
+  expect(screen.queryByRole("button", { name: "Use this computer" })).toBeNull();
   const placement: Placement = {
     id: "slot",
     source: { kind: "app", path: "orders" },

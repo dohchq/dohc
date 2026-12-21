@@ -30,6 +30,7 @@ type OpenRequest = {
   colorScheme: "light" | "dark";
   canvasPlacementId: string;
   visitor?: "signedOut" | "a" | "b";
+  sessionDigest?: string;
 };
 type AppViewRequest =
   | OpenRequest
@@ -44,7 +45,9 @@ type AppViewResult =
       partition: string;
       liveReload: boolean;
       visitors: boolean;
+      temporary?: boolean;
     }
+  | { kind: "temporary"; viewId: string; digest: string }
   | { kind: "unapproved"; viewId: string }
   | { kind: "liveReload"; viewId: string; on: boolean }
   | { kind: "closed"; viewId: string }
@@ -451,6 +454,36 @@ describe("an owner app in its Widget", () => {
     expect(
       await screen.findByText("Access ended. Choose what this app can use to open it again."),
     ).toBeTruthy();
+  });
+
+  it("uses an inspected page only for the explicit click and forgets it on retirement", async () => {
+    const digest = "d".repeat(64);
+    approved = false;
+    appView.mockImplementationOnce(async (request) => ({
+      kind: "temporary",
+      viewId: (request as OpenRequest).viewId,
+      digest,
+    }));
+    appView.mockImplementationOnce(async (request) => ({
+      ...opened(request as OpenRequest),
+      temporary: true,
+    }));
+    render(<Page />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open app" }));
+    await openedView();
+    emit({ viewId: viewIdOf(), kind: "download-blocked", filename: "test.txt" });
+    expect(notices.report.mock.calls.at(-1)?.[0].action).toBeUndefined();
+    emit({ viewId: viewIdOf(), kind: "approval-ended" });
+    await screen.findByText("Choose what this app can use before it opens.");
+    const requests = appView.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.action === "open");
+    expect(requests.map((request) => request.sessionDigest)).toEqual([
+      undefined,
+      digest,
+      undefined,
+    ]);
+    expect(screen.queryByTestId("app-view-webview")).toBeNull();
   });
 
   it("opens a newer approved revision without review when the old approval ends", async () => {

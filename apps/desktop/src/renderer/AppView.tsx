@@ -1,7 +1,11 @@
 import { AppWindow, RefreshCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { APP_VIEW_LIMIT, type AppViewVisitor } from "../ipc/bridgeContract";
-import { KEEPABLE_COLLECTIONS_REFUSALS, readCollectionsRefusal } from "../ipc/errorWords";
+import {
+  readAppInspectionError,
+  KEEPABLE_COLLECTIONS_REFUSALS,
+  readCollectionsRefusal,
+} from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { openLinkExternally } from "./linkActivation";
@@ -59,8 +63,10 @@ function focusWentNowhere(): boolean {
   );
 }
 
+type SessionOpen = { digest: string; current: () => boolean };
 type ViewState =
   | { status: "checking" }
+  | { status: "temporary"; digest: string }
   // `ended`: this view had opened the app, so its approval ended since.
   | { status: "unapproved"; ended: boolean }
   // `launch` keys the webview, so each launch gets a new guest. `visitors`: the app can run as a share link's visitor.
@@ -72,6 +78,7 @@ type ViewState =
       liveReload: boolean;
       autoUpdate: boolean;
       visitors: boolean;
+      temporary?: boolean;
     }
   | { status: "failed"; message: string; canKeep?: boolean };
 
@@ -90,6 +97,7 @@ export function useAppView(options: {
   visible: boolean;
   focused: boolean;
   canvasPlacementId: string;
+  openRequest?: { current: number } | undefined;
   agentId?: string;
   approvals: number;
   holdFocus: boolean;
@@ -171,86 +179,107 @@ export function useAppView(options: {
     [failureId],
   );
 
-  const launch = useCallback(async () => {
-    if (!alive.current) return;
-    const mine = ++request.current;
-    const { workspaceId, appRoot, versionId, notices } = latest.current;
-    const openAgentId = latest.current.agentId;
-    sentAgent.current = openAgentId;
-    const current = () =>
-      alive.current &&
-      mine === request.current &&
-      latest.current.workspaceId === workspaceId &&
-      latest.current.appRoot === appRoot &&
-      latest.current.versionId === versionId;
-    sessionEnded.current = false;
-    setState({ status: "checking" });
-    setLoading(false);
-    setPainted(false);
-    setFramed(false);
-    setEnded(false);
-    setLiveReload(false);
-    setLiveIssue(null);
-    try {
-      const result = await bridge().appView({
-        action: "open",
-        workspaceId,
-        appRoot,
-        versionId,
-        viewId,
-        colorScheme: readColorScheme(),
-        canvasPlacementId: latest.current.canvasPlacementId,
-        ...(openAgentId && { agentId: openAgentId }),
-        ...(visitorRef.current && { visitor: visitorRef.current }),
-      });
-      if (!current()) return;
-      if (result.kind === "unapproved" && result.viewId === viewId) {
+  const launch = useCallback(
+    async (session?: SessionOpen) => {
+      if (!alive.current) return;
+      const mine = ++request.current;
+      const { workspaceId, appRoot, versionId, notices } = latest.current;
+      const openAgentId = latest.current.agentId;
+      sentAgent.current = openAgentId;
+      const current = () =>
+        alive.current &&
+        mine === request.current &&
+        latest.current.workspaceId === workspaceId &&
+        latest.current.appRoot === appRoot &&
+        latest.current.versionId === versionId;
+      sessionEnded.current = false;
+      setState({ status: "checking" });
+      setLoading(false);
+      setPainted(false);
+      setFramed(false);
+      setEnded(false);
+      setLiveReload(false);
+      setLiveIssue(null);
+      try {
+        const result = await bridge().appView({
+          action: "open",
+          workspaceId,
+          appRoot,
+          versionId,
+          viewId,
+          colorScheme: readColorScheme(),
+          canvasPlacementId: latest.current.canvasPlacementId,
+          ...(session
+            ? { sessionDigest: session.digest }
+            : openAgentId && { agentId: openAgentId }),
+          ...(visitorRef.current && { visitor: visitorRef.current }),
+        });
+        if (!current()) return;
+        if (
+          session &&
+          (!session.current() || !latest.current.visible || latest.current.holdFocus)
+        ) {
+          void launchRef.current();
+          return;
+        }
+        if (result.kind === "temporary" && result.viewId === viewId) {
+          notices?.clear(failureId);
+          setState({ status: "temporary", digest: result.digest });
+          return;
+        }
+        if (result.kind === "unapproved" && result.viewId === viewId) {
+          notices?.clear(failureId);
+          setState({ status: "unapproved", ended: opened.current });
+          return;
+        }
+        if (result.kind !== "opened" || result.viewId !== viewId || !localLaunchUrl(result.url))
+          throw new Error(APP_OPEN_FAILED);
+        opened.current = !result.temporary;
         notices?.clear(failureId);
-        setState({ status: "unapproved", ended: opened.current });
-        return;
+        notices?.clear(sessionId);
+        if (!result.visitors) setVisitor((visitorRef.current = undefined));
+        setPublicationId(result.temporary ? null : result.publicationId);
+        setLoading(true);
+        setState({
+          status: "open",
+          url: result.url,
+          partition: result.partition,
+          launch: ++launches.current,
+          liveReload: result.liveReload,
+          autoUpdate: result.autoUpdate === true,
+          visitors: result.visitors,
+          temporary: result.temporary === true,
+        });
+        if (!result.temporary && latest.current.agentId !== openAgentId) {
+          sentAgent.current = latest.current.agentId;
+          void bridge()
+            .appView({
+              action: "agent",
+              workspaceId,
+              viewId,
+              agentId: latest.current.agentId ?? null,
+            })
+            .catch(() => undefined);
+        }
+      } catch (error) {
+        if (!current()) return;
+        const refusal = readCollectionsRefusal(error);
+        if (refusal) {
+          if (!KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind))
+            return fail(refusal.words, error);
+          notices?.clear(failureId);
+          setState({ status: "failed", message: refusal.words, canKeep: true });
+          return;
+        }
+        const detail = ipcErrorMessage(error, "");
+        fail(
+          readAppInspectionError(error) ?? (detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED),
+          error,
+        );
       }
-      if (result.kind !== "opened" || result.viewId !== viewId || !localLaunchUrl(result.url))
-        throw new Error(APP_OPEN_FAILED);
-      opened.current = true;
-      notices?.clear(failureId);
-      notices?.clear(sessionId);
-      if (!result.visitors) setVisitor((visitorRef.current = undefined));
-      setPublicationId(result.publicationId);
-      setLoading(true);
-      setState({
-        status: "open",
-        url: result.url,
-        partition: result.partition,
-        launch: ++launches.current,
-        liveReload: result.liveReload,
-        autoUpdate: result.autoUpdate === true,
-        visitors: result.visitors,
-      });
-      if (latest.current.agentId !== openAgentId) {
-        sentAgent.current = latest.current.agentId;
-        void bridge()
-          .appView({
-            action: "agent",
-            workspaceId,
-            viewId,
-            agentId: latest.current.agentId ?? null,
-          })
-          .catch(() => undefined);
-      }
-    } catch (error) {
-      if (!current()) return;
-      const refusal = readCollectionsRefusal(error);
-      if (refusal) {
-        if (!KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind))
-          return fail(refusal.words, error);
-        notices?.clear(failureId);
-        setState({ status: "failed", message: refusal.words, canKeep: true });
-        return;
-      }
-      const detail = ipcErrorMessage(error, "");
-      fail(detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED, error);
-    }
-  }, [fail, failureId, sessionId, viewId]);
+    },
+    [fail, failureId, sessionId, viewId],
+  );
   const launchRef = useRef(launch);
   launchRef.current = launch;
 
@@ -372,8 +401,11 @@ export function useAppView(options: {
         notices?.clear(downloadId);
         setLoading(false);
         const wasOpen = stateRef.current.status === "open";
-        setState({ status: "unapproved", ended: true });
-        if (wasOpen && latest.current.visible && approvalsSeen.current === latest.current.approvals)
+        setState({ status: "unapproved", ended: opened.current });
+        if (
+          !opened.current ||
+          (wasOpen && latest.current.visible && approvalsSeen.current === latest.current.approvals)
+        )
           void launchRef.current();
       } else if (event.kind === "session-ended") {
         // Never tear down a page the person is using. A hidden one opens again when it shows.
@@ -390,6 +422,14 @@ export function useAppView(options: {
           action: { label: "Reload", run: () => void launchRef.current(), ends: true },
         });
       } else if (event.kind === "download-blocked") {
+        if (stateRef.current.status === "open" && stateRef.current.temporary) {
+          notices?.report({
+            identity: downloadId,
+            message: "Apps in dohc cannot save files.",
+            retry: null,
+          });
+          return;
+        }
         notices?.report({
           identity: downloadId,
           title: `dohc did not download ${event.filename}`,
@@ -461,7 +501,7 @@ export function useAppView(options: {
 
   useEffect(() => {
     if (!enabled || state.status !== "open") return;
-    if (sentAgent.current === options.agentId) return;
+    if (state.temporary || sentAgent.current === options.agentId) return;
     sentAgent.current = options.agentId;
     void bridge()
       .appView({
@@ -578,6 +618,14 @@ export function useAppView(options: {
     attach,
     reload,
     relaunch: () => void launch(),
+    openSession: async (current?: () => boolean) => {
+      const request = options.openRequest?.current;
+      if (state.status !== "temporary" || (current && !current())) return;
+      await launch({
+        digest: state.digest,
+        current: current ?? (() => request === latest.current.openRequest?.current),
+      });
+    },
     applyUpdate: () => {
       const mine = request.current;
       const { workspaceId, reportError } = latest.current;
@@ -626,6 +674,13 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
       </EmptyState>
     );
   }
+  if (state.status === "temporary")
+    return (
+      <EmptyState icon={AppWindow} title="Open for this session">
+        <p>This app can use the internet. Open it again after you restart dohc.</p>
+        <PrimaryButton onClick={() => void view.openSession()}>Open app</PrimaryButton>
+      </EmptyState>
+    );
   if (state.status === "unapproved") {
     return (
       <EmptyState

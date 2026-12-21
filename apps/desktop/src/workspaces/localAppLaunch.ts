@@ -285,6 +285,8 @@ export async function createLocalAppLaunchHost(options: {
   lifetime: AbortSignal;
   /** A received build can reach only its own broker. Its grant must still hold on every handoff. */
   isolated?: boolean;
+  /** Recheck a temporary page before each handoff, including browser refresh. */
+  checkOnHandoff?: boolean;
   // Counts the days finished since the last count; a work summary read answers after it.
   countWorkSummary?: () => Promise<void> | undefined;
 }): Promise<LocalAppLaunchHost> {
@@ -670,7 +672,7 @@ export async function createLocalAppLaunchHost(options: {
                 return reply(response, 404);
               current();
               handoffDigest = null;
-              if (options.isolated) {
+              if (options.isolated || options.checkOnHandoff) {
                 await options.backend.checkBrowserPublication!(
                   publicationId,
                   authorityRevision,
@@ -803,7 +805,7 @@ export async function createLocalAppLaunchHost(options: {
             pending++;
             admitted = true;
             if (url.pathname === "/resume") {
-              if (options.isolated)
+              if (options.isolated || options.checkOnHandoff)
                 await options.backend.checkBrowserPublication!(
                   publicationId,
                   authorityRevision,
@@ -1184,6 +1186,7 @@ export async function createLocalAppLaunchHost(options: {
                       !requestSignal.aborted &&
                       !(error instanceof LocalAppUnavailableError) &&
                       (options.isolated ||
+                        options.checkOnHandoff ||
                         !(error instanceof DOMException && error.name === "TimeoutError"))
                     ) {
                       ended.abort("needs-approval");
