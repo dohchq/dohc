@@ -5,7 +5,7 @@ description: Work in a local-first dohc workspace through MCP or the CLI. Use fo
 
 # Working in dohc
 
-Keep the desktop app open for writes, Collections, apps, chat and Versions. Check role and live sync with `dohc_workspace_status` or `dohc workspace status`. A Personal app is private to you in a joined workspace. Folder names say nothing about ownership.
+Keep the desktop app open for writes, Collections, apps, chat and Versions.
 
 Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
@@ -29,6 +29,8 @@ With `dohc_dataset` or `dohc dataset <verb> '<JSON>'`, use `descriptorPath` for 
 Read [automations](references/automations.md) before editing `automations.yaml` or connecting webhooks. List existing automations and check the host. Only create incoming webhooks in a synced workspace you own. List before retrying.
 
 ## Build and publish
+
+A Personal app is private to you in a joined workspace. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
 
 Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 
