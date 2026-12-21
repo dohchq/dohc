@@ -1207,7 +1207,7 @@ async function canvasRoom(f: Fixture) {
   const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
   fromComputer(f, WS_A, [
     chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
-    chatThreadCreate("thread-room", ROOM),
+    chatThreadCreate("thread-room", ROOM, { lane: "chat" }),
   ]);
   const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
   const roomChat = async () => ids((await ok(await read())) as ChatPage);
@@ -1255,6 +1255,48 @@ describe("a personal agent in a canvas Room", () => {
     expect(await roomChat()).toEqual(["shared", "private"]);
     fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
     expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
+  });
+
+  it("pages its person's messages alone once the share ends, one to a page, with no cursor at anyone else's", async () => {
+    const f = await fixture();
+    const { agent, send, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("first", "thread-room", "before")]);
+    const { shareId, roomShareId } = await shareCanvas();
+    await ok(
+      await send(BEN, `/sync/shares/${roomShareId}/log`, {
+        originId: "ben-computer",
+        ops: sequenced(
+          ["ben-1", "ben-2", "ben-3"].map((id) =>
+            chatMessageAppend(id, "thread-room", id, { authorUserId: BEN, authorDisplayName: "Ben" }),
+          ),
+        ),
+      }),
+    );
+    fromComputer(f, WS_A, [ownerSays("last", "thread-room", "during")]);
+    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+    const others = new Set(
+      logOf(f, WS_A)
+        .filter((row) => payloadOf(row).authorUserId === BEN)
+        .map((row) => row.relaySeq),
+    );
+    expect(others.size).toBe(3);
+
+    const pages: unknown[][] = [];
+    let before: number | null | undefined;
+    do {
+      const page = (await ok(
+        await tool(f, agent, "chat", {
+          workspaceId: WS_A,
+          channelWireId: ROOM,
+          limit: 1,
+          ...(before === undefined ? {} : { before }),
+        }),
+      )) as ChatPage;
+      pages.push(ids(page));
+      before = page.olderCursor;
+      expect(before !== null && others.has(before)).toBe(false);
+    } while (before !== null && pages.length < 10);
+    expect(pages).toEqual([["last"], ["first"]]);
   });
 
   it("counts a share of a file in the canvas and a link left on a share of it, but not another canvas's share", async () => {

@@ -1603,6 +1603,7 @@ export interface SyncRelayStorage {
   fetchChatMessages(input: {
     workspaceId: string;
     channelWireId: string;
+    authorUserId?: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;

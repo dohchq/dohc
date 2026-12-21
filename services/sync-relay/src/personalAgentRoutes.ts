@@ -430,15 +430,13 @@ export function createPersonalAgentToolRoutes(input: {
     };
   }
 
-  // The messages of a page whose thread `kept` keeps, and when `onlyBy` names
-  // an account only that account's, as many as fit in an answer that also
-  // holds `frame`. One check per thread on the page.
+  // The messages of a page whose thread `kept` keeps, as many as fit in an
+  // answer that also holds `frame`. One check per thread on the page.
   function fittedPage(
     reach: PersonalReach,
     page: ReturnType<SyncRelayStorage["fetchChatMessages"]>,
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
-    onlyBy?: string,
   ): { messages: LinkChatMessage[]; olderCursor: number | null } {
     const messages: LinkChatMessage[] = [];
     let olderCursor = page.hasMore ? page.nextCursor : null;
@@ -455,7 +453,7 @@ export function createPersonalAgentToolRoutes(input: {
     const keeps = new Map<string, boolean>();
     for (const row of page.rows) {
       const read = chatMessage(row);
-      if (!read || (onlyBy !== undefined && read.message.authorUserId !== onlyBy)) continue;
+      if (!read) continue;
       const { threadId } = read.message;
       if (!keeps.has(threadId)) keeps.set(threadId, kept(threadId));
       if (!keeps.get(threadId)) continue;
@@ -489,7 +487,12 @@ export function createPersonalAgentToolRoutes(input: {
     // person's messages there.
     const room = storage.roomSharing(workspaceId, channelWireId);
     if (room === "shared") throw notFound();
-    const page = storage.fetchChatMessages({ workspaceId, channelWireId, ...request });
+    const page = storage.fetchChatMessages({
+      workspaceId,
+      channelWireId,
+      ...request,
+      ...(room === "private" ? { authorUserId: authority.ownerUserId } : {}),
+    });
     // A thread is the channel's only when its first create names the channel
     // and no file, as a share link reads it.
     const { messages, olderCursor } = fittedPage(
@@ -497,7 +500,6 @@ export function createPersonalAgentToolRoutes(input: {
       page,
       { workspaceId, channelWireId },
       (threadId) => storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
-      room === "private" ? authority.ownerUserId : undefined,
     );
     return jsonResponse({ ok: true, workspaceId, channelWireId, messages, olderCursor });
   }
