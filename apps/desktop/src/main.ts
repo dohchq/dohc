@@ -8198,6 +8198,7 @@ function shareViewChatPush(
 
 // A received canvas's Room, under its own chat grant: the view's own posts
 // go first, then the Room comes in. Null when the relay doesn't confirm it.
+// A post that fails to send stays queued and never stops the Room coming in.
 async function syncLinkedRoom(
   workspace: RegistryEntry & { attachmentId?: symbol },
   relay: { baseUrl: string; token: string },
@@ -8216,7 +8217,11 @@ async function syncLinkedRoom(
     relay,
   });
   const channel = { shareId: room.roomShareId, channelWireId: room.channelWireId };
-  if (room.access === "read-write") await client.pushSharedChannel(channel);
+  if (room.access === "read-write")
+    // A view that has never posted has nothing to send, and the engine refuses the push.
+    await client
+      .pushSharedChannel(channel)
+      .catch((error: unknown) => console.error("[desktop] received Room push:", error));
   if ((await client.pullSharedChannel(channel)).applied > 0) {
     signalChatWrite(workspace.workspaceId);
     notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
@@ -8241,11 +8246,23 @@ async function withReceivedRelay<Result>(
   });
 }
 
+// A path share's comments and its canvas's Room are separate lanes. Each
+// sends on its own, and one failing never holds back the other.
+async function sendViewPosts(
+  workspace: RegistryEntry & { attachmentId?: symbol },
+  relay: { baseUrl: string; token: string },
+): Promise<void> {
+  const failed = (
+    await Promise.allSettled([
+      shareViewChatPush(workspace, relay),
+      syncLinkedRoom(workspace, relay),
+    ])
+  ).find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
-  withReceivedRelay<unknown>(
-    workspaceId,
-    (workspace, relay) => shareViewChatPush(workspace, relay) ?? syncLinkedRoom(workspace, relay),
-  );
+  withReceivedRelay<unknown>(workspaceId, sendViewPosts);
 
 // The write gate's question, asked on each write without holding the workspace.
 async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
@@ -9645,8 +9662,8 @@ function createShareViewFilesForOperation(operation: DesktopWorkspaceOperation):
           rootPath: target.rootPath,
           ...(target.attachmentId ? { attachmentId: target.attachmentId } : {}),
         };
-        await (shareViewChatPush(workspace, relay) ?? syncLinkedRoom(workspace, relay)).catch(
-          (error: unknown) => console.error("[desktop] joined workspace chat push:", error),
+        await sendViewPosts(workspace, relay).catch((error: unknown) =>
+          console.error("[desktop] joined workspace chat push:", error),
         );
       }
       return pulled;

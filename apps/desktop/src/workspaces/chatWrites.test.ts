@@ -751,6 +751,22 @@ describe("chat writes", () => {
       },
     );
 
+    it("keeps a member at View even where the relay names a read-write Room", async () => {
+      const test = member("view");
+      test.room.now = {
+        roomShareId: "room-share",
+        fileShareId: "canvas-share",
+        ownerWorkspaceId: `share-source:v1:${"a".repeat(64)}`,
+        channelWireId: "wire",
+        granterUserId: "owner",
+        recipientUserId: "user-1",
+        access: "read-write",
+        grant: { grantId: "room-grant", generation: 1 },
+      };
+      await expect(test.writeEach.send()).rejects.toThrow();
+      expectNothingWritten(test);
+    });
+
     it("refuses a post in General", async () => {
       const test = member("comment");
       test.store.getChannelWireId.mockResolvedValue("channel_wire_general_v1");

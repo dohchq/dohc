@@ -1,4 +1,5 @@
 import type { AgentModel } from "../agents/agentToolCatalog";
+import { othersAuthorName } from "../workspaces/shareAuthorName";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { createJoinedGroup, type JoinedGroupInput } from "../workspaces/joinedGroupCreate";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -345,8 +346,10 @@ export function registerChatsIpcHandlers<
   >(scope: Pick<ChatScope, "kind" | "workspace">, record: Record): Record {
     if (scope.kind !== "share" || record.authorKind !== "human") return record;
     if (record.presentation?.self === true) return { ...record, authorDisplayName: "You" };
-    const viewer = scope.workspace.shareView?.recipientUserId;
-    if (viewer === undefined || record.authorUserId !== viewer) return record;
+    const view = scope.workspace.shareView;
+    const viewer = view?.recipientUserId;
+    if (viewer === undefined || record.authorUserId !== viewer)
+      return view ? { ...record, authorDisplayName: othersAuthorName(record, view) } : record;
     const mine = ownActorPresentation(localInstallationId(), currentCredentials());
     return {
       ...record,

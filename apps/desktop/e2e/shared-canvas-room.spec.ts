@@ -122,6 +122,10 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     });
     const room = (on: Page) => canvasWidget(on, "Room");
     await expect(room(page)).toContainText("Kickoff: bring the float.", { timeout: 60_000 });
+    // The owner has no profile name, so their post was written as "You". Here it's theirs.
+    const kickoffAuthor = room(page).getByTestId("chats-lane-message-author").first();
+    await expect(kickoffAuthor).toBeVisible();
+    await expect(kickoffAuthor).not.toHaveText(/^You$/);
     await room(page).getByTestId("chats-lane-composer").fill("Two more boxes are coming.");
     await room(page).getByTestId("chats-lane-composer").press("Enter");
     await expect(room(page)).toContainText("Two more boxes are coming.");
@@ -155,9 +159,16 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     });
     await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 60_000 });
     await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible();
+    // A post at Edit reaches the owner's Room too.
+    await room(page).getByTestId("chats-lane-composer").fill("The till is set up.");
+    await room(page).getByTestId("chats-lane-composer").press("Enter");
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await expect(ownerRoom).toContainText("The till is set up.", { timeout: 60_000 });
     await shoot(page, "shared-room-edit-existing");
 
     // At View the Room stays readable and takes no post.
+    await shareTab.click({ button: "right" });
+    await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
     await setLevel("view", "Can view");
     await expect
       .poll(
