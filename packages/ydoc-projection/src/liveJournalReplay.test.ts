@@ -502,7 +502,7 @@ it("reads a cut again from nothing when it began from a replay and may leave non
   }
 });
 
-it("answers for the bytes it was asked with, whatever its caller's timing does between cuts", () => {
+it("answers for the bytes it was asked with, whatever its caller's timing does when it is written", () => {
   const note = notes["a first-format note"](7);
   const journal = journalOf(note);
   const editor = editorOf(note, 8);
@@ -521,27 +521,47 @@ it("answers for the bytes it was asked with, whatever its caller's timing does b
   const from = Y.encodeStateVector(stray);
   stray.getMap("meta").set("noSuchKey", 1);
   const bad = journal.input(Y.encodeStateAsUpdate(stray, from));
-  const expected = fresh({ ...bad, candidate: Uint8Array.from(bad.candidate) });
+  const expected = fresh(bad);
   expect(expected).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
-  // A timing object that changes the candidate's bytes whenever it is written.
-  let written = 0;
-  const timing = {
-    set replayMs(_: number) {
+  // A caller's own copy of the inputs, and a timing object that changes every byte of them
+  // whenever it is written.
+  const asked = () => {
+    const mine = {
+      ...bad,
+      checkpoint: Uint8Array.from(bad.checkpoint),
+      suffix: bad.suffix.map((row) => Uint8Array.from(row)),
+      candidate: Uint8Array.from(bad.candidate),
+    };
+    let written = 0;
+    const spoil = () => {
       written += 1;
-      bad.candidate.fill(0);
-    },
-    set projectionMs(_: number) {
-      written += 1;
-      bad.candidate.fill(0);
-    },
+      for (const bytes of [mine.checkpoint, ...mine.suffix, mine.candidate]) bytes.fill(0);
+    };
+    const timing = {
+      set replayMs(_: number) {
+        spoil();
+      },
+      set projectionMs(_: number) {
+        spoil();
+      },
+    };
+    return { mine, timing, written: () => written };
   };
-  const keeping = createLiveMarkdownJournalValidator(policy, false, timing, replays);
+  // With a kept replay, it is written once every cut has read the bytes: the cut that began
+  // from the replay, the cut read from nothing, and the cut that tells where the refusal began.
+  const warm = asked();
   const cuts = replays.cuts;
-  expect(keeping(bad)).toEqual(expected);
-  // It was written once every cut had read the candidate: the one that began from the replay,
-  // and the one that answered.
+  expect(
+    createLiveMarkdownJournalValidator(policy, false, warm.timing, replays)(warm.mine),
+  ).toEqual(expected);
   expect(replays.cuts).toBe(cuts + 2);
-  expect(written).toBeGreaterThan(0);
+  expect(warm.written()).toBeGreaterThan(0);
+  // With none it is the same: nothing is written before the refusal is traced.
+  const cold = asked();
+  expect(createLiveMarkdownJournalValidator(policy, false, cold.timing)(cold.mine)).toEqual(
+    expected,
+  );
+  expect(cold.written()).toBeGreaterThan(0);
   for (const doc of [stray, editor.page, note]) doc.destroy();
 });
 

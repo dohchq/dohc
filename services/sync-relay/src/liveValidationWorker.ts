@@ -76,6 +76,8 @@ process.on("message", (message) => {
     )(projectionInput);
   } catch (error) {
     // A validator failure is no verdict on the edit: the relay tries it again and names the failure.
+    // This answer does not say what is kept, so nothing is.
+    replays.clear();
     send({ kind: "failed", errorClass: error instanceof Error ? error.name : typeof error });
     return;
   }

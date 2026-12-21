@@ -3972,7 +3972,6 @@ export class JournalReplays {
   readonly #offered = new WeakMap<object, OfferedReplay>();
   /** The accepted cuts that began from a kept replay, whether or not they leave one. */
   readonly #resumed = new WeakSet<object>();
-  #tookLast = false;
   #cuts = 0;
   #resumedCuts = 0;
 
@@ -3982,11 +3981,6 @@ export class JournalReplays {
   }
   get resumedCuts(): number {
     return this.#resumedCuts;
-  }
-
-  /** Whether the last cut that looked for a kept replay began from one. */
-  get resumedLast(): boolean {
-    return this.#tookLast;
   }
 
   /** A replay is kept for at most this many bytes of inputs and structs of its document. */
@@ -4012,7 +4006,6 @@ export class JournalReplays {
    */
   take(snapshot: InputSnapshot, policy: OrderedLiveUpdateCutPolicy): KeptReplay | undefined {
     this.#cuts += 1;
-    this.#tookLast = false;
     const kept = this.#kept;
     if (kept === undefined) return undefined;
     this.#kept = undefined;
@@ -4023,7 +4016,6 @@ export class JournalReplays {
       kept.bytes.every((bytes, index) => bytesEqual(bytes, snapshot.entries[index]!.bytes))
     ) {
       this.#resumedCuts += 1;
-      this.#tookLast = true;
       return kept;
     }
     kept.document.destroy();
@@ -4133,10 +4125,11 @@ export function validateJournalCutForProjection(
       bodySequence,
       keeping,
     ) as JournalCutForProjectionResult;
+  const resumedBefore = keeping.resumedCuts;
   const first = read();
-  // A cut that began from a kept replay may only accept. The replay is gone by now, so reading
-  // again reads every input from nothing.
-  if (first.kind === "accepted" || !keeping.resumedLast) return first;
+  // A cut that began from a kept replay may only accept. Beginning from it took the replay out
+  // of the store, so reading again reads every input from nothing.
+  if (first.kind === "accepted" || keeping.resumedCuts === resumedBefore) return first;
   return read();
 }
 

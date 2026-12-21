@@ -578,8 +578,7 @@ function journalValidator(
   /**
    * One attempt at a cut. With `keeping`, a cut that began from a kept replay and came to
    * anything but accepted is attempted again from nothing, and that attempt answers. `timing`
-   * is the caller's own, so it is written only once the answer is settled: nothing of the
-   * caller's runs between the two attempts, and both read the same bytes.
+   * is this validator's own record, never its caller's.
    */
   function validateAttempt(
     input: LiveMarkdownJournalInput,
@@ -588,27 +587,18 @@ function journalValidator(
     timing?: LiveMarkdownJournalTiming,
     keeping?: JournalReplays,
   ): Attempt {
-    let times: LiveMarkdownJournalTiming = {};
+    let resumed = false;
+    let attempt: Attempt | undefined;
     try {
-      let resumed = false;
-      let attempt: Attempt | undefined;
-      try {
-        attempt = attemptOnce(input, includeEvidence, prefixes, timing && times, keeping, () => {
-          resumed = true;
-        });
-      } catch (error) {
-        if (!resumed) throw error;
-      }
-      if (attempt !== undefined && (!resumed || attempt.kind === "accepted")) return attempt;
-      keeping!.clear();
-      times = {};
-      return attemptOnce(input, includeEvidence, prefixes, timing && times, keeping, () => {});
-    } finally {
-      if (timing) {
-        if (times.replayMs !== undefined) timing.replayMs = times.replayMs;
-        if (times.projectionMs !== undefined) timing.projectionMs = times.projectionMs;
-      }
+      attempt = attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {
+        resumed = true;
+      });
+    } catch (error) {
+      if (!resumed) throw error;
     }
+    if (attempt !== undefined && (!resumed || attempt.kind === "accepted")) return attempt;
+    keeping!.clear();
+    return attemptOnce(input, includeEvidence, prefixes, timing, keeping, () => {});
   }
 
   function attemptOnce(
@@ -767,7 +757,18 @@ function journalValidator(
       if (engineReader && !(error instanceof Refusal)) throw error;
       return refusal(error instanceof Refusal ? error.reason : "invalid-input", "call");
     }
-    return validateCaptured(captured, true, prefixes, timing);
+    // `timing` is the caller's own, so it is written only once the answer is settled. Nothing
+    // of the caller's runs while its bytes are read: not between a cut that began from a kept
+    // replay and the cut read from nothing, and not before a refusal is traced to where it began.
+    const times: LiveMarkdownJournalTiming = {};
+    try {
+      return validateCaptured(captured, true, prefixes, timing && times);
+    } finally {
+      if (timing) {
+        if (times.replayMs !== undefined) timing.replayMs = times.replayMs;
+        if (times.projectionMs !== undefined) timing.projectionMs = times.projectionMs;
+      }
+    }
   };
 }
 

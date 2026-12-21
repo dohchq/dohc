@@ -154,7 +154,7 @@ export function createLiveValidationExecutor(
   const waiters = new Set<() => void>();
   /** How many journal checks a kept replay answered, and how many ran out of memory beside one. */
   const stats = { resumed: 0, ranOut: 0 };
-  // When each checked input last ran out of memory beside a kept replay.
+  // When each edit last ran out of memory beside a kept replay.
   const ranOut = new Map<string, number>();
   // When each checked input last ran out of time.
   const overran = new Map<string, number>();
@@ -281,15 +281,16 @@ export function createLiveValidationExecutor(
   }
   /**
    * An idle child for the work, or a new one, or none. A journal check goes to the child that
-   * last checked its note, which may keep its replay. Any work goes to a child that keeps no
-   * replay, or to a new child, before it costs another note its replay.
+   * keeps its note's replay. Any work goes to a child that keeps no replay, or to a new child,
+   * before it costs another note its replay. Work that needs a child with no replay, `clean`,
+   * takes no other.
    */
-  function idleSlot(journal: string | undefined): Slot | undefined {
+  function idleSlot(journal: string | undefined, clean: boolean): Slot | undefined {
     const idle = [...slots].filter((slot) => !slot.busy);
     return (
       (journal === undefined ? undefined : idle.find((slot) => slot.journal === journal)) ??
       idle.find((slot) => slot.journal === undefined) ??
-      (slots.size < 2 ? spawn() : idle[0])
+      (slots.size < 2 ? spawn() : clean ? undefined : idle[0])
     );
   }
   async function submit<Result>(
@@ -301,18 +302,33 @@ export function createLiveValidationExecutor(
     if (closed) throw new Error("Live validation closed.");
     const auxiliary = work.kind === "activation" || work.kind === "seed";
     const journal = journalOf(work);
-    // A check of an input that ran out of memory beside a kept replay is made with none.
-    const marked =
-      work.kind === "journal" && journal !== undefined && ranOut.size > 0
+    // The edit a journal check is of, read before the check is sent: its caller may change the
+    // bytes while it waits for the answer.
+    const edit =
+      work.kind === "journal" && journal !== undefined && work.input.candidate instanceof Uint8Array
         ? checkedInput(work)
         : undefined;
-    const ranOutAt = marked === undefined ? undefined : ranOut.get(marked);
-    const fresh =
-      ranOutAt !== undefined && performance.now() - ranOutAt < LIVE_CHECK_RETRY_WINDOW_MS;
+    // An edit not tried again within the retry window is forgotten.
+    const now = performance.now();
+    for (const [input, at] of ranOut)
+      if (now - at >= LIVE_CHECK_RETRY_WINDOW_MS) ranOut.delete(input);
+    // A check of an edit that ran out of memory beside a kept replay is made with none, by a
+    // child that keeps none.
+    const fresh = edit !== undefined && ranOut.has(edit);
     const slot =
       auxiliary && [...slots].some((slot) => slot.auxiliary)
         ? undefined
-        : idleSlot(fresh ? undefined : journal);
+        : idleSlot(fresh ? undefined : journal, fresh);
+    const kept = fresh && !slot ? [...slots].find((slot) => !slot.busy) : undefined;
+    if (kept) {
+      // Every idle child keeps a replay and there is room for no other. One is ended, and the
+      // check is asked again once it is gone, of the bytes its caller holds then.
+      kept.busy = true;
+      hold(kept, true);
+      kill(kept);
+      await kept.exited;
+      return submit(work, tooLarge, signal);
+    }
     if (!slot)
       return {
         kind: "retry",
@@ -371,16 +387,16 @@ export function createLiveValidationExecutor(
           return reject(new Error("Live validation worker exited."));
         // A journal check that ran out beside a kept replay is no verdict on the edit. It
         // fails as the validator failing does, so the edit is tried again, and that check is
-        // made with no replay, as every check was before one was kept. Only that one running
-        // out too refuses the edit as too large.
-        if (work.kind === "journal" && journal !== undefined && besideReplay && !fresh) {
+        // made with no replay by a child that keeps none, as every check was before one was
+        // kept. Only that one running out too refuses the edit as too large.
+        if (edit !== undefined && besideReplay) {
           if (ranOut.size >= MAX_LOGGED_VALIDATOR_FAILURES)
             ranOut.delete(ranOut.keys().next().value!);
-          ranOut.set(checkedInput(work), performance.now());
+          ranOut.set(edit, performance.now());
           stats.ranOut += 1;
           return reject(new LiveValidatorFailure("LiveCheckRanOutBesideReplay"));
         }
-        if (marked !== undefined) ranOut.delete(marked);
+        if (fresh) ranOut.delete(edit!);
         resolve(tooLarge);
       };
       const complete = (value: unknown) => {
@@ -389,7 +405,7 @@ export function createLiveValidationExecutor(
         slot.busy = false;
         slot.auxiliary = false;
         if ((value as { timing?: WorkerTiming }).timing?.holds === true) slot.journal = journal;
-        if (fresh) ranOut.delete(marked!);
+        if (fresh) ranOut.delete(edit!);
         // A result that arrives after `close` began must not release its hold.
         if (!closed) hold(slot, false);
         const failed = value as { kind?: unknown; errorClass?: unknown };
