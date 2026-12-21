@@ -6,9 +6,9 @@ import {
   isGroupSelector,
   isLiveEditShareSelector,
   isWorkspaceSelector,
-  namesFiles,
   parseStoredAnyShareSelectorJson,
   takesFileComments,
+  takesProposedChanges,
   type AnyShareSelector,
   type GroupShareSelector,
   type ShareSelector,
@@ -352,7 +352,9 @@ function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): 
       );
     }
     case "propose": {
-      return files !== null && namesFiles(files) && (member ? memberEdit : level === "edit");
+      return (
+        files !== null && takesProposedChanges(files) && (member ? memberEdit : level === "edit")
+      );
     }
     // Writing a Collection's own files straight into the owner's workspace
     // (ADR 0013), for an Edit share link. A named recipient keeps the

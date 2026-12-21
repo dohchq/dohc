@@ -278,6 +278,31 @@ describe("the proposal route's level gate", () => {
     const accepted = await submit(h, edit, [change()]);
     expect(accepted.status, await accepted.clone().text()).toBe(200);
   });
+
+  // A share of one version is a fixed copy of its files, not a way to change
+  // the live ones, so it takes no proposed change even at Edit.
+  it("takes a proposed change only through a share of main", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const granter = new Granter(h);
+    await granter.write("object-in", "docs/in.md", "granter one");
+    await granter.write("object-in", "docs/in.md", "granter one", { versionId: "v1" });
+    const pinned = await createShare(h, "edit", { versionId: "v1" });
+    const live = await createShare(h, "edit");
+
+    const upload = await uploadShareBlob(h, pinned, "recipient two");
+    expect(upload.status, await upload.clone().text()).toBe(403);
+    expect((await json(upload)).code).toBe("share_read_only");
+    const refused = await submit(h, pinned, [change()]);
+    expect(refused.status, await refused.clone().text()).toBe(403);
+    expect((await json(refused)).code).toBe("share_read_only");
+    expect((await reviewRows(h)).length, "nothing may be stored").toBe(0);
+
+    expect((await uploadShareBlob(h, live, "recipient two")).status).toBe(200);
+    const accepted = await submit(h, live, [change()]);
+    expect(accepted.status, await accepted.clone().text()).toBe(200);
+  });
 });
 
 describe("what a proposal may name", () => {
