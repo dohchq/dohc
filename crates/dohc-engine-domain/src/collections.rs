@@ -7475,8 +7475,8 @@ mod tests {
             .expect("write file");
     }
 
-    /// The first step of a statement's plan, which is the table it reads
-    /// before any other.
+    /// The first step of a statement's plan. For these statements that is
+    /// the table SQLite reads before any other.
     fn first_step(conn: &Connection, sql: &str, parameters: &[rusqlite::types::Value]) -> String {
         conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("prepare plan")
@@ -7626,6 +7626,10 @@ mod tests {
                     step.starts_with(BY_COLLECTION),
                     "{statistics}: {step} for {query:?}"
                 );
+                // Every shape also runs as the engine runs it.
+                query_collection_records(conn, STORE_WORKSPACE, "tasks", query)
+                    .expect("page")
+                    .expect("collection");
             }
             let collection = vec![
                 rusqlite::types::Value::Text(STORE_WORKSPACE.to_owned()),
@@ -7724,7 +7728,8 @@ mod tests {
             write_file(&mut store, index as i64 + 2, path, &text);
         }
         // Heads the write path does not produce here: another version's files,
-        // binary heads, and a second object at a path that already has one.
+        // binary heads, and a second object at a path that already has one,
+        // named to sort before the object written first.
         // (version, object, path, whether it is text, whether discovery loads it)
         let other_heads = [
             (
@@ -7747,12 +7752,12 @@ mod tests {
             ("main", "beside-binary-schema", "scans/page.md", true, false),
             (
                 "main",
-                "second-schema",
+                "earlier-schema",
                 "people/teams/collection.yaml",
                 true,
                 true,
             ),
-            ("main", "second-record", "people/teams/core.md", true, true),
+            ("main", "earlier-record", "people/teams/core.md", true, true),
         ];
         store
             .write_with(&NoFaults, |tx| {
