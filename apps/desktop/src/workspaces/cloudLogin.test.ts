@@ -154,6 +154,60 @@ describe("cloud device-flow login", () => {
     expect(store.saved).toBeNull();
   });
 
+  it.each(["offline", "descriptor", "refused", "code body", "poll", "poll body"])(
+    "reports cancellation when a replaced Drive request fails (%s)",
+    async (failure) => {
+      const waiting = deferred();
+      const resume = deferred();
+      const self = fakeFetch({
+        "/api/auth/device/code": () => ({ body: DEVICE }),
+        "/api/auth/device/token": () => ({ status: 400, body: { error: "authorization_pending" } }),
+      });
+      const pause = () => {
+        waiting.resolve();
+        return resume.promise;
+      };
+      const login = createCloudLogin({
+        store: memoryStore(),
+        fetch: async (url, init) => {
+          const { origin, pathname } = new URL(String(url));
+          if (origin !== DRIVE_SERVER_ORIGIN) return self.impl(url, init);
+          if (pathname.endsWith("dohc-server")) {
+            if (failure === "offline" || failure === "descriptor") {
+              await pause();
+              if (failure === "offline") throw new TypeError("offline");
+              return Response.json({});
+            }
+            return Response.json({
+              version: 1,
+              authUrl: origin,
+              relayUrl: origin,
+              shareUrl: origin,
+            });
+          }
+          if (pathname.endsWith("/code") && failure.startsWith("poll"))
+            return Response.json({ ...DEVICE, verification_uri_complete: origin + "/device" });
+          if (failure.endsWith("body")) {
+            const response = new Response("unreadable");
+            response.json = async () => {
+              await pause();
+              throw new SyntaxError("invalid body");
+            };
+            return response;
+          }
+          await pause();
+          return new Response(null, { status: failure === "refused" ? 403 : 521 });
+        },
+      });
+      const first = login.start(DRIVE_SERVER_ORIGIN).then(({ attempt }) => login.poll({ attempt }));
+      await waiting.promise;
+      const second = await login.start("https://cloud.test");
+      resume.resolve();
+      await expect(first).rejects.toThrow("Server sign-in was cancelled.");
+      await expect(login.poll({ attempt: second.attempt })).resolves.toEqual({ status: "pending" });
+    },
+  );
+
   it.each([
     ["access_denied", "denied"],
     ["expired_token", "expired"],
