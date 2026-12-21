@@ -222,7 +222,11 @@ export function useListChanges(
           <Text
             accessibilityRole="alert"
             style={{ color: theme.danger }}
-            onLayout={() => scroll.current?.scrollToEnd({ animated: false })}
+            onLayout={
+              valid && form && !pending
+                ? () => scroll.current?.scrollToEnd({ animated: false })
+                : undefined
+            }
           >
             {problem}
           </Text>
