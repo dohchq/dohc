@@ -52,11 +52,14 @@ export function createCanvasThreads(deps: {
       throw error;
     }
   }
+  async function owns(scope: Scope, op: Operation) {
+    op.assertCurrent();
+    const owner = await deps.owns(scope.workspaceId);
+    op.assertCurrent();
+    return owner;
+  }
   async function check(scope: Scope, op: Operation) {
-    op.assertCurrent();
-    if (!(await deps.owns(scope.workspaceId)))
-      throw new Error("Open your own home to use agent threads.");
-    op.assertCurrent();
+    if (!(await owns(scope, op))) throw new Error("Open your own home to use agent threads.");
   }
   function edit<T>(scope: Scope, op: Operation, update: (links: LocalLink[]) => T) {
     const next = queue.then(async () => {
@@ -104,7 +107,7 @@ export function createCanvasThreads(deps: {
   const handlers: Handlers = {
     async listCanvasThreads(scope, { operation }) {
       const rows = await load();
-      await check(scope, operation);
+      if (!(await owns(scope, operation))) return null;
       return rows.filter((row) => here(scope, row)).map(placement);
     },
     async linkCanvasThread({ source, bounds, ...scope }, { operation }) {

@@ -284,6 +284,8 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     handlers.readCanvasThread({ ...target, canvasId: crypto.randomUUID() }, ctx),
   ).rejects.toThrow("no longer linked");
   owns.mockResolvedValueOnce(false);
+  expect(await handlers.listCanvasThreads(scope, ctx)).toBeNull();
+  owns.mockResolvedValueOnce(false);
   await expect(handlers.readCanvasThread(target, ctx)).rejects.toThrow("own home");
   await expect(
     handlers.answerCanvasThreadQuestion({ ...request, childId: "fork" }, ctx),

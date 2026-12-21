@@ -696,14 +696,24 @@ function Desk({
     key: "t3-code-available",
     load: () => bridge().readT3CodeConnection({}),
   });
+  // Retire the previous account's widgets as soon as a connected home changes hands.
+  const [account, setAccount] = useState({ revision: 0, changing: false });
+  useLayoutEffect(() => {
+    if (!workspace.sync) return;
+    return bridge().onCloudSessionChanged(({ phase }) => {
+      setAccount(({ revision }) => ({ revision: revision + 1, changing: phase === "changing" }));
+      setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
+    });
+  }, [workspace.sync]);
   const threads = useWorkspaceQuery(session, {
-    key: "canvas-threads:" + id,
-    manual: !id,
+    key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
+    manual: !id || (!!workspace.sync && account.changing),
     load: () => bridge().listCanvasThreads({ workspaceId, canvasId: id! }),
   });
   const [placingThread, setPlacingThread] = useState(false);
   const threadDrafts = useRef<ThreadDrafts>(new Map());
   const localThreads = threads.value;
+  const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
   function moveThread(canvasId: string, linkId: string, bounds: Bounds) {
     void bridge()
@@ -2698,12 +2708,12 @@ function Desk({
               <div className="cv-welcome">
                 <h2>{record.layout.title}</h2>
                 <p>
-                  {t3.value?.available
+                  {offerThreads
                     ? "Work privately in T3 Code or open Room for group chat."
                     : "Open Room for group chat, or double-click for a note."}
                 </p>
                 <div className="cv-welcome-actions">
-                  {t3.value?.available && (
+                  {offerThreads && (
                     <>
                       <button className="cv-btn" onClick={() => show("new-thread")}>
                         <SquarePen size={15} />
@@ -3039,7 +3049,7 @@ function Desk({
           )}
           {ctx && (sheet === "add" || sheet === "find" || sheet === "file") && (
             <CanvasAdd
-              onThread={relink ? undefined : show}
+              onThread={relink || !localThreads ? undefined : show}
               ctx={
                 relink
                   ? {

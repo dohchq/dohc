@@ -1,9 +1,15 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+import {
+  cleanupDesktopWorkspace,
+  createTempWorkspace,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
+} from "./helpers/workspace";
 
 test("canvas threads stay on this device and send directly to T3 Code", async () => {
   test.skip(process.platform !== "win32", "Uses the Windows test profile’s encrypted storage.");
@@ -205,6 +211,45 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     expect(t3.calls.filter((c) => c.tool === "t3_thread_send")).toHaveLength(1);
   } finally {
     await t3.close();
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("a signed-out connected home still opens Room without private thread controls", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | undefined;
+  try {
+    const workspaceId = randomUUID();
+    await seedWorkspaceManifest(workspace, workspaceId);
+    await seedWorkspaceRegistry(workspace, [
+      {
+        workspaceId,
+        rootPath: workspace.rootPath,
+        remote: { serverUrl: "http://127.0.0.1:3773", ownerUserId: "owner" },
+      },
+    ]);
+    const folder = join(workspace.homeDir, ".t3", "userdata");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "server-runtime.json"),
+      JSON.stringify({ origin: "http://127.0.0.1:3774" }),
+    );
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await page.getByRole("button", { name: "New canvas", exact: true }).first().click();
+    const welcome = page.locator("[data-current-canvas] .cv-welcome");
+    await expect(welcome).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry loading private threads" })).toHaveCount(
+      0,
+    );
+    await expect(welcome.getByRole("button", { name: "New thread" })).toHaveCount(0);
+    await welcome.getByRole("button", { name: "Library" }).click();
+    await expect(page.locator(".cv-add-entry").filter({ hasText: "Room" }).first()).toBeVisible();
+    await expect(page.locator(".cv-add-entry").filter({ hasText: "Link thread" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await welcome.getByRole("button", { name: "Room" }).click();
+    await expect(page.getByTestId("chats-lane-composer")).toBeVisible();
+  } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });

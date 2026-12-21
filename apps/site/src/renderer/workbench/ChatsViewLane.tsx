@@ -894,7 +894,6 @@ export function ChatsViewLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         replyDraftStore={props.room?.replyDraft}
-        replyPicker={roomPicker}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}

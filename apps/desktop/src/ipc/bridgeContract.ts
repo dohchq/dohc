@@ -8572,7 +8572,8 @@ export const canvasThreadOperations = {
     scope: "workspace",
     channel: "desktop:list-canvas-threads",
     payload: z.strictObject(CanvasThreadScope),
-    result: z.array(CanvasThreadLink),
+    // null means this account cannot use private threads here. An owner with none gets [].
+    result: z.array(CanvasThreadLink).nullable(),
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
   },
