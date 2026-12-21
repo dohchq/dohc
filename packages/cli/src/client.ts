@@ -15,6 +15,7 @@ import {
   cliTransportResponseSchema,
   declaredWait,
   parseCliResult,
+  UNREADABLE_CLI_RESULT,
   type CliRequest,
   type CliRequestWithoutToken,
   type CliResultByVerb,
@@ -409,7 +410,7 @@ export async function sendCliRequest<Verb extends CliVerb>(
       try {
         return parseCliResult(request.verb as Verb, response.data.result);
       } catch {
-        throw new DohcCliError("desktop app returned an invalid response");
+        throw new DohcCliError(UNREADABLE_CLI_RESULT);
       }
     } catch (error) {
       const canTryNext =
