@@ -210,9 +210,9 @@ describe("wikilinkPlugin incremental decorations", () => {
     expect(pluginState.decorations.find()).toHaveLength(expectedDecos);
   });
 
-  it("stays incremental on a mixed-density edit touching 65 links beside 1,200 untouched linked paragraphs", () => {
+  it("stays incremental on a mixed-density edit touching 150 links beside 1,200 untouched linked paragraphs", () => {
     const knownFiles = new Map<string, WikilinkFile>([["a", { path: "a.md", title: "Alpha" }]]);
-    const denseText = Array.from({ length: 65 }, () => "[[a]]").join(" ");
+    const denseText = Array.from({ length: 150 }, () => "[[a]]").join(" ");
     const others = Array.from({ length: 1200 }, (_, i) => `Para ${i} [[a]]`);
     const doc = docFromParagraphs([denseText, ...others]);
     let state = EditorState.create({
@@ -226,13 +226,29 @@ describe("wikilinkPlugin incremental decorations", () => {
       ],
     });
     const before = wikilinkPluginKey.getState(state)!;
-    expect(before.ranges).toHaveLength(1265);
-    const untouchedBefore = before.previews[100]!;
+    expect(before.ranges).toHaveLength(1350);
+    const untouchedBefore = before.previews[200]!;
+    const untouchedDecosBefore = before.decorations.find(
+      untouchedBefore.from,
+      untouchedBefore.to,
+      (spec: { wikilinkId?: number }) => spec.wikilinkId === untouchedBefore.id,
+    );
+    expect(untouchedDecosBefore.length).toBeGreaterThan(0);
 
     state = state.apply(state.tr.insertText("x ", 1));
     const after = wikilinkPluginKey.getState(state)!;
-    expect(after.ranges).toHaveLength(1265);
-    expect(after.previews[100]!.id).toBe(untouchedBefore.id);
+    expect(after.ranges).toHaveLength(1350);
+    const untouchedAfter = after.previews[200]!;
+    expect(untouchedAfter.id).toBe(untouchedBefore.id);
+    // Incremental mapping preserves the exact decoration spec objects on untouched paragraphs;
+    // a full rebuild would allocate fresh spec objects.
+    const untouchedDecosAfter = after.decorations.find(
+      untouchedAfter.from,
+      untouchedAfter.to,
+      (spec: { wikilinkId?: number }) => spec.wikilinkId === untouchedAfter.id,
+    );
+    expect(untouchedDecosAfter.map((d) => d.spec)).toEqual(untouchedDecosBefore.map((d) => d.spec));
+    expect(untouchedDecosAfter[0]!.spec).toBe(untouchedDecosBefore[0]!.spec);
     const expectedDecos = after.previews.reduce((sum, p) => sum + (p.source ? 1 : 2), 0);
     expect(after.decorations.find()).toHaveLength(expectedDecos);
   });

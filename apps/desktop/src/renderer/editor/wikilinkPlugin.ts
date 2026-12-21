@@ -346,10 +346,7 @@ function applyFileRefresh(
     return knownFiles === old.knownFiles ? old : { ...old, knownFiles };
   }
   let decorations: DecorationSet;
-  if (
-    changedIndices.length * 4 < previews.length &&
-    changedIndices.length * changedIndices.length <= previews.length * 16
-  ) {
+  if (changedIndices.length * 4 < previews.length) {
     const invalidatedIds = new Set<number>();
     let removeMin = Infinity;
     let removeMax = -1;
@@ -477,15 +474,12 @@ function applyDocChange(
   while (mi < movedPreviews.length) push(movedPreviews[mi++]!);
   while (fi < foundPreviews.length) push(foundPreviews[fi++]!);
 
-  // Rebuild directly when a dense paragraph or bulk edit replaces enough links
-  // that per-paragraph remove/add work would exceed a full rebuild of `total`.
+  // Rebuild directly when a dense paragraph or bulk edit replaces a substantial
+  // share of the document's links; keep edits beside many untouched paragraphs incremental.
   const total = Math.max(old.previews.length, previews.length);
   const churn = invalidatedIds.size + foundPreviews.length;
   let decorations: DecorationSet;
-  if (
-    churn > 32 &&
-    (churn * 4 >= total || invalidatedIds.size * invalidatedIds.size > total * 16)
-  ) {
+  if (churn > 32 && churn * 4 >= total) {
     decorations = buildWikilinkDecorations(doc, previews);
   } else {
     decorations = old.decorations.map(mapping, doc);
