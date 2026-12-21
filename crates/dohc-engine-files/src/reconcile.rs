@@ -699,8 +699,8 @@ pub struct ReconcileController {
     /// Acknowledged non-owned paths still too large for either capture format.
     /// Never persisted or used as a source of content or stat hints.
     oversized: BTreeSet<String>,
-    /// Moves whenever an entry's (size, sha256, mtime) pairing may have
-    /// changed, so a reader of [`Self::stat_hints`] can skip an unchanged
+    /// Moves whenever an entry's (size, sha256, mtime, file identity) may
+    /// have changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
     manifest_revision: u64,
 }

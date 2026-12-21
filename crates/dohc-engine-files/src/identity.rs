@@ -12,11 +12,12 @@ pub enum FileIdentity {
     /// The volume serial number and the 128-bit file ID.
     Windows { volume: u64, file: [u8; 16] },
     /// The device, the inode and the birth time in nanoseconds since the
-    /// epoch. The birth time tells a reused inode from the file it names now.
+    /// epoch. The birth time tells a reused inode from the file it names now,
+    /// except for two files born in one tick of the kernel's clock.
     Unix {
         device: u64,
         inode: u64,
-        born_ns: i128,
+        born_ns: i64,
     },
 }
 
@@ -51,8 +52,10 @@ impl FileIdentity {
         use std::os::unix::fs::MetadataExt;
         let born = metadata.created().ok()?;
         let born_ns = match born.duration_since(std::time::UNIX_EPOCH) {
-            Ok(after) => i128::try_from(after.as_nanos()).ok()?,
-            Err(before) => -i128::try_from(before.duration().as_nanos()).ok()?,
+            Ok(after) => i64::try_from(after.as_nanos()).ok()?,
+            Err(before) => i64::try_from(before.duration().as_nanos())
+                .ok()?
+                .checked_neg()?,
         };
         (born_ns != 0).then_some(FileIdentity::Unix {
             device: metadata.dev(),
@@ -94,6 +97,10 @@ mod tests {
         assert_ne!(identity(&copy), Some(before), "a copy");
 
         std::fs::remove_file(&moved).unwrap();
+        // Linux may give the new file the freed inode. Before 6.13 its birth
+        // time comes from a clock that ticks every few milliseconds, so wait
+        // out a tick for the birth time to differ.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         std::fs::write(&moved, b"note").unwrap();
         assert_ne!(identity(&moved), Some(before), "a file made again");
     }
