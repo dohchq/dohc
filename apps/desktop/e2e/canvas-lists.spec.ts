@@ -210,7 +210,7 @@ test("canvas lists share edits across canvases and keep the source after removal
       .screenshot({ path: info.outputPath("list-links.png") });
     await openOrders.click();
     const panel = widget(page, "Orders").getByTestId("collection-history-panel");
-    await expect(panel.locator("summary").first()).toBeVisible();
+    await expect(panel.locator("summary").first()).toContainText("Edited Name");
     await panel.screenshot({ path: info.outputPath("list-history.png") });
     expect(JSON.parse(await readFile(source, "utf8")).datasetId).toBe(original);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

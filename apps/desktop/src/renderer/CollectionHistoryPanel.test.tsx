@@ -78,6 +78,41 @@ function HistoryOwner(
 }
 afterEach(cleanup);
 describe("CollectionHistoryPanel", () => {
+  it("names a generated owner edit only with its matching operation and approved revision", async () => {
+    const operation = `owner_${reversal.operationId.replaceAll("-", "")}`;
+    const edit = {
+      name: operation,
+      kind: "edit" as const,
+      tableId: datasetId,
+      operationId: reversal.operationId,
+    };
+    const onLoad = async () => ({
+      datasetId,
+      headRevision: 3,
+      entries: [{ ...entry(3), operation, undo: reversal }],
+      nextBeforeRevision: null,
+    });
+    const panel = (operationId: string, revisionSha256: string) => (
+      <CollectionHistoryPanel
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Orders"
+        onLoad={onLoad}
+        onError={vi.fn()}
+        onClose={vi.fn()}
+        opened={1}
+        focus
+        rules={{ revisionSha256, operations: [{ ...edit, operationId }] }}
+      />
+    );
+    const view = render(panel(reversal.operationId, reversal.revisionSha256));
+    expect(await screen.findByText("Edited Name")).toBeTruthy();
+    view.rerender(panel(datasetId, reversal.revisionSha256));
+    expect(screen.getByText(operation)).toBeTruthy();
+    view.rerender(panel(reversal.operationId, "c".repeat(64)));
+    expect(screen.getByText(operation)).toBeTruthy();
+  });
+
   it.each([false, true])(
     "invalidates an old revision's pending undo without replaying it (in flight: %s)",
     async (inFlight) => {
