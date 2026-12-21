@@ -1561,13 +1561,24 @@ fn placed_head_sql() -> String {
 
 /// Whether the head at the retired path is on disk, see [`head_on_disk_sql`].
 fn head_on_disk(tx: &Connection, input: &CaptureRetire) -> Result<bool, DomainError> {
+    head_on_disk_at(tx, &input.workspace_id, &input.version_id, &input.path)
+}
+
+/// Whether capture counts the head at `path`, its stored spelling, as on disk
+/// (see [`head_on_disk_sql`]), so a deletion it sees there retires the head.
+pub fn head_on_disk_at(
+    tx: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
     let sql = format!(
         "SELECT EXISTS (SELECT 1 FROM path_aliases a JOIN snapshots s \
            USING (workspace_id, version_id, object_id) \
          WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 AND {})",
         head_on_disk_sql(YdocHeads::Any)
     );
-    let args = params![input.workspace_id, input.version_id, input.path];
+    let args = params![workspace_id, version_id, path];
     tx.query_row(&sql, args, |row| row.get(0))
         .map_err(DomainError::sql_corrupt)
 }

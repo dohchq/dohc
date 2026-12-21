@@ -917,6 +917,11 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 expected,
             )?;
         }
+        let set_aside = !replayed
+            && conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && replaced_version_set_aside(tx, &input.workspace_id, &input.version_id, &input.path)?;
         let mut result = match (restore_before_moment_id, fingerprint.as_deref()) {
             (Some(source), conditions) => dohc_engine_domain::write_published_history_text_in_tx(
                 tx, input, source, conditions,
@@ -950,7 +955,7 @@ pub(super) fn versioned_text_write_with_publication_on_store(
             if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
                 let job_id = format!("authored-mat_{}", result.moment.moment_id);
                 let named = conditions.expected_sha256.as_deref();
-                refuse_history_behind_disk(tx, root, &job_id, named)?;
+                refuse_history_behind_disk(tx, root, &job_id, named, set_aside)?;
             }
         }
         if !result.deduped
@@ -1086,11 +1091,28 @@ fn versioned_binary_write_conditioned_on_store(
                 expected,
             )?;
         }
+        // Bytes equal to the head of a file deleted outside dohc put it back,
+        // so they are a write of their own rather than a repeat.
+        use dohc_engine_files::materialize::{
+            ProjectionTargetStamp::Absent as StampAbsent, projection_target_stamp,
+        };
+        let puts_back = conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && ensure_publication_version(tx, &input.workspace_id, &input.version_id).is_ok()
+            && dohc_engine_domain::validate_plaintext_storable_path(&input.path)
+                .is_ok_and(|path| projection_target_stamp(root_dir, &path) == StampAbsent);
+        let set_aside = !replayed
+            && conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && replaced_version_set_aside(tx, &input.workspace_id, &input.version_id, &input.path)?;
         let result = dohc_engine_domain::write_published_binary_in_tx(
             tx,
             input,
             fingerprint.as_deref(),
             restore_before_moment_id,
+            !puts_back,
         )
         .map_err(RuntimeError::from)?;
         if !replayed
@@ -1112,7 +1134,7 @@ fn versioned_binary_write_conditioned_on_store(
             {
                 let job_id = binary_write_job_id(&result.moment.moment_id);
                 let named = conditions.expected_sha256.as_deref();
-                refuse_history_behind_disk(tx, root_dir, &job_id, named)?;
+                refuse_history_behind_disk(tx, root_dir, &job_id, named, set_aside)?;
             }
         }
         if !result.deduped {
@@ -1248,11 +1270,14 @@ fn take_in_named_disk(
 /// the file holds other bytes and no job at the path is queued ahead, the job
 /// would only leave a conflict copy beside the file, so refuse the write
 /// before anything commits, saying why History has not taken the file in.
+/// A file deleted outside dohc whose last version History holds is the
+/// exception: the job then expects no file, and the write puts it back.
 fn refuse_history_behind_disk(
     tx: &rusqlite::Transaction<'_>,
     root: &std::path::Path,
     job_id: &str,
     named_sha256: Option<&str>,
+    set_aside: bool,
 ) -> Result<(), RuntimeError> {
     use dohc_engine_files::materialize::{PublicationTarget, read_publication_target};
     // Without a job the version is not on disk.
@@ -1283,7 +1308,29 @@ fn refuse_history_behind_disk(
     if queued {
         return Ok(());
     }
-    let reason = disk_not_taken_in(tx, &job, &target, expected.is_some())?;
+    // The file was deleted and capture has not recorded that yet. History
+    // holds its last version, so nothing on disk can be lost: the write lands
+    // as the next version of the same file. Its placement creates the file
+    // only where nothing is, so bytes that appear meanwhile stay. A hold or a
+    // version a sync set aside means History never took in the last bytes. A
+    // missing folder comes back too, but not one a file stands in for.
+    if matches!(target, PublicationTarget::Absent)
+        && matches!(
+            dohc_engine_files::materialize::projection_target_stamp(root, &job.target_path),
+            dohc_engine_files::materialize::ProjectionTargetStamp::Absent
+        )
+        && !path_held(tx, &job)?
+        && !set_aside
+    {
+        tx.prepare_cached(
+            "UPDATE materialization_jobs SET preimage_present=0, preimage_sha256=NULL
+             WHERE job_id=?1",
+        )
+        .and_then(|mut statement| statement.execute([job_id]))
+        .map_err(StorageError::persist_public)?;
+        return Ok(());
+    }
+    let reason = disk_not_taken_in(tx, &job, &target, expected.is_some(), set_aside)?;
     // A write that already named the file's bytes is never told to name them.
     let reason = match reason {
         DiskNotTakenIn::NameTheHash
@@ -1301,14 +1348,47 @@ fn refuse_history_behind_disk(
 }
 
 /// Why capture has not taken in the file at a refused job's path, checked in
-/// the order `take_in_named_disk` gives up.
+/// the order `take_in_named_disk` gives up. A missing file comes first: once
+/// capture records the deletion, a hold no longer stops a write. Capture
+/// cannot record it over a version a sync set aside beside the file, which
+/// never reached disk, so writing again there does not help.
 fn disk_not_taken_in(
     tx: &rusqlite::Transaction<'_>,
     job: &dohc_engine_storage::MaterializationJob,
     target: &dohc_engine_files::materialize::PublicationTarget,
     tracked: bool,
+    set_aside: bool,
 ) -> Result<DiskNotTakenIn, RuntimeError> {
-    use dohc_engine_files::materialize::{PublicationTarget, path_is_held};
+    use dohc_engine_files::materialize::PublicationTarget;
+    let too_big = |len: usize| {
+        len as u64
+            > dohc_engine_files::MAX_CAPTURE_TEXT_BYTES
+                .max(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES)
+    };
+    match target {
+        PublicationTarget::Absent if set_aside => {
+            return Ok(DiskNotTakenIn::Conflict);
+        }
+        PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
+        _ if path_held(tx, job)? => return Ok(DiskNotTakenIn::Held),
+        PublicationTarget::Untracked => return Ok(DiskNotTakenIn::TooBig),
+        PublicationTarget::Bytes(bytes) if too_big(bytes.len()) => {
+            return Ok(DiskNotTakenIn::TooBig);
+        }
+        PublicationTarget::Bytes(_) => {}
+    }
+    Ok(match (sync_conflict_at(tx, job)?, tracked) {
+        (true, _) => DiskNotTakenIn::Conflict,
+        (false, false) => DiskNotTakenIn::Untracked,
+        (false, true) => DiskNotTakenIn::NameTheHash,
+    })
+}
+
+/// Whether capture holds bytes it could not take in at the job's path.
+fn path_held(
+    tx: &rusqlite::Transaction<'_>,
+    job: &dohc_engine_storage::MaterializationJob,
+) -> Result<bool, RuntimeError> {
     let held_paths: Vec<String> = tx
         .prepare_cached("SELECT path FROM capture_file_holds WHERE workspace_id=?1")
         .and_then(|mut statement| {
@@ -1317,39 +1397,50 @@ fn disk_not_taken_in(
                 .collect()
         })
         .map_err(StorageError::corrupt_public)?;
-    if held_paths
+    Ok(held_paths
         .iter()
-        .any(|held| path_is_held(held, &job.target_path))
-    {
-        return Ok(DiskNotTakenIn::Held);
-    }
-    let too_big = |len: usize| {
-        len as u64
-            > dohc_engine_files::MAX_CAPTURE_TEXT_BYTES
-                .max(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES)
+        .any(|held| dohc_engine_files::materialize::path_is_held(held, &job.target_path)))
+}
+
+/// Whether a synced version found other bytes at the job's path and went
+/// beside the file.
+fn sync_conflict_at(
+    tx: &rusqlite::Transaction<'_>,
+    job: &dohc_engine_storage::MaterializationJob,
+) -> Result<bool, RuntimeError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
+           AND target_path=?2 AND status='conflict'
+           AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
+        params![job.workspace_id, job.target_path],
+        |row| row.get(0),
+    )
+    .map_err(|error| StorageError::corrupt_public(error).into())
+}
+
+/// Whether the version a write at `path` replaces is one a sync set aside
+/// beside the file: a sync's write there ended in conflict, and capture does
+/// not count the head as on disk, so a deletion it sees records nothing. Read
+/// before the write replaces the head.
+fn replaced_version_set_aside(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, RuntimeError> {
+    let Ok(path) = dohc_engine_domain::validate_plaintext_storable_path(path) else {
+        return Ok(false);
     };
-    match target {
-        PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
-        PublicationTarget::Untracked => return Ok(DiskNotTakenIn::TooBig),
-        PublicationTarget::Bytes(bytes) if too_big(bytes.len()) => {
-            return Ok(DiskNotTakenIn::TooBig);
-        }
-        PublicationTarget::Bytes(_) => {}
-    }
-    let conflict: bool = tx
+    let conflicted: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
                AND target_path=?2 AND status='conflict'
                AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
-            params![job.workspace_id, job.target_path],
+            params![workspace_id, path],
             |row| row.get(0),
         )
         .map_err(StorageError::corrupt_public)?;
-    Ok(match (conflict, tracked) {
-        (true, _) => DiskNotTakenIn::Conflict,
-        (false, false) => DiskNotTakenIn::Untracked,
-        (false, true) => DiskNotTakenIn::NameTheHash,
-    })
+    Ok(conflicted && !dohc_engine_domain::head_on_disk_at(tx, workspace_id, version_id, &path)?)
 }
 
 pub(super) fn ensure_publication_version(

@@ -567,6 +567,168 @@ impl Fixture {
         version
     }
 
+    /// Write `bytes` at `path` as moment "first" of "object-first", as text or
+    /// binary, and put them on disk.
+    async fn publish_bytes(&self, path: &str, bytes: &[u8], binary: bool) -> Outcome {
+        let body = std::str::from_utf8(bytes).unwrap_or("");
+        let text = write("main", path, body, "first", "api");
+        if !binary {
+            return self.publish(text, create()).await;
+        }
+        let input = WriteBinary {
+            workspace_id: text.workspace_id,
+            version_id: text.version_id,
+            object_id: text.object_id,
+            path: text.path,
+            bytes: bytes.to_vec(),
+            moment_id: text.moment_id,
+            metadata_origin: text.metadata_origin,
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms: 10,
+            request_id: text.request_id,
+        };
+        self.actor
+            .versioned_binary_write_with_conditions(
+                input,
+                self.root().into(),
+                create(),
+                None,
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            )
+            .await
+            .unwrap()
+            .materialize_outcome
+    }
+
+    /// Restore "object-first" at `path` to `old`, the bytes it held before
+    /// `moment`, over `current` on disk, as History's restore does.
+    async fn restore_before(
+        &self,
+        path: &str,
+        moment: &str,
+        old: &[u8],
+        current: &[u8],
+        binary: bool,
+    ) -> Outcome {
+        let body = std::str::from_utf8(old).unwrap_or("");
+        let text = WriteText {
+            object_id: "object-first".into(),
+            ..write("main", path, body, "restore", "restore")
+        };
+        let conditions = WriteConditions {
+            expected_sha256: Some(sha(current)),
+            ..WriteConditions::default()
+        };
+        let (root, before) = (self.root().to_path_buf(), Some(moment.to_owned()));
+        if !binary {
+            let restored = self.actor.versioned_text_publish(
+                text,
+                root,
+                conditions,
+                before,
+                Arc::new(()),
+                Arc::new(NoFaults),
+                token(),
+            );
+            return restored.await.unwrap().materialize_outcome;
+        }
+        let input = WriteBinary {
+            workspace_id: text.workspace_id,
+            version_id: text.version_id,
+            object_id: text.object_id,
+            path: text.path,
+            bytes: old.to_vec(),
+            moment_id: text.moment_id,
+            metadata_origin: text.metadata_origin,
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms: 10,
+            request_id: text.request_id,
+        };
+        let restored = self.actor.versioned_binary_write_with_conditions(
+            input,
+            root,
+            conditions,
+            before,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            token(),
+        );
+        restored.await.unwrap().materialize_outcome
+    }
+
+    /// "first" of "object-first" at `path`, edited outside dohc, and a synced
+    /// version that found the edit and went beside the file.
+    async fn conflicted_sync(&self, path: &str) {
+        let placed = write("main", path, "first", "first", "api");
+        assert_eq!(self.publish(placed, create()).await, Outcome::Applied);
+        self.put(path, b"edited outside");
+        let synced = WriteText {
+            object_id: "object-first".into(),
+            ..write("main", path, "synced", "synced", "sync")
+        };
+        self.actor
+            .versioned_text_write(synced, Arc::new(NoFaults), token())
+            .await
+            .unwrap();
+        let placed = self
+            .actor
+            .materialize_relay_page(
+                WS.into(),
+                self.root().into(),
+                vec![MomentMaterializationChange {
+                    version_id: "main".into(),
+                    path: path.into(),
+                    operation: "write",
+                    content_kind: "text",
+                }],
+                Arc::new(()),
+                30,
+                token(),
+            )
+            .await;
+        assert!(
+            matches!(
+                placed,
+                Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs: 1 })
+            ),
+            "{placed:?}"
+        );
+        assert_eq!(std::fs::read(self.disk(path)).unwrap(), b"edited outside");
+    }
+
+    /// Record that `path` is gone, as capture does for a file it found deleted
+    /// after it last saw `seen` there, on a thread of its own, as capture's
+    /// blocking API needs.
+    fn record_deletion(&self, path: &str, seen: &str) {
+        let (actor, root, input, seen) = (
+            self.actor.clone(),
+            self.root().to_path_buf(),
+            retire("main", path, true),
+            sha(seen),
+        );
+        std::thread::spawn(move || {
+            actor.capture_retire_materialized_blocking_guarded(
+                input,
+                root,
+                true,
+                Some(seen),
+                Arc::new(()),
+                LeaseRegistry::new(),
+                Arc::new(NoFaults),
+                Arc::new(dohc_engine_testkit::capture::ExistingRootGuard),
+            )
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+    }
+
     /// Hold `path` as capture does for a file it cannot take in, or release it,
     /// with the workspace closed meanwhile.
     fn hold(&mut self, path: &str, observed: &str, held: bool) {
@@ -1039,45 +1201,7 @@ async fn agent_told_to_write_again_over_a_held_file() {
 #[tokio::test]
 async fn agent_told_to_write_again_over_a_conflicted_sync() {
     let fixture = Fixture::new().await;
-    let placed = write("main", "plan.md", "first", "first", "api");
-    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
-    fixture.put("plan.md", b"edited outside");
-    let synced = WriteText {
-        object_id: "object-first".into(),
-        ..write("main", "plan.md", "synced", "synced", "sync")
-    };
-    fixture
-        .actor
-        .versioned_text_write(synced, Arc::new(NoFaults), token())
-        .await
-        .unwrap();
-    let placed = fixture
-        .actor
-        .materialize_relay_page(
-            WS.into(),
-            fixture.root().into(),
-            vec![MomentMaterializationChange {
-                version_id: "main".into(),
-                path: "plan.md".into(),
-                operation: "write",
-                content_kind: "text",
-            }],
-            Arc::new(()),
-            30,
-            token(),
-        )
-        .await;
-    assert!(
-        matches!(
-            placed,
-            Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs: 1 })
-        ),
-        "{placed:?}"
-    );
-    assert_eq!(
-        std::fs::read(fixture.disk("plan.md")).unwrap(),
-        b"edited outside"
-    );
+    fixture.conflicted_sync("plan.md").await;
     let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
     assert_eq!(
         not_taken_in(&outcome),
@@ -1086,18 +1210,274 @@ async fn agent_told_to_write_again_over_a_conflicted_sync() {
     );
 }
 
-/// A file History holds that is gone from disk.
-#[tokio::test]
-async fn agent_told_to_write_again_over_a_missing_file() {
+const AGENT: &str = r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#;
+
+/// An agent's write of `bytes` at `path`, as text or binary, as the desktop
+/// sends it: a fresh object id and no expected hash.
+async fn agent_put(
+    fixture: &Fixture,
+    path: &str,
+    bytes: &[u8],
+    key: &str,
+    binary: bool,
+) -> Outcome {
+    let body = std::str::from_utf8(bytes).unwrap_or("");
+    let text = WriteText {
+        object_id: format!("object-{key}"),
+        author_json: Some(AGENT.into()),
+        ..write("main", path, body, key, "api")
+    };
+    let (root, conditions) = (fixture.root().to_path_buf(), WriteConditions::default());
+    if !binary {
+        let published = fixture.actor.versioned_text_publish(
+            text,
+            root,
+            conditions,
+            None,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            token(),
+        );
+        return published.await.unwrap().materialize_outcome;
+    }
+    let input = WriteBinary {
+        workspace_id: text.workspace_id,
+        version_id: text.version_id,
+        object_id: text.object_id,
+        path: text.path,
+        bytes: bytes.to_vec(),
+        moment_id: text.moment_id,
+        metadata_origin: text.metadata_origin,
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: text.author_json,
+        now_ms: 10,
+        request_id: text.request_id,
+    };
+    let published = fixture.actor.versioned_binary_write_with_conditions(
+        input,
+        root,
+        conditions,
+        None,
+        Arc::new(()),
+        Arc::new(NoFaults),
+        token(),
+    );
+    published.await.unwrap().materialize_outcome
+}
+
+/// History at `path`, oldest first: moment, object, operation and author.
+async fn history_at(
+    fixture: &Fixture,
+    path: &str,
+) -> Vec<(String, String, String, Option<String>)> {
+    let mut moments = fixture
+        .actor
+        .list_moments(dohc_engine_domain::ListMomentsQuery {
+            workspace_id: WS.into(),
+            version_id: None,
+            object_id: None,
+            limit: 1000,
+            before_moment_order: None,
+        })
+        .await
+        .unwrap()
+        .moments;
+    moments.retain(|moment| moment.path == path);
+    moments.sort_by_key(|moment| moment.moment_order);
+    moments
+        .into_iter()
+        .map(|moment| {
+            let operation = format!("{:?}", moment.operation);
+            (
+                moment.moment_id,
+                moment.object_id,
+                operation,
+                moment.author_json,
+            )
+        })
+        .collect()
+}
+
+/// A file History holds, deleted outside dohc before capture recorded that.
+/// The agent's write of `body` puts it back as the next version of the same
+/// file, and restoring the old version still works.
+async fn agent_write_puts_back_a_deleted_file(body: &[u8], binary: bool) {
     let fixture = Fixture::new().await;
-    let placed = write("main", "plan.md", "first", "first", "api");
-    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
-    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
-    let outcome = follow_refusal(&fixture, "plan.md", "object-first").await;
+    let path = if binary { "asset.bin" } else { "plan.txt" };
+    let old: &[u8] = if binary { BYTES } else { b"first" };
     assert_eq!(
-        not_taken_in(&outcome),
+        fixture.publish_bytes(path, old, binary).await,
+        Outcome::Applied
+    );
+    std::fs::remove_file(fixture.disk(path)).unwrap();
+
+    let outcome = agent_put(&fixture, path, body, "agent", binary).await;
+    assert_eq!(outcome, Outcome::Applied);
+    assert_eq!(
+        std::fs::read(fixture.disk(path)).ok().as_deref(),
+        Some(body)
+    );
+    let object = || "object-first".to_owned();
+    assert_eq!(
+        history_at(&fixture, path).await,
+        [
+            ("first".into(), object(), "Write".into(), None),
+            ("agent".into(), object(), "Write".into(), Some(AGENT.into())),
+        ],
+    );
+
+    // History's restore writes nothing when the bytes already match.
+    if body != old {
+        let restored = fixture
+            .restore_before(path, "agent", old, body, binary)
+            .await;
+        assert_eq!(restored, Outcome::Applied);
+        assert_eq!(std::fs::read(fixture.disk(path)).unwrap(), old);
+    }
+}
+
+#[tokio::test]
+async fn agent_write_puts_back_a_deleted_text_file() {
+    agent_write_puts_back_a_deleted_file(b"agent text", false).await;
+}
+
+#[tokio::test]
+async fn agent_write_puts_back_a_deleted_text_file_as_it_was() {
+    agent_write_puts_back_a_deleted_file(b"first", false).await;
+}
+
+#[tokio::test]
+async fn agent_write_puts_back_a_deleted_binary_file() {
+    agent_write_puts_back_a_deleted_file(&[1, 255, 0], true).await;
+}
+
+#[tokio::test]
+async fn agent_write_puts_back_a_deleted_binary_file_as_it_was() {
+    agent_write_puts_back_a_deleted_file(BYTES, true).await;
+}
+
+/// A missing file whose last bytes capture held: the write waits for capture
+/// to record the deletion, and lands once it has.
+#[tokio::test]
+async fn agent_write_over_a_missing_held_file_waits_for_the_deletion() {
+    let mut fixture = Fixture::new().await;
+    let placed = WriteText {
+        object_id: "object-plan.md".into(),
+        ..write("main", "plan.md", "first", "first", "api")
+    };
+    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
+    fixture.put("plan.md", b"edited outside");
+    fixture.hold("plan.md", "edited outside", true);
+    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
+    let moments = fixture.moments().await;
+    let refused = agent_write(
+        &fixture,
+        "plan.md",
+        "object-agent",
+        "agent-1",
+        Default::default(),
+    );
+    let refused = refused.await;
+    assert_eq!(
+        not_taken_in(&refused),
         Some(DiskNotTakenIn::Missing),
-        "{outcome:?}"
+        "{refused:?}"
+    );
+    assert_eq!(fixture.moments().await, moments, "History changed");
+    assert!(!fixture.disk("plan.md").exists());
+
+    fixture.record_deletion("plan.md", "edited outside");
+    let landed = agent_write(
+        &fixture,
+        "plan.md",
+        "object-agent",
+        "agent-2",
+        Default::default(),
+    );
+    assert!(matches!(landed.await, Ok(Outcome::Applied)));
+    assert_eq!(
+        std::fs::read(fixture.disk("plan.md")).unwrap(),
+        b"agent text"
+    );
+    let history = history_at(&fixture, "plan.md").await;
+    let last: Vec<_> = history[history.len() - 2..]
+        .iter()
+        .map(|(_, object, operation, author)| (object.as_str(), operation.as_str(), author.clone()))
+        .collect();
+    assert_eq!(
+        last,
+        [
+            ("object-plan.md", "Delete", None),
+            ("object-agent", "Write", Some(AGENT.into()))
+        ],
+        "{history:?}"
+    );
+}
+
+/// A missing file a sync left in conflict: the synced version never reached
+/// disk, so capture records no deletion over it, and writing again does not
+/// help.
+#[tokio::test]
+async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
+    let fixture = Fixture::new().await;
+    fixture.conflicted_sync("plan.md").await;
+    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
+    let moments = fixture.moments().await;
+    for (key, record_deletion) in [("agent-1", false), ("agent-2", true)] {
+        if record_deletion {
+            fixture.record_deletion("plan.md", "edited outside");
+        }
+        let refused = agent_write(&fixture, "plan.md", "object-agent", key, Default::default());
+        let refused = refused.await;
+        assert_eq!(
+            not_taken_in(&refused),
+            Some(DiskNotTakenIn::Conflict),
+            "{refused:?}"
+        );
+        assert_eq!(fixture.moments().await, moments, "History changed");
+        assert!(!fixture.disk("plan.md").exists());
+    }
+}
+
+/// A sync conflict a later version moved past no longer stops a put-back:
+/// capture took in the outside edit, so History holds the file's last bytes.
+#[tokio::test]
+async fn agent_write_puts_back_a_file_capture_took_in_after_a_conflicted_sync() {
+    let fixture = Fixture::new().await;
+    fixture.conflicted_sync("plan.md").await;
+    let taken_in = CaptureIngest {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: "plan.md".into(),
+        text: "edited outside".into(),
+        metadata_origin: "capture".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 40,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    let taken_in =
+        fixture
+            .actor
+            .capture_ingest(taken_in, LeaseRegistry::new(), Arc::new(NoFaults), token());
+    taken_in.await.unwrap();
+    std::fs::remove_file(fixture.disk("plan.md")).unwrap();
+
+    let landed = agent_write(
+        &fixture,
+        "plan.md",
+        "object-agent",
+        "agent",
+        Default::default(),
+    );
+    let landed = landed.await;
+    assert!(matches!(landed, Ok(Outcome::Applied)), "{landed:?}");
+    assert_eq!(
+        std::fs::read(fixture.disk("plan.md")).unwrap(),
+        b"agent text"
     );
 }
 

@@ -49,7 +49,7 @@ export type VersionedTextStoreErrorCode =
   | "file-not-found"
   | "object-identity-mismatch"
   | "fork-base-not-found"
-  // The file holds bytes History has not taken in, so the write changed nothing.
+  // History has not taken in the file at the path, so the write changed nothing.
   // The bare code means a write naming the file's current hash takes them in;
   // each suffix names why History has not taken the file in.
   | "history-behind-disk"

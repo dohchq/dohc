@@ -1341,9 +1341,9 @@ function historyBehindDiskWords(path: string, reason: HistoryBehindDiskReason, s
     case "held":
       return `dohc cannot read the Markdown in ${path} as it is on disk, so History has not taken in that version and nothing was written. Writing again will not help until the person changes the file as the "Outside edit not recorded" notice for it describes, so History can take it in. Then write again.`;
     case "conflict":
-      return `dohc could not put a newer version of ${path} on disk because the file had changed outside dohc, so it kept the file and set that version aside. History has not taken in the file as it is on disk, so nothing was written. ${ELSEWHERE}`;
+      return `dohc could not put a newer version of ${path} on disk because the file had changed outside dohc, so it kept the file and set that version aside. History never took in that change, so nothing was written. ${ELSEWHERE}`;
     case "missing":
-      return `${path} is not on disk, but History still has a version of it, so nothing was written. Wait a moment, then write again. ${ONCE_MORE}`;
+      return `${path} is not on disk, and History never took in its last version there, so nothing was written. Wait a moment for dohc to record that the file was deleted, then write again. ${ONCE_MORE}`;
     case "too-big":
       return size === undefined
         ? `${path} on disk is not a file History can take in, so nothing was written. ${ELSEWHERE}`
@@ -1355,8 +1355,8 @@ function historyBehindDiskWords(path: string, reason: HistoryBehindDiskReason, s
   }
 }
 
-// The file holds a version History has not taken in, so the engine wrote
-// nothing to the file or History. The message says whether writing again helps.
+// History has not taken in the file at the path, so the engine wrote nothing
+// to the file or History. The message says whether writing again helps.
 export class HistoryBehindDiskError extends AuthoredTextChangedError {
   constructor(
     path: string,
