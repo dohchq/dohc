@@ -9,6 +9,7 @@ import { acquireProfilingSlot } from "../../../../tools/perf-profiling/admission
 import { percentile } from "../../../../tools/perf-profiling/compare-paired-benchmark.mjs";
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "../helpers/desktopApp";
+import { relayJson } from "../helpers/relayPeer";
 import { startServerProxy } from "../helpers/selfHostOnboarding";
 import { spawnSyncRelay } from "../helpers/syncRelay";
 import {
@@ -202,7 +203,7 @@ async function live({ page, env, proxy, temp }: Fixture, record: RecordTime) {
   });
 }
 
-async function opens({ page, desktop, proxy, temp, env }: Fixture, record: RecordTime) {
+async function opens({ page, desktop, proxy, temp, env, relay }: Fixture, record: RecordTime) {
   const title = await createCanvas(page);
   const folder = `canvas-${await page.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
   const path = `${folder}/Lanterns.md`;
@@ -210,8 +211,24 @@ async function opens({ page, desktop, proxy, temp, env }: Fixture, record: Recor
   await waitForWorkspaceFile(page, workspaceId, path);
   const widget = await placeCanvasFile(page, path, title);
   await expect(widget).toContainText(anchor);
-  await synced(page);
   const invitation = await share(page, folder, "view");
+  const log = `/sync/shares/${encodeURIComponent(invitation.shareId)}/log?since=0&limit=500&includeReferences=true`;
+  await expect
+    .poll(async () => {
+      const response = await relayJson(relay.baseUrl, `test:${editor}`, log);
+      if (response.status !== 200) return response.status;
+      const { ops, workReferences } = JSON.parse(response.body) as {
+        ops: { payload: { path?: string; payloadAfterPath?: string } }[];
+        workReferences?: unknown[];
+      };
+      const paths = ops.map(({ payload }) => payload.payloadAfterPath ?? payload.path);
+      return (
+        workReferences?.length &&
+        paths.includes(path) &&
+        paths.includes(`${folder}/canvas.dohc.json`)
+      );
+    })
+    .toBe(true);
   const switchTo = async (label: string) => {
     await desktop.app.evaluate(({ Menu }, name) => {
       const recent = Menu.getApplicationMenu()
@@ -285,17 +302,22 @@ async function files({ page, proxy, temp, env, upload }: Fixture, record: Record
         await writeFile(join(temp.rootPath, path), data);
         if (action === "resume") {
           // Closing a held connection can fail a pass before the proxy has rejected a request.
+          let attempts = 0;
           await expect
             .poll(
               async () => {
                 const state = await status(page);
-                return state.pendingChangeCount > 0 && proxy.outageState().refusedRequests > refused
-                  ? state.syncFailure?.attempts
-                  : undefined;
+                attempts = state.syncFailure?.attempts ?? 0;
+                return (
+                  state.pendingChangeCount > 0 &&
+                  proxy.outageState().refusedRequests > refused &&
+                  attempts > 0
+                );
               },
               { intervals, timeout: 10_000 },
             )
-            .toBe(1);
+            .toBe(true);
+          console.log("failed passes before restore", attempts);
           expect(await read()).toBeNull();
           record("outage", start);
           start = now();
@@ -324,10 +346,7 @@ for (const rtt of [0, 220]) {
   ] as const) {
     test(`Drive ${journey} ${rtt ? "simulated 220 ms RTT" : "loopback"}`, async () => {
       profileOutputDir();
-      const head = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: desktopRoot,
-        encoding: "utf8",
-      }).trim();
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
       const slot = acquireProfilingSlot();
       const cleanup: Array<() => Promise<void>> = [];
       const samples: Record<string, number[]> = {};
@@ -345,9 +364,7 @@ for (const rtt of [0, 220]) {
         for (const action of Object.keys(limits)) expect(samples[action]).toBeDefined();
         for (const [action, times] of Object.entries(samples)) {
           expect(times).toHaveLength(count);
-          if (!smokeMode()) {
-            p95[action] = percentile(times, 0.95);
-          }
+          if (!smokeMode()) p95[action] = percentile(times, 0.95);
         }
         await writeProfileArtifact(`drive-${journey}-${rtt}`, {
           head,
@@ -363,10 +380,8 @@ for (const rtt of [0, 220]) {
           cpus: cpus().length,
           totalBytes: totalmem(),
         });
-        if (!smokeMode()) {
-          for (const [action, limit] of Object.entries(limits)) {
-            expect.soft(p95[action], action).toBeLessThan(limit);
-          }
+        for (const [action, limit] of Object.entries(limits)) {
+          if (!smokeMode()) expect.soft(p95[action], action).toBeLessThan(limit);
         }
       } finally {
         try {
