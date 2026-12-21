@@ -235,6 +235,7 @@ fn text_move(from: &str, to: &str, text: &str) -> CaptureMove {
         sha256: hex_sha256(text.as_bytes()),
         content_kind: "text".to_owned(),
         metadata_correlation_id: Some("pass-1".to_owned()),
+        author_json: None,
         now_ms: 20,
     }
 }
@@ -244,7 +245,11 @@ fn a_move_capture_saw_is_a_rename_of_the_same_file() {
     let fixture = Fixture::new();
     let object = fixture.object(FROM);
 
-    let CaptureMoveOutcome::Moved(result) = fixture.moved(text_move(FROM, TO, "alpha")) else {
+    let author = r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#;
+    let CaptureMoveOutcome::Moved(result) = fixture.moved(CaptureMove {
+        author_json: Some(author.to_owned()),
+        ..text_move(FROM, TO, "alpha")
+    }) else {
         panic!("a move with nothing in its way is recorded");
     };
     assert_eq!(
@@ -252,6 +257,7 @@ fn a_move_capture_saw_is_a_rename_of_the_same_file() {
         "the file keeps its identity"
     );
     assert_eq!(result.after.path, TO);
+    assert_eq!(result.moment.author_json.as_deref(), Some(author));
 
     fixture.read(|db| {
         let aliases = db
@@ -522,6 +528,21 @@ fn a_move_history_cannot_keep_changes_nothing() {
             CaptureMoveRefusal::Pending,
         ),
         case(
+            "a delete waiting for the old path",
+            |fixture, _| {
+                fixture.seed(
+                    "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+                     preimage_present, preimage_sha256, target_generation, created_at_ms, \
+                     operation, workspace_id) \
+                     VALUES ('job-delete', ?2, ?3, 1, ?3, 99, 12, 'delete', ?1)",
+                    [WS, FROM, hex_sha256(b"alpha").as_str()],
+                );
+                None
+            },
+            text_move(FROM, TO, "alpha"),
+            CaptureMoveRefusal::Pending,
+        ),
+        case(
             "capture holds a change at the old path",
             |fixture, _| {
                 fixture.seed(
@@ -573,6 +594,23 @@ fn a_move_history_cannot_keep_changes_nothing() {
                      'draft', 12, 12, 'open', 'current', 'merge', 0, 'notes/elsewhere.md', \
                      1, 'notes/elsewhere.md', ?2, 0, 'notes/elsewhere.md')",
                     [WS, fixture.object(FROM).as_str()],
+                );
+                None
+            },
+            text_move(FROM, TO, "alpha"),
+            CaptureMoveRefusal::Conflict,
+        ),
+        case(
+            "an open conflict at the new path",
+            |fixture, _| {
+                fixture.seed(
+                    "INSERT INTO conflicts (workspace_id, conflict_id, path, \
+                     target_version_id, source_version_id, created_at_ms, updated_at_ms, \
+                     status, chosen_from, metadata_origin, base_exists, base_path, \
+                     current_exists, current_path, incoming_exists, incoming_path) \
+                     VALUES (?1, 'conflict-2', ?2, 'main', 'draft', 12, 12, 'open', \
+                     'current', 'merge', 0, ?2, 0, ?2, 1, ?2)",
+                    [WS, TO],
                 );
                 None
             },

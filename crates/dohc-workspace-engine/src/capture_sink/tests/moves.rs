@@ -49,7 +49,6 @@ fn a_move_capture_saw_keeps_the_file_and_its_history() {
                 sha256: hex_sha256(b"alpha"),
             }),
             from: Ok(RetireOutcome::Retired),
-            moved: true,
         }
     );
 
@@ -71,7 +70,6 @@ fn a_move_that_changed_the_bytes_is_an_add_and_a_delete() {
     write_file(scratch.path(), "archive/a.md", b"alpha, edited");
 
     let outcome = sink.move_seen(&pair("notes/a.md", "archive/a.md", b"alpha"));
-    assert!(!outcome.moved);
     assert_eq!(
         outcome.to,
         Ok(IngestOutcome::Captured {
@@ -97,8 +95,8 @@ fn a_copy_is_not_a_move() {
     write_file(scratch.path(), "archive/a.md", b"alpha");
 
     let outcome = sink.move_seen(&pair("notes/a.md", "archive/a.md", b"alpha"));
-    assert!(!outcome.moved);
     assert!(matches!(outcome.to, Ok(IngestOutcome::Captured { .. })));
+    assert!(outcome.from.is_err(), "the original is still there");
 
     drop(sink);
     supervisor.close(&db).expect("close actor");

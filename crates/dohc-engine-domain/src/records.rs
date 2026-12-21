@@ -453,6 +453,8 @@ pub struct CaptureMove {
     pub content_kind: String,
     /// The capture pass's group, so the rename joins its History entry.
     pub metadata_correlation_id: Option<String>,
+    /// Who capture records the change for, as for the new path's add.
+    pub author_json: Option<String>,
     pub now_ms: i64,
 }
 
@@ -474,8 +476,7 @@ pub enum CaptureMoveRefusal {
     Pending,
     /// Capture holds a change at either path.
     Held,
-    /// The file has an open conflict, or a sync set a version aside at the
-    /// old path.
+    /// The file, or either path, has an open conflict.
     Conflict,
     /// History already has a file at the new path.
     TargetTaken,

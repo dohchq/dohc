@@ -49,9 +49,6 @@ const RESPELLED_RETIRE_WAITS: CaptureError = CaptureError {
 const RETIRE_FAILED: CaptureError = CaptureError {
     reason: "capture retire failed",
 };
-const MOVE_FAILED: CaptureError = CaptureError {
-    reason: "capture move failed",
-};
 /// A deleted file's retire that waits for the document session holding it.
 const RETIRE_HELD: CaptureError = CaptureError {
     reason: "retire-held-by-live-session",
@@ -1313,24 +1310,12 @@ impl StoreCaptureSink {
         }
     }
 
-    /// Record `pair` as a rename when History keeps the file by it: both
-    /// paths are plain files the policy tracks, the old one is gone, and the
-    /// new one holds the bytes capture last saw at the old one. The actor
-    /// checks the store and live documents. `Ok(false)` when nothing was
-    /// recorded.
+    /// Record `pair` as a rename when History keeps the file by it: the
+    /// policy tracks both paths, the old one is gone, and the new one holds
+    /// the bytes capture last saw at the old one. The actor checks the paths,
+    /// the store and live documents. `Ok(false)` when nothing was recorded.
     fn record_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
-        let plain = |path: &str| {
-            !dohc_engine_files::is_access_marker(path)
-                && matches!(
-                    classify_engine_file_path_normalized(path),
-                    (PathClassification::Tracked, Some(normalized)) if normalized == path
-                )
-        };
-        if !plain(&pair.from)
-            || !plain(&pair.to)
-            || !self.policy_tracks(&pair.from)?
-            || !self.policy_tracks(&pair.to)?
-        {
+        if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
             return Ok(false);
         }
         // The same absence a retire confirms.
@@ -1361,6 +1346,7 @@ impl StoreCaptureSink {
             sha256,
             content_kind: content_kind.to_owned(),
             metadata_correlation_id: self.provenance.for_path(&pair.from).correlation_id,
+            author_json: self.author_for_write(&pair.to, &pair.sha256),
             now_ms: self.now_ms,
         };
         let result = self.batch_retry.run_single(|| {
@@ -1372,11 +1358,7 @@ impl StoreCaptureSink {
                 Arc::clone(&root_guard),
             )
         });
-        match result {
-            Ok(CaptureMoveOutcome::Moved(_)) => Ok(true),
-            Ok(CaptureMoveOutcome::NotPaired(_)) => Ok(false),
-            Err(_) => Err(MOVE_FAILED),
-        }
+        Ok(matches!(result, Ok(CaptureMoveOutcome::Moved(_))))
     }
 }
 
@@ -2071,26 +2053,21 @@ impl CaptureSink for StoreCaptureSink {
     }
 
     fn move_seen(&mut self, pair: &MovePair) -> MoveOutcome {
-        match self.record_move(pair) {
-            Ok(true) => {
-                self.self_writes.clear_path(&self.workspace_id, &pair.from);
-                MoveOutcome {
-                    to: Ok(IngestOutcome::Captured {
-                        size: pair.size,
-                        sha256: pair.sha256.clone(),
-                    }),
-                    from: Ok(RetireOutcome::Retired),
-                    moved: true,
-                }
-            }
-            Ok(false) => move_apart(self, pair),
-            // Both paths stay as they were, to be tried again.
-            Err(error) => MoveOutcome {
-                to: Err(error),
-                from: Err(error),
-                moved: false,
-            },
+        // A move History did not record left nothing to undo, so the add and
+        // the delete run as they would without it and report their own
+        // errors. A rename committed before an error left the old path with
+        // no file, so they then record nothing more.
+        if let Ok(true) = self.record_move(pair) {
+            self.self_writes.clear_path(&self.workspace_id, &pair.from);
+            return MoveOutcome {
+                to: Ok(IngestOutcome::Captured {
+                    size: pair.size,
+                    sha256: pair.sha256.clone(),
+                }),
+                from: Ok(RetireOutcome::Retired),
+            };
         }
+        move_apart(self, pair)
     }
 }
 

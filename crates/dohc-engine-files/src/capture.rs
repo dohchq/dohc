@@ -176,8 +176,6 @@ pub struct MovePair {
 pub struct MoveOutcome {
     pub to: Result<IngestOutcome, CaptureError>,
     pub from: Result<RetireOutcome, CaptureError>,
-    /// History recorded a rename, so the file kept its History.
-    pub moved: bool,
 }
 
 /// Capture `pair.to` as added, then retire `pair.from`, as for any other
@@ -191,11 +189,7 @@ pub fn move_apart<S: CaptureSink + ?Sized>(sink: &mut S, pair: &MovePair) -> Mov
         IngestReason::Added,
     );
     let from = sink.retire_seen(&pair.from, &pair.sha256);
-    MoveOutcome {
-        to,
-        from,
-        moved: false,
-    }
+    MoveOutcome { to, from }
 }
 
 /// How a sink disposed of a planned retire.

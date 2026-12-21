@@ -470,7 +470,6 @@ fn a_move_a_sink_cannot_record_is_an_add_and_a_delete() {
                 sha256: "seen".to_owned(),
             }),
             from: Ok(RetireOutcome::Retired),
-            moved: false,
         }
     );
     assert_eq!(sink.calls, ["archive/a.md", "notes/a.md"]);
@@ -487,5 +486,4 @@ fn a_move_a_sink_cannot_record_is_an_add_and_a_delete() {
     let outcome = sink.move_seen(&pair);
     assert_eq!(outcome.to, Err(CaptureError { reason: "injected" }));
     assert_eq!(outcome.from, Ok(RetireOutcome::Retired));
-    assert!(!outcome.moved);
 }

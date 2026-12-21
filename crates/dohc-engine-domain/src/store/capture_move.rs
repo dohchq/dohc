@@ -115,7 +115,7 @@ pub fn capture_move_admit_in_tx(
         // History names a rename with no summary by where the file went.
         metadata_summary: None,
         metadata_correlation_id: input.metadata_correlation_id.clone(),
-        author_json: None,
+        author_json: input.author_json.clone(),
         now_ms: input.now_ms,
     }))
 }
