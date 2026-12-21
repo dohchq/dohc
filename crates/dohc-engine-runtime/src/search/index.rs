@@ -1,7 +1,5 @@
 //! FTS index maintenance: per-write upserts and the durable per-version
-//! rebuild. Ports the TS `upsertFileSearchIndex` /
-//! `deleteFileSearchIndex` / `upsertThreadHeaderSearchIndex` /
-//! `upsertChatMessageSearchIndex` / `ensureSearchIndexForVersion`.
+//! rebuild. Chat writes maintain individual rows in the domain crate.
 //!
 //! Every function here runs against the connection/transaction the caller hands
 //! it, so a search-index change commits in the same transaction as the mutation
@@ -14,7 +12,7 @@ use crate::search::policy::{
 };
 use crate::search::{SearchError, THREAD_HEADER_MESSAGE_ID};
 use dohc_engine_domain::chats::{
-    chat_message_search_text, chat_thread_display_title, upsert_chat_search_index_row,
+    chat_message_search_text, chat_thread_display_title, prepare_chat_search_insert,
 };
 use dohc_engine_files::search_text::extract_search_text;
 use dohc_engine_storage::text;
@@ -44,26 +42,6 @@ const MAX_REBUILD_ROWS: usize = 5_000_000;
 /// generation. The previous `-1` generation indexed raw Excalidraw JSON, so it
 /// must rebuild once. A future index-format change can bump this sentinel again.
 const SEARCH_INDEX_CERTIFICATION: i64 = -2;
-
-/// Stored title (`""` = untitled) + first message body -> display title. Ports
-/// the TS `threadDisplayTitle`.
-fn thread_display_title(stored_title: &str, first_body: Option<&str>) -> String {
-    chat_thread_display_title(stored_title, first_body)
-}
-
-/// The indexed text for a chat header row (title only). Ports `chatIndexText`
-/// with only a title.
-fn chat_header_text(title: &str) -> String {
-    title.to_owned()
-}
-
-/// The indexed text for a chat message row. Ports `chatIndexText` with an
-/// author + body: displayName, then `displayName (agent)`,
-/// `displayName (automation)` or `displayName (link holder)` for those authors,
-/// then the body — newline-joined, empty parts dropped.
-fn chat_message_text(display_name: &str, author_kind: &str, body: &str) -> String {
-    chat_message_search_text(display_name, author_kind, body)
-}
 
 fn delete_file_index_row(
     conn: &Connection,
@@ -263,45 +241,6 @@ pub fn delete_file_search_index(
     delete_file_index_row(conn, workspace_id, version_id, object_id)
 }
 
-/// Upsert a thread's header FTS row (`upsertThreadHeaderSearchIndex`). `title`
-/// must already be the display title (the caller derives it the same way the
-/// rebuild does, via [`thread_display_title`], so a rebuild reproduces
-/// byte-identical rows).
-fn upsert_thread_header_search_index(
-    conn: &Connection,
-    workspace_id: &str,
-    thread_id: &str,
-    title: &str,
-) -> Result<(), SearchError> {
-    upsert_chat_search_index_row(
-        conn,
-        workspace_id,
-        thread_id,
-        THREAD_HEADER_MESSAGE_ID,
-        &chat_header_text(title),
-    )?;
-    Ok(())
-}
-
-fn upsert_chat_message_search_index(
-    conn: &Connection,
-    workspace_id: &str,
-    thread_id: &str,
-    message_id: &str,
-    display_name: &str,
-    author_kind: &str,
-    body: &str,
-) -> Result<(), SearchError> {
-    upsert_chat_search_index_row(
-        conn,
-        workspace_id,
-        thread_id,
-        message_id,
-        &chat_message_text(display_name, author_kind, body),
-    )?;
-    Ok(())
-}
-
 fn rebuild_file_index_for_version(
     conn: &Connection,
     policy: &SearchPolicySnapshot,
@@ -374,6 +313,9 @@ fn rebuild_chat_index_for_workspace(
     conn: &Connection,
     workspace_id: &str,
 ) -> Result<(), SearchError> {
+    // The caller cleared this workspace in the same savepoint. Each source
+    // key occurs once, so both passes can reuse a single insert statement.
+    let mut insert = prepare_chat_search_insert(conn)?;
     // Header rows: one per thread, ORDER BY created_at_ms, thread_id. A thread
     // whose ownership is malformed (both/neither owner) or whose channel owner
     // is gone (an orphan left by a channel delete — `chat_threads.channel_id`
@@ -426,18 +368,24 @@ fn rebuild_chat_index_for_workspace(
             if channel_id.is_some() && channel_owner_exists != 1 {
                 continue;
             }
-            let display = thread_display_title(&title, first_body.as_deref());
-            upsert_thread_header_search_index(conn, workspace_id, &thread_id, &display)?;
+            let display = chat_thread_display_title(&title, first_body.as_deref());
+            insert.execute(params![
+                workspace_id,
+                thread_id,
+                THREAD_HEADER_MESSAGE_ID,
+                display
+            ])?;
         }
     }
     {
         let mut stmt = conn.prepare(
-            // A deleted message has no search row, as its delete left it.
+            // Exclude tombstones and keep the header key reserved even in a malformed store.
             "SELECT thread_id, message_id, author_kind, author_display_name, body \
              FROM chat_messages WHERE workspace_id = ?1 AND deleted_at_ms IS NULL \
+             AND message_id != ?2 \
              ORDER BY thread_id, message_order",
         )?;
-        let mut rows = stmt.query(params![workspace_id])?;
+        let mut rows = stmt.query(params![workspace_id, THREAD_HEADER_MESSAGE_ID])?;
         let mut processed = 0usize;
         while let Some(row) = rows.next()? {
             processed = processed.saturating_add(1);
@@ -451,15 +399,8 @@ fn rebuild_chat_index_for_workspace(
             let author_kind: String = row.get(2)?;
             let display_name: String = row.get(3)?;
             let body: String = row.get(4)?;
-            upsert_chat_message_search_index(
-                conn,
-                workspace_id,
-                &thread_id,
-                &message_id,
-                &display_name,
-                &author_kind,
-                &body,
-            )?;
+            let text = chat_message_search_text(&display_name, &author_kind, &body);
+            insert.execute(params![workspace_id, thread_id, message_id, text])?;
         }
     }
     Ok(())
@@ -617,12 +558,56 @@ fn rebuild_within_savepoint(
 /// rebuild derives it. Exposed so the orchestration layer reproduces the same
 /// title without re-implementing the snippet rule.
 pub fn display_title_for(stored_title: &str, first_body: Option<&str>) -> String {
-    thread_display_title(stored_title, first_body)
+    chat_thread_display_title(stored_title, first_body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_rebuild_keeps_one_header_and_live_messages_in_order() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let path = scratch.path().join("engine.db");
+        drop(dohc_engine_storage::EngineStore::open(&path, 1).unwrap());
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_threads(workspace_id,thread_id,title,created_at_ms,updated_at_ms,linked_object_id)
+             VALUES ('w','t','Title',1,1,'o');
+             INSERT INTO chat_messages(workspace_id,thread_id,message_order,message_id,author_kind,author_display_name,body,created_at_ms)
+             VALUES ('w','t',1,'m','agent','Alice','Hello',1),
+                    ('w','t',2,'__thread__','human','Sam','malformed',2);
+             INSERT INTO engine_search_chat_messages_fts VALUES
+             ('w','t','m','stale'), ('other','t','m','untouched');",
+        )
+        .unwrap();
+        ensure_search_index_for_version(
+            &conn,
+            scratch.path(),
+            "w",
+            "main",
+            2,
+            &dohc_engine_storage::NoFaults,
+        )
+        .unwrap();
+        let rows = conn
+            .prepare("SELECT message_id, text FROM engine_search_chat_messages_fts ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("m".into(), "untouched".into()),
+                (THREAD_HEADER_MESSAGE_ID.into(), "Title".into()),
+                ("m".into(), "Alice\nAlice (agent)\nHello".into()),
+            ]
+        );
+    }
 
     #[test]
     fn fork_base_capture_replaces_its_fallback_fts_row() {

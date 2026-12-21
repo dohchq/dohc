@@ -3867,6 +3867,12 @@ pub(crate) const BASELINE_MIGRATIONS: &[Migration] = &[
         sql: "CREATE TABLE hosted_document_lines (workspace_id TEXT NOT NULL REFERENCES hosted_replicas(workspace_id) ON DELETE CASCADE, object_id TEXT NOT NULL, origin_id TEXT NOT NULL UNIQUE CHECK (origin_id GLOB '*/*'), last_outbound_seq INTEGER NOT NULL DEFAULT -1 CHECK (last_outbound_seq >= -1), PRIMARY KEY (workspace_id, object_id)) STRICT;",
         sets_user_version: None,
     },
+    Migration {
+        ordinal: 120,
+        id: "v2-chat-search-key",
+        sql: include_str!("chat_search_key.sql"),
+        sets_user_version: None,
+    },
 ];
 
 /// A lineage keeps its one immutable adoption. Each activation that held the
@@ -6148,6 +6154,10 @@ mod tests {
                 "v2-hosted-document-lines",
                 "0109f38c1ab34f4a617183530a03b7377279ebda66b405c369a267b6bb7c0bd4",
             ),
+            (
+                "v2-chat-search-key",
+                "2107682fa122ff99f69b138257754a234feca303237a50e8920a13d699d758aa",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         for (migration, (id, checksum)) in BASELINE_MIGRATIONS.iter().zip(pinned) {
@@ -7956,6 +7966,43 @@ mod tests {
             MigrationOutcome::Applied { newly_applied: 0 }
         );
         assert_eq!(stops(&conn), after);
+    }
+
+    #[test]
+    fn chat_search_key_upgrade_preserves_existing_rows_and_reopens() {
+        let dir = tempdir();
+        let path = dir.join("engine.db");
+        let ctx = MigrationContext::current(1_000);
+        let before = migration_index("v2-chat-search-key");
+        let mut conn = open_bare(&path);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO engine_search_chat_messages_fts VALUES
+             ('w','t','__thread__','existing title'),
+             ('w','t','m','existing message'),
+             ('w','t','m','existing duplicate');",
+        )
+        .unwrap();
+        let upgraded = &BASELINE_MIGRATIONS[..=before];
+        assert_eq!(
+            run_migrations(&mut conn, upgraded, &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        drop(conn);
+        let mut conn = open_bare(&path);
+        assert_eq!(
+            run_migrations(&mut conn, upgraded, &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
+        let matches: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM engine_search_chat_messages_fts \
+                 WHERE engine_search_chat_messages_fts MATCH 'existing'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(matches, 3);
     }
 
     fn open_bare(path: &std::path::Path) -> Connection {
