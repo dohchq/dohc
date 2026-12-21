@@ -1173,6 +1173,7 @@ describe("snapshot-reused formula sessions", () => {
     const started = threads.started;
     const results = await evaluator.evaluate(scope, [
       expression("x".repeat(AUTOMATION_LIMITS.sourceBytes + 1)),
+      expression("1 + 1"),
       expression("(() => { for (;;) {} })()"),
       expression("(function f() { return f(); })()"),
       expression("new Uint8Array(25 << 20).fill(1).length"),
@@ -1187,6 +1188,7 @@ describe("snapshot-reused formula sessions", () => {
     ]);
     expect(results).toEqual([
       { ok: false, error: expect.objectContaining({ code: "too_large" }) },
+      { ok: true, value: 2 },
       { ok: false, error: expect.objectContaining({ code: "timeout" }) },
       { ok: false, error: expect.objectContaining({ code: "memory" }) },
       { ok: false, error: expect.objectContaining({ code: "memory" }) },

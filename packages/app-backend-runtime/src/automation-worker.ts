@@ -113,6 +113,7 @@ async function answer(request: AutomationWorkerRequest): Promise<void> {
   const wantSession =
     !hasCode &&
     (active.session !== undefined || items.length >= 6 || (largeScope && items.length >= 2));
+  if (hasCode) active.session = undefined;
   if (wantSession && (active.session === undefined || active.session.unusable)) {
     active.quickjs = undefined;
     try {
