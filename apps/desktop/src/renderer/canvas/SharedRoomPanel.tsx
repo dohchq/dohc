@@ -7,7 +7,7 @@ import { ChatLane } from "../workbench/ChatLane";
 import { createTextDraft, type TextDraft } from "../workbench/textDraft";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { roomDraft, useRoomQuestion } from "./CanvasRoom";
+import { roomDraft, useRoomQuestion, useRoomReplyDraft } from "./CanvasRoom";
 
 export type { SharedRoom };
 
@@ -64,10 +64,7 @@ export function SharedRoomPanel(props: {
   const scope = scopeOf(viewWorkspaceId, room);
   const draft = useSharedRoomDraft(viewWorkspaceId, room);
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
-  const replyDraft = useCallback(
-    (id: string) => roomDraft(`${scope}:reply:${id}`, keepQuiet),
-    [scope],
-  );
+  const replyDraft = useRoomReplyDraft(scope, keepQuiet);
   const [sending, setSending] = useState(false);
   // A send answers only the panel that asked, while it still shows this view.
   const shown = useRef<object | null>(null);
