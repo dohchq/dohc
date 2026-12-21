@@ -306,6 +306,38 @@ Cargo.toml optimizes the crates that do that work. Without them, this save takes
 
 The reader is the next agent preparing a scheduled profiling run.
 
+## Profile synced homes, shared canvases and published forms
+
+Run `pnpm qa:prepare` first. Set `DOHC_PROFILE_OUTPUT` to a fresh absolute directory for private results.
+Run one case at a time on an idle machine. For a one-sample pilot set `DOHC_PROFILE_SMOKE=1`.
+Unset it for the 20-sample run.
+
+```sh
+pnpm --filter @dohc/desktop exec playwright test -c e2e/profiling/playwright.config.ts drive.spec.ts --grep "Drive live loopback"
+```
+
+Replace `live` with `opens`, `files` or `published`. Replace `loopback` with
+`simulated` for a fixed 220 ms client round trip. Both arms run locally with test authentication,
+an unpackaged desktop, a debug engine and a compiled relay. The simulated arm delays each direction by
+110 ms on the desktop proxy and on guest HTTP requests to the viewer and app. The internal share-web
+hop stays local. Connection setup, jitter, packet loss and bandwidth constraints are outside this model.
+These timings diagnose the local build. They cannot establish deployed performance for a region.
+
+- `opens` switches back to an existing synced home through File → Open recent. Each shared open starts
+  in a fresh recipient profile with a resolved invitation. Both timers end when the canvas shows the note.
+- `live` inserts one token in an invited editor's hosted note and waits for the owner's open editor to
+  show it. The first edit warms the connection. File persistence is checked outside the timer.
+- `files` writes a new 4 KiB file and waits for the same bytes on a second device. The outage case
+  disconnects both clients until the sender reports its first failed pass. Resume starts when the proxy
+  reopens. The normal retry schedule applies. Peer file checks poll every 20 ms.
+- `published` opens a fresh browser context for each guest while the desktop is closed. It measures
+  navigation through Open app and filling the first field, then Submit to receipt. After a relay
+  restart the reopened owner's list must match the complete set of acknowledged responses exactly once.
+
+Each full run records individual elapsed times in milliseconds and nearest-rank p95 before reporting
+threshold failures. A timeout, an incomplete run or competing registered build work invalidates the run.
+Keep the Playwright results private. They can include test links and local paths.
+
 ## Measure document-size limits
 
 This is PR 1 of 5. It measures the decision without changing a product limit.

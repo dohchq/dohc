@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   chromium,
   expect,
@@ -86,6 +87,8 @@ const editLinkOptions = {
 export async function startSharedDatasetBrowser(input: {
   relayUrl: string;
   exchangeKey: string;
+  /** HTTP round trip for the viewer and app host. The internal relay hop stays local. */
+  clientRttMs?: number;
   editLinks?: boolean;
   /** The edit link's browser takes a self-hosted server's limits, not the small test bounds. */
   selfHostLinkLimits?: boolean;
@@ -134,6 +137,7 @@ export async function startSharedDatasetBrowser(input: {
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      if (input.clientRttMs) await delay(input.clientRttMs / 2);
       const headers = new Headers();
       for (const [name, value] of Object.entries(request.headers))
         if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
@@ -144,6 +148,7 @@ export async function startSharedDatasetBrowser(input: {
           ...(["GET", "HEAD"].includes(request.method!) ? {} : { body: Buffer.concat(chunks) }),
         }),
       );
+      if (input.clientRttMs) await delay(input.clientRttMs / 2);
       response.writeHead(result.status, {
         ...Object.fromEntries(result.headers),
         ...(result.headers.has("set-cookie")

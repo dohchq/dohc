@@ -29,6 +29,7 @@ import {
   type TempWorkspace,
 } from "../helpers/workspace";
 import { profileOutputDir, smokeMode, writeProfileArtifact } from "./harness";
+import { published } from "./drivePublished";
 
 // The prepared desktop uses an unpackaged build and a debug engine. These are diagnostic timings.
 test.use({ trace: "off" });
@@ -344,6 +345,7 @@ for (const rtt of [0, 220]) {
     ["opens", opens, { home: 1000, shared: 2000 }],
     ["files", files, { file: 3000, resume: 5000 }],
     ["live", live, { live: 500 }],
+    ["published", published, { published: 2000 }],
   ] as const) {
     test(`Drive ${journey} ${rtt ? "simulated 220 ms RTT" : "loopback"}`, async () => {
       profileOutputDir();
@@ -358,7 +360,8 @@ for (const rtt of [0, 220]) {
         console.log(action, samples[action].length, elapsed);
       };
       try {
-        await run(await fixture(rtt, cleanup), record);
+        if (journey === "published") await run(rtt, count, cleanup, record);
+        else await run(await fixture(rtt, cleanup), record);
         slot.check();
         const p95: Record<string, number> = {};
         const limits: Record<string, number> = targets;
