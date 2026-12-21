@@ -5,6 +5,8 @@ import { bridge } from "../bridge";
 import { queueHoldsNote } from "../fileViewHost";
 import {
   canRetryRefused,
+  canStopRefused,
+  canWriteKeptEditsAgain,
   resumeLiveEditing,
   retryLiveShares,
   retryRefusedEdits,
@@ -155,7 +157,7 @@ export function useLiveEditingSteps(input: {
           : "This page has no edits to retry right now.",
         () => retryRefused(path),
         undefined,
-        rows,
+        rows.filter(canRetryRefused),
       );
     },
     [tryLiveAgain],
@@ -170,7 +172,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace can stop live editing now.",
         () => stopRefused(),
         "dohc could not stop live editing for",
-        refusedRef.current,
+        refusedRef.current.filter(canStopRefused),
       ),
     [tryLiveAgain],
   );
@@ -182,7 +184,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace has kept edits to write now.",
         () => writeUnwritten(),
         "dohc could not write the kept edits for",
-        unwrittenRef.current,
+        unwrittenRef.current.filter(canWriteKeptEditsAgain),
       ),
     [tryLiveAgain],
   );
@@ -194,7 +196,7 @@ export function useLiveEditingSteps(input: {
         "No page in this workspace has kept edits to save now.",
         () => copyUnwritten(),
         "dohc could not save a copy of the kept edits for",
-        unwrittenRef.current,
+        unwrittenRef.current.filter(unwrittenKeptEdits),
       ),
     [tryLiveAgain],
   );

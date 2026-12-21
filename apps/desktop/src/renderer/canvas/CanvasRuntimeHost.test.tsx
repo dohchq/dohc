@@ -2209,6 +2209,49 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByText(/could not save a copy/)).toBeNull();
   });
 
+  it("runs a step on another page while the first step runs", async () => {
+    // Stop can reach only the page whose edits this computer keeps.
+    const kept: OwnerLiveQuarantine = {
+      objectId: "object-2",
+      path: "plan.md",
+      reason: "refused",
+      storedOn: "this-computer",
+      incident: "release:object-2",
+      recovery: "paused",
+    };
+    const copied: OwnerLiveQuarantine = {
+      objectId: "object-1",
+      path: "notes.md",
+      reason: "refused",
+      storedOn: "server",
+      incident: "release:object-1",
+      recovery: "copied",
+    };
+    const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
+    const stopOwnerLiveDocument = vi.fn(() => new Promise(() => undefined));
+    let runtime: CanvasRuntimeHandle | undefined;
+    setupBridge({
+      ...agentChangeBridge(),
+      getSyncStatus: vi.fn(async () => ({ ...SYNCED, ownerLiveQuarantines: [kept, copied] })),
+      retryOwnerLiveQuarantine,
+      stopOwnerLiveDocument,
+    });
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("owner-live-refused-edits-toast-action");
+
+    // Stop for plan.md runs; notes.md's own Try again still runs.
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    fireEvent.click(await screen.findByRole("button", { name: "Stop live editing" }));
+    expect(stopOwnerLiveDocument).toHaveBeenCalledTimes(1);
+    act(() => runtime!.openHomeFile("notes.md"));
+    const tryAgain = await screen.findByTestId("markdown-save-state-action");
+    expect(tryAgain.textContent).toBe("Try again");
+    fireEvent.click(tryAgain);
+    expect(retryOwnerLiveQuarantine).toHaveBeenCalledWith(
+      expect.objectContaining({ objectId: "object-1" }),
+    );
+  });
+
   it("drops a step's click until a status read started after the step is answered", async () => {
     const row: OwnerLiveQuarantine = {
       objectId: "object-1",
