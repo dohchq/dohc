@@ -8,6 +8,7 @@ pub mod replica_sandbox;
 
 mod automation_recovery;
 pub(crate) mod capture_driver;
+mod capture_file_ids;
 pub mod capture_sink;
 mod capture_stat_hints;
 mod collection_projection;

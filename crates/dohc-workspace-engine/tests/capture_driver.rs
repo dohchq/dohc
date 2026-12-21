@@ -1026,6 +1026,62 @@ async fn stat_hints_never_hold_a_secret_path_or_hash() {
     assert!(!contains(&hints, digest.as_slice()));
 }
 
+const FILE_IDS: &str = ".dohc/engine/capture-file-ids";
+
+/// Capture remembers which file each settled path named, beside the stat
+/// hints, but never a secret or a file inside the racy-write fence. A reopen
+/// that reads neither note writes the same record from what it remembered.
+/// So does a reopen after the record is lost: a settled pass reads each
+/// note's identity again without hashing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_ids_name_each_settled_file_across_reopens() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "notes/a.md", b"# A\n");
+    write_settled_file(scratch.path(), "notes/b.md", b"# B\n");
+    write_settled_file(scratch.path(), ".env", b"API_TOKEN=do-not-persist\n");
+    write_fenced_file(scratch.path(), "fresh.md", b"just written");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let read_file_ids = || std::fs::read(scratch.path().join(FILE_IDS)).expect("file ids");
+
+    let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
+    wait_for_text(&transport, &handle, "notes/b.md", Some("# B\n")).await;
+    wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
+    close_workspace(&transport, handle, 100).await;
+    let first = read_file_ids();
+    assert!(contains(&first, b"notes/a.md") && contains(&first, b"notes/b.md"));
+    assert!(!contains(&first, b".env"), "a secret path was persisted");
+    assert!(
+        !contains(&first, b"fresh.md"),
+        "a fenced file was persisted"
+    );
+
+    // Only the secret and the fenced file are hashed again.
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
+    assert_eq!(hashed, 2, "untouched reopen");
+    close_workspace(&transport, handle, 300).await;
+    assert_eq!(read_file_ids(), first);
+
+    std::fs::remove_file(scratch.path().join(FILE_IDS)).expect("lose the file ids");
+    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 400).await;
+    assert_eq!(hashed, 2, "reopen without file ids");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut id = 500;
+    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+    close_workspace(&transport, handle, 600).await;
+    assert_eq!(read_file_ids(), first);
+}
+
 /// Untouched reopen time with and without the hints file, on a workspace big
 /// enough for the hash to dominate. Prints `STAT_HINTS_REOPEN` lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
