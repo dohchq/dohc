@@ -3368,11 +3368,15 @@ export class ChatsLoopbackEngine implements EngineTransport {
     dispatch.updatedAtMs = atMs;
     // Fold only triggers from the same place: the main stream, or one message's thread.
     const place = (messageId: string) => state.messages.get(messageId)?.parentMessageId ?? null;
+    const canFold = (a: string, b: string) =>
+      (!state.chainDepths.has(a) && !state.chainDepths.has(b)) ||
+      (a.startsWith("message-owner-wake-") && b.startsWith("message-owner-wake-"));
     for (const other of state.dispatches.values()) {
       if (
         other.threadId === dispatch.threadId &&
         other.agentId === dispatch.agentId &&
         other.state === "pending" &&
+        canFold(other.triggerMessageId, dispatch.triggerMessageId) &&
         place(other.triggerMessageId) === place(dispatch.triggerMessageId)
       ) {
         other.state = "done";
@@ -3511,8 +3515,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const threadId = requiredString(params, "threadId");
     const sinceMs = params.sinceMs;
     if (typeof sinceMs !== "number" || !Number.isFinite(sinceMs)) throw new Error("invalid-input");
-    // A run a person's own message started in their agent DM's conversation doesn't count.
-    const personInAgentDm = (run: ChatRun): boolean => {
+    const exempt = (run: ChatRun): boolean => {
+      if (run.failureReason === "cannot-verify-automation-wake") return true;
       const trigger = state.messages.get(run.triggerMessageId);
       const thread = trigger && state.threads.get(trigger.threadId);
       return (
@@ -3524,7 +3528,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     };
     return jsonResult(
       [...state.runs.values()].filter(
-        (run) => run.threadId === threadId && run.startedAtMs >= sinceMs && !personInAgentDm(run),
+        (run) => run.threadId === threadId && run.startedAtMs >= sinceMs && !exempt(run),
       ).length,
     );
   }

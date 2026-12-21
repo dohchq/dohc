@@ -5699,6 +5699,7 @@ async function wakeAutomationAgent(
 const automationWakeConsumer = createAutomationWakeConsumer({
   intents: createAutomationWakeIntents(join(stateDir(), "automation-wakes.json")),
   pending: () => noticeStore().pendingAutomationWakes(),
+  skipped: (intent) => noticeStore().skipAutomationWake(intent),
   ready: async (intent, needsRunner) => {
     const session = await noticeSession();
     return (

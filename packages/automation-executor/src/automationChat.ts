@@ -186,6 +186,13 @@ export function automationMessageId(effectId: string): string {
   return hashed("message-auto-", effectId);
 }
 
+// Only the checked executor and relay consumer queue these local agent messages.
+// Older pending dispatches have no record of the trigger's origin.
+export const OWNER_WAKE_PREFIX = "message-owner-wake-";
+export function automationWakeMessageId(effectId: string): string {
+  return hashed(OWNER_WAKE_PREFIX, effectId);
+}
+
 /**
  * The thread id an automation's wake carries before an agent is chosen.
  * `wakeAgent` posts it in the woken agent's thread instead.

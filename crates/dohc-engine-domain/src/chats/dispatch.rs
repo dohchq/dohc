@@ -259,8 +259,8 @@ impl<'a> LinkedChatStore<'a> {
                     reason: "dispatch claim raced its own pending row",
                 });
             }
-            // Cover the agent's every trigger pending at claim time in the same
-            // place under one run: the main stream, or one message's thread.
+            // Fold requests in the same place, keeping people's requests separate
+            // from checked wakes. Old wakes must be skipped individually.
             tx.execute(
                 "UPDATE chat_dispatch_ledger \
                  SET state = 'done', run_id = ?4, attempt_count = attempt_count + 1, updated_at_ms = ?5 \
@@ -268,7 +268,12 @@ impl<'a> LinkedChatStore<'a> {
                    AND (SELECT m.parent_message_id FROM chat_messages m \
                         WHERE m.workspace_id = ?1 AND m.message_id = chat_dispatch_ledger.trigger_message_id) \
                     IS (SELECT m.parent_message_id FROM chat_messages m \
-                        WHERE m.workspace_id = ?1 AND m.message_id = ?6)",
+                        WHERE m.workspace_id = ?1 AND m.message_id = ?6) \
+                   AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.workspace_id = ?1 \
+                        AND m.message_id IN (?6, chat_dispatch_ledger.trigger_message_id) \
+                        AND m.chain_depth IS NOT NULL \
+                        AND (?6 NOT GLOB 'message-owner-wake-*' OR \
+                             chat_dispatch_ledger.trigger_message_id NOT GLOB 'message-owner-wake-*'))",
                 params![ws, thread_id, agent_id, run, now_ms, trigger],
             )
             .map_err(DomainError::sql_persist)?;
@@ -671,12 +676,13 @@ impl<'a> LinkedChatStore<'a> {
         }
         // Only the DM's person posts a person's message in an agent DM, so the
         // runs their own messages start in its conversation don't count. Runs
-        // an agent or automation started do, as do runs in posts and groups.
+        // an agent or automation started do, except for skipped legacy wakes.
         self.store.read_with(|conn| {
             let count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM agent_run_records r \
                      WHERE r.workspace_id = ?1 AND r.thread_id = ?2 AND r.started_at_ms >= ?3 \
+                       AND r.failure_reason IS NOT 'cannot-verify-automation-wake' \
                        AND NOT EXISTS ( \
                          SELECT 1 FROM chat_messages m \
                          JOIN chat_threads t ON t.workspace_id = m.workspace_id \

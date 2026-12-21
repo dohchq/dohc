@@ -4,7 +4,7 @@ import { atomicReplaceFile } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 import { isAutomationWake } from "@dohc/workspace-contracts/relay";
 import {
-  automationMessageId,
+  automationWakeMessageId,
   automationWakeThreadId,
   type AutomationChatMessage,
 } from "@dohc/automation-executor/automation-chat";
@@ -82,7 +82,7 @@ export function automationWakeMessage(intent: PendingAutomationWake): Automation
   return {
     target: { kind: "agent" },
     effectId,
-    messageId: automationMessageId(effectId),
+    messageId: automationWakeMessageId(effectId),
     threadId: automationWakeThreadId(intent.wake.automationId),
     automation: {
       automationId: intent.wake.automationId,
@@ -101,6 +101,7 @@ export function automationWakeMessage(intent: PendingAutomationWake): Automation
 export function createAutomationWakeConsumer(deps: {
   intents: ReturnType<typeof createAutomationWakeIntents>;
   pending(): Promise<PendingAutomationWake[]>;
+  skipped(intent: AutomationWakeIntent): Promise<void | "defer">;
   ready(intent: PendingAutomationWake, needsRunner: boolean): Promise<boolean>;
   enabled(intent: PendingAutomationWake): Promise<boolean>;
   /** Reads only an existing executor; undefined means the workspace is closed. */
@@ -124,23 +125,30 @@ export function createAutomationWakeConsumer(deps: {
           const saved = await deps.intents.list();
           if (stopped) break;
           const pending = await deps.pending();
-          const savedKeys = new Set(
-            saved.map((row) => JSON.stringify([row.account, row.noticeId])),
-          );
-          const intents = [
-            ...saved,
-            ...pending
-              .filter((row) => !savedKeys.has(JSON.stringify([row.account, row.noticeId])))
-              .map((row) => ({ ...row, claimed: false })),
-          ];
-          for (const intent of intents) {
+          const keyOf = (row: PendingAutomationWake) => JSON.stringify([row.account, row.noticeId]);
+          const intents = new Map(saved.map((row) => [keyOf(row), row]));
+          for (const row of pending) {
+            const key = keyOf(row);
+            const old = intents.get(key);
+            // A refreshed notice replaces the entire unclaimed legacy payload.
+            // It still has to win delivery on this computer.
+            if (!old || (!old.claimed && !old.ownerStarted && row.ownerStarted === true))
+              intents.set(key, { ...row, claimed: false });
+          }
+          for (const [key, intent] of intents) {
             // Admission, and the check after pending: past it the intent runs its whole path.
             if (stopped) break;
-            const key = JSON.stringify([intent.account, intent.noticeId]);
-            if (attempted.has(key)) continue;
-            attempted.add(key);
+            // A refresh can replace a legacy intent during this same drain.
+            const attempt = intent.ownerStarted === true ? key : `legacy:${key}`;
+            if (attempted.has(attempt)) continue;
+            attempted.add(attempt);
             try {
               if (!(await deps.ready(intent, false))) continue;
+              if (intent.ownerStarted !== true) {
+                if ((await deps.skipped(intent)) === "defer") continue;
+                await deps.intents.remove(intent);
+                continue;
+              }
               if (!(await deps.ready(intent, true)) && (await deps.enabledIfOpen(intent)) !== false)
                 continue;
               if (!intent.claimed) {

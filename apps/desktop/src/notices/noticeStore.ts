@@ -15,6 +15,7 @@ import {
   isNoticeBody,
   isAutomationWake,
   AUTOMATION_WAKE_PREFIX,
+  SKIPPED_AGENT_WAKE,
   type AutomationWake,
   isNoticeLine,
   isNoticeTarget,
@@ -92,6 +93,7 @@ export interface PostNoticeInput {
 }
 
 export interface PendingAutomationWake {
+  ownerStarted?: true;
   account: string;
   workspaceId: string;
   noticeId: string;
@@ -101,6 +103,7 @@ export interface PendingAutomationWake {
 export interface NoticeStore {
   /** Relay-created personal steps in this signed-in owner's workspace. Main process only. */
   pendingAutomationWakes(): Promise<PendingAutomationWake[]>;
+  skipAutomationWake(intent: PendingAutomationWake & { claimed: boolean }): Promise<void | "defer">;
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
@@ -258,6 +261,7 @@ function noteTitle(lead: string, path: string | null | undefined): string {
 }
 
 const RelayRow = z.object({
+  ownerStarted: z.literal(true).optional(),
   wake: z.custom<AutomationWake>(isAutomationWake).optional(),
   noticeId: NoticeRow.shape.noticeId,
   changeSeq: z.number().int().positive(),
@@ -300,6 +304,7 @@ type OutboxMark = z.infer<typeof OutboxMark>;
 const AccountFile = z.object({
   version: z.literal(2),
   cursor: z.string().max(64).nullable(),
+  hasMore: z.boolean().optional(),
   // The server answered that it has no notice list. Notices for this account
   // stay on this computer until a pull succeeds.
   routesMissing: z.boolean(),
@@ -489,6 +494,10 @@ export function createNoticeStore(deps: {
         read.upgraded = true;
         return empty(old.data.marks);
       });
+      // Older desktops saved the payload and cursor but dropped the relay's
+      // origin check. Refresh those rows without resetting posts or marks.
+      if (file.rows.some((row) => row.wake && !row.ownerStarted && row.dismissedAtMs === null))
+        file.cursor = null;
       accountFiles.set(name, file);
       if (pruneAccount(file) || read.upgraded) await saveAccount(account, file);
     }
@@ -795,6 +804,7 @@ export function createNoticeStore(deps: {
             const merged = merge(file, page);
             if (!merged && file.cursor === page.nextCursor && !file.routesMissing) return false;
             file.cursor = page.nextCursor;
+            file.hasMore = page.hasMore;
             file.routesMissing = false;
             await saveAccount(account, file);
             return merged;
@@ -1241,6 +1251,9 @@ export function createNoticeStore(deps: {
             target: row.target,
             createdAtMs: row.createdAtMs,
             readAtMs: readAt(row.noticeId, row.readAtMs),
+            ...(row.kind === "automation-wake" && !row.ownerStarted && file.cursor !== null
+              ? SKIPPED_AGENT_WAKE
+              : {}),
             postedHere:
               row.senderUserId === account.userId && row.originInstallId === deps.installId(),
           });
@@ -1393,10 +1406,25 @@ export function createNoticeStore(deps: {
           (candidate) => candidate.noticeId === ref.noticeId,
         )?.changeSeq ?? null,
     );
+    const result = await relayDismissal(session, ref.noticeId);
+    if (result === "unanswered") return result;
+    await locked(async () => {
+      const file = await loadAccount(session.account);
+      const row = file.rows.find((candidate) => candidate.noticeId === ref.noticeId);
+      if (row && row.changeSeq === sentAtSeq) row.dismissedAtMs ??= nowMs();
+      file.marks = file.marks.filter((waiting) => waiting.noticeId !== ref.noticeId);
+      await saveAccount(session.account, file);
+    });
+    deps.onChanged();
+    return result;
+  }
+
+  async function relayDismissal(session: NoticeSession, noticeId: string, receiptOnly = false) {
     let dismissed: unknown;
     try {
       const response = await relay(session, "/sync/notices/marks", {
-        marks: [{ noticeId: ref.noticeId, mark: "dismissed" }],
+        marks: [{ noticeId, mark: "dismissed" }],
+        ...(receiptOnly ? { receiptOnly } : {}),
         // The relay names the first to dismiss, and tells this computer
         // "first" again when it asks again.
         installId: deps.installId(),
@@ -1405,7 +1433,7 @@ export function createNoticeStore(deps: {
         ?.dismissed;
     } catch (error) {
       if (
-        ref.noticeId.startsWith(AUTOMATION_WAKE_PREFIX) &&
+        noticeId.startsWith(AUTOMATION_WAKE_PREFIX) &&
         error instanceof RelayRefusal &&
         error.reason === "refused"
       ) {
@@ -1417,15 +1445,7 @@ export function createNoticeStore(deps: {
     }
     // An older relay does not say which dismissal was first.
     if (!Array.isArray(dismissed)) return "unanswered";
-    await locked(async () => {
-      const file = await loadAccount(session.account);
-      const row = file.rows.find((candidate) => candidate.noticeId === ref.noticeId);
-      if (row && row.changeSeq === sentAtSeq) row.dismissedAtMs ??= nowMs();
-      file.marks = file.marks.filter((waiting) => waiting.noticeId !== ref.noticeId);
-      await saveAccount(session.account, file);
-    });
-    deps.onChanged();
-    return dismissed.includes(ref.noticeId) ? "first" : "not-first";
+    return dismissed.includes(noticeId) ? "first" : "not-first";
   }
 
   // Takes back a notice this computer posted, as a skipped schedule's notice
@@ -1506,6 +1526,37 @@ export function createNoticeStore(deps: {
     });
   }
 
+  async function skipAutomationWake(
+    intent: PendingAutomationWake & { claimed: boolean },
+  ): Promise<void | "defer"> {
+    if (!intent.claimed) {
+      // An older desktop may have dropped the origin. The relay still owns
+      // the unclaimed notice and can return a verified replacement on sync.
+      const session = await deps.session();
+      if (!session || session.account.key !== intent.account) return "defer";
+      const status = await locked(async () => {
+        const file = await loadAccount(session.account);
+        if (!session.isCurrent() || file.cursor === null || file.hasMore) return "defer";
+        const row = file.rows.find((row) => row.noticeId === intent.noticeId);
+        if (!row || row.dismissedAtMs !== null) return "receipt";
+        return row.ownerStarted ? "defer" : "shown";
+      });
+      if (status === "defer") return "defer";
+      if (status === "shown") return;
+      // The receipt can outlive the notice. Only a lost reply on this
+      // computer warrants a local skip. Never take a pending wake here.
+      const receipt = await relayDismissal(session, intent.noticeId, true);
+      if (receipt === "unanswered" || !session.isCurrent()) return "defer";
+      if (receipt === "not-first") return;
+    }
+    await postNotice({
+      ...SKIPPED_AGENT_WAKE,
+      workspaceId: intent.workspaceId,
+      noticeId: `skipped-${intent.noticeId}`,
+      onlyHere: true,
+    });
+  }
+
   async function pendingAutomationWakes(): Promise<PendingAutomationWake[]> {
     const session = await deps.session();
     if (!session?.isCurrent()) return [];
@@ -1515,6 +1566,7 @@ export function createNoticeStore(deps: {
       return file.rows.flatMap((row) => {
         if (
           row.kind !== "automation-wake" ||
+          row.ownerStarted !== true ||
           !row.noticeId.startsWith(AUTOMATION_WAKE_PREFIX) ||
           row.originInstallId !== "server" ||
           row.senderKind !== "automation" ||
@@ -1535,6 +1587,7 @@ export function createNoticeStore(deps: {
                 workspaceId: row.workspaceId,
                 noticeId: row.noticeId,
                 wake: row.wake,
+                ownerStarted: row.ownerStarted,
               },
             ]
           : [];
@@ -1554,6 +1607,7 @@ export function createNoticeStore(deps: {
     stopWorkspaceRefusals,
     sentFailure,
     pendingAutomationWakes,
+    skipAutomationWake,
   };
 }
 

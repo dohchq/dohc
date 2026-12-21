@@ -614,6 +614,63 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
 }
 
 #[test]
+fn an_old_automation_wake_cannot_consume_a_persons_request() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = open(&db, 1);
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats
+        .ensure_agent_channel(WS, "default", "My agent", 10, &NO_FAULTS)
+        .expect("agent");
+    let mut wake = start_thread(
+        "channel-agent-default",
+        "t1",
+        "message-auto-old",
+        "Check tasks",
+        ChatActorKind::Automation,
+        20,
+    );
+    wake.own_thread = true;
+    wake.author_user_id = None;
+    wake.author_owner_display_name = Some("Ada".to_owned());
+    wake.automation = Some(ChatMessageAutomation {
+        automation_id: "collection:tasks#ask".to_owned(),
+        chain_depth: 1,
+    });
+    chats.start_channel_thread(&wake, &NO_FAULTS).expect("wake");
+    chats
+        .enqueue_dispatch(WS, &wake.message_id, "default", "t1", 21, &NO_FAULTS)
+        .expect("enqueue");
+    let mut ask = send_msg("t1", "mine", None, "Plan my trip", 22);
+    ask.wake_agent_ids.push("default".to_owned());
+    chats.send_message(&ask, &NO_FAULTS).expect("ask");
+    let claim = |chats: &mut LinkedChatStore<'_>, run, now| {
+        chats
+            .claim_next_pending(WS, "default", run, "agent", None, now, &NO_FAULTS)
+            .expect("claim")
+            .expect("pending request")
+    };
+    assert_eq!(claim(&mut chats, "old", 23).chain_depth, 2);
+    chats
+        .fail_dispatch(
+            WS,
+            "old",
+            "cannot-verify-automation-wake",
+            None,
+            24,
+            &NO_FAULTS,
+        )
+        .expect("skip");
+    assert_eq!(
+        chats.recent_dispatch_count(WS, "t1", 0.0).expect("count"),
+        0
+    );
+    let own = claim(&mut chats, "own", 25);
+    assert_eq!(own.dispatch.trigger_message_id, "mine");
+    assert_eq!(own.chain_depth, 0);
+}
+
+#[test]
 fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");

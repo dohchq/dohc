@@ -668,6 +668,11 @@ export type PostNoticeRequest = NoticeReach &
   };
 
 export const AUTOMATION_WAKE_PREFIX = "automation-wake:";
+export const SKIPPED_AGENT_WAKE = {
+  kind: "automation-notify",
+  title: "Skipped an agent request",
+  body: "dohc couldn't verify who started this automation, so it skipped this request.",
+} as const;
 
 /** A checked personal step, with no executable or destination authority. */
 export interface AutomationWake {
@@ -697,6 +702,7 @@ export function isAutomationWake(value: unknown): value is AutomationWake {
 export interface RelayNotice {
   /** Only the relay creates wake payloads. The phone's scope never carries one. */
   wake?: AutomationWake;
+  ownerStarted?: true;
   noticeId: string;
   changeSeq: number;
   // Exactly one of these is set. `workspaceId` is the workspace when the
@@ -763,7 +769,8 @@ export type NoticeMark = "read" | "dismissed" | "unread" | "restore";
 export type ComputerNoticeMark = Extract<NoticeMark, "read" | "dismissed">;
 // A phone's request body is exactly `{ marks: [{ noticeId, mark, key? }] }`, at
 // most this many bytes. A computer's may add `installId` and, on a dismissal,
-// `withdraw: true`.
+// `withdraw: true`. For a single wake dismissal with an installId,
+// `receiptOnly: true` on the request checks a past win without claiming it.
 export const NOTICE_MARKS_MAX_BODY_BYTES = 512 * 1024;
 // A phone makes a key with each mark and sends that key with every try of the
 // mark. The relay applies a key once for each account and notice: a mark sent

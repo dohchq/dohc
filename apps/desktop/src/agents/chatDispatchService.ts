@@ -14,7 +14,12 @@ import {
   type ProfileToolCard,
   type ProfileTool,
 } from "./agentToolCatalog";
-import { NOTICE_BODY_MAX_CHARS, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
+import {
+  NOTICE_BODY_MAX_CHARS,
+  NOTICE_TITLE_MAX_CHARS,
+  SKIPPED_AGENT_WAKE,
+} from "@dohc/workspace-contracts/relay";
+import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
 import { cutText } from "@dohc/workspace-contracts/names";
 import type { PostNoticeInput } from "../notices/noticeStore";
 import type { OwedRunNotices } from "./owedRunNotices";
@@ -72,6 +77,7 @@ type RunOutcome =
   | "stopped";
 
 const RUNNER_START_FAILURE = "runner failed to start";
+const UNVERIFIED_WAKE = "cannot-verify-automation-wake";
 const RUN_TIMEOUT = "timed out after";
 const MEMORY_MISSING = "memory-missing";
 
@@ -89,6 +95,8 @@ function savedRunOutcome(
       return "quit";
     case "user-stop":
       return "stopped";
+    case UNVERIFIED_WAKE:
+      return "not-started";
     default:
       if (run.failureReason.startsWith(RUNNER_START_FAILURE)) return "not-started";
       return run.failureReason.startsWith(RUN_TIMEOUT) ? "timed-out" : "failed";
@@ -185,6 +193,7 @@ function runFailureReason(
   outcome: FailedOutcome,
   nodeAvailable?: ReplyRuntimeAvailability,
 ): string {
+  if (run.failureReason === UNVERIFIED_WAKE) return SKIPPED_AGENT_WAKE.body;
   if (run.failureReason === MEMORY_MISSING)
     return "Its thread in this workspace was gone, so it starts a new one. Try again.";
   if (needsNodeJs(outcome, nodeAvailable)) {
@@ -1278,7 +1287,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     const logPath = actualLogPath(claim.run.runId, claim.run.logPath);
     runReservations.add(workspace.workspaceId);
     let unstarted: { agentId: string; sessionId: string } | null = null;
+    const skipWake =
+      claim.chainDepth > 0 && !claim.run.triggerMessageId.startsWith(OWNER_WAKE_PREFIX);
     try {
+      if (skipWake) throw new Error(SKIPPED_AGENT_WAKE.body);
       // A claim from before a lost response can name an agent turned off since.
       if (!agent) throw new Error("this agent is off or no longer set up");
       const profile = launchProfile(agent.launch);
@@ -1468,7 +1480,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       }, PRESENCE_HEARTBEAT_MS);
     } catch (error) {
       runReservations.delete(workspace.workspaceId);
-      reportError(error);
+      if (!skipWake) reportError(error);
       if (unstarted) {
         await options.agentMemory
           ?.release(
@@ -1483,7 +1495,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const failure: PendingPreRunFailure = {
         workspace,
         claim,
-        reason: `${RUNNER_START_FAILURE}: ${detail}`,
+        reason: skipWake ? UNVERIFIED_WAKE : `${RUNNER_START_FAILURE}: ${detail}`,
         releaseWorkspace,
         failed: false,
       };
@@ -2142,6 +2154,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       // A timed-out run's process can still post until it exits.
       const running = liveRuns.get(workspace.workspaceId)?.claim.run.runId === run.runId;
       const retryable =
+        run.failureReason !== UNVERIFIED_WAKE &&
         attemptCount < 2 &&
         !running &&
         canRepeatFailedRun(outcome, await runPosted(workspace, run.runId));

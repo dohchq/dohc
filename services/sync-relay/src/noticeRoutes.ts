@@ -318,13 +318,25 @@ export function createNoticeRoutes(
       // A computer's marks: read and dismissed, with `installId` and `withdraw`.
       const userId = await caller();
       const body = await readMarksBody(request);
-      if (!Object.keys(body).every((key) => key === "marks" || key === "installId"))
-        throw badRequest("the body takes only marks and installId");
+      if (!Object.keys(body).every((key) => ["marks", "installId", "receiptOnly"].includes(key)))
+        throw badRequest("the body takes only marks, installId and receiptOnly");
       if (body.installId !== undefined && !isNoticeLine(body.installId, MAX_INSTALL_ID_CHARS))
         throw badRequest("installId is invalid");
+      const marks = parseMarks(body.marks, COMPUTER_MARKS);
+      if (
+        body.receiptOnly !== undefined &&
+        (body.receiptOnly !== true ||
+          !body.installId ||
+          marks.length !== 1 ||
+          marks[0]?.mark !== "dismissed" ||
+          marks[0].withdraw ||
+          !marks[0].noticeId.startsWith(AUTOMATION_WAKE_PREFIX))
+      )
+        throw badRequest("receiptOnly requires one wake dismissal and installId");
       const { dismissed } = storage.markNotices({
         recipientUserId: userId,
-        marks: parseMarks(body.marks, COMPUTER_MARKS),
+        marks,
+        receiptOnly: body.receiptOnly === true,
         ...(typeof body.installId === "string" ? { installId: body.installId } : {}),
         nowMs: nowMs(),
       });

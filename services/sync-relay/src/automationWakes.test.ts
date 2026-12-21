@@ -40,13 +40,19 @@ async function world() {
   const list = (user = "owner") =>
     storage.readNoticeChanges({ recipientUserId: user, cursor: null, limit: 200, nowMs: clock })
       .notices;
-  const dismiss = async (noticeId: string, user: string, installId?: string) => {
+  const dismiss = async (
+    noticeId: string,
+    user: string,
+    installId?: string,
+    receiptOnly = false,
+  ) => {
     const response = await handler(
       request(
         user,
         "/sync/notices/marks",
         jsonBody({
           marks: [{ noticeId, mark: "dismissed" }],
+          ...(receiptOnly ? { receiptOnly } : {}),
           ...(installId === undefined ? {} : { installId }),
         }),
       ),
@@ -67,6 +73,44 @@ async function world() {
 }
 
 describe("relay-only agent wake notices", () => {
+  it("checks a delivery receipt without taking a pending wake", async () => {
+    const w = await world();
+    const id = w.post();
+    expect(await w.dismiss(id, "owner", "laptop", true)).toEqual([]);
+    expect(w.list()[0]?.wake).toEqual(wake);
+    expect(await w.dismiss(id, "owner", "desktop")).toEqual([id]);
+    expect(await w.dismiss(id, "owner", "laptop", true)).toEqual([]);
+    expect(await w.dismiss(id, "owner", "desktop", true)).toEqual([id]);
+    expect(await w.dismiss(id, "another", "desktop", true)).toEqual([]);
+  });
+
+  it("keeps an unverifiable wake visible without delivering or awarding it", async () => {
+    const w = await world();
+    const id = w.post();
+    const db = inspectDatabase(storagePath(w.storage));
+    try {
+      db.prepare("UPDATE sync_relay_automation_wakes SET payload_json = ? WHERE notice_id = ?").run(
+        JSON.stringify(wake),
+        id,
+      );
+    } finally {
+      db.close();
+    }
+    const notice = w.list()[0]!;
+    expect(notice.wake).toBeUndefined();
+    expect(notice.body).toContain("verify");
+    expect(await w.dismiss(id, "owner", "old-client")).toEqual([]);
+    const fresh = w.post("new/wake");
+    expect(w.list().find((row) => row.noticeId === id)?.kind).toBe("automation-notify");
+    expect(await w.dismiss(id, "owner")).toEqual([id]);
+    expect(await w.dismiss(id, "owner", "old-client")).toEqual([]);
+    expect(w.list().find((row) => row.noticeId === fresh)).toMatchObject({
+      ownerStarted: true,
+      wake,
+    });
+    expect(await w.dismiss(fresh, "owner", "laptop")).toEqual([fresh]);
+  });
+
   it("rejects public wake kinds and reserved IDs, including self posts", async () => {
     const w = await world();
     for (const user of ["owner", "collaborator"]) {
