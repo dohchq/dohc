@@ -256,7 +256,12 @@ test("a comment posted as the owner lowers the share to View stays with Kai, who
     await draft.fill(late);
     await owner.evaluate(
       (input) => (window as unknown as ApiWindow).dohcDesktop.retuneRelayShareGrant(input),
-      { workspaceId: OWNER_WS, shareId: shared.shareId, grantId: shared.grantId, access: "view" },
+      {
+        workspaceId: OWNER_WS,
+        shareId: shared.shareId,
+        grantId: shared.grantId,
+        access: "view" as const,
+      },
     );
     // Kai's window has not heard yet, so the comment goes to a relay that
     // no longer takes it.
