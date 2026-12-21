@@ -541,13 +541,19 @@ function PublicationDialog(
   const [filesOpen, setFilesOpen] = useState(false);
   // Links and publications need this workspace synced; approval for this device does not. A failed check counts as
   // synced for link loaders so they report their own errors, while external-call cards distinguish pending/failed host checks.
-  const [cloudHost, setCloudHost] = useState<"pending" | "local" | "server" | "failed">("pending");
+  const [cloudHost, setCloudHost] = useState<"pending" | "local" | "paused" | "server" | "failed">(
+    "pending",
+  );
   const [cloudHostReload, setCloudHostReload] = useState(0);
-  const synced = cloudHost === "pending" ? null : cloudHost !== "local";
+  const synced = cloudHost === "pending" ? null : cloudHost !== "local" && cloudHost !== "paused";
+  const publishGuidance =
+    cloudHost === "paused"
+      ? "Resume sync to publish this app."
+      : "You can publish a form from its widget’s Publish app menu without syncing. Other apps need workspace sync.";
   const externalRunHost =
     cloudHost === "server"
       ? true
-      : cloudHost === "local"
+      : synced === false
         ? false
         : cloudHost === "pending"
           ? ("checking" as const)
@@ -789,7 +795,9 @@ function PublicationDialog(
     setCloudHost("pending");
     void (async () => {
       const status = await api.cloudStatus({ workspaceId: props.workspaceId });
-      if (current) setCloudHost(status.workspaceSynced !== false ? "server" : "local");
+      if (!current) return;
+      if (status.workspaceSynced !== false) setCloudHost("server");
+      else setCloudHost(status.workspaceServerUrl ? "paused" : "local");
     })().catch(() => {
       if (current) setCloudHost("failed");
     });
@@ -2332,8 +2340,7 @@ function PublicationDialog(
                 </p>
               ) : (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
-                  You can publish a form from its widget’s Publish app menu without syncing. Other
-                  apps need workspace sync.
+                  {publishGuidance}
                 </p>
               ) : null}
               {status}
@@ -2874,8 +2881,7 @@ function PublicationDialog(
                 <h3 className="m-0 text-[13px] font-medium text-ink">Publish this app</h3>
                 {synced === false ? (
                   <p className="mb-0 mt-1 text-[12px] text-muted">
-                    Sync this workspace to publish this app. Opening on this device does not need
-                    sync.
+                    {publishGuidance} Opening on this device does not need sync.
                   </p>
                 ) : null}
               </div>

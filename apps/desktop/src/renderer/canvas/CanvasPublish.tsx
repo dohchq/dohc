@@ -617,7 +617,7 @@ export function CanvasSyncedPublishedApps({
           workspaceId={workspaceId}
           appRoot={preSyncRoot}
           syncedHome
-          receive={receive}
+          receive={receive && (() => receive().then(preSync.retry))}
         />
       </>
     );

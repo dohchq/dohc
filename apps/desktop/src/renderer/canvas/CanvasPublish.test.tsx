@@ -456,6 +456,31 @@ it("keeps pre-sync forms manageable when synced publications fail and retries de
   expect(await screen.findByRole("button", { name: /requests-form.*Published/ })).toBeTruthy();
 });
 
+it("updates the pre-sync list when delivery finishes after going Back", async () => {
+  let problem: string | undefined = "Offline.";
+  const pending = Promise.withResolvers<void>();
+  const receive = async () => {
+    await pending.promise;
+    problem = undefined;
+  };
+  vi.stubGlobal("dohcDesktop", {
+    publishIntake: async () => ({ account, items: [{ ...scoped, problem }] }),
+    publishOwnerApp: async () => ({ kind: "listed", publications: [] }),
+    onCloudSessionChanged: () => () => {},
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} receive={receive} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Check delivery/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Retry delivery" }));
+  fireEvent.click(screen.getByRole("button", { name: "Back to published apps" }));
+  expect(await screen.findByRole("button", { name: /Check delivery/ })).toBeTruthy();
+  await act(async () => pending.resolve());
+  expect(await screen.findByRole("button", { name: /requests-form.*Published/ })).toBeTruthy();
+});
+
 it("keeps an ended link closed when the last response arrives after resuming sync", async () => {
   let items: IntakeResult["items"] = [{ ...scoped, phase: "draining", problem: "Offline." }];
   const publishIntake = vi.fn(async () => ({ account, items }));

@@ -251,6 +251,30 @@ describe("owner app publication", () => {
     api.dataset.mockImplementation(datasetAnswer);
   });
 
+  it("directs a paused home to resume sync instead of sending it back to Publish app", async () => {
+    api.cloudStatus.mockResolvedValue({
+      connected: true,
+      settled: true,
+      workspaceSynced: false,
+      workspaceServerUrl: "https://sync.example.test",
+    });
+    render(
+      <OwnerAppReviewDialog
+        workspaceId="ws-trip"
+        appRoot="trip"
+        title="Trip"
+        publishOnly
+        visible
+        onClose={vi.fn()}
+        onReopen={vi.fn()}
+      />,
+    );
+    expect((await screen.findByTestId("app-publish-unsynced")).textContent).toContain(
+      "Resume sync",
+    );
+    expect(screen.queryByTestId("app-publish-link")).toBeNull();
+  });
+
   it("reviews exact source and network consequences before approval", async () => {
     render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await review();
