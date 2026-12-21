@@ -27,6 +27,49 @@ export type SequenceElement = Y.XmlElement<
 
 type Marks = ReadonlyMap<string, unknown>;
 
+/**
+ * Strict conservative upper bound on the JSON-encoded byte/value weight of a JSON-like format
+ * value. Stops early once `limit` is exceeded so adversarial objects/strings fail fast in
+ * O(limit) time without enumerating all keys up front.
+ */
+export function formatValueWeight(value: unknown, limit: number): number {
+  let weight = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === null || typeof current === "boolean") {
+      weight += 16;
+    } else if (typeof current === "number" || typeof current === "bigint") {
+      weight += 24;
+    } else if (typeof current === "string") {
+      // JSON.stringify escapes control chars to 6 ASCII bytes (\uXXXX).
+      weight += 16 + 6 * current.length;
+    } else if (Array.isArray(current)) {
+      weight += 16;
+      for (let i = 0; i < current.length; i++) {
+        stack.push(current[i]);
+        if (weight + stack.length * 16 > limit) return limit + 1;
+      }
+    } else if (typeof current === "object") {
+      weight += 16;
+      const obj = current as Record<string, unknown>;
+      for (const key in obj) {
+        if (!Object.hasOwn(obj, key)) continue;
+        weight += 16 + 6 * key.length;
+        if (weight > limit) return limit + 1;
+        stack.push(obj[key]);
+        if (weight + stack.length * 16 > limit) return limit + 1;
+      }
+    } else {
+      return limit + 1;
+    }
+    if (weight > limit) return limit + 1;
+  }
+  return weight;
+}
+
+export const MAX_TRACKED_FORMAT_WEIGHT = 2048;
+
 type SequenceLine = {
   item: Y.Item | null;
   element: SequenceElement | null;
@@ -34,6 +77,10 @@ type SequenceLine = {
   /** The formatting in force where the line starts, and where it ends. */
   marks: Marks;
   endMarks: Marks;
+  /** Count of live Y.ContentFormat items within this line (schema and foreign). */
+  formatCount: number;
+  /** Upper bound on the encoded weight of any live format item within this line (capped). */
+  maxFormatWeight: number;
   read: ReadLeaf<ShownPiece> | null;
   order: number;
   touched: boolean;
@@ -54,6 +101,8 @@ export type BodyReading = {
   lines: (SequenceLine | null)[];
   bases: number[];
   firsts: number[] | null;
+  /** True if any non-schema Y.ContentFormat key has been observed in the sequence. */
+  hasForeignFormats: boolean;
 };
 
 /** One sequence item the editor shows: a block's boundary when `piece` is null, else one position of a piece. */
@@ -324,6 +373,7 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
   let lines: SequenceLine[] = [];
   let reading: BodyReading | null = null;
   let stale = true;
+  let sawForeignFormat = false;
   const changedRecords = new Set<string>();
   let touched: SequenceLine[] = [];
 
@@ -352,10 +402,23 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
     let end = item ? item.right : first;
     let length = item ? 1 : 0;
     let formats = 0;
+    let formatCount = 0;
+    let maxFormatWeight = 0;
     for (; end !== null && boundaryOf(end) === null; end = end.right) {
       if (end.deleted) continue;
       if (!(end.content instanceof Y.ContentFormat)) length += end.length;
-      else if (markNames.has(end.content.key)) formats += 1;
+      else {
+        formatCount += 1;
+        if (markNames.has(end.content.key)) formats += 1;
+        else sawForeignFormat = true;
+        if (maxFormatWeight <= MAX_TRACKED_FORMAT_WEIGHT) {
+          const weight =
+            16 +
+            6 * end.content.key.length +
+            formatValueWeight(end.content.value, MAX_TRACKED_FORMAT_WEIGHT);
+          if (weight > maxFormatWeight) maxFormatWeight = weight;
+        }
+      }
     }
     const marks = new Map(start);
     const pieces: (SequenceBoundary | ShownPiece)[] = [];
@@ -385,6 +448,8 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
       length,
       marks: start,
       endMarks: formats > 0 ? marks : start,
+      formatCount,
+      maxFormatWeight,
       read,
       order: 0,
       touched: false,
@@ -464,6 +529,7 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
       lines: placedLines,
       bases,
       firsts: null,
+      hasForeignFormats: sawForeignFormat,
     };
   };
 
@@ -642,6 +708,7 @@ export function createBodyReader(schema: Schema, sequence: Y.Text, containers: Y
     if (wrote) for (const line of lines) refit(line, ids ?? undefined);
     if (reading && ids) refreshContainers(reading, ids);
     reading ??= place();
+    reading.hasForeignFormats = sawForeignFormat;
     stale = false;
     return followed ? followed() : [];
   };

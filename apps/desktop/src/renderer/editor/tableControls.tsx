@@ -2243,8 +2243,6 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
       }
       return false;
     }
-    // Pane resizing and loaded images can change geometry without a document edit.
-    sizeAppendStrips([table]);
     // Grips carry TableMap indices, so hover must use the same map: DOM
     // sibling counting drifts when a rowspan from above covers earlier
     // slots. A spanning cell activates its anchor row/column handle.
@@ -2392,8 +2390,53 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
       },
     },
     view(view) {
+      let mountFrame = 0;
+      let resizeFrame = 0;
+      const observedTables = new Set<HTMLElement>();
+      const scheduleObservedResize = () => {
+        if (resizeFrame || view.isDestroyed) return;
+        const run = () => {
+          resizeFrame = 0;
+          if (!view.isDestroyed) sizeMountedAppendStrips(view);
+        };
+        if (typeof requestAnimationFrame === "function") {
+          resizeFrame = requestAnimationFrame(run);
+        } else {
+          run();
+        }
+      };
+      // Pane resizing, loaded images, and column/row drags can change table
+      // geometry without a document edit. Observe the mounted tables (at most
+      // two: hovered and caret) rather than measuring every mousemove pixel.
+      const resizeObserver =
+        typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleObservedResize);
+      const syncObservedTables = (currentView: EditorView) => {
+        if (!resizeObserver) return;
+        const state = stateOf(currentView);
+        const nextTables = new Set<HTMLElement>();
+        if (state) {
+          for (const pos of state.mounted) {
+            const dom = currentView.nodeDOM(pos);
+            if (!(dom instanceof HTMLElement)) continue;
+            const table = dom.matches("table") ? dom : dom.querySelector<HTMLElement>("table");
+            if (table) nextTables.add(table);
+          }
+        }
+        for (const table of observedTables) {
+          if (nextTables.has(table)) continue;
+          resizeObserver.unobserve(table);
+          observedTables.delete(table);
+        }
+        for (const table of nextTables) {
+          if (observedTables.has(table)) continue;
+          resizeObserver.observe(table);
+          observedTables.add(table);
+        }
+      };
+      syncObservedTables(view);
       if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
+        mountFrame = requestAnimationFrame(() => {
+          mountFrame = 0;
           if (!view.isDestroyed) sizeMountedAppendStrips(view);
         });
       }
@@ -2434,10 +2477,14 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
             (tableControlsKey.getState(prevState) as TableControlsState | undefined)?.mounted ??
             NO_TABLES;
           const nextMounted = stateOf(view)?.mounted ?? NO_TABLES;
-          if (!sameTablePositions(prevMounted, nextMounted)) {
+          const mountedChanged = !sameTablePositions(prevMounted, nextMounted);
+          if (mountedChanged) {
             sizeMountedAppendStrips(view);
           } else if (range) {
             sizeChangedAppendStrips(view, range.from, range.to);
+          }
+          if (mountedChanged || docChanged) {
+            syncObservedTables(view);
           }
           if (hovered) {
             if (!hovered.table.isConnected) {
@@ -2448,6 +2495,14 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
           }
         },
         destroy() {
+          if (mountFrame && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(mountFrame);
+          }
+          if (resizeFrame && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(resizeFrame);
+          }
+          resizeObserver?.disconnect();
+          observedTables.clear();
           runtime.cancelPointer?.();
           runtime.cancelPointer = null;
           runtime.closeMenu?.();

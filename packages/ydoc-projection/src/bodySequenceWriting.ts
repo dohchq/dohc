@@ -16,7 +16,7 @@ import {
   type Step,
 } from "@tiptap/pm/transform";
 import * as Y from "yjs";
-import { keepsAttrs, startingRecords } from "./bodySequenceGrammar.js";
+import { keepsAttrs, keepsMarkup, startingRecords } from "./bodySequenceGrammar.js";
 import { storedMarkAttrs } from "./linkSpelling.js";
 import {
   BODY_SEQUENCE_CHANGE_MAX_VALUES,
@@ -50,7 +50,9 @@ import {
   boundaryAt,
   boundaryElement,
   createBodyReader,
+  formatValueWeight,
   indexAt,
+  MAX_TRACKED_FORMAT_WEIGHT,
   pathAt,
   tokenBefore,
   tokenFrom,
@@ -1940,10 +1942,15 @@ function copyOfWindow(
   if (reading.paths.some((path, block) => isOutside(block) && path.some((id) => named.has(id))))
     return null;
   const head = line.item ?? sequence._start;
-  const marks = new Map<string, unknown>();
-  for (let item = sequence._start; item !== null && item !== head; item = item.right)
-    if (!item.deleted && item.content instanceof Y.ContentFormat)
-      marks.set(item.content.key, item.content.value);
+  let marks: Map<string, unknown>;
+  if (reading.hasForeignFormats) {
+    marks = new Map<string, unknown>();
+    for (let item = sequence._start; item !== null && item !== head; item = item.right)
+      if (!item.deleted && item.content instanceof Y.ContentFormat)
+        marks.set(item.content.key, item.content.value);
+  } else {
+    marks = new Map(line.marks);
+  }
   const changes: Change[] = [];
   visitPieces(head, reading.lines[last + 1]?.item ?? null, marks, undefined, (piece) =>
     changes.push({
@@ -2096,6 +2103,164 @@ function asOneRange(transaction: Transform): Transform | null {
   return replacing < 2 ? null : asOneStep(transaction, from, to);
 }
 
+const FAST_PATH_MAX_STEPS = 16;
+const FAST_PATH_MAX_LINE_FORMATS = 64;
+const FAST_PATH_MAX_DELETED_UNITS = 512;
+const FAST_PATH_MAX_FORMATTED_UNITS = 512;
+const FAST_PATH_MAX_RUNS = 32;
+const FAST_PATH_MAX_BUDGET_BYTES = 32_768;
+
+function markSetWeight(marks: readonly Mark[], limit: number): number {
+  let total = 0;
+  for (const mark of marks) {
+    total +=
+      16 +
+      6 * mark.type.name.length +
+      formatValueWeight(storedMarkAttrs(mark.type.name, mark.attrs), limit);
+    if (total > limit) return limit + 1;
+  }
+  return total;
+}
+
+/**
+ * True when `transactions` are ordinary inline text/mark edits confined to one existing
+ * boundary-backed textblock whose stored line has no hidden items, no foreign formats, and a
+ * conservative update-size upper bound well below `BODY_SEQUENCE_CHANGE_MAX_VALUES`.
+ * Such dispatches never need pre-written boundaries and always pass room limits, so they can
+ * skip creating a trial `Y.Doc`.
+ */
+function isBoundedInlineEdit(writing: BodyWriting, transactions: readonly Transform[]): boolean {
+  if (transactions.length === 0) return false;
+  const reading = writing.reader.reading();
+  if (reading.hasForeignFormats) return false;
+
+  let expectedDoc: ProseMirrorNode = reading.doc;
+  let blockStart = -1;
+  let maxStoredWeight = 0;
+  let activeFormatKeys = 0;
+  let schemaMarkCount = 0;
+  let perOpRestoreBound = 0;
+  let totalSteps = 0;
+  let totalDeleted = 0;
+  let totalFormatted = 0;
+  let totalRuns = 0;
+  let budgetBytes = 128;
+
+  const updateRestoreBound = (addedWeight: number, addedKeyCount: number) => {
+    if (addedWeight > maxStoredWeight) maxStoredWeight = addedWeight;
+    activeFormatKeys = Math.min(schemaMarkCount, activeFormatKeys + addedKeyCount);
+    perOpRestoreBound = activeFormatKeys === 0 ? 0 : 2 * activeFormatKeys * (maxStoredWeight + 64);
+  };
+
+  for (const transaction of transactions) {
+    if (transaction.before !== expectedDoc) return false;
+    if (transaction.docs.length !== transaction.steps.length) return false;
+    totalSteps += transaction.steps.length;
+    if (totalSteps > FAST_PATH_MAX_STEPS) return false;
+
+    for (let at = 0; at < transaction.steps.length; at++) {
+      const step = transaction.steps[at]!;
+      const stepBefore = transaction.docs[at]!;
+      const isReplace = step instanceof ReplaceStep;
+      const isMark = !isReplace && (step instanceof AddMarkStep || step instanceof RemoveMarkStep);
+      if (!isReplace && !isMark) return false;
+      if (step.from > step.to) return false;
+      if (isReplace && (step.slice.openStart !== 0 || step.slice.openEnd !== 0)) return false;
+      if (!keepsPairs(step, stepBefore)) return false;
+
+      const $from = stepBefore.resolve(step.from);
+      const $to = stepBefore.resolve(step.to);
+      if (!$from.parent.isTextblock || !$from.sameParent($to)) return false;
+
+      const start = $from.before();
+      if (blockStart < 0) {
+        blockStart = start;
+        const holder = blockStartingAt(reading, blockStart);
+        if (holder < 0 || boundaryAt(reading, holder) < 0) return false;
+        const line = reading.lines[holder];
+        if (!line || line.read?.after !== null) return false;
+        if (holder > 0 && reading.lines[holder - 1] === line) return false;
+        if (line.length !== 1 + reading.blocks[holder]!.node.content.size) return false;
+        if (line.formatCount > FAST_PATH_MAX_LINE_FORMATS) return false;
+        if (line.maxFormatWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
+
+        let activeKeys = 0;
+        maxStoredWeight = line.maxFormatWeight;
+        for (const [key, value] of line.marks) {
+          if (value === null) continue;
+          activeKeys += 1;
+          const weight = 16 + 6 * key.length + formatValueWeight(value, MAX_TRACKED_FORMAT_WEIGHT);
+          if (weight > MAX_TRACKED_FORMAT_WEIGHT) return false;
+          if (weight > maxStoredWeight) maxStoredWeight = weight;
+        }
+        schemaMarkCount = Object.keys(reading.doc.type.schema.marks).length;
+        updateRestoreBound(maxStoredWeight, activeKeys + line.formatCount);
+        budgetBytes += line.formatCount * RANGE_BYTES;
+      } else if (start !== blockStart) {
+        return false;
+      }
+
+      const parentType = $from.parent.type;
+      if (isReplace) {
+        const deleted = step.to - step.from;
+        totalDeleted += deleted;
+        if (totalDeleted > FAST_PATH_MAX_DELETED_UNITS) return false;
+        if (deleted > 0) {
+          let hasAtom = false;
+          stepBefore.nodesBetween(step.from, step.to, (node) => {
+            if (node.isInline && !node.isText) {
+              hasAtom = true;
+              return false;
+            }
+            return true;
+          });
+          if (hasAtom) return false;
+          budgetBytes += deleted * RANGE_BYTES;
+        }
+        const content = step.slice.content;
+        totalRuns += content.childCount;
+        if (totalRuns > FAST_PATH_MAX_RUNS) return false;
+        for (let i = 0; i < content.childCount; i++) {
+          const child = content.child(i);
+          if (!child.isText || !keepsMarkup(child)) return false;
+          for (const mark of child.marks) {
+            if (!parentType.allowsMarkType(mark.type)) return false;
+          }
+          const addedWeight = markSetWeight(child.marks, MAX_TRACKED_FORMAT_WEIGHT);
+          if (addedWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
+          if (child.marks.length > 0) updateRestoreBound(addedWeight, child.marks.length);
+          budgetBytes += 64 + 3 * child.text!.length + perOpRestoreBound + 2 * addedWeight;
+          if (budgetBytes > FAST_PATH_MAX_BUDGET_BYTES) return false;
+        }
+      } else {
+        const formatted = step.to - step.from;
+        totalFormatted += formatted;
+        if (totalFormatted > FAST_PATH_MAX_FORMATTED_UNITS) return false;
+        let markWeight = 64;
+        if (step instanceof AddMarkStep) {
+          if (!keepsAttrs(step.mark.type, step.mark.attrs)) return false;
+          if (!parentType.allowsMarkType(step.mark.type)) return false;
+          markWeight = markSetWeight([step.mark], MAX_TRACKED_FORMAT_WEIGHT);
+          if (markWeight > MAX_TRACKED_FORMAT_WEIGHT) return false;
+          updateRestoreBound(markWeight, 1);
+        }
+        let runsInRange = 0;
+        stepBefore.nodesBetween(step.from, step.to, (node) => {
+          if (node.isText) runsInRange += 1;
+          return !node.isInline;
+        });
+        totalRuns += runsInRange;
+        if (totalRuns > FAST_PATH_MAX_RUNS) return false;
+        budgetBytes += runsInRange * (perOpRestoreBound + 2 * (64 + markWeight));
+      }
+      if (budgetBytes > FAST_PATH_MAX_BUDGET_BYTES) return false;
+    }
+    expectedDoc = transaction.doc;
+  }
+
+  return totalSteps > 0;
+}
+
 /**
  * How to write the transactions of one dispatch, the first of which starts from what the
  * sequence reads as now: `lines`, the blocks with no boundary of their own that get one first,
@@ -2112,6 +2277,8 @@ export function howToWriteOrWhy(
 ): HowToWrite | { refused: "limit"; limit: string } | { refused: "shape" } {
   const attributes = containerAttributes(writing.reader.reading(), transactions);
   if (attributes && fitsOneChange(attributes)) return { lines: [], transactions };
+  if (trial === "window" && isBoundedInlineEdit(writing, transactions))
+    return { lines: [], transactions };
   const lines = linesToGiveFirst(writing, transactions, trial);
   if (Array.isArray(lines)) return { lines, transactions };
   const asOne = transactions.map((each) => asOneRange(each) ?? each);

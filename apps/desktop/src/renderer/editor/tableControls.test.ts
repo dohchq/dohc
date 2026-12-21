@@ -353,4 +353,70 @@ describe("table controls grips", () => {
       expect(tableTextGrid(peer)).toEqual(tableTextGrid(editor));
     });
   });
+
+  it("skips append-strip layout reads on mousemove and resizes strips via ResizeObserver without mousemove", () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const observed: Element[] = [];
+    const origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe(target: Element) {
+        observed.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    const seedDoc = markdownToYDoc(LABELED_TABLE_NOTE);
+    const created = liveEditor(Y.encodeStateAsUpdate(seedDoc));
+    seedDoc.destroy();
+    editor = created.editor;
+    document.body.append(editor.view.dom);
+
+    try {
+      const cells = Array.from(editor.view.dom.querySelectorAll("td"));
+      const table = editor.view.dom.querySelector("table")!;
+      // First mousemove mounts table controls and registers ResizeObserver on the table
+      cells[0]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      expect(observed).toContain(table);
+
+      const origBcr = Element.prototype.getBoundingClientRect;
+      let stripBcrCalls = 0;
+      const bcrSpy = vi
+        .spyOn(Element.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: Element) {
+          if (this.matches("table, tr, .dohc-table-append")) stripBcrCalls += 1;
+          return origBcr.call(this);
+        });
+
+      // Subsequent mousemoves across cells in the mounted table must not re-measure append strips
+      stripBcrCalls = 0;
+      for (const cell of cells) {
+        cell.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      }
+      expect(stripBcrCalls).toBe(0);
+
+      // A ResizeObserver notification resizes strips without requiring mousemove
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const origRaf = globalThis.requestAnimationFrame;
+      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      }) as typeof requestAnimationFrame;
+      try {
+        callbacks.forEach((cb) => cb([], {} as ResizeObserver));
+        while (rafCallbacks.length) rafCallbacks.shift()!(performance.now());
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+      }
+      expect(stripBcrCalls).toBeGreaterThan(0);
+      bcrSpy.mockRestore();
+    } finally {
+      editor.view.dom.remove();
+      created.doc.destroy();
+      globalThis.ResizeObserver = origRO;
+    }
+  });
 });
