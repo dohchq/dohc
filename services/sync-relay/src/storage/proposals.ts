@@ -334,10 +334,13 @@ export function acceptShareProposalOps(
     );
     const named = live.find((file) => file.path !== null)?.path;
     if (live.length > 0) {
-      throw relayError(
+      const refusal = relayError(
         "proposal-file-live",
         named ? liveFilesMessage(named, live.length) : undefined,
       );
+      // Only the owner settles, so naming the owner's own files tells no one else anything.
+      refusal.files = live.map((file) => ({ objectId: file.objectId, path: file.path }));
+      throw refusal;
     }
 
     const markAccepted = storage.db.prepare(

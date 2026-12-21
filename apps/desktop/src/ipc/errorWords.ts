@@ -429,7 +429,11 @@ export function ipcWireError(error: unknown, stopped?: StoppedWorkspaceCall): un
   // Electron sends only toString(). Keep safe compiler facts in Copy details,
   // while readError maps this name back to the unchanged sentence above.
   const details: unknown =
-    error.name === "AppCompilerTimeoutError" ? Reflect.get(error, "details") : undefined;
+    error.name === "AppCompilerTimeoutError"
+      ? Reflect.get(error, "details")
+      : error instanceof ProposalFileLiveError
+        ? JSON.stringify(error.files)
+        : undefined;
   if (code === null && typeof details !== "string" && stopped === undefined) return error;
   const wire = new Error(`${error.message}${typeof details === "string" ? `\n${details}` : ""}`, {
     cause: error,
@@ -520,6 +524,9 @@ export function readError(error: unknown): ReadError {
     const [title = "", ...body] = message.split("\n");
     return { title, words: body.join("\n"), mapped: false, cause: null };
   }
+  // The review offers Stop live editing for the files that follow the sentence.
+  if (name === "ProposalFileLiveError")
+    return { words: message.split("\n")[0] ?? message, mapped: false, cause: null };
   // The Explorer asks before changing these files. Anywhere else the
   // sentence says what happened; the file names follow it.
   if (name === "NotVersionedError")
@@ -812,6 +819,54 @@ export class HistoryStillPausedError extends Error {
     );
     this.code = paths.length === 0 ? undefined : LIVE_EDITING_STOPPED;
   }
+}
+
+const PROPOSAL_FILE_LIVE = "proposal-file-live";
+
+/** A file an Accept was refused for because it is edited live. */
+export type ProposalLiveFile = { objectId: string; path: string };
+
+/**
+ * The server refused to accept a recipient's changes because files in them
+ * are edited live. The message is the server's sentence, which the CLI and
+ * MCP show. The window gets `files` on the line after it, as JSON, so the
+ * review can stop live editing for each.
+ */
+export class ProposalFileLiveError extends Error {
+  override name = "ProposalFileLiveError";
+  readonly code = PROPOSAL_FILE_LIVE;
+  constructor(
+    message: string,
+    readonly files: readonly ProposalLiveFile[],
+  ) {
+    super(message);
+  }
+}
+
+/** The files an Accept was refused for because they are edited live; empty for any other error. */
+export function proposalLiveFiles(error: unknown): readonly ProposalLiveFile[] {
+  const { name, code, message } = parse(error);
+  if (name !== "ProposalFileLiveError" || code !== PROPOSAL_FILE_LIVE) return [];
+  const newline = message.indexOf("\n");
+  if (newline < 0) return [];
+  let files: unknown;
+  try {
+    files = JSON.parse(message.slice(newline + 1));
+  } catch {
+    return [];
+  }
+  return Array.isArray(files) &&
+    files.every(
+      (file): file is ProposalLiveFile =>
+        typeof file === "object" &&
+        file !== null &&
+        typeof (file as ProposalLiveFile).objectId === "string" &&
+        (file as ProposalLiveFile).objectId !== "" &&
+        typeof (file as ProposalLiveFile).path === "string" &&
+        (file as ProposalLiveFile).path !== "",
+    )
+    ? files
+    : [];
 }
 
 /** The pages whose live editing stopped, when that is what kept History paused after Try again; empty otherwise. */

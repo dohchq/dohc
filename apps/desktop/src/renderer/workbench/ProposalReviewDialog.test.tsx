@@ -4,13 +4,22 @@ import type { ReactNode } from "react";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProposalFileLiveError, ipcWireError } from "../../ipc/errorWords";
 import { ProposalReviewDialog } from "./ProposalReviewDialog";
 
 const bridgeMock = {
   readShareProposalChanges: vi.fn(),
   readShareProposalFileContent: vi.fn(),
   settleShareProposal: vi.fn(),
+  stopOwnerLiveDocument: vi.fn(),
 };
+
+// The refusal as the window gets it: main's error through Electron's one string.
+function liveRefusal(files: { objectId: string; path: string }[]): Error {
+  const relayWords = `dohc could not accept these changes because ${files[0]!.path} is being edited live. Stop live editing for it with dohc document stop, or ask your agent to, then accept them.`;
+  const wire = ipcWireError(new ProposalFileLiveError(relayWords, files));
+  return new Error(`Error invoking remote method 'desktop:settle-share-proposal': ${String(wire)}`);
+}
 
 vi.mock("../bridge", () => ({
   bridge: () => bridgeMock,
@@ -171,6 +180,132 @@ describe("ProposalReviewDialog", () => {
       "This share was ended.",
     );
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("offers Stop live editing when Accept is refused for a file edited live, then Accept again", async () => {
+    const user = userEvent.setup();
+    bridgeMock.settleShareProposal
+      .mockRejectedValueOnce(liveRefusal([{ objectId: "object-plan", path: "docs/plan.md" }]))
+      .mockResolvedValueOnce({ state: "accepted" });
+    let stop: (value: { keptEdits: "none" }) => void = () => undefined;
+    bridgeMock.stopOwnerLiveDocument.mockReturnValue(new Promise((resolve) => (stop = resolve)));
+    const { onClose } = renderDialog();
+
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    const refusal = await screen.findByTestId("proposal-review-live");
+    expect(refusal.textContent).toContain(
+      "dohc could not accept these changes because docs/plan.md is being edited live. Stopping live editing ends it for everyone editing docs/plan.md. Stop it, then accept them.",
+    );
+    expect(screen.queryByTestId("proposal-review-error")).toBeNull();
+
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    expect(screen.getByTestId("proposal-review-stop-live").textContent).toBe("Stopping…");
+    expect((screen.getByTestId("proposal-review-accept") as HTMLButtonElement).disabled).toBe(true);
+    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      path: "docs/plan.md",
+      objectId: "object-plan",
+    });
+    await act(async () => stop({ keptEdits: "none" }));
+    expect((await screen.findByTestId("proposal-review-live-stopped")).textContent).toBe(
+      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume.",
+    );
+    expect(screen.queryByTestId("proposal-review-live")).toBeNull();
+
+    await user.click(screen.getByTestId("proposal-review-accept"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(bridgeMock.settleShareProposal).toHaveBeenCalledTimes(2);
+  });
+
+  it("says which stopped files' kept edits are not in the file yet", async () => {
+    const user = userEvent.setup();
+    bridgeMock.settleShareProposal.mockRejectedValueOnce(
+      liveRefusal([
+        { objectId: "object-plan", path: "docs/plan.md" },
+        { objectId: "object-notes", path: "docs/notes.md" },
+      ]),
+    );
+    bridgeMock.stopOwnerLiveDocument
+      .mockResolvedValueOnce({ keptEdits: "kept" })
+      .mockResolvedValueOnce({ keptEdits: "none" });
+    renderDialog();
+
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    expect((await screen.findByTestId("proposal-review-live")).textContent).toContain(
+      "because docs/plan.md and docs/notes.md are being edited live. Stopping live editing ends it for everyone editing them.",
+    );
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    expect((await screen.findByTestId("proposal-review-live-stopped")).textContent).toBe(
+      "Live editing stopped for docs/plan.md and docs/notes.md. Accept the changes again. Others can't edit them live until you resume them with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
+    );
+    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the refusal for a file whose Stop failed, and says which stopped", async () => {
+    const user = userEvent.setup();
+    bridgeMock.settleShareProposal.mockRejectedValueOnce(
+      liveRefusal([
+        { objectId: "object-plan", path: "docs/plan.md" },
+        { objectId: "object-notes", path: "docs/notes.md" },
+      ]),
+    );
+    bridgeMock.stopOwnerLiveDocument
+      .mockResolvedValueOnce({ keptEdits: "kept" })
+      .mockRejectedValueOnce(new Error("The server is not reachable."));
+    renderDialog();
+
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    await user.click(await screen.findByTestId("proposal-review-stop-live"));
+    expect((await screen.findByTestId("proposal-review-error")).textContent).toContain(
+      "The server is not reachable.",
+    );
+    expect(screen.getByTestId("proposal-review-live").textContent).toContain(
+      "because docs/notes.md is being edited live.",
+    );
+    expect(screen.getByTestId("proposal-review-live-stopped").textContent).toBe(
+      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
+    );
+  });
+
+  it("keeps saying which files stopped, and whose kept edits wait, across another Stop", async () => {
+    const user = userEvent.setup();
+    bridgeMock.settleShareProposal.mockRejectedValueOnce(
+      liveRefusal([
+        { objectId: "object-plan", path: "docs/plan.md" },
+        { objectId: "object-notes", path: "docs/notes.md" },
+      ]),
+    );
+    bridgeMock.stopOwnerLiveDocument
+      .mockResolvedValueOnce({ keptEdits: "kept" })
+      .mockRejectedValueOnce(new Error("The server is not reachable."))
+      .mockRejectedValueOnce(new Error("The server is still not reachable."))
+      .mockResolvedValueOnce({ keptEdits: "none" });
+    renderDialog();
+
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    await user.click(await screen.findByTestId("proposal-review-stop-live"));
+    await screen.findByText("The server is not reachable.", { exact: false });
+    const stopped = () => screen.getByTestId("proposal-review-live-stopped").textContent;
+    const planOnly =
+      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.";
+    expect(stopped()).toBe(planOnly);
+
+    // Another Stop that fails still says plan.md stopped with its kept edits waiting.
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    await screen.findByText("The server is still not reachable.", { exact: false });
+    expect(stopped()).toBe(planOnly);
+
+    // One that works names both files, and plan.md's kept edits still wait.
+    await user.click(screen.getByTestId("proposal-review-stop-live"));
+    await waitFor(() => expect(screen.queryByTestId("proposal-review-live")).toBeNull());
+    expect(stopped()).toBe(
+      "Live editing stopped for docs/plan.md and docs/notes.md. Accept the changes again. Others can't edit them live until you resume them with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
+    );
+    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1",
+      path: "docs/notes.md",
+      objectId: "object-notes",
+    });
   });
 
   it("drops an answer that belongs to a replaced window", async () => {

@@ -1,3 +1,4 @@
+import { ProposalFileLiveError, type ProposalLiveFile } from "../ipc/errorWords";
 import { relayRequest } from "./relayRequest";
 import {
   ShareUnavailableError,
@@ -46,11 +47,33 @@ async function relayFetch(
   return (await response.json()) as unknown;
 }
 
+// The files the server names, each with a path Stop live editing can act on.
+// A file the server names without a path is left to its sentence.
+function liveFiles(value: unknown): ProposalLiveFile[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((file: unknown) => {
+    if (file === null || typeof file !== "object") return [];
+    const { objectId, path } = file as Record<string, unknown>;
+    return typeof objectId === "string" &&
+      objectId !== "" &&
+      typeof path === "string" &&
+      path !== "" &&
+      !path.includes("\n")
+      ? [{ objectId, path }]
+      : [];
+  });
+}
+
 async function proposalSettleRefusal(response: Response): Promise<Error> {
   const body = (await response.json().catch(() => null)) as {
     code?: unknown;
     error?: unknown;
+    files?: unknown;
   } | null;
+  if (body?.code === "proposal-file-live" && typeof body.error === "string" && body.error) {
+    // The sentence is the first line the window reads, so it stays one line.
+    return new ProposalFileLiveError(body.error.replace(/\s*\n\s*/g, " "), liveFiles(body.files));
+  }
   if (
     typeof body?.error === "string" &&
     body.error.length > 0 &&

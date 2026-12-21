@@ -224,6 +224,8 @@ export interface QuotaLimit {
 export class RelayError extends Error {
   readonly statusCode: number;
   limit?: QuotaLimit;
+  /** `proposal-file-live`: the files edited live, so the owner can stop live editing for each. */
+  files?: readonly { objectId: string; path: string | null }[];
 
   constructor(
     readonly code: RelayErrorCode,
@@ -292,6 +294,7 @@ export function errorResponse(error: unknown, { owner = false } = {}): Response 
         code: error.code,
         ...(error.sessionHost === undefined ? {} : { sessionHost: error.sessionHost }),
         ...(error.path === undefined ? {} : { path: error.path }),
+        ...(error.files === undefined ? {} : { files: error.files }),
         // Someone else's request learns nothing of the owner's plan or usage.
         ...(owner && error.limit ? { limit: error.limit } : {}),
       },
