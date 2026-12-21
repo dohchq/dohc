@@ -1374,11 +1374,18 @@ pub fn maybe_compact(
 }
 
 /// Whether `snapshot`, the full state a fold is about to keep in place of
-/// `doc`'s rows, reads back as `doc`: a fresh document takes it with nothing
-/// left waiting, stands at the same clocks, and scans as the snapshot does,
-/// clock for clock. A reload may join blocks the note keeps apart, so the
-/// bytes are not compared. An unwind while reading is a snapshot that does
-/// not read back.
+/// `doc`'s rows, reads back: a fresh document takes it with nothing left
+/// waiting, stands at `doc`'s clocks with `doc`'s deletions, and scans as the
+/// snapshot itself does, clock for clock. A reload may join blocks the note
+/// keeps apart, so the bytes are not compared. An unwind while reading is a
+/// snapshot that does not read back.
+///
+/// This proves the engine can read what the fold keeps. It does not compare
+/// each clock's content with `doc`: a value the encode itself rewrites, the
+/// same way every time, reads back as rewritten. It also rests on an engine
+/// document applying an update without tidying its formatting marks
+/// (`cleanup_formatting` is off for [`Ydoc::wire`]); a reload that deleted
+/// marks the note keeps would never read back.
 fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let reread = Ydoc::wire();
@@ -1386,6 +1393,7 @@ fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
         Ok::<_, CollabError>(
             !reread.has_missing_updates()
                 && reread.state_vector() == doc.state_vector()
+                && reread.delete_set() == doc.delete_set()
                 && crate::replay_parity::IntegratedFrontier::from_full_state_bytes(snapshot)?
                     .matches_doc(&reread)?,
         )
@@ -4221,7 +4229,13 @@ mod append_compaction_query_tests {
         ));
         let after = stored(&store, &key);
         assert_eq!((after.0, after.1), (0, 1));
-        assert_eq!(after.2, before.2);
+        let read = |state: &[u8]| {
+            let note = Ydoc::wire();
+            note.apply(state).expect("a full state applies");
+            (note.plaintext_string(), note.state_vector())
+        };
+        assert_eq!(read(&after.2), read(&before.2));
+        assert_eq!(read(&after.2).0, "ept whole");
     }
 
     #[test]
@@ -4256,20 +4270,41 @@ mod append_compaction_query_tests {
     }
 
     #[test]
-    fn a_snapshot_reads_back_only_as_the_note_it_was_taken_from() {
-        let writer = Ydoc::wire();
+    fn a_snapshot_reads_back_only_at_the_notes_clocks_and_deletions() {
+        let writer = Ydoc::with_client_id(7);
         writer.plaintext_insert(0, "one note");
         let state = writer.encode_full_state();
         assert!(snapshot_reads_back(&writer, &state));
 
-        // Another note's state, a state cut short, and one that leaves an
+        // A state at other clocks, a state cut short, and one that leaves an
         // edit waiting on a writer the snapshot does not hold.
-        let other = Ydoc::wire();
-        other.plaintext_insert(0, "another note");
-        assert!(!snapshot_reads_back(&writer, &other.encode_full_state()));
+        let longer = Ydoc::with_client_id(7);
+        longer.plaintext_insert(0, "a longer note");
+        assert!(!snapshot_reads_back(&writer, &longer.encode_full_state()));
         assert!(!snapshot_reads_back(&writer, &state[..state.len() / 2]));
         let waiting = vec![1, 1, 9, 0, 0x84, 3, 0, 1, b'y', 0];
         assert!(!snapshot_reads_back(&Ydoc::wire(), &waiting));
+
+        // The same clocks with a letter deleted.
+        let deleted = Ydoc::with_client_id(7);
+        deleted.plaintext_insert(0, "one note");
+        deleted.plaintext_delete(0, 1);
+        assert!(!snapshot_reads_back(&writer, &deleted.encode_full_state()));
+        assert!(snapshot_reads_back(&deleted, &deleted.encode_full_state()));
+    }
+
+    #[test]
+    fn a_format_two_note_with_fields_and_removed_text_reads_back() {
+        let note = crate::ydoc::format_two_note_for_test("# Title\n\nA paragraph.\n\n- one\n- two");
+        note.frontmatter_set_value(
+            "details",
+            serde_json::json!({ "b": [1, -2.5, "three"], "a": { "nested": true } }),
+        )
+        .expect("a field");
+        note.richdoc_append_paragraph("Typed, then removed.");
+        note.frontmatter_set("details", "replaced")
+            .expect("a field");
+        assert!(snapshot_reads_back(&note, &note.encode_full_state()));
     }
 
     #[test]

@@ -2150,6 +2150,14 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             });
         }
         let mut clock: u32 = decoder.read_var().map_err(parity_decode_error)?;
+        // No encoder writes a client it has no blocks for. yrs keeps the
+        // empty section and, when it already knows the client, reads the
+        // section's first block without looking for one.
+        if blocks_len == 0 {
+            return Err(CollabError::ReplayParityViolation {
+                reason: "the update holds a client section with no blocks".to_owned(),
+            });
+        }
         for _ in 0..blocks_len {
             let id = ID::new(client, clock);
             let info = decoder.read_info().map_err(parity_decode_error)?;
@@ -2211,9 +2219,7 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
                 .checked_add(scanned.len)
                 .ok_or_else(parity_clock_overflow)?;
             if clock > MAX_BLOCK_END_CLOCK {
-                return Err(CollabError::ReplayParityViolation {
-                    reason: "the update holds a block past the clocks yrs orders".to_owned(),
-                });
+                return Err(past_ordered_clocks());
             }
         }
         structure.claimed_clocks.insert(client, clock);
@@ -2241,6 +2247,10 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             let len: u32 = decoder.read_var().map_err(parity_decode_error)?;
             // yrs delete-set ranges are half-open `start..end` (Rust `Range`).
             let end = start.checked_add(len).ok_or_else(parity_clock_overflow)?;
+            // A delete of a clock no block can hold would wait for it for good.
+            if end > MAX_BLOCK_END_CLOCK {
+                return Err(past_ordered_clocks());
+            }
             structure.deletion_boundaries.push(ID::new(client, start));
             structure.deletion_boundaries.push(ID::new(client, end));
             coverage.push((start, end));
@@ -2276,7 +2286,27 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
 /// client's earlier clocks were all in place, and discards them when they
 /// arrive. Yjs keeps such a block waiting instead. No writer reaches the
 /// bound, which is two billion of one client's edits.
+///
+/// The bound holds for what an update names as well as what it holds. A
+/// block ends at this clock at the latest, so a delete of a later clock, or
+/// an item placed beside or under one, would wait for it for good.
 const MAX_BLOCK_END_CLOCK: u32 = i32::MAX as u32;
+
+fn past_ordered_clocks() -> CollabError {
+    CollabError::ReplayParityViolation {
+        reason: "the update holds or names a clock past the clocks yrs orders".to_owned(),
+    }
+}
+
+/// Read the id of an item this update is placed beside or under. It names a
+/// clock some block holds, so it lies below [`MAX_BLOCK_END_CLOCK`].
+fn read_stored_id(decoder: &mut DecoderV1<'_>) -> Result<ID, CollabError> {
+    let id = safe_read_id(decoder)?;
+    if id.clock >= MAX_BLOCK_END_CLOCK {
+        return Err(past_ordered_clocks());
+    }
+    Ok(id)
+}
 
 /// Compare the canonical wire structure that the replay-parity gate consumes.
 #[cfg(test)]
@@ -2335,7 +2365,7 @@ fn scan_item(
     let has_origin = info & HAS_ORIGIN != 0;
     let has_right_origin = info & HAS_RIGHT_ORIGIN != 0;
     let left_origin = if has_origin {
-        let origin = safe_read_id(decoder)?;
+        let origin = read_stored_id(decoder)?;
         let boundary_clock = origin
             .clock
             .checked_add(1)
@@ -2348,7 +2378,7 @@ fn scan_item(
         None
     };
     let right_origin = if has_right_origin {
-        let origin = safe_read_id(decoder)?;
+        let origin = read_stored_id(decoder)?;
         structure.insertion_boundaries.push(origin);
         Some(origin)
     } else {
@@ -2359,7 +2389,7 @@ fn scan_item(
             let root = safe_read_string(decoder)?;
             (version == ScanVersion::V2).then(|| ParentDescriptor::Root(root.to_owned()))
         } else {
-            let parent = safe_read_id(decoder)?;
+            let parent = read_stored_id(decoder)?;
             (version == ScanVersion::V2).then_some(ParentDescriptor::Item(parent))
         };
         let parent_sub = if info & HAS_PARENT_SUB != 0 {
@@ -2588,6 +2618,61 @@ mod tests {
             scan_v1(&letter_at([0xFF, 0xFF, 0xFF, 0xFF, 0x07])),
             Err(CollabError::ReplayParityViolation { .. })
         ));
+    }
+
+    #[test]
+    fn an_update_may_name_the_last_clock_a_block_holds_and_no_later() {
+        // The last clock a block holds, and the clock after it.
+        let (last, past) = (
+            [0xFE, 0xFF, 0xFF, 0xFF, 0x07],
+            [0xFF, 0xFF, 0xFF, 0xFF, 0x07],
+        );
+        let refused = |update: Vec<u8>| {
+            matches!(
+                scan_v1(&update),
+                Err(CollabError::ReplayParityViolation { .. })
+            )
+        };
+        // A delete of one clock of client 9.
+        let delete_of = |clock: [u8; 5]| {
+            let mut update = vec![0, 1, 9, 1];
+            update.extend_from_slice(&clock);
+            update.push(1);
+            update
+        };
+        assert!(scan_v1(&delete_of(last)).is_ok());
+        assert!(refused(delete_of(past)));
+        // One letter of client 3 placed after, before, and under an item of
+        // client 9 at that clock.
+        let letter = |info: u8, named: [u8; 5]| {
+            let mut update = vec![1, 1, 3, 0, info];
+            if info == 0x04 {
+                update.push(0);
+            }
+            update.push(9);
+            update.extend_from_slice(&named);
+            update.extend_from_slice(&[1, b'a', 0]);
+            update
+        };
+        for info in [0x84, 0x44, 0x04] {
+            assert!(scan_v1(&letter(info, last)).is_ok(), "info {info:#x}");
+            assert!(refused(letter(info, past)), "info {info:#x}");
+        }
+    }
+
+    #[test]
+    fn a_client_section_with_no_blocks_is_refused_before_yrs_reads_it() {
+        let empty = vec![1, 0, 9, 1, 0];
+        assert!(matches!(
+            scan_v1(&empty),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
+        // A note that already knows the client answers, where yrs would
+        // read a first block the section does not hold.
+        let known = Ydoc::with_client_id(9);
+        known.plaintext_insert(0, "a");
+        assert!(known.apply(&empty).is_err());
+        assert!(Ydoc::validate_update(&empty).is_err());
     }
 
     fn doc_from_update(bytes: &[u8]) -> Ydoc {

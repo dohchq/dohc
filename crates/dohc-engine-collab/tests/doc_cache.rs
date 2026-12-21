@@ -354,13 +354,13 @@ fn append(ts: &mut TempStore, key: &DocKey, update: &[u8]) -> Result<(), CollabE
     .map(|outcome| drop(committed(outcome)))
 }
 
-/// One legacy JSON item of client 1 under its own root, then `delete_set`.
-fn legacy_json_item(delete_set: &[u8]) -> Vec<u8> {
+/// One legacy JSON item of client 1 under its own root.
+fn legacy_json_item() -> Vec<u8> {
     let mut update = vec![1, 1, 1, 0, 0x02, 1, 6];
     update.extend_from_slice(b"legacy");
     update.extend_from_slice(&[0, 3]);
     update.extend_from_slice(b"\"b\"");
-    update.extend_from_slice(delete_set);
+    update.push(0);
     update
 }
 
@@ -368,17 +368,14 @@ fn legacy_json_item(delete_set: &[u8]) -> Vec<u8> {
 fn an_update_holding_a_legacy_json_item_is_refused_and_nothing_is_stored() {
     let (mut ts, key) = setup("legacy-json-item", Regime::LocalOnly);
     append(&mut ts, &key, &independent_insert("base")).expect("base");
-    // Alone, and with a delete of a client the note has never seen.
-    for delete_set in [&[0][..], &[1, 99, 1, 0, 1]] {
-        let update = legacy_json_item(delete_set);
-        let refused = append(&mut ts, &key, &update);
-        assert!(
-            matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
-            "a legacy JSON item was answered {refused:?}"
-        );
-        assert!(Ydoc::validate_update(&update).is_err());
-        assert!(Ydoc::wire().apply(&update).is_err());
-    }
+    let update = legacy_json_item();
+    let refused = append(&mut ts, &key, &update);
+    assert!(
+        matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
+        "a legacy JSON item was answered {refused:?}"
+    );
+    assert!(Ydoc::validate_update(&update).is_err());
+    assert!(Ydoc::wire().apply(&update).is_err());
     let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
     assert_eq!(marker.head_update_seq, 1);
     // The note takes its next edit.
@@ -387,11 +384,11 @@ fn an_update_holding_a_legacy_json_item_is_refused_and_nothing_is_stored() {
 
 #[test]
 fn a_note_that_already_holds_a_legacy_json_item_does_not_load_and_keeps_its_rows() {
-    use dohc_engine_collab::{close_session, CloseOutcome};
+    use dohc_engine_collab::close_session;
     let (mut ts, key) = setup("legacy-json-stored", Regime::Replicated);
     append(&mut ts, &key, &independent_insert("base")).expect("base");
     // A row an earlier engine admitted: written as that engine wrote it.
-    let update = legacy_json_item(&[0]);
+    let update = legacy_json_item();
     committed(
         ts.store
             .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
@@ -425,43 +422,67 @@ fn a_note_that_already_holds_a_legacy_json_item_does_not_load_and_keeps_its_rows
     // nothing and every row stays.
     let closed = close_session(&mut ts.store, &key, false, None, &NoFaults, 3_000);
     assert!(
-        !matches!(
-            closed,
-            Ok(TxnOutcome::Committed(CloseOutcome::Compacted(
-                dohc_engine_collab::CompactOutcome::Compacted { .. }
-            )))
-        ),
-        "the close folded the note: {closed:?}"
+        matches!(closed, Err(CollabError::ReplayParityViolation { .. })),
+        "the close answered {closed:?}"
     );
     assert_eq!(count(&ts.store, "ydoc_updates", &key), 2);
     assert_eq!(count(&ts.store, "ydoc_snapshots", &key), 0);
 }
 
-// ---- A block past the clocks yrs orders ---------------------------------------
+// ---- A clock past the ones yrs orders -----------------------------------------
+
+/// `text` as one item of `client` at clock 0, at the start of the plain text.
+fn text_by(client: u8, text: &str) -> Vec<u8> {
+    let mut update = vec![1, 1, client, 0, 0x04, 1, 9];
+    update.extend_from_slice(b"plainText");
+    update.push(u8::try_from(text.len()).expect("a short text"));
+    update.extend_from_slice(text.as_bytes());
+    update.push(0);
+    update
+}
 
 #[test]
-fn an_update_holding_a_block_past_the_clocks_yrs_orders_is_refused_and_nothing_is_stored() {
-    let (mut ts, key) = setup("block-past-ordered-clocks", Regime::LocalOnly);
-    append(&mut ts, &key, &independent_insert("base")).expect("base");
+fn an_update_holding_or_naming_a_clock_past_the_ones_yrs_orders_is_refused() {
+    let (mut ts, key) = setup("past-ordered-clocks", Regime::LocalOnly);
+    append(&mut ts, &key, &text_by(5, "base")).expect("base");
     // One letter of client 9 at clock 0x8000_0001, under the plain text root.
-    let mut update = vec![1, 1, 9, 0x81, 0x80, 0x80, 0x80, 0x08, 0x04, 1, 9];
-    update.extend_from_slice(b"plainText");
-    update.extend_from_slice(&[1, b'a', 0]);
-    let refused = append(&mut ts, &key, &update);
-    assert!(
-        matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
-        "a block past the bound was answered {refused:?}"
-    );
-    assert!(Ydoc::validate_update(&update).is_err());
+    let mut held = vec![1, 1, 9, 0x81, 0x80, 0x80, 0x80, 0x08, 0x04, 1, 9];
+    held.extend_from_slice(b"plainText");
+    held.extend_from_slice(&[1, b'a', 0]);
+    // A delete of client 9's clock 0x7FFF_FFFF, which no block can hold.
+    let deleted = vec![0, 1, 9, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 1];
+    // One letter of client 3 placed after that clock.
+    let placed = vec![
+        1, 1, 3, 0, 0x84, 9, 0xFF, 0xFF, 0xFF, 0xFF, 0x07, 1, b'a', 0,
+    ];
+    for update in [&held, &deleted, &placed] {
+        let refused = append(&mut ts, &key, update);
+        assert!(
+            matches!(refused, Err(CollabError::ReplayParityViolation { .. })),
+            "a clock past the bound was answered {refused:?}"
+        );
+        assert!(Ydoc::validate_update(update).is_err());
+    }
     let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
     assert_eq!(marker.head_update_seq, 1);
     // The same client's first clocks are still its to write.
-    let mut first = vec![1, 1, 9, 0, 0x04, 1, 9];
-    first.extend_from_slice(b"plainText");
-    first.extend_from_slice(&[2, b'z', b'z', 0]);
-    append(&mut ts, &key, &first).expect("the client's first clocks");
+    append(&mut ts, &key, &text_by(9, "zz")).expect("the client's first clocks");
     let note = load_persisted(&ts.store, &key)
         .expect("load")
         .expect("note");
-    assert_eq!(note.doc.plaintext_string(), "zzbase");
+    assert_eq!(note.doc.plaintext_string(), "basezz");
+}
+
+#[test]
+fn a_delete_that_arrives_before_its_text_still_waits_and_then_applies() {
+    let (mut ts, key) = setup("delete-before-text", Regime::LocalOnly);
+    append(&mut ts, &key, &text_by(5, "base")).expect("base");
+    // A delete of client 9's first clock, then the text it deletes from.
+    append(&mut ts, &key, &[0, 1, 9, 1, 0, 1]).expect("an early delete");
+    append(&mut ts, &key, &text_by(9, "zz")).expect("its text");
+    let note = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert_eq!(note.doc.plaintext_string(), "basez");
+    assert!(!note.doc.has_pending_dependencies());
 }

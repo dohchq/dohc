@@ -379,7 +379,7 @@ fn compaction_preserves_parked_updates_until_dependency_arrives() {
 // content-parity) --------------------------------------------------------------
 //
 // A hostile peer can re-encode an existing STRING clock `(client, clock)` as a
-// different content KIND — JSON, binary, embed, format, a Type, or deleted —
+// different content KIND — binary, embed, format, a Type, or deleted —
 // evading a string-only units comparison (no string units to compare) while
 // the scratch state vector still marks the clock covered (union-coverage
 // passes). yrs dedup-by-ID vs a from-scratch yjs peer can render it
