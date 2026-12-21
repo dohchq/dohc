@@ -1335,6 +1335,73 @@ describe("a personal agent in a canvas Room", () => {
     await expectRefused(await read());
   });
 
+  it("counts a share of the Room alone, of the whole version, an invite by email, a path in another case, and a share it can't read", async () => {
+    const f = await fixture();
+    const { read, roomChat, send } = await canvasRoom(f);
+    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "hello")]);
+    const share = async (body: Record<string, unknown>) =>
+      (await ok(await send(OWNER, `/sync/${WS_A}/shares`, body))) as {
+        shareId: string;
+      };
+    const revoke = async (shareId: string) =>
+      await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
+
+    for (const body of [
+      { recipientUserId: BEN, channelWireId: ROOM },
+      { recipientUserId: BEN, paths: [], versionId: "v1", access: "view" },
+      { recipientEmail: "invitee@example.test", paths: [`${CANVAS}/notes.md`], access: "view" },
+      { recipientUserId: BEN, paths: [`${CANVAS.toUpperCase()}/notes.md`], access: "view" },
+    ]) {
+      const { shareId } = await share(body);
+      await expectRefused(await read());
+      await revoke(shareId);
+      expect(await roomChat()).toEqual(["private"]);
+    }
+
+    const { shareId } = await share({ recipientUserId: BEN, paths: [OTHER_CANVAS], access: "view" });
+    expect(await roomChat()).toEqual(["private"]);
+    f.storage.db
+      .prepare("UPDATE sync_relay_shares SET selector_json = '{' WHERE share_id = ?")
+      .run(shareId);
+    await expectRefused(await read());
+  });
+
+  it("takes no part in a canvas Room of a home its person joined", async () => {
+    const f = await fixture();
+    joinCommunity(f, { level: "comment" });
+    fromComputer(f, COMMUNITY, [
+      chatChannelCreate("wire-team", { name: "Team" }),
+      chatThreadCreate("thread-team", "wire-team"),
+      chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
+      chatThreadCreate("thread-room", ROOM, { lane: "chat" }),
+    ]);
+    await groupRule(f, "wire-team", "comment");
+    await groupRule(f, ROOM, "comment");
+    const agent = await signIn(f, { reach: [{ workspaceId: COMMUNITY, level: "comment" }] });
+    await ok(await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: "wire-team" }));
+    await expectRefused(
+      await tool(f, agent, "chat", { workspaceId: COMMUNITY, channelWireId: ROOM }),
+    );
+    await expectCode(
+      await post(f, agent, { workspaceId: COMMUNITY, channelWireId: ROOM }),
+      403,
+      "personal_agent_room_shared",
+    );
+  });
+
+  it("holds a wait past a mention in a shared Room, and answers the next message it hears", async () => {
+    const f = await fixture();
+    const { agent, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
+    const { cursor } = await waitOnce(f, agent);
+    await shareCanvas();
+    fromComputer(f, WS_A, [ownerSays("in-room", "thread-room", "@Helper look")]);
+    const held = tool(f, agent, "wait", { cursor });
+    await parked(f, 1);
+    fromComputer(f, WS_A, [ownerSays("in-dm", "thread-dm", "hello")]);
+    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
+  });
+
   it("posts in a private Room, and is refused there, in a new thread or a reply, while it's shared", async () => {
     const f = await fixture();
     const { agent, shareCanvas } = await canvasRoom(f);
@@ -1344,6 +1411,8 @@ describe("a personal agent in a canvas Room", () => {
     const before = logOf(f, WS_A).length;
 
     const { shareId } = await shareCanvas();
+    // A retry of the post that landed before the share answers with it, and writes nothing.
+    expect(await ok(await post(f, agent, { channelWireId: ROOM }))).toMatchObject({ message });
     for (const [place, idempotencyKey] of [
       [{ channelWireId: ROOM }, "post-2"],
       [{ threadId: message.threadId }, "post-3"],

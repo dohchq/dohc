@@ -215,9 +215,12 @@ export function roomSharing(
 ): "private" | "shared" | null {
   if (!isWorkspaceGroup(channelWireId, findChannelCreateKind(storage, workspaceId, channelWireId)))
     return null;
-  const folder = findChannelCreateFolderPath(storage, workspaceId, channelWireId);
-  if (typeof folder !== "string" || !CanvasFolder.safeParse(folder).success) return null;
-  const canvas = pathCollisionKey(folder);
+  const folder = CanvasFolder.safeParse(
+    findChannelCreateFolderPath(storage, workspaceId, channelWireId),
+  );
+  if (!folder.success) return null;
+  const canvas = pathCollisionKey(folder.data);
+  // A path holding the canvas folder counts too, as on the desktop.
   const near = (path: string) => {
     const key = pathCollisionKey(path);
     return key === canvas || key.startsWith(`${canvas}/`) || canvas.startsWith(`${key}/`);
@@ -428,10 +431,6 @@ export function appendPersonalChatPost(
     if (place.level === "view") return { ok: false, reason: "read-only" };
     const channelWireId = "channelWireId" in place ? place.channelWireId : null;
     const filePath = "channelWireId" in place ? null : place.filePath;
-    // The agent takes no part in a Room others can read.
-    if (channelWireId !== null && roomSharing(storage, workspaceId, channelWireId) === "shared")
-      return { ok: false, reason: "room-shared" };
-
     const key = sha256Hex(JSON.stringify([connection.agentId, input.idempotencyKey]));
     const originId = personalAgentOrigin(connection.agentId);
     const messageId = `${PERSONAL_MESSAGE_ID_PREFIX}${key}`;
@@ -447,6 +446,9 @@ export function appendPersonalChatPost(
         ? { ok: false, reason: "idempotency-conflict" }
         : { ok: true, replayed: true, channelWireId, filePath, row: replay };
     }
+    // The agent takes no part in a Room others can read.
+    if (channelWireId !== null && roomSharing(storage, workspaceId, channelWireId) === "shared")
+      return { ok: false, reason: "room-shared" };
     const agent = storage.db
       .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
       .get(connection.agentId);
