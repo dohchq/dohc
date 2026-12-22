@@ -113,7 +113,7 @@ const deviceFacts = () =>
       ` ${ask("getprop ro.build.type")} build, ${ask("nproc")} cores`,
     ask("dumpsys webviewupdate | grep -m1 'Current WebView package' || true") ||
       "WebView not reported",
-    ask("dumpsys SurfaceFlinger | grep -m1 GLES || true") || "GLES not reported",
+    ask("dumpsys SurfaceFlinger | grep -m1 'GLES:' || true") || "GLES not reported",
     `WebView flags: ${ask("cat /data/local/tmp/webview-command-line 2>&1")}`,
   ].join("\n");
 const accessibilityState = () =>
@@ -175,6 +175,7 @@ const pageProbe = `(() => {
     ready: document.readyState,
     visibility: document.visibilityState,
     editor: Boolean(editor),
+    editable: editor ? editor.isContentEditable : null,
     children: editor ? editor.children.length : 0,
     characters: text.length,
     item: text.includes(${JSON.stringify(packingItem)}),
