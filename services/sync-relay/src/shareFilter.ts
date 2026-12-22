@@ -751,6 +751,16 @@ export function pathVisibleThroughShare(selector: ShareSelector, path: string): 
   return isCanonicalSharePath(path) && visibleSharePath(selector, path) !== null;
 }
 
+// Whether a share that names its paths can never show `path`, by the same
+// prefix match `visibleSharePath` ends with. It only rules paths out, before
+// the costly path validation: a path it keeps may still be hidden.
+export function outsideSharePaths(selector: Pick<ShareSelector, "paths">, path: string): boolean {
+  return (
+    selector.paths.length > 0 &&
+    !selector.paths.some((granted) => path === granted || path.startsWith(`${granted}/`))
+  );
+}
+
 function isCanonicalSharePath(path: string): boolean {
   const validated = validateUserWritePath(path);
   return validated.ok && validated.normalized === path;
@@ -1674,6 +1684,9 @@ function shareReadDecision(
   if (opKind === "moment.append") {
     const record = asRecord(payload);
     if (!record) return { allowed: false };
+    if (referencedPaths.some((path) => outsideSharePaths(selector, path))) {
+      return { allowed: false };
+    }
     if (!hasValidShareMomentShape(record)) return { allowed: false };
     const claimedVersionId = collectString(record.versionId);
     if (claimedVersionId !== targetVersionId(selector)) return { allowed: false };
