@@ -5,6 +5,7 @@ import {
   type CreateRelaySharePayload,
   InvitationEmail,
   InvitationEmailLimit,
+  SharedDocumentLists,
   RelayShareGrantRetuneResponse,
   RelayShareGrantRevokeResponse,
   type ShareAccess,
@@ -135,13 +136,28 @@ export function createRelayShareGrantActions<
               },
             ];
         session.assertCurrent();
-        const created = await dependencies.relayShareJsonWithCredentials<{
-          shareId: string;
-          grantId: string;
-          browserInvitationUrl?: string;
-          invitationEmail?: unknown;
-          invitationEmailLimit?: unknown;
-        }>(credentials, path, { method: "POST", body: JSON.stringify(body) });
+        const created = await dependencies
+          .relayShareJsonWithCredentials<{
+            shareId: string;
+            grantId: string;
+            browserInvitationUrl?: string;
+            invitationEmail?: unknown;
+            invitationEmailLimit?: unknown;
+            collections?: unknown;
+          }>(credentials, path, { method: "POST", body: JSON.stringify(body) })
+          .catch((error: unknown) => {
+            // A server from before lists of files could come names the keys it accepts instead.
+            if (
+              canvas?.collections &&
+              error instanceof Error &&
+              error.message.startsWith("A canvas share accepts only") &&
+              !error.message.includes("collections")
+            )
+              throw new Error(
+                `This server can't share a list whose records are files yet. Update it, or leave out ${canvas.collections.join(", ")}.`,
+              );
+            throw error;
+          });
         // The relay made the share even if this window moved on.
         dependencies.sharesChanged(workspaceId);
         try {
@@ -151,6 +167,7 @@ export function createRelayShareGrantActions<
         }
         const emailed = InvitationEmail.safeParse(created.invitationEmail);
         const limit = InvitationEmailLimit.safeParse(created.invitationEmailLimit);
+        const collections = SharedDocumentLists.safeParse(created.collections);
         const invitationEmail = !emailed.success
           ? "unavailable"
           : emailed.data === "limit" && !limit.success
@@ -166,6 +183,7 @@ export function createRelayShareGrantActions<
           ...(invitationEmail === "limit" && limit.success
             ? { invitationEmailLimit: limit.data }
             : {}),
+          ...(collections.success ? { collections: collections.data } : {}),
         });
       },
       assertOriginalWorkspace,

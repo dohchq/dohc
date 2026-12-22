@@ -238,6 +238,30 @@ function isCollectionFolder(path: string): boolean {
   );
 }
 
+/** How many records each folder's list holds on main now, for the owner who shared them. */
+export function sharedCollectionRecords(
+  storage: StorageContext,
+  workspaceId: string,
+  paths: readonly string[],
+): { path: string; records: number }[] {
+  const files = storage.db.prepare(
+    `SELECT path FROM sync_relay_current_files
+      WHERE workspace_id = ? AND version_id = 'main' AND path > ? AND path < ?`,
+  );
+  return paths.map((path) => ({
+    path,
+    // "0" follows "/", so this range is everything beneath the folder.
+    records: files
+      .all(workspaceId, `${path}/`, `${path}0`)
+      .map((row) => String(row.path))
+      .filter(
+        (file) =>
+          file !== `${path}/${SHARED_COLLECTION_DEFINITION}` &&
+          sharedCollectionOf([path], file) !== null,
+      ).length,
+  }));
+}
+
 /** Pins each list to the file that defines it now. The caller owns the relay transaction. */
 export function insertSharedCollections(
   storage: StorageContext,

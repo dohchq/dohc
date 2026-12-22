@@ -4835,6 +4835,8 @@ export type CloudJoinWorkspaceResult = z.infer<typeof CloudJoinWorkspaceResult>;
 export const RelayShareSelector = z.object({
   paths: z.array(PATH_STRING).max(100),
   versionId: SHARE_VERSION_ID.nullable(),
+  // The folders of the Document Collections a canvas share includes.
+  collections: z.array(PATH_STRING).max(MAX_CANVAS_SHARE_LISTS).optional(),
 });
 export type RelayShareSelector = z.infer<typeof RelayShareSelector>;
 
@@ -4995,7 +4997,10 @@ export const CreateRelaySharePayload = z.object({
             })
             .strict(),
         )
-        .max(64),
+        .max(MAX_CANVAS_SHARE_LISTS),
+      // The folders of the Document Collections it includes. Absent when none,
+      // since an older server refuses a key it doesn't know.
+      collections: z.array(PATH_STRING).min(1).max(MAX_CANVAS_SHARE_LISTS).optional(),
     })
     .strict()
     .optional(),
@@ -5009,6 +5014,10 @@ export const InvitationEmailLimit = z.object({
   sent: z.number().int().nonnegative(),
 });
 
+export const SharedDocumentLists = z
+  .array(z.object({ path: PATH_STRING, records: z.number().int().nonnegative() }))
+  .max(MAX_CANVAS_SHARE_LISTS);
+
 export const CreateRelayShareResult = z.object({
   shareId: OPAQUE_ID,
   grantId: OPAQUE_ID,
@@ -5017,6 +5026,8 @@ export const CreateRelayShareResult = z.object({
   recipientEmail: EMAIL_STRING,
   invitationEmail: InvitationEmail,
   invitationEmailLimit: InvitationEmailLimit.optional(),
+  // The Document Collections that went along, with the records the server holds for each.
+  collections: SharedDocumentLists.optional(),
 });
 export type CreateRelayShareResult = z.infer<typeof CreateRelayShareResult>;
 
@@ -6856,6 +6867,10 @@ export const AutomationShareImpactPayload = z.object({
   recipientEmail: EMAIL_STRING.nullable(),
   paths: z.array(PATH_STRING).min(1).max(100),
   access: SHARE_ACCESS,
+  // The folders of the Document Collections a canvas share includes. They can
+  // pause an incoming webhook. They never make anyone an editor of a list's
+  // automations, which stay the owner's.
+  collections: z.array(PATH_STRING).max(MAX_CANVAS_SHARE_LISTS).optional(),
 });
 export type AutomationShareImpactPayload = z.infer<typeof AutomationShareImpactPayload>;
 export interface IncomingWebhookSharePause {

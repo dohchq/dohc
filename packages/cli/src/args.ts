@@ -2959,6 +2959,7 @@ const SHARE_CANVAS_ISSUES: Record<string, string> = {
   canvas: "Provide a canvas.",
   to: "Provide the person's email with --to.",
   level: "Choose view, comment, or edit.",
+  collections: "Give each --collection as a list's folder, at most 64.",
 };
 
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
@@ -3361,10 +3362,16 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             value: "datasetId[=operationId,...]",
             text: "Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.",
           },
+          {
+            name: "--collection",
+            value: "folder",
+            text: "Include a Document Collection by its folder in this home, with the Markdown records in it now and later. Repeat for each one.",
+          },
         ],
         notes: [
           "<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title.",
           "They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read.",
+          "A Document Collection's records come at the share's level, with their comments and, at edit, their earlier versions. Its fields and views stay yours to change. Its automations, images and other files aren't shared.",
           SHARE_WHO,
         ],
         parse: (input) => {
@@ -3376,11 +3383,13 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
               ? { datasetId: entry }
               : { datasetId: entry.slice(0, at), operationIds: entry.slice(at + 1).split(",") };
           });
+          const collections = allValues(input, "--collection");
           const parsed = ShareCanvasInput.safeParse({
             canvas,
             to: lastValue(input, "--to"),
             level: lastValue(input, "--level"),
             ...(lists.length ? { lists } : {}),
+            ...(collections.length ? { collections } : {}),
           });
           if (!parsed.success)
             return fail(

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { visibleSharePath } from "@dohc/security-contract/share-selector";
+import { sharedCollectionFolders, visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
   AccessShareRow,
   type AccessAnswer,
@@ -126,7 +126,8 @@ export function createAccessIndex(
     if (selector.kind === "chat" || (selector.kind === "group" && row.fileScope !== "served"))
       continue;
     if (selector.paths.length === 0) add(whole, version(selector.versionId), row);
-    for (const path of selector.paths) add(paths, `${version(selector.versionId)}\0${path}`, row);
+    for (const path of [...selector.paths, ...sharedCollectionFolders(row)])
+      add(paths, `${version(selector.versionId)}\0${path}`, row);
   }
   const matched = new Map<string, AccessShareRow[]>();
   return {
@@ -150,7 +151,10 @@ export function createAccessIndex(
             selector &&
             selector.kind !== "chat" &&
             selector.kind !== "workspace" &&
-            visibleSharePath(selector, input.path) !== null
+            visibleSharePath(
+              { ...selector, collectionFolders: sharedCollectionFolders(row) },
+              input.path,
+            ) !== null
           )
             found.set(key(row), row);
         }

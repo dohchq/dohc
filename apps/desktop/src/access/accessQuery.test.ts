@@ -318,3 +318,18 @@ it("reports unreadable when a stored roster cannot establish grants", () => {
     rows: [],
   });
 });
+
+it("names who a canvas share brings a list's records to, until the list leaves its folder", () => {
+  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] };
+  const { rows } = createAccessQuery().answer({
+    ...input(listing([grant("g", { selector, endedCollections: ["Contacts"] })])),
+    ref: { ...ref, path: "Tasks/a.md" },
+  });
+  expect(rows).toEqual([expect.objectContaining({ selector, endedCollections: ["Contacts"] })]);
+  const index = createAccessIndex([row("g", { selector, endedCollections: ["Contacts"] })]);
+  const reached = (path: string) => index.forPath({ ...ref, path }).length;
+  expect(reached("Tasks/collection.yaml")).toBe(1);
+  expect(reached("canvas-1/Plan.md")).toBe(1);
+  for (const path of ["Tasks/automations.yaml", "Tasks/photo.png", "Contacts/a.md", "Notes/a.md"])
+    expect(reached(path), path).toBe(0);
+});

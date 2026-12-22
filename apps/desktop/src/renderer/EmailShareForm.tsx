@@ -1,5 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
+import {
+  MAX_CANVAS_SHARE_LISTS,
+  SHARE_ACCESS_VALUES,
+} from "@dohc/security-contract/share-selector";
 import { isComposingKey } from "./ui/keys";
 import type {
   CreateRelaySharePayload,
@@ -30,6 +33,7 @@ import { isEmail } from "./workbench/memberPicker";
 const CORE_LEVELS = ["view", "edit"] as const;
 const NO_LISTS: CanvasListsRead = {
   lists: [],
+  collections: [],
   inventory: undefined,
   missed: false,
   retry: () => undefined,
@@ -53,6 +57,10 @@ export function accessOptions(
     testId: `share-access-${value}`,
   }));
 }
+
+/** The picked folders that still hold a list on the canvas. */
+const stillOffered = (offered: CanvasListsRead["collections"], picked: readonly string[]) =>
+  picked.filter((path) => offered.some((list) => list.path === path));
 
 function whyNoEmail(
   result: Pick<CreateRelayShareResult, "invitationEmail" | "invitationEmailLimit">,
@@ -88,6 +96,8 @@ export function EmailShareForm(props: {
   const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
   const lists = props.canvasLists ?? NO_LISTS;
   const [picked, setPicked] = useState<Picked>({});
+  // The folders of the Document Collections the owner includes.
+  const [folders, setFolders] = useState<readonly string[]>([]);
   // Picks belong to one invite: once one is tried and doesn't go through, a new address starts over.
   const [tried, setTried] = useState(false);
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
@@ -114,6 +124,9 @@ export function EmailShareForm(props: {
   useEffect(() => {
     setPicked((now) => pickedAt(lists.lists, now, access));
   }, [lists.lists, access]);
+  useEffect(() => {
+    setFolders((now) => stillOffered(lists.collections, now));
+  }, [lists.collections]);
   // After a fresh Room read, its own status replaces any preflight warning.
   useEffect(() => {
     if (lists.room !== undefined) setError((now) => (now?.words === NO_ROOM ? null : now));
@@ -132,12 +145,17 @@ export function EmailShareForm(props: {
   );
   // A failed description can drop a pick, even if a retry later restores
   // the same rules. Only send the actions still shown after preflight.
-  const grant = JSON.stringify(included);
+  const collections = useMemo(
+    () => stillOffered(lists.collections, folders),
+    [lists.collections, folders],
+  );
+  const grant = JSON.stringify([included, collections]);
   const currentGrant = useRef(grant);
   useLayoutEffect(() => {
     currentGrant.current = grant;
   }, [grant]);
-  const overLimit = included.length > 64;
+  const includedCount = included.length + collections.length;
+  const overLimit = includedCount > MAX_CANVAS_SHARE_LISTS;
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
@@ -148,7 +166,11 @@ export function EmailShareForm(props: {
         (lists.pending && !lists.inventory) ||
         (lists.missed && !lists.inventory) ||
         (refusedUnder !== null && refusedUnder === lists.lists)));
-  const share = { recipientEmail: email.trim(), access };
+  const share = {
+    recipientEmail: email.trim(),
+    access,
+    ...(collections.length ? { collections } : {}),
+  };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
   const options = accessOptions(props.target);
@@ -192,7 +214,7 @@ export function EmailShareForm(props: {
       if (!current()) return;
       if (canvas && currentGrant.current !== grant)
         throw new Error(
-          "The selected list actions changed. Check what’s included before sharing again.",
+          "The lists you included changed. Check what’s included before sharing again.",
         );
       if (canvas && !room) throw new Error(NO_ROOM);
       const payload: CreateRelaySharePayload = {
@@ -207,6 +229,8 @@ export function EmailShareForm(props: {
             channelWireId: room,
             subjectName: props.target.kind === "paths" ? (props.target.label ?? "") : "",
             lists: included,
+            // A server from before lists of files could come refuses a key it doesn't know.
+            ...(asked.collections ? { collections: [...asked.collections] } : {}),
           },
         }),
       };
@@ -218,6 +242,7 @@ export function EmailShareForm(props: {
         setInvited({ result, share: asked });
         setEmail("");
         setPicked({});
+        setFolders([]);
         setTried(false);
         props.onCreated?.({
           shareId: result.shareId,
@@ -265,6 +290,7 @@ export function EmailShareForm(props: {
                 setError(null);
                 if (tried) {
                   setPicked({});
+                  setFolders([]);
                   setTried(false);
                 }
               });
@@ -316,10 +342,12 @@ export function EmailShareForm(props: {
             lists={lists}
             access={access}
             included={included}
+            collections={collections}
           />
           {overLimit ? (
             <p role="alert" className="m-0 text-[12px] text-ink">
-              You included {included.length} lists. Include up to 64 per invitation.
+              You included {includedCount} lists. Include up to {MAX_CANVAS_SHARE_LISTS} per
+              invitation.
             </p>
           ) : null}
           {lists.roomFailed || noRoom ? (
@@ -332,6 +360,16 @@ export function EmailShareForm(props: {
           ) : null}
           <CanvasShareLists
             lists={lists.missed && !lists.inventory ? [] : lists.lists}
+            collections={lists.missed && !lists.inventory ? [] : lists.collections}
+            pickedFolders={collections}
+            onPickFolder={(path, include) =>
+              edit(() =>
+                setFolders((now) => [
+                  ...now.filter((each) => each !== path),
+                  ...(include ? [path] : []),
+                ]),
+              )
+            }
             missed={lists.missed}
             onRetry={lists.retry}
             access={access}

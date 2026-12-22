@@ -6747,21 +6747,26 @@ async function deleteIncomingWebhookState(
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
-  // `pushed` says the caller already sent what sync recorded.
-  options?: { pushed: true },
+  // `pushed` says the caller already sent what sync recorded, and `collections`
+  // are the Document Collections a canvas share includes.
+  options?: { pushed: true; collections?: readonly string[] },
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
   // The server's own list folders, which a canvas share leaves out. Without
   // them every webhook within a shared path counts.
-  const reached = await webhooksAShareWouldPause(sharePaths, {
-    pushRecorded: async () => {
-      if (!options?.pushed)
-        await pushRecordedFirst(
-          () => activity.pushRecorded(workspaceId),
-          "a share's webhook check",
-        );
+  const reached = await webhooksAShareWouldPause(
+    sharePaths,
+    {
+      pushRecorded: async () => {
+        if (!options?.pushed)
+          await pushRecordedFirst(
+            () => activity.pushRecorded(workspaceId),
+            "a share's webhook check",
+          );
+      },
+      list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
     },
-    list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
-  });
+    options?.collections,
+  );
   if (reached === "unknown") return "unknown";
   return reached.map((webhook) => ({
     webhookId: webhook.webhookId,

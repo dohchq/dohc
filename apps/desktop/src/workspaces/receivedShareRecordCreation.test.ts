@@ -147,6 +147,20 @@ describe("received-share record drafts", () => {
     });
   });
 
+  it("creates a record in a list a canvas share includes, and not in a folder beside or inside it", async () => {
+    const grant = { paths: ["canvas-1"], versionId: null, access: "edit" as const };
+    const made = (collectionFolders?: string[]) => {
+      const f = fixture();
+      const shared = { ...grant, ...(collectionFolders ? { collectionFolders } : {}) };
+      f.host.resolved.grantedSelector = shared;
+      f.host.checkAuthority.mockResolvedValue({ selector: shared });
+      return createReceivedShareRecord(input, f.host);
+    };
+    expect(await made(["trip/Tasks"])).toMatchObject({ path: "trip/Tasks/One.md" });
+    for (const folders of [undefined, ["trip"], ["trip/Tasks/Done"]])
+      await expect(made(folders)).rejects.toThrow();
+  });
+
   it("refuses ended access, live revocation, scope loss, and stale operations before staging", async () => {
     for (const refusal of ["ended", "revoked", "scope", "stale"] as const) {
       const f = fixture();

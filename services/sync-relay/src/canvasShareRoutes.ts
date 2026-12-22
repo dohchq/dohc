@@ -32,7 +32,7 @@ import {
   roomAccessFor,
 } from "./storage/canvasShares";
 import type { StorageContext } from "./storage/context";
-import { parseSharedCollectionPaths } from "./storage/sharedCollections";
+import { parseSharedCollectionPaths, sharedCollectionRecords } from "./storage/sharedCollections";
 
 // Share a canvas with one person by email (ADR 0023): its folder at View,
 // Comment or Edit, its Room to talk in, and the lists the owner includes, each
@@ -203,6 +203,9 @@ export function createCanvasShareRoutes(
       roomShareId: roomShare.shareId,
       roomGrantId: roomShare.grantId,
       access,
+      ...(collections.length
+        ? { collections: sharedCollectionRecords(storage, workspaceId, collections) }
+        : {}),
       ...(email === null ? { recipientUserId: resolved } : {}),
       ...(await namedInvitationReply(options, canvas, email)),
     });

@@ -1106,7 +1106,7 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ### `dohc_share_canvas`
 
-Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.
+Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. Each of collections is a Document Collection's folder; its Markdown records, now and later, come at the share's level with their comments, while its fields and views stay the owner's to change and its automations, images and other files aren't shared. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed, how many records each of collections holds and the incoming webhooks the share pauses once they accept.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -1114,8 +1114,9 @@ Sharing belongs to the original workspace and its owner. Shared profiles do not 
 - `to`: `string`. Required.
 - `level`: `"view" | "comment" | "edit"`
 - `lists`: `({ datasetId: string, operationIds?: string[] })[]`
+- `collections`: `string[]`
 
-Returns `{ canvas: { folder, title }, shareId, grantId, access, shareCode?, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
+Returns `{ canvas: { folder, title }, shareId, grantId, access, shareCode?, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, collections?: { path, records }[], pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
 
 ### `dohc_set_share_level`
 
@@ -2132,7 +2133,7 @@ Read the grants covering an object.
 
 - `--cursor <cursor>`: Continue the previous answer.
 
-With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } | { kind: "file", objectId } | { kind: "chat", channelWireId } | { kind: "collection", datasetId } | null, rows: ({ kind: "share", shareId, grantId, via, granterUserId, granterEmail, recipientUserId, recipientEmail, subjectName, sharerName, selector, access, status, generation, fileScope?, removalMessage?, roomShareId? } | { kind: "collection", datasetId, principal, appId, operationIds, revision, revisionSha256, compatible })[], visibility, coverage: { kind, complete, observation: "interval" }, unknownReason, checkedAtMs, freshness, nextCursor }`. Uses socket verb `accessObject`.
+With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } | { kind: "file", objectId } | { kind: "chat", channelWireId } | { kind: "collection", datasetId } | null, rows: ({ kind: "share", shareId, grantId, via, granterUserId, granterEmail, recipientUserId, recipientEmail, subjectName, sharerName, selector, access, status, generation, fileScope?, removalMessage?, endedCollections?, roomShareId? } | { kind: "collection", datasetId, principal, appId, operationIds, revision, revisionSha256, compatible })[], visibility, coverage: { kind, complete, observation: "interval" }, unknownReason, checkedAtMs, freshness, nextCursor }`. Uses socket verb `accessObject`.
 
 #### `dohc access sharing`
 
@@ -2144,7 +2145,7 @@ Page this workspace's granted shares or this account's received shares.
 
 - `--cursor <cursor>`: Continue the previous answer.
 
-With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } | { kind: "file", objectId } | { kind: "chat", channelWireId } | { kind: "collection", datasetId } | null, rows: ({ kind: "share", shareId, grantId, via, granterUserId, granterEmail, recipientUserId, recipientEmail, subjectName, sharerName, selector, access, status, generation, fileScope?, removalMessage?, roomShareId? } | { kind: "collection", datasetId, principal, appId, operationIds, revision, revisionSha256, compatible })[], visibility, coverage: { kind, complete, observation: "interval" }, unknownReason, checkedAtMs, freshness, nextCursor }`. Uses socket verb `accessSharing`.
+With `--json`, prints `{ schemaVersion, ref: { kind: "path", path, versionId } | { kind: "file", objectId } | { kind: "chat", channelWireId } | { kind: "collection", datasetId } | null, rows: ({ kind: "share", shareId, grantId, via, granterUserId, granterEmail, recipientUserId, recipientEmail, subjectName, sharerName, selector, access, status, generation, fileScope?, removalMessage?, endedCollections?, roomShareId? } | { kind: "collection", datasetId, principal, appId, operationIds, revision, revisionSha256, compatible })[], visibility, coverage: { kind, complete, observation: "interval" }, unknownReason, checkedAtMs, freshness, nextCursor }`. Uses socket verb `accessSharing`.
 
 ### `dohc share`
 
@@ -2160,13 +2161,14 @@ dohc share canvas <canvas> [options]
 
 Share a canvas, its Room and the lists you name with one person by email.
 
-<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read. You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
+<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read. A Document Collection's records come at the share's level, with their comments and, at edit, their earlier versions. Its fields and views stay yours to change. Its automations, images and other files aren't shared. You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
 
 - `--to <email>`: The person to share with.
 - `--level <view|comment|edit>`: What they can do. Default: view.
 - `--list <datasetId[=operationId,...]>`: Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.
+- `--collection <folder>`: Include a Document Collection by its folder in this home, with the Markdown records in it now and later. Repeat for each one.
 
-With `--json`, prints `{ schemaVersion, canvas: { folder, title }, shareId, grantId, access, shareCode?, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
+With `--json`, prints `{ schemaVersion, canvas: { folder, title }, shareId, grantId, access, shareCode?, browserInvitationUrl?, invitationEmail?, invitationEmailLimit?: { limit, windowHours, sent }, collections?: { path, records }[], pausedWebhooks?: { name, collectionPath }[], webhooksUnchecked?: true }`.
 
 #### `dohc share level`
 

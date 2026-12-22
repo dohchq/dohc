@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   isShareablePath,
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   MAX_SHARE_PATHS,
   SHARE_ACCESS_VALUES,
 } from "@dohc/security-contract/share-selector";
@@ -68,6 +69,10 @@ export async function lookupHistoryAccounts(
 
 const ID = z.string().min(1).max(256);
 const PATHS = z.array(z.string().refine(isShareablePath)).max(MAX_SHARE_PATHS);
+// The folders of the Document Collections a canvas share includes, and those
+// that ended. Only their records and definition are shared, never what decides
+// who edits an automation, so the reach check doesn't read them.
+const COLLECTION_FOLDERS = z.array(z.string().refine(isShareablePath)).max(MAX_CANVAS_SHARE_LISTS);
 const VERSION_ID = z.string().refine(isValidShareVersionId);
 const CHAT_ACCESS = z.enum(["read-write", "read-only"]);
 const GENERATION = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -114,9 +119,15 @@ const ChatGrant = z.object({
 const FileGrant = z.object({
   ...BASE,
   selector: z
-    .object({ kind: z.never().optional(), paths: PATHS, versionId: VERSION_ID.nullable() })
+    .object({
+      kind: z.never().optional(),
+      paths: PATHS,
+      versionId: VERSION_ID.nullable(),
+      collections: COLLECTION_FOLDERS.optional(),
+    })
     .refine((selector) => selector.paths.length > 0 || selector.versionId !== null),
   access: z.enum(SHARE_ACCESS_VALUES),
+  endedCollections: COLLECTION_FOLDERS.optional(),
 });
 // A workspace membership: every tracked file on main, at the member's level.
 // An admin's grant is Edit. The relay names the role the person holds now.

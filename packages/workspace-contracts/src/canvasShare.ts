@@ -24,6 +24,8 @@ export const ShareCanvasInput = z
       )
       .max(64)
       .optional(),
+    // Document Collections, each by its folder. Their records come at the share's level.
+    collections: z.array(z.string().min(1).max(1024)).max(64).optional(),
   })
   .strict();
 export type ShareCanvasInput = z.infer<typeof ShareCanvasInput>;
@@ -48,6 +50,12 @@ export const ShareCanvasResult = z
         sent: z.number().int().nonnegative(),
       })
       .strict()
+      .optional(),
+    // The Document Collections that came along, and how many records the
+    // server holds for each. Records added later are shared too.
+    collections: z
+      .array(z.object({ path: z.string(), records: z.number().int().nonnegative() }).strict())
+      .max(64)
       .optional(),
     // The incoming webhooks this share pauses once they accept, because
     // incoming webhooks run only in private Collections, or that dohc couldn't

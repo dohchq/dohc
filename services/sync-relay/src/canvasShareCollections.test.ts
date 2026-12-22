@@ -223,6 +223,13 @@ describe("a Document Collection in a canvas share", () => {
       }
     });
 
+  it("tells the owner how many records each list brought", async () => {
+    const { h } = await setup();
+    expect((await json(await create(h, {}))).collections).toEqual([
+      { path: "Tasks", records: RECORDS.length },
+    ]);
+  });
+
   it("refuses folders that aren't a list the owner can include", async () => {
     const { h } = await setup();
     await add(h, [[`${CANVAS}/collection.yaml`, "name: Canvas\n", "canvas-list"]]);

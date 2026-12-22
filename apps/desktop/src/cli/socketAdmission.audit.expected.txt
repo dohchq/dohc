@@ -5363,7 +5363,7 @@ agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an 
 agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached connectedAgent(agent-you-run)
-## shareCanvas #2 {"canvas":"Shop","to":"sam@example.com","level":"edit","lists":[{"datasetId":"stock"}]}
+## shareCanvas #2 {"canvas":"Shop","to":"sam@example.com","level":"edit","lists":[{"datasetId":"stock"}],"collections":["Work/Leads"]}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.dataset"} | counted error | reached openWorkspace → context.dataset({"action":"list","workspaceId":"ws-1","limit":100}, null)
 received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
 received share, workspace named by id: {"ok":false,"error":"dohc: reached:context.dataset"} | counted error | reached openWorkspace → context.dataset({"action":"list","workspaceId":"ws-1","limit":100}, null)

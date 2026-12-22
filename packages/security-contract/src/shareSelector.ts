@@ -98,6 +98,17 @@ export function sharedCollectionLevel(
   return path.endsWith(`/${SHARED_COLLECTION_DEFINITION}`) ? "view" : access;
 }
 
+/** The folders of the Document Collections a grant's canvas still shares. */
+export function sharedCollectionFolders(grant: {
+  selector: { kind?: unknown; collections?: readonly string[] } | null;
+  endedCollections?: readonly string[];
+}): string[] {
+  const { selector, endedCollections = [] } = grant;
+  return selector && selector.kind === undefined
+    ? (selector.collections ?? []).filter((path) => !endedCollections.includes(path))
+    : [];
+}
+
 /** Whether a chat link's path names a file the scope covers, spelled exactly as the scope reads it. No scope covers nothing. */
 export function shareCoversLinkPath(selector: ShareFileScope | null, path: string): boolean {
   const prepared = selector ? prepareSharePath(path) : null;

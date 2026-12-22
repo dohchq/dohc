@@ -1,4 +1,5 @@
 import type { AccessAnswer, AccessShareRow } from "@dohc/workspace-contracts/access";
+import { sharedCollectionFolders } from "@dohc/security-contract/share-selector";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   ArrowDownLeft,
@@ -35,6 +36,7 @@ import { bridge } from "../bridge";
 import { useAutomationShareCheck } from "../automationShareCheck";
 import { nextInvitationCopy, sharesCanvas } from "../invitationCopy";
 import { ipcErrorMessage } from "../ipcError";
+import { basenameOf } from "../path";
 import { opensForLiveEditing } from "../OpenSharedView";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import {
@@ -862,6 +864,21 @@ export type SharingActions = {
 
 type CopiedPart = "invitation" | "code";
 
+const AND = new Intl.ListFormat("en", { type: "conjunction" });
+
+/** The Document Collections that came with a person's canvas, and those that ended. */
+function includedListWords(grant: AccessShareRow): string | null {
+  const names = (paths: readonly string[]) => AND.format(paths.map(basenameOf));
+  const shared = sharedCollectionFolders(grant);
+  const ended = grant.endedCollections ?? [];
+  return (
+    [
+      ...(shared.length ? [`Includes ${names(shared)}`] : []),
+      ...(ended.length ? [`${names(ended)} moved or deleted, no longer shared`] : []),
+    ].join(" · ") || null
+  );
+}
+
 function PersonRow(props: {
   workspaceId: string;
   grant: LeveledRow;
@@ -932,6 +949,7 @@ function PersonRow(props: {
     "on-row-and-reported",
   );
 
+  const lists = includedListWords(grant);
   const automations = useAutomationShareCheck(props.workspaceId, props.target ?? NEVER_CHECKED);
   const checks = useRequestSequence([grant.grantId]);
   const [checking, setChecking] = useState(false);
@@ -1083,6 +1101,15 @@ function PersonRow(props: {
               detail
             )}
           </span>
+          {lists ? (
+            <span
+              data-testid="sharing-person-lists"
+              title={filesOf(grant)?.collections?.join("\n")}
+              className={`${SECOND_LINE} wrap-anywhere text-muted`}
+            >
+              {lists}
+            </span>
+          ) : null}
           <span role="status" aria-live="polite" className="sr-only">
             {copied.feedback === null && resend.words !== null ? resend.words : copied.announcement}
           </span>
