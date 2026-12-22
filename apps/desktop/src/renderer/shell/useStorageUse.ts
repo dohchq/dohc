@@ -16,48 +16,49 @@ const NEARLY_FULL = 0.9;
 
 // The signed-in account's storage while this home syncs with it, or null when
 // nobody is signed in, sync is paused or the server doesn't say. Read apart for
-// each session, so one account's figures never show under another.
+// each session, so one account's figures never show under another, and again
+// once a refusal starts or ends, so room just made never reads as still full.
 export function useStorageUse(
   workspaceId: string,
   status: SyncStatusResult | null,
   sessionKey: string | null,
 ): CloudAccountUsage | null {
-  const key = `storage-use:${workspaceId}:${sessionKey ?? ""}`;
+  const refused = status?.syncFailure?.cause === "limit-reached";
   const { value, retry } = useWorkspaceQuery(useWorkspaceSession(), {
-    key,
+    key: `storage-use:${workspaceId}:${sessionKey ?? ""}:${refused}`,
     manual: true,
     load: async () => {
       const result = await bridge().readServerAccountUsage({});
       return result.status === "available" ? result.usage : null;
     },
   });
-  const refused = status?.syncFailure?.cause === "limit-reached";
   const syncedAtMs = status?.lastSyncedAtMs ?? null;
   const syncs =
     sessionKey !== null &&
     !status?.syncPause &&
     (refused || ["synced", "syncing", "local-changes", "conflict"].includes(status?.state ?? ""));
+  // Each fresh query comes with its own retry and no figures, even for a key
+  // seen before, so a read counts only for the query it filled.
   const lastRead = useRef<{
-    key: string;
-    refused: boolean;
+    retry: () => unknown;
     syncedAtMs: number | null;
     atMs: number;
   } | null>(null);
   useEffect(() => {
     if (!syncs || (!refused && syncedAtMs === null)) return;
     const read = () => {
-      lastRead.current = { key, refused, syncedAtMs, atMs: Date.now() };
+      lastRead.current = { retry, syncedAtMs, atMs: Date.now() };
       void retry();
     };
     const last = lastRead.current;
-    if (last?.key !== key || last.refused !== refused) return read();
+    if (last?.retry !== retry) return read();
     if (last.syncedAtMs === syncedAtMs) return;
     // A sync soon after a read is read once the wait is over, not skipped.
     const waitMs = last.atMs + STORAGE_READ_MS - Date.now();
     if (waitMs <= 0) return read();
     const timer = setTimeout(read, waitMs);
     return () => clearTimeout(timer);
-  }, [key, syncs, refused, syncedAtMs, retry]);
+  }, [syncs, refused, syncedAtMs, retry]);
   return syncs ? (value ?? null) : null;
 }
 

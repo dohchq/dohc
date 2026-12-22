@@ -172,6 +172,35 @@ describe("the storage warning", () => {
     expect(view.result.current.usage?.storageBytes).toBe(1 * GB);
   });
 
+  const refusal = synced(1, {
+    state: "sync-failed",
+    lastSyncedAtMs: null,
+    syncFailure: { cause: "limit-reached", detail: "", sinceMs: 3, attempts: 1 },
+  });
+
+  it("reads again after signing back in to the same account at the same limit", async () => {
+    answer(use(10 * GB));
+    const view = renderStorage(refusal);
+    await waitFor(() => expect(view.result.current.usage).not.toBeNull());
+    view.rerender({ status: refusal, session: null });
+    expect(view.result.current.usage).toBeNull();
+    view.rerender({ status: refusal, session: "a" });
+    await waitFor(() => expect(view.result.current.usage?.storageBytes).toBe(10 * GB));
+  });
+
+  it("doesn't call storage full from the old figures once there is room", async () => {
+    answer(use(10 * GB));
+    const view = renderStorage(refusal);
+    await waitFor(() => expect(view.result.current.usage).not.toBeNull());
+    const fresh = Promise.withResolvers<CloudAccountUsageResult>();
+    bridgeMock.readServerAccountUsage.mockReturnValue(fresh.promise);
+    view.rerender({ status: synced(4) });
+    expect(view.result.current.rows).toEqual([]);
+    await act(async () => fresh.resolve({ status: "available", usage: use(1 * GB) }));
+    expect(view.result.current.usage?.storageBytes).toBe(1 * GB);
+    expect(view.result.current.rows).toEqual([]);
+  });
+
   it("names storage for a refusal only when storage is the likely limit", () => {
     expect(limitReachedWords(use(10 * GB))).toBe("Your account uses 10 GB of 10 GB of storage.");
     expect(limitReachedWords(use(1 * GB))).toBeNull();
