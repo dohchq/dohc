@@ -973,7 +973,7 @@ describe("guest memory", () => {
         };
       `;
       // The guest's own deadline is wall-clock time, which a busy machine stretches whatever the code does.
-      // This thread's CPU time is the guest's own work, so only a slower Math.random can exceed the limit.
+      // This thread's CPU time is the guest's own work, so a busy machine cannot push a healthy run past the limit.
       // Measured: native calls use 0.2-0.5 s of CPU time after the warm-up, even on one busy core, and a
       // Math.random that calls the host uses 6-10 s.
       const limitMs = DEFAULT_LIMITS.evaluationMs;
@@ -981,7 +981,7 @@ describe("guest memory", () => {
         source: benchSource,
         limits: { ...DEFAULT_LIMITS, evaluationMs: 60_000 },
       });
-      // Untimed: the first run in a process also compiles QuickJS's Wasm on this thread.
+      // Untimed: the first run in a process also pays for compiling QuickJS's Wasm.
       await evaluate(db, bench);
       for (const [mode, options] of [
         ["one-shot", {}],
