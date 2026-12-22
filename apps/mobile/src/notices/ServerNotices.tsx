@@ -34,19 +34,19 @@ export function ServerNotices() {
     useNotices();
   const { bottom } = useSafeAreaInsets();
   const list = useRef<LegendListRef>(null);
-  const { room, see: seeList, losing } = useEndRoom(list, Platform.OS === "ios" ? bottom : 0);
+  const { room, losing } = useEndRoom(list, Platform.OS === "ios" ? bottom : 0);
   const { rows, motion, layout } = useNoticeRows(notices, losing);
-  // The check lands when the list empties here, and is simply there on a visit that finds it empty.
-  const listed = useRef(false);
-  useEffect(() => {
-    if (rows.length > 0) listed.current = true;
-  }, [rows]);
   const [pulling, setPulling] = useState(false);
   const pull = useCallback(() => {
     setPulling(true);
     void refresh().finally(() => setPulling(false));
   }, [refresh]);
   const focused = useIsFocused();
+  // The check lands as the list empties on screen, and is simply there when a visit or a reconnect finds it empty.
+  const listed = useRef(false);
+  useEffect(() => {
+    listed.current = focused && rows.length > 0;
+  }, [focused, rows]);
   const unreachable = useServerUnreachable() !== null;
   const onScreen = useRef<readonly string[]>([]);
   const isFocused = useRef(focused);
@@ -70,9 +70,8 @@ export function ServerNotices() {
     ({ viewableItems }: OnViewableItemsChangedInfo<PhoneNotice>) => {
       onScreen.current = viewableItems.map(({ item }) => item.id);
       if (isFocused.current) see(onScreen.current);
-      seeList();
     },
-    [see, seeList],
+    [see],
   );
   // The list's keyboard view keeps the keyboard's room under the rows; this brings the open free answer's row above it.
   const answering = freeAnswer(rows);
@@ -106,7 +105,6 @@ export function ServerNotices() {
     ),
     [dismiss, setRead, motion],
   );
-  const check = <Check size={40} color={theme.subtle} strokeWidth={1.75} />;
   return (
     <>
       <Stack.Screen options={options} />
@@ -146,7 +144,7 @@ export function ServerNotices() {
         ListFooterComponent={
           rows.length > 0 ? undefined : confirmed || unreachable ? (
             <View style={styles.empty}>
-              {unreachable ? null : listed.current ? <Landed>{check}</Landed> : check}
+              {unreachable ? null : <AllClearCheck lands={listed.current} />}
               <Text style={[styles.emptyText, { color: theme.ink }]}>
                 {unreachable ? noticesWords.noOtherNotices : noticesWords.allClear}
               </Text>
@@ -161,6 +159,14 @@ export function ServerNotices() {
       />
     </>
   );
+}
+
+/** The check over All clear. `lands` counts only as it mounts. */
+function AllClearCheck({ lands }: { lands: boolean }) {
+  const theme = useTheme();
+  const [landing] = useState(lands);
+  const check = <Check size={40} color={theme.subtle} strokeWidth={1.75} />;
+  return landing ? <Landed>{check}</Landed> : check;
 }
 
 const NO_RECORDS: readonly NoticeRecord[] = [];

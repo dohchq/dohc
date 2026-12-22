@@ -52,9 +52,9 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
   // The height of each row dismissed here, by ID, until it comes back.
   const heights = useRef(new Map<string, number>());
   const returning = useRef({ ids: new Set<string>(), until: 0 });
-  // While open, the rows may slide by up to `by`. Everything else the list moves, such as a row measured or a slot
-  // handed to a row further down, goes straight to its place.
-  const gap = useSharedValue({ by: 0, until: 0 });
+  // While open, a row the list moves by `min` to `max` slides there. Everything else it moves, such as a row measured, a
+  // title expanded or a slot handed to a row further down, goes straight to its place.
+  const gap = useSharedValue({ min: 0, max: 0, until: 0 });
 
   const sync = useCallback(() => {
     const before = shown.current;
@@ -62,23 +62,34 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
     if (next === before) return;
     const was = new Set(before.map((row) => row.id));
     const now = new Set(next.map((row) => row.id));
-    let by = 0;
-    for (const id of was) if (!now.has(id)) by += heights.current.get(id) ?? 0;
-    if (by > 0 && !reduced) onLosing(by);
+    let lost = 0;
+    for (const row of before) {
+      if (now.has(row.id)) continue;
+      lost += heights.current.get(row.id) ?? 0;
+      // Only Undo brings a row back, and a failure held on this phone has none: the same one later is a new row.
+      if (row.relayId === undefined) heights.current.delete(row.id);
+    }
+    if (lost > 0 && next.length < before.length && !reduced) onLosing(lost);
+    let regained = 0;
     const back = [...now].filter((id) => !was.has(id) && heights.current.has(id));
     for (const id of back) {
-      by += heights.current.get(id) ?? 0;
+      regained += heights.current.get(id) ?? 0;
       heights.current.delete(id);
     }
     if (back.length > 0) returning.current = { ids: new Set(back), until: Date.now() + GAP_MS };
     // Before the list commits: a plain write would reach the UI thread after the rows had already jumped.
-    if (by > 0 && !reduced)
-      runOnUISync((more: number) => {
+    if (lost !== regained && !reduced)
+      runOnUISync((shift: number) => {
         "worklet";
         const at = Date.now();
-        const open = at < gap.value.until ? gap.value.by : 0;
-        gap.value = { by: open + more, until: at + GAP_MS };
-      }, by);
+        // Rows still sliding for the last gap have up to all of it left to go.
+        const { min, max } = at < gap.value.until ? gap.value : { min: 0, max: 0 };
+        gap.value = {
+          min: shift + Math.min(0, min),
+          max: shift + Math.max(0, max),
+          until: at + GAP_MS,
+        };
+      }, regained - lost);
     shown.current = next;
     setRows(next);
   }, [gap, reduced, onLosing]);
@@ -107,8 +118,8 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
       "worklet";
       const from = values.currentOriginY;
       const to = values.targetOriginY;
-      const slides =
-        from !== to && Date.now() < gap.value.until && Math.abs(to - from) <= gap.value.by + 1;
+      const { min, max, until } = gap.value;
+      const slides = Date.now() < until && to - from >= min - 1 && to - from <= max + 1;
       const place = {
         originX: values.targetOriginX,
         width: values.targetWidth,

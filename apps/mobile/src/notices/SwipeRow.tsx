@@ -20,7 +20,7 @@ const ACTION_WIDTH = 88;
 /** How far ahead a release's speed counts, in seconds, so a short flick does what a long drag does. */
 const TOSS = 0.05;
 /** A row whose dismissal hasn't taken it from the list by now comes back, so it never leaves a blank slot. */
-const COMES_BACK_MS = 500;
+const COMES_BACK_MS = 350;
 // Past its place the other side's action would show, so the row stops there.
 const RELEASE = { ...FLING, overshootClamping: true };
 
@@ -74,6 +74,7 @@ export function SwipeRow({
   // Dismissed, so no finger moves it until it comes back.
   const leaving = useSharedValue(false);
   const comeBack = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(false);
   const gone = useRef(onGone);
   gone.current = onGone;
 
@@ -87,13 +88,14 @@ export function SwipeRow({
     }, 900);
     return () => clearTimeout(timer);
   }, [heldOpen, x]);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       if (comeBack.current !== null) clearTimeout(comeBack.current);
       gone.current();
-    },
-    [],
-  );
+    };
+  }, []);
 
   const left = () => gone.current();
   const fly = (velocity: number) => {
@@ -106,8 +108,9 @@ export function SwipeRow({
     "worklet";
     x.value = reduced ? 0 : withSpring(0, { ...RELEASE, velocity });
   };
+  // Always ahead of its flight, which can end at once, so the row is known to be leaving before it's gone.
   const dismiss = () => {
-    if (comeBack.current !== null) return;
+    if (comeBack.current !== null || !mounted.current) return false;
     comeBack.current = setTimeout(() => {
       comeBack.current = null;
       scheduleOnUI(() => {
@@ -117,12 +120,12 @@ export function SwipeRow({
       });
     }, COMES_BACK_MS);
     onDismiss(height.current, !reduced);
+    return true;
   };
   const right = () => onRight?.();
   useImperativeHandle(ref, () => ({
     dismiss() {
-      scheduleOnUI(fly, 0);
-      dismiss();
+      if (dismiss()) scheduleOnUI(fly, 0);
     },
   }));
 
@@ -130,6 +133,8 @@ export function SwipeRow({
   const pan = usePanGesture({
     activeOffsetX: swipesRight ? [-10, 10] : -10,
     failOffsetX: swipesRight ? undefined : 10,
+    // Android doesn't cancel this once the list is scrolling, so a scroll that drifts sideways would swipe a row.
+    failOffsetY: [-10, 10],
     onActivate: (event) => {
       if (leaving.value) return;
       cancelAnimation(x);
@@ -147,12 +152,14 @@ export function SwipeRow({
     onDeactivate: (event) => {
       if (leaving.value) return;
       const lands = event.canceled ? 0 : x.value + event.velocityX * TOSS;
-      const side = lands < -SWIPE_ARMS_AT ? -1 : swipesRight && lands > SWIPE_ARMS_AT ? 1 : 0;
+      // A flick that sends the row home from one side never does the other's action.
+      const side =
+        x.value < 0 && lands < -SWIPE_ARMS_AT ? -1 : x.value > 0 && lands > SWIPE_ARMS_AT ? 1 : 0;
       // A flick let go before the threshold is felt as it passes it.
       if (side !== 0 && side !== armed.value) scheduleOnRN(tick);
       if (side === -1) {
-        fly(event.velocityX);
         scheduleOnRN(dismiss);
+        fly(event.velocityX);
         return;
       }
       rest(event.canceled ? 0 : event.velocityX);
