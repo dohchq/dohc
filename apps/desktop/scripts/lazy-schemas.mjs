@@ -9,6 +9,10 @@
 // A constant that reads a schema while it is set waits too. Statements and
 // functions that run at start still build what they read, so read schemas
 // inside the function that needs them. build-cli-bin.test.mjs counts them.
+//
+// Nothing builds a constant that nothing reads. So don't set one from a call
+// that must run at start, such as `const off = register(Note)`. Make that call
+// a statement.
 
 const LAZY = "__lazySchema";
 const TABLE = "__lazyTable";
@@ -78,16 +82,19 @@ function declared(statement) {
   return /^(Function|Class)Declaration$/.test(statement?.type) ? bound(statement.id) : [];
 }
 
-// The names a node adds for the code inside it.
-function scope(node) {
-  if (FUNCTIONS.has(node.type))
-    return [...bound(node.id), ...(node.params ?? []).flatMap(bound), ...hoisted(node.body)];
-  if (node.type === "BlockStatement" || node.type === "StaticBlock")
-    return node.body.flatMap(declared);
-  if (node.type === "SwitchStatement")
+// The names a node adds for the code under one of its keys.
+function scope(node, key) {
+  if (FUNCTIONS.has(node.type)) {
+    // Default arguments can't see what the body declares, and a class has no such names.
+    const inBody = node.params && key === "body" ? hoisted(node.body) : [];
+    return [...bound(node.id), ...(node.params ?? []).flatMap(bound), ...inBody];
+  }
+  if (node.type === "BlockStatement") return node.body.flatMap(declared);
+  if (node.type === "StaticBlock") return [...node.body.flatMap(declared), ...hoisted(node)];
+  if (node.type === "SwitchStatement" && key === "cases")
     return node.cases.flatMap(({ consequent }) => consequent.flatMap(declared));
   if (node.type === "CatchClause") return bound(node.param);
-  if (/^For/.test(node.type)) return declared(node.init ?? node.left);
+  if (node.type.startsWith("For")) return declared(node.init ?? node.left);
   return [];
 }
 
@@ -99,16 +106,17 @@ function eachUse(root, visit) {
       const names =
         ((key === "property" || key === "key") && !parent.computed && !parent.shorthand) ||
         key === "label" ||
+        key === "exported" ||
         /^(Import|Meta)/.test(parent?.type);
       if (!names && !shadowed.has(node.name)) visit(node, parent, key, inFunction);
       return;
     }
-    const added = scope(node);
-    const inner = added.length ? new Set([...shadowed, ...added]) : shadowed;
     const later = inFunction || FUNCTIONS.has(node.type);
     for (const { key: childKey, child } of children(node)) {
       // `{ a }` holds one name as both key and value. Visit the value.
       if (node.type === "Property" && node.shorthand && childKey === "key") continue;
+      const added = scope(node, childKey);
+      const inner = added.length ? new Set([...shadowed, ...added]) : shadowed;
       walk(child, node, childKey, inner, later);
     }
   };
@@ -140,7 +148,7 @@ function constants(ast) {
     if (declaration?.type !== "VariableDeclaration" || declaration.kind !== "const") return [];
     return declaration.declarations
       .filter(({ id, init }) => id.type === "Identifier" && init && !FUNCTIONS.has(init.type))
-      .map(({ id, init }) => ({ statement, name: id.name, init }));
+      .map(({ id, init }) => ({ name: id.name, init }));
   });
 }
 
@@ -221,16 +229,18 @@ export function lazySchemas() {
               (parent?.type === "SpreadElement" ||
                 (parent?.type === "MemberExpression" && key === "object"))),
         );
-      for (let size = -1; size !== lazy.size + tables.size;) {
-        size = lazy.size + tables.size;
+      for (let changed = true; changed;) {
+        changed = false;
         for (const { name, init } of all) {
           if (lazy.has(name) || !reads(init)) continue;
           if (init.type === "ObjectExpression" && !spreads(init).some(reads)) {
+            if (tables.has(name)) continue;
             tables.set(name, init);
           } else {
             tables.delete(name);
             lazy.add(name);
           }
+          changed = true;
         }
       }
       const edits = all
@@ -255,7 +265,8 @@ export function lazySchemas() {
         if (parent.type === "VariableDeclarator" && key === "id") return;
         if (parent.type.startsWith("Export")) this.error(`${name} is a schema a bundle exports.`);
         const label = parent.type === "Property" && parent.shorthand ? `${name}: ` : "";
-        edits.push({ start, end, text: `${label}${name}()` });
+        // The outer brackets keep `new Note.Error()` from calling `new Note()`.
+        edits.push({ start, end, text: `${label}(${name}())` });
       });
       return { code: `${splice(code, edits)}\n${RUNTIME}`, map: null };
     },
