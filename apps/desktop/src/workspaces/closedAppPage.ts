@@ -603,9 +603,13 @@ export function compileClosedAppPage(
 }
 
 export function appSourceNameAdvice(path: string): string {
-  if (/[^\p{L}\p{N}\p{M}_@./ -]/u.test(path))
-    return "Rename it without spaces or symbols, then publish again.";
   const parts = path.split("/");
+  // A space may sit inside a name, but not at its start or end.
+  if (
+    /[^\p{L}\p{N}\p{M}_@./ -]/u.test(path) ||
+    parts.some((part) => part.startsWith(" ") || part.endsWith(" "))
+  )
+    return "Rename it without spaces or symbols, then publish again.";
   if (parts.some(isReservedWindowsName))
     return "Windows reserves this file name. Choose another name, then publish again.";
   if (parts.some((part) => part.startsWith(".") || part.endsWith(".")))

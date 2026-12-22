@@ -1,6 +1,7 @@
 import { invalidateDatasetAddresses } from "./datasetAddress";
 import { describe, expect, it, vi } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
+import { appSourceNameAdvice } from "./closedAppPage";
 import {
   parseAppPublicationDeclaration,
   prepareLocalAppPublication,
@@ -151,6 +152,13 @@ describe("the starter app New app creates", () => {
     await expect(review(sources, "Q&A board")).rejects.toThrow(
       "Rename the folder Q&A board without spaces or symbols, such as qa-board",
     );
+  });
+
+  it("names the rename for a file name with a symbol or with a space at its start or end", () => {
+    const rename = "Rename it without spaces or symbols, then publish again.";
+    expect(appSourceNameAdvice("Q&A board/a.js")).toBe(rename);
+    expect(appSourceNameAdvice(" Stock board/a.js")).toBe(rename);
+    expect(appSourceNameAdvice("Stock board /a.js")).toBe(rename);
   });
 });
 
