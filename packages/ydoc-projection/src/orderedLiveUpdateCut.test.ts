@@ -1,8 +1,4 @@
-import {
-  LIVE_UPDATE_YJS_CLIENT_ID_MAX,
-  LIVE_UPDATE_YJS_END_CLOCK_MAX,
-  LIVE_UPDATE_YJS_START_CLOCK_MAX,
-} from "@dohc/live-session-contract";
+import { LIVE_UPDATE_YJS_CLIENT_ID_MAX } from "@dohc/live-session-contract";
 import * as encoding from "lib0/encoding";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1018,7 +1014,7 @@ describe("validateOrderedLiveUpdateCut", () => {
     expect(first).toBeDefined();
     if (first === undefined) return;
     const coveredSkip = skipUpdate(first.id.client, first.id.clock, 1);
-    const hugeGc = gcUpdate(8_881, 0, 4_294_967_295);
+    const hugeGc = gcUpdate(8_881, 0, 0x7fff_ffff);
     expect(
       validateOrderedLiveUpdateCut(
         {
@@ -1053,7 +1049,9 @@ describe("validateOrderedLiveUpdateCut", () => {
     );
   });
 
-  it("pins every portable client/start/end clock boundary without interval expansion", () => {
+  it("pins every client/start/end clock boundary the engine has, without interval expansion", () => {
+    const endMax = 0x7fff_ffff;
+    const startMax = endMax - 1;
     expect(
       validateOrderedLiveUpdateCut(
         {
@@ -1067,9 +1065,9 @@ describe("validateOrderedLiveUpdateCut", () => {
       validateOrderedLiveUpdateCut(
         {
           mode: "journal-candidate",
-          checkpoint: gcUpdate(7, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX),
+          checkpoint: gcUpdate(7, 0, startMax),
           suffix: [],
-          candidate: gcUpdate(7, LIVE_UPDATE_YJS_START_CLOCK_MAX, 1),
+          candidate: gcUpdate(7, startMax, 1),
         },
         highPolicy(),
       ).kind,
@@ -1077,8 +1075,8 @@ describe("validateOrderedLiveUpdateCut", () => {
 
     for (const checkpoint of [
       gcUpdate(LIVE_UPDATE_YJS_CLIENT_ID_MAX + 1, 0, 1),
-      gcUpdate(7, LIVE_UPDATE_YJS_START_CLOCK_MAX + 1, 1),
-      gcUpdate(7, 0, LIVE_UPDATE_YJS_END_CLOCK_MAX + 1),
+      gcUpdate(7, startMax + 1, 1),
+      gcUpdate(7, 0, endMax + 1),
     ]) {
       refused(
         validateOrderedLiveUpdateCut({ mode: "registration", checkpoint }, highPolicy()),

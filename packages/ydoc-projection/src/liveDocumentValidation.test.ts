@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as encoding from "lib0/encoding";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
@@ -10,6 +11,7 @@ import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,
+  liveEditReads,
   type LiveMarkdownRegistrationEvidence,
 } from "./liveDocumentValidation.js";
 import {
@@ -956,6 +958,65 @@ describe("live edit format guard", () => {
     for (const [name, edit] of Object.entries(edits))
       expect(fits(note, sent(note, edit)), name).toBe(false);
     expect(fits(note, new Uint8Array([1, 2, 3]))).toBe(false);
+  });
+
+  // Proves: a live edit is held to the clocks the engine takes: where its blocks and deletions end,
+  // as a room reads it and as the save does, and the positions it names, as a room reads it.
+  it("takes blocks and deletions up to the engine's last clock, and refuses any past it", () => {
+    const last = 0x7fff_ffff;
+    const update = (block: number, deleted?: number) => {
+      const encoder = new Y.UpdateEncoderV1();
+      const rest = encoder.restEncoder;
+      for (const value of [1, 1, 7, 0]) encoding.writeVarUint(rest, value);
+      new Y.GC(Y.createID(7, 0), block).write(encoder, 0);
+      encoding.writeVarUint(rest, deleted === undefined ? 0 : 1);
+      if (deleted !== undefined)
+        for (const value of [7, 1, 0, deleted]) encoding.writeVarUint(rest, value);
+      return encoder.toUint8Array();
+    };
+    for (const note of [formatOneNote(markdown), projection.markdownToYDoc(markdown)]) {
+      const checkpoint = Y.encodeStateAsUpdate(note);
+      const answers = (edit: Uint8Array) => {
+        const reads = liveEditReads(edit);
+        const saved = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY)({
+          document: { ...document },
+          currentPath: "notes/example.md",
+          checkpoint,
+          suffix: [],
+          candidate: edit,
+        });
+        return [
+          "reason" in reads ? reads.reason : "taken",
+          saved.kind === "refused" ? saved.reason : "taken",
+        ];
+      };
+      expect(answers(update(last))).toEqual(["taken", "taken"]);
+      expect(answers(update(last, last))).toEqual(["taken", "taken"]);
+      expect(answers(update(last + 1))).toEqual(["invalid-update", "invalid-update"]);
+      expect(answers(update(last, last + 1))).toEqual(["invalid-update", "invalid-update"]);
+    }
+    const beside = (place: "left" | "right" | "parent", clock: number) => {
+      const encoder = new Y.UpdateEncoderV1();
+      for (const value of [1, 1, 8, 0]) encoding.writeVarUint(encoder.restEncoder, value);
+      const at = (name: typeof place) => (name === place ? Y.createID(7, clock) : null);
+      const word = new Y.ContentString("x");
+      new Y.Item(
+        Y.createID(8, 0),
+        null,
+        at("left"),
+        null,
+        at("right"),
+        at("parent"),
+        null,
+        word,
+      ).write(encoder, 0);
+      encoding.writeVarUint(encoder.restEncoder, 0);
+      return liveEditReads(encoder.toUint8Array());
+    };
+    for (const place of ["left", "right", "parent"] as const) {
+      expect(beside(place, last - 1), place).not.toHaveProperty("reason");
+      expect(beside(place, last), place).toEqual({ reason: "invalid-update" });
+    }
   });
 
   // Proves: a long mark name is refused in time linear in its length, so it can't hold up admission.
