@@ -59,6 +59,7 @@ import {
   recordFiles,
   recordsChanged,
   shownType,
+  pageAtEnd,
   sampleNotice,
   SORT_SCAN_LIMIT,
   sortRecords,
@@ -628,7 +629,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       ),
     ListFooterComponent: reading === "more" ? <HoldRow /> : undefined,
     onEndReached: () => {
-      if (nextPath && reading === null && !readsAll) void load("more", nextPath);
+      const page = pageAtEnd({ nextPath, reading });
+      if (page) void load("more", page);
     },
     onEndReachedThreshold: 0.5,
     refreshControl: (

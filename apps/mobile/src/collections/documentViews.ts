@@ -71,6 +71,18 @@ export function sampleNotice(read: {
     : collectionWords.firstRecords(read.count, SORT_SCAN_LIMIT);
 }
 
+/**
+ * The page that reaching the end of the records reads: the next one, unless no page is left or a read is on its way.
+ * A sort, a filter, a board or a calendar reads it too, past its first SORT_SCAN_LIMIT records, and places what it
+ * finds, as its sample notice says.
+ */
+export function pageAtEnd(state: {
+  readonly nextPath: string | null;
+  readonly reading: string | null;
+}): string | null {
+  return state.reading === null ? state.nextPath : null;
+}
+
 /** A sort the phone applies to the records it has read: by title when `field` is null. */
 export type RecordSort = { readonly field: string | null; readonly ascending: boolean };
 

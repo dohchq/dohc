@@ -15,6 +15,7 @@ import {
   sortRecords,
   sortViewRecords,
   viewReadsAll,
+  pageAtEnd,
 } from "./documentViews";
 
 const status: FieldDefinition = {
@@ -268,5 +269,16 @@ describe("recordsChanged", () => {
     expect(recordsChanged({ files: ["object-t"] }, listing, "tasks")).toBe(false);
     expect(recordsChanged({ chats: ["thread-1"] }, listing, "tasks")).toBe(false);
     expect(recordsChanged({ chats: ["thread-1"] }, null, "tasks")).toBe(false);
+  });
+});
+
+describe("the end of the records", () => {
+  it("reads the next page, for a sort, a filter, a board or a calendar too", () => {
+    expect(pageAtEnd({ nextPath: "Stops/Stop 050.md", reading: null })).toBe("Stops/Stop 050.md");
+  });
+
+  it("reads nothing once every page is read, or while a read is on its way", () => {
+    expect(pageAtEnd({ nextPath: null, reading: null })).toBeNull();
+    expect(pageAtEnd({ nextPath: "Stops/Stop 050.md", reading: "more" })).toBeNull();
   });
 });
