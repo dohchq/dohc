@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
@@ -112,7 +112,10 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   });
   const { retry: reread } = room;
   const { retry: refresh } = query;
-  const signature = query.error === null ? query.value?.signature : undefined;
+  // A retry clears the query error before it replaces the last inventory.
+  const [failedRead, setFailedRead] = useState(false);
+  const unavailable = query.error !== null || (query.pending && failedRead);
+  const signature = unavailable ? undefined : query.value?.signature;
   const latest = useRef(signature);
   const refreshing = useRef<PromiseWithResolvers<void> | null>(null);
   const retry = useCallback(() => {
@@ -121,6 +124,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   }, [refresh]);
   useLayoutEffect(() => {
     if (query.pending) return;
+    setFailedRead(query.error !== null);
     latest.current = signature;
     refreshing.current?.resolve();
     refreshing.current = null;
@@ -149,9 +153,9 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     });
   }, [canvasId, reread, retry, sources, workspaceId]);
   return {
-    inventory: query.error === null ? query.value?.inventory : undefined,
+    inventory: unavailable ? undefined : query.value?.inventory,
     lists: query.value?.lists ?? NO_LISTS,
-    missed: !!query.value?.missed || query.error !== null,
+    missed: !!query.value?.missed || unavailable,
     retry,
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,
@@ -278,9 +282,11 @@ export function CanvasShareLists(props: {
                   size="compact"
                   disabled={props.disabled}
                   aria-label={`${pick && !chosen.length ? "Cancel including" : label} ${name}`}
-                  onClick={() =>
-                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId))
-                  }
+                  onClick={(event) => {
+                    // Expanding the actions can move another list into the second click.
+                    if (event.detail > 1) return;
+                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId));
+                  }}
                 >
                   {label}
                 </SecondaryButton>

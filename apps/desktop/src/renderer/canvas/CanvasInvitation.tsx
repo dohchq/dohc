@@ -7,6 +7,7 @@ import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { isBrowserCard, isKnownCard } from "../../canvasLayout";
 import type { ShareAccess } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
+import { shareableOperations } from "../CollectionPermissionsDialog";
 import { tableRead } from "../transactionalCollectionModel";
 import { SectionLabel } from "../ui/controls";
 import type { CanvasListsRead, includedLists } from "./CanvasShareLists";
@@ -30,7 +31,9 @@ function tableAccess(operations: DatasetOperation[], tableId: string) {
   if (outside)
     return changes
       ? "Read and write access · some actions outside the widget"
-      : "View only here · other actions outside the widget";
+      : operations.some((op) => !op.readOnly)
+        ? "View only here · changes allowed outside the widget"
+        : "View only here · other actions outside the widget";
   return changes ? "Can read and change records" : "View only";
 }
 
@@ -136,24 +139,28 @@ function widgetRows(
     }
   }
   // Include selects reads across the list, even for tables with no placement.
-  // List these grants first, with the matching table names in the action picker.
+  // Keep these rows in place when Include changes the grant, so it doesn't
+  // slide a different list's button under the pointer.
   const extra = [];
-  for (const { datasetId, operationIds } of included) {
-    const dataset = datasets.get(datasetId);
-    if (!dataset) continue;
+  for (const dataset of lists) {
+    const selected = picks.get(dataset.datasetId);
+    const actions = shareableOperations(dataset);
     for (const table of dataset.tables) {
-      if (rows.has(datasetId + "/" + table.tableId)) continue;
-      const grants = dataset.operations.filter(
-        (op) => op.tableId === table.tableId && operationIds.includes(op.operationId),
-      );
-      if (!grants.length) continue;
+      if (rows.has(dataset.datasetId + "/" + table.tableId)) continue;
+      const offered = actions.filter((op) => op.tableId === table.tableId);
+      if (!offered.length) continue;
+      const grants = offered.filter((op) => selected?.includes(op.operationId));
+      const placement = unread.size ? "Placement unknown" : "No widget";
+      const access = !grants.length
+        ? "left out"
+        : grants.some((op) => !op.readOnly)
+          ? "changes allowed"
+          : tableRead(grants, table.tableId)
+            ? "read access"
+            : "selected actions only";
       extra.push({
         name: dataset.name + " · " + table.name,
-        detail: grants.some((op) => !op.readOnly)
-          ? "No widget · changes allowed"
-          : tableRead(grants, table.tableId)
-            ? "No widget · read access"
-            : "No widget · selected actions only",
+        detail: dataset.archived ? "Archived · unavailable" : placement + " · " + access,
       });
     }
   }

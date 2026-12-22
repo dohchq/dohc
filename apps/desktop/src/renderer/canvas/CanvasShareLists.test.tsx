@@ -235,7 +235,47 @@ describe("What this invitation includes", () => {
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
     expect(screen.getByTestId("share-error").textContent).toContain("changed");
   });
-  it("identifies selected reads on tables without a widget, even with identical labels", async () => {
+  it("shows one missing Room notice with a retry when the Room disappears during Share", async () => {
+    const u = userEvent.setup();
+    live();
+    await screen.findByText("Stock · Items");
+    store.readRoomWire.mockResolvedValue(null);
+    await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+    const missing = await screen.findByTestId("canvas-share-no-room");
+    expect(screen.getAllByText(/Room isn't on your server yet/)).toHaveLength(1);
+    store.readRoomWire.mockResolvedValue("room-again");
+    await u.click(within(missing).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("canvas-share-no-room")).toBeNull());
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+    await u.click(screen.getByTestId("share-create"));
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+  });
+  it.each(["unread", "archived"])(
+    "accounts for an %s table when listing additional grants",
+    async (state) => {
+      const u = userEvent.setup();
+      const extra = { ...described.operations[0], operationId: id(20), tableId: id(11) };
+      bridgeMock.dataset.mockResolvedValue({
+        kind: "description",
+        dataset: {
+          ...described,
+          archived: state === "archived",
+          operations: [...described.operations, extra],
+        },
+      });
+      store.resolveCardsReporting.mockResolvedValue({
+        sources: new Map([[first, table]]),
+        unread: new Set([second]),
+        missed: true,
+      });
+      live();
+      await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+      expect(detail("Stock · Costs")).toContain(
+        state === "archived" ? "Archived" : "Placement unknown",
+      );
+    },
+  );
+  it("keeps the preview stable for selected reads on tables without a widget, even with identical labels", async () => {
     const u = userEvent.setup();
     const extra = { ...described.operations[0], operationId: id(20), tableId: id(11) };
     bridgeMock.dataset.mockResolvedValue({
@@ -249,36 +289,48 @@ describe("What this invitation includes", () => {
       missed: false,
     });
     live();
-    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
-    expect(preview().textContent).toContain("Stock · Costs");
-    expect(detail("Stock · Costs")).toContain("No widget");
+    const include = await screen.findByRole("button", { name: "Include Stock" });
+    expect(detail("Stock · Costs")).toContain("No widget · left out");
+    await u.click(include);
+    expect(detail("Stock · Costs")).toContain("No widget · read access");
     await u.click(screen.getByRole("checkbox", { name: /Costs.*Read stock/ }));
-    expect(preview().textContent).not.toContain("Stock · Costs");
+    expect(detail("Stock · Costs")).toContain("No widget · left out");
     await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
     await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
     expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas.lists).toEqual([
       expect.objectContaining({ operationIds: [READ] }),
     ]);
   });
-  it("distinguishes a granted delete from editing in the desktop widget", async () => {
+  it.each(["delete", "action"])(
+    "distinguishes a granted %s from editing in the desktop widget",
+    async (kind) => {
+      const u = userEvent.setup();
+      const operation = {
+        ...described.operations[1],
+        operationId: id(21),
+        kind,
+        label: "Extra operation",
+      };
+      bridgeMock.dataset.mockResolvedValue({
+        kind: "description",
+        dataset: { ...described, operations: [...described.operations, operation] },
+      });
+      live();
+      await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+      await u.click(screen.getByTestId("share-access"));
+      await u.click(await screen.findByTestId("share-access-edit"));
+      await u.click(screen.getByRole("checkbox", { name: /Extra operation/ }));
+      expect(detail("Stock · Items")).not.toContain("Can read and change records");
+      expect(detail("Stock · Items")).toContain("changes allowed outside the widget");
+    },
+  );
+  it("applies only the first click when an owner double-clicks Include", async () => {
     const u = userEvent.setup();
-    const remove = {
-      ...described.operations[1],
-      operationId: id(21),
-      kind: "delete",
-      label: "Delete item",
-    };
-    bridgeMock.dataset.mockResolvedValue({
-      kind: "description",
-      dataset: { ...described, operations: [...described.operations, remove] },
-    });
     live();
-    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
-    await u.click(screen.getByTestId("share-access"));
-    await u.click(await screen.findByTestId("share-access-edit"));
-    await u.click(screen.getByRole("checkbox", { name: /Delete item/ }));
-    expect(detail("Stock · Items")).not.toContain("Can read and change records");
-    expect(detail("Stock · Items")).toContain("outside the widget");
+    await u.dblClick(await screen.findByRole("button", { name: "Include Stock" }));
+    expect(detail("Stock · Items")).toContain("View only");
+    await u.click(screen.getByRole("button", { name: "Leave out Stock" }));
+    expect(detail("Stock · Items")).toContain("List left out");
   });
   it.each(["layout", "Room"])(
     "reloads a changed %s after a missed activity event and lets the owner try again",
@@ -464,7 +516,13 @@ describe("What this invitation includes", () => {
     const failed = await screen.findByTestId("canvas-share-lists-failed");
     expect(preview().textContent).not.toContain("Stock");
     expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(true);
+    const retry = Promise.withResolvers<unknown>();
+    store.readLayout.mockReturnValueOnce(retry.promise);
     await userEvent.setup().click(within(failed).getByRole("button", { name: "Try again" }));
+    expect(preview().textContent).not.toContain("Stock");
+    expect(screen.queryByRole("button", { name: "Include Stock" })).toBeNull();
+    expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => retry.resolve({ layout: { cards: [placed(first, 1)] } }));
     expect(await screen.findByText("Stock · Items")).toBeTruthy();
   });
   it("drops the old canvas’s slow answer after a switch", async () => {
@@ -764,7 +822,7 @@ describe("Share canvas", () => {
   it("says up front when the Room isn't on the server, and waits", async () => {
     const u = user();
     sheet({ room: null });
-    expect(screen.getByTestId("canvas-share-no-room").textContent).toBe(
+    expect(screen.getByTestId("canvas-share-no-room").textContent).toContain(
       "This canvas's Room isn't on your server yet. Share turns on when it arrives.",
     );
     await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");

@@ -114,9 +114,9 @@ export function EmailShareForm(props: {
   useEffect(() => {
     setPicked((now) => pickedAt(lists.lists, now, access));
   }, [lists.lists, access]);
-  // The Room answered, so the line saying it hadn't arrived no longer holds.
+  // After a fresh Room read, its own status replaces any preflight warning.
   useEffect(() => {
-    if (lists.room) setError((now) => (now?.words === NO_ROOM ? null : now));
+    if (lists.room !== undefined) setError((now) => (now?.words === NO_ROOM ? null : now));
   }, [lists.room, lists.roomRead]);
   // The lists a refusal was made under, until a read of them answers.
   const [refusedUnder, setRefusedUnder] = useState<CanvasListsRead["lists"] | null>(null);
@@ -322,14 +322,12 @@ export function EmailShareForm(props: {
               You included {included.length} lists. Include up to 64 per invitation.
             </p>
           ) : null}
-          {noRoom ? (
-            <p data-testid="canvas-share-no-room" className="m-0 text-[12px] leading-4 text-muted">
-              {NO_ROOM}
-            </p>
-          ) : null}
-          {lists.roomFailed ? (
-            <RetryRow testId="canvas-share-room-failed" onRetry={lists.retryRoom}>
-              dohc couldn't read this canvas's Room.
+          {lists.roomFailed || noRoom ? (
+            <RetryRow
+              testId={lists.roomFailed ? "canvas-share-room-failed" : "canvas-share-no-room"}
+              onRetry={lists.retryRoom}
+            >
+              {lists.roomFailed ? "dohc couldn't read this canvas's Room." : NO_ROOM}
             </RetryRow>
           ) : null}
           <CanvasShareLists
