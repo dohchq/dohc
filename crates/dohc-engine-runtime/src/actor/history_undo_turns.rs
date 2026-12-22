@@ -185,7 +185,7 @@ fn disk_check(
     if let Some(sha) = &member.sha {
         let stamp = probe.stamp(&m.path);
         if !matches!(stamp, dohc_engine_files::ProjectionTargetStamp::File { .. })
-            || !matches!(probe_undo_source(&probe,&m.path,kind),dohc_engine_files::ProjectionTargetState::Text {sha256} | dohc_engine_files::ProjectionTargetState::Binary {sha256} if &sha256 == sha)
+            || !matches!(probe.probe(&m.path,kind),dohc_engine_files::ProjectionTargetState::Text {sha256} | dohc_engine_files::ProjectionTargetState::Binary {sha256} if &sha256 == sha)
             || probe.stamp(&m.path) != stamp
         {
             return Err(refuse(&m.path, "source changed on disk").into());
@@ -273,7 +273,7 @@ fn pending_publication(
             return Err(RuntimeError::Cancelled);
         }
         if let std::collections::hash_map::Entry::Vacant(entry) = paths.entry(path.clone()) {
-            let unchanged = match probe_undo_source(&probe, path, source_kind) {
+            let unchanged = match probe.probe(path, source_kind) {
                 dohc_engine_files::ProjectionTargetState::Text { sha256 }
                 | dohc_engine_files::ProjectionTargetState::Binary { sha256 } => {
                     *present && sha.as_deref() == Some(&sha256)

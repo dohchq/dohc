@@ -8,7 +8,7 @@ use dohc_engine_domain::{
     duplicate_file_in_tx, write_published_binary_in_tx,
 };
 use dohc_engine_storage::{
-    EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts,
+    EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts, put_binary_blob,
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path, open_empty_store};
 
@@ -331,6 +331,13 @@ fn a_name_that_changed_in_case_stays_tracked_where_disks_ignore_case() {
     assert_eq!(respelled.is_ok(), cfg!(any(windows, target_os = "macos")));
     // No disk takes a full-width letter for the plain one.
     capture(&mut store, "ｆilm.mov", &content(LARGE, 1), 22).unwrap_err();
+
+    // These two lowercase to the same text, and Windows keeps them apart.
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(LARGE, 1));
+    rename(&mut store, PATH, "\u{130}.mov", 20);
+    delete(&mut store, "\u{130}.mov", 21);
+    capture(&mut store, "i\u{307}.mov", &content(LARGE, 1), 22).unwrap_err();
 }
 
 #[test]
@@ -376,9 +383,21 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
 /// Text has its own cap, so capture would drop such a file on its next look.
 #[test]
 fn large_content_is_not_written_to_a_text_path() {
+    text_path_refuses_large_content(false);
+    // Something else can have stored the same bytes in one row before.
+    text_path_refuses_large_content(true);
+}
+
+fn text_path_refuses_large_content(inline: bool) {
     let (_scratch, mut store) = enabled_store();
     let bytes = content(LARGE, 1);
-    track(&mut store, &bytes);
+    if inline {
+        store
+            .write_with(&NoFaults, |tx| put_binary_blob(tx, &bytes))
+            .unwrap();
+    }
+    let tracked = track(&mut store, &bytes);
+    assert_eq!(in_parts(&store, &tracked.binary_sha256), !inline);
     let input = WriteBinary {
         workspace_id: WS.into(),
         version_id: "main".into(),
@@ -399,6 +418,16 @@ fn large_content_is_not_written_to_a_text_path() {
         })
         .unwrap_err();
     assert!(matches!(error, DomainError::InvalidInput { .. }));
+    let copy = WriteBinary {
+        object_id: "object-copy".into(),
+        path: "copy.mov".into(),
+        moment_id: "copy".into(),
+        ..input
+    };
+    VersionedTextStore::new(&mut store)
+        .write_binary(&copy, &NoFaults)
+        .unwrap();
+    assert!(is_tracked(&store, "object-copy"));
     let error = store
         .write_with(&NoFaults, |tx| {
             duplicate_file_in_tx(tx, &duplicate("notes.md"))

@@ -144,7 +144,7 @@ pub fn write_published_binary_in_tx(
         None => None,
     };
     // Anything from a tracked file's History stays tracked where it is put
-    // back. The writer below tracks content in parts by itself.
+    // back. The writer below tracks large content by itself.
     let from_tracked = match &history_source {
         Some(source) => {
             is_large_file(tx, &input.workspace_id, &source.object_id).map_err(DomainError::from)?

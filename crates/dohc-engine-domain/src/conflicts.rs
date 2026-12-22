@@ -6,15 +6,16 @@ use crate::records::{
 };
 use crate::store::{
     VersionedTextStore, delete_text_in_tx, get_version, hash_author_fields, hash_fields,
-    hash_optional_text_fields, lookup_request, moment_exists, next_moment_order, record_request,
-    refuse_large_content_at_text_path, require_unarchived_version, validate_delete_input,
-    validate_identifier, validate_moment_id, validate_moment_metadata, validate_path,
-    validate_write_input, version_is_active, write_revived_text_in_tx, write_text_in_tx,
+    hash_optional_text_fields, is_large_content, lookup_request, moment_exists, next_moment_order,
+    record_request, refuse_large_content_at_text_path, require_unarchived_version,
+    validate_delete_input, validate_identifier, validate_moment_id, validate_moment_metadata,
+    validate_path, validate_write_input, version_is_active, write_revived_text_in_tx,
+    write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     FaultInjector, MaterializationJobSpec, Preimage, StorageError, TxnOutcome, enqueue_delete_job,
-    enqueue_job, has_binary_blob, is_stored_in_parts, put_binary_blob_verified, track_large_file,
+    enqueue_job, has_binary_blob, put_binary_blob_verified, track_large_file,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -1539,8 +1540,8 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
         .map_err(DomainError::sql_persist)?;
         (input.object_id.clone(), None)
     };
-    // Only a tracked file's content is in parts, so its copies are tracked too.
-    if is_stored_in_parts(tx, &input.binary_sha256)? {
+    // Capture would drop content past its cap from an untracked file.
+    if is_large_content(tx, &input.binary_sha256)? {
         refuse_large_content_at_text_path(tx, Some(&input.binary_sha256), &input.path)?;
         track_large_file(tx, &input.workspace_id, &object_id)?;
     }

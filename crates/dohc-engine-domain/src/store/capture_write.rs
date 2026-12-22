@@ -2989,18 +2989,31 @@ pub fn captures_large_file(
         return Ok(true);
     }
     // Where disks ignore case, a name that changed only in case is the same
-    // file, and capture deletes the old spelling first.
-    let key = |path: &str| {
-        if cfg!(any(windows, target_os = "macos")) {
-            path.to_lowercase()
-        } else {
-            path.to_owned()
-        }
-    };
-    let wanted = key(path);
+    // file, and capture deletes the old spelling first. Disks disagree about
+    // other letters, and a wrong match would take in another file.
+    let ignores_case = cfg!(any(windows, target_os = "macos"));
     Ok(deleted_large_file_paths(conn, workspace_id, version_id)?
         .iter()
-        .any(|deleted| key(deleted) == wanted))
+        .any(|deleted| deleted == path || ignores_case && deleted.eq_ignore_ascii_case(path)))
+}
+
+/// Whether the content stored under `sha256` is past the capture cap in a
+/// store with large files. Its size decides, because the same bytes can have
+/// been stored in one row before a large file brought them.
+pub(crate) fn is_large_content(conn: &Connection, sha256: &str) -> Result<bool, DomainError> {
+    if !dohc_engine_storage::has_large_file_tables(conn)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256 = ?1 AND byte_length > ?2)",
+    )
+    .and_then(|mut select| {
+        select.query_row(
+            params![sha256, MAX_CAPTURE_BINARY_FILE_BYTES as i64],
+            |row| row.get(0),
+        )
+    })
+    .map_err(DomainError::sql_corrupt)
 }
 
 /// Refuse to put a large file's content at a text file's name. Text keeps its
@@ -3012,7 +3025,7 @@ pub(crate) fn refuse_large_content_at_text_path(
 ) -> Result<(), DomainError> {
     if let Some(sha256) = binary_sha256
         && is_text_media_type(media_type_for_path(path), path)
-        && dohc_engine_storage::is_stored_in_parts(conn, sha256)?
+        && is_large_content(conn, sha256)?
     {
         return Err(DomainError::InvalidInput {
             reason: "a large file cannot take the name of a text file",

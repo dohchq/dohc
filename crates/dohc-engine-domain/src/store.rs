@@ -65,7 +65,9 @@ pub use capture_write::{
     write_published_text_in_tx, write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 
-pub(crate) use capture_write::{refuse_large_content_at_text_path, write_revived_text_in_tx};
+pub(crate) use capture_write::{
+    is_large_content, refuse_large_content_at_text_path, write_revived_text_in_tx,
+};
 
 pub use delete_rename::{
     delete_text_in_tx, delete_text_in_tx_checked, finish_checked_delete_in_tx,

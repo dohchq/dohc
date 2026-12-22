@@ -480,14 +480,6 @@ fn undo_job_ids(ws: &str, version: &str, m: &OperationMoment) -> Vec<String> {
     }
 }
 
-fn probe_undo_source(
-    probe: &dohc_engine_files::ProjectionProbe,
-    path: &str,
-    kind: dohc_engine_files::ProjectionTargetKind,
-) -> dohc_engine_files::ProjectionTargetState {
-    probe.probe(path, kind)
-}
-
 /// Undo compares what it reads with a digest History holds, so it may read
 /// any file as large as this store can hold.
 fn undo_source_kind(
