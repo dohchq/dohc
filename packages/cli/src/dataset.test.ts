@@ -154,6 +154,16 @@ describe("dataset CLI", () => {
         changedRevisionSha256: "a".repeat(64),
         undoRemoval: id(5),
       },
+      {
+        action: "prepareHistoryRestore",
+        workspaceId: "workspace",
+        datasetPath: "equipment/dataset.json",
+        revision: 2,
+        revisionSha256: "a".repeat(64),
+        targetRevisionSha256: "b".repeat(64),
+        changedRevisionSha256: "a".repeat(64),
+        reviewRemovedField: true,
+      },
     ]) {
       expect(DesktopDatasetRequest.parse(request)).toEqual(request);
       expect(DatasetRequest.safeParse(request).success).toBe(false);

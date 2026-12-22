@@ -272,6 +272,7 @@ export function createDatasetHandler<
       credentialGeneration?: number;
       review: LocalDatasetMigrationPreparation;
       unused?: PrivateField;
+      recovery?: PrivateField;
       restore?: Record<string, string>;
       clear(): void;
     }
@@ -1031,10 +1032,11 @@ export function createDatasetHandler<
             const host = await localHost();
             return privateHome() && host.privateList(datasetId) ? host : null;
           };
-          const unusedHere = async (
+          const privateFieldHere = async (
             field: GuardedField & { datasetPath: string },
             host: LocalDatasetHost,
             signal: AbortSignal,
+            restoring = false,
           ) => {
             const { workspaceId, rootPath } = operation.workspace;
             if (!rootPath || !dependencies.hasDrafts) return false;
@@ -1055,7 +1057,7 @@ export function createDatasetHandler<
             });
             if (
               !same ||
-              !(await noSavedFieldUses(rootPath, field, signal)) ||
+              (!restoring && !(await noSavedFieldUses(rootPath, field, signal))) ||
               (await dependencies.hasDrafts(workspaceId))
             )
               return false;
@@ -1144,18 +1146,23 @@ export function createDatasetHandler<
               return { kind: "migration-discarded" as const };
             }
             // The CLI shares one review list between the Owner and agents.
-            if (agent && pending.review.candidate.restore)
+            if (agent && (pending.review.candidate.restore || pending.recovery))
               throw new Error("Only the Owner can undo a Collection change.");
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
               const reviewRequired = () =>
                 new FieldReviewRequiredError(
-                  pending.unused?.addedDate
-                    ? "The list or its uses changed. Review the date field again."
-                    : "The list or its uses changed. Review this field removal again.",
+                  pending.recovery
+                    ? "The list or its access changed. Review the field in History again."
+                    : pending.unused?.addedDate
+                      ? "The list or its uses changed. Review the date field again."
+                      : "The list or its uses changed. Review this field removal again.",
                 );
-              const field = input.onlyIfUnused ? pending.unused : undefined;
+              // The host binds a recovery to its private approval path at preparation.
+              // An ordinary approval cannot opt out or turn it into a removal receipt.
+              if (pending.recovery && input.onlyIfUnused) throw reviewRequired();
+              const field = pending.recovery ?? (input.onlyIfUnused ? pending.unused : undefined);
               if (
                 (input.onlyIfUnused || (pending.unused && pending.review.candidate.restore)) &&
                 !field
@@ -1178,16 +1185,17 @@ export function createDatasetHandler<
                       if (!privateHome() || !host.privateList(field.datasetId))
                         throw reviewRequired();
                     };
-                    const unused = await unusedHere(
+                    const eligible = await privateFieldHere(
                       field,
                       host,
                       AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]),
+                      !!pending.recovery,
                     ).catch(() => {
                       migrationAuthority.assertCurrent();
                       return false;
                     });
                     if (
-                      !unused ||
+                      !eligible ||
                       !sameCursor(
                         pending.review.expected,
                         host.approvedArtifacts(field.datasetId).cursor,
@@ -1243,7 +1251,7 @@ export function createDatasetHandler<
                   migrationPath: string | null;
                   restore?: Record<string, string>;
                 }
-              | { undo: DatasetHistoryRevision; restore?: undefined },
+              | { undo: DatasetHistoryRevision; restore?: undefined; recovery?: PrivateField },
           ) => {
             if (migrations.size + preparingMigrations >= 8)
               throw new Error(
@@ -1258,7 +1266,11 @@ export function createDatasetHandler<
               }
               const prepared =
                 "undo" in selection
-                  ? await review.prepareRestore({ saved: selection.undo, signal: operation.signal })
+                  ? await review.prepareRestore({
+                      saved: selection.undo,
+                      restoreRemovedField: !!selection.recovery,
+                      signal: operation.signal,
+                    })
                   : await withSourceAdapter(async (adapter) => {
                       await onMain(adapter);
                       return review.prepareMigration({
@@ -1288,6 +1300,7 @@ export function createDatasetHandler<
                 credentialGeneration,
                 review: structuredClone(prepared),
                 restore: selection.restore,
+                recovery: "undo" in selection ? selection.recovery : undefined,
                 clear,
               });
               operation.signal.addEventListener("abort", expire, { once: true });
@@ -1473,6 +1486,44 @@ export function createDatasetHandler<
             }
             // A notice must never generate or apply a compensating change.
             if (receipt) throw unavailable();
+            // Only the explicit History review presents restored values. Chat and
+            // notice Undo can approve immediately and must never enter this path.
+            if (
+              request.action === "prepareHistoryRestore" &&
+              request.reviewRemovedField &&
+              privateHome()
+            ) {
+              const table = saved.revision.definition.tables[0];
+              const smaller = changed.revision.definition.tables[0];
+              const removed = table?.fields.find(
+                (f) =>
+                  f.type !== "button" &&
+                  smaller &&
+                  !smaller.fields.some((other) => other.fieldId === f.fieldId),
+              );
+              if (table && removed) {
+                if (changed.revision.revisionSha256 !== approved.revision.revisionSha256)
+                  throw new Error(
+                    "History can only restore a field from the latest change to this list’s rules.",
+                  );
+                const host = await privateHost(input.datasetId, operation.signal);
+                const field = {
+                  datasetId: input.datasetId,
+                  datasetPath: request.datasetPath,
+                  tableId: table.tableId,
+                  fieldId: removed.fieldId,
+                };
+                if (!host || !(await privateFieldHere(field, host, operation.signal, true)))
+                  throw new Error(
+                    "Restoring saved field values requires a private list on Main with no drafts.",
+                  );
+                const prepared = await prepareMigration({
+                  undo: saved,
+                  recovery: { ...field, host },
+                });
+                return await preparedWithBoundApps(prepared);
+              }
+            }
             const generated = generateDatasetHistoryRestore(approved, saved, changed);
             const expected = describeDatasetRevision({
               definition: generated.definition,
@@ -1904,7 +1955,7 @@ export function createDatasetHandler<
                   });
                 if (
                   (await onlyNullColumnChange(result, field, next, signal)) &&
-                  (await unusedHere(field, host, signal))
+                  (await privateFieldHere(field, host, signal))
                 ) {
                   const pending = migrations.get(prepared.preparationId);
                   if (pending && pending.review.expiresAtMs > Date.now()) {

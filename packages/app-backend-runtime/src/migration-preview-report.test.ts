@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
+  recoverColumn,
   createMigrationPreviewReport,
   readMigrationPreviewReportPage,
 } from "./migration-preview-report.ts";
@@ -26,6 +27,27 @@ function fixture(beforeSql: string, afterSql: string) {
   after.exec(afterSql);
   return { before, after, path: join(directory, "report.jsonl"), maxBytes: 1024 * 1024 };
 }
+it("refuses changed records at removal and reused identities during field recovery", () => {
+  const { before, after } = fixture(
+    "CREATE TABLE orders(id TEXT PRIMARY KEY, price REAL, _record_version INTEGER, delivery TEXT); INSERT INTO orders VALUES('1', 10, 2,'Friday');",
+    "CREATE TABLE orders(id TEXT PRIMARY KEY, price REAL, _record_version INTEGER); INSERT INTO orders VALUES('1', 12, 2);",
+  );
+  const prepare = () => recoverColumn(before, after, "orders", "delivery", () => {});
+  expect(prepare).toThrow(/Other record values changed/);
+  after.exec("UPDATE orders SET price=10, _record_version=3");
+  expect(prepare).toThrow(/Other record values changed/);
+  after.exec("UPDATE orders SET _record_version=2");
+  const recovery = prepare();
+  after.exec("DELETE FROM orders");
+  const session = after.createSession();
+  try {
+    after.exec("INSERT INTO orders VALUES('1',12,3)");
+    expect(() => recovery.check(session.changeset())).toThrow(/reused/);
+  } finally {
+    session.close();
+  }
+});
+
 const integer = (value: string) => ({ type: "integer" as const, value });
 
 it("reports inserted, updated, deleted, and unchanged rows without exposing other tables", () => {

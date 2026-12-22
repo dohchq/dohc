@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
+import { decodeChangeset } from "./dataset-change-facts.js";
 import { HEARTBEAT_ROWS, reject } from "./persistent-protocol.js";
 
 export type MigrationPreviewValue =
@@ -125,6 +126,87 @@ function find(stmt: StatementSync, info: Table, row: Row): Row | undefined {
     ? match
     : undefined;
 }
+/**
+ * Prove the removal left every other value and version intact before replaying
+ * later events. Never give a migration script access to the historical records.
+ */
+export function recoverColumn(
+  prior: DatabaseSync,
+  current: DatabaseSync,
+  table: string,
+  column: string,
+  heartbeat: () => void,
+) {
+  const saved = tableInfo(prior, table),
+    kept = tableInfo(current, table);
+  const key = kept.primary[0];
+  const count = (db: DatabaseSync) =>
+    db.prepare(`SELECT count(*) AS n FROM ${quote(table)}`).get()!.n;
+  if (
+    !key ||
+    kept.primary.length !== 1 ||
+    saved.identity !== kept.identity ||
+    !kept.columns.includes("_record_version") ||
+    kept.columns.includes(column) ||
+    !saved.columns.includes(column) ||
+    saved.columns.length !== kept.columns.length + 1 ||
+    !kept.columns.every((name) => saved.columns.includes(name)) ||
+    count(prior) !== count(current)
+  )
+    reject("invalid_checkpoint", "The saved records do not match this field removal.");
+  const original = lookup(prior, table, saved);
+  const rows = () => statement(current, select(table, kept)).iterate();
+  assertRowsBound(prior, table, saved);
+  assertRowsBound(current, table, kept);
+  let checked = 0;
+  for (const row of rows()) {
+    const old = find(original, saved, row);
+    if (
+      typeof row[key] !== "string" ||
+      !old ||
+      !kept.columns.every((name) => equalValue(row[name], old[name]))
+    )
+      reject(
+        "invalid_checkpoint",
+        "Other record values changed when this field was removed. History cannot restore it separately.",
+      );
+    if (++checked % HEARTBEAT_ROWS === 0) heartbeat();
+  }
+  const keyIndex = kept.columns.indexOf(key);
+  return {
+    check(changeset: Uint8Array) {
+      for (const change of decodeChangeset(changeset)) {
+        if (
+          change.table !== table ||
+          !change.primaryKey[keyIndex] ||
+          change.primaryKey.length !== kept.columns.length
+        )
+          reject("invalid_changeset", "The saved change does not match this list.");
+        if (change.operation !== "insert") continue;
+        const id = change.new[keyIndex];
+        if (typeof id !== "string" || original.get(id))
+          reject(
+            "invalid_changeset",
+            "A record ID was reused after this field was removed. History cannot restore its values safely.",
+          );
+      }
+    },
+    populate(candidate: DatabaseSync) {
+      assertRowsBound(current, table, kept);
+      const names = [...kept.columns, column];
+      const insert = candidate.prepare(
+        `INSERT INTO ${quote(table)} (${names.map(quote).join(",")}) VALUES (${names.map(() => "?").join(",")})`,
+      );
+      // Iterate today's records, so deletions stay deleted and new records get null.
+      for (const row of rows()) {
+        const old = find(original, saved, row);
+        insert.run(...kept.columns.map((name) => row[name]!), old?.[column] ?? null);
+        if (++checked % HEARTBEAT_ROWS === 0) heartbeat();
+      }
+    },
+  };
+}
+
 function values(row: Row, names: string[]): Record<string, MigrationPreviewValue> {
   return Object.fromEntries(
     names.map((name) => {

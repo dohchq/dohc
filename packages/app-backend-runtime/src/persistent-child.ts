@@ -43,7 +43,7 @@ import {
 import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from "./migration.js";
 import { replayThroughShadow } from "./replay.js";
 import { sqliteFilePath } from "./sqlite-path.js";
-import { createMigrationPreviewReport } from "./migration-preview-report.js";
+import { createMigrationPreviewReport, recoverColumn } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
 import { createSearchSidecar, searchSpec } from "./search-sidecar.js";
 import { Worker } from "node:worker_threads";
@@ -74,6 +74,8 @@ import type {
 
 let db: DatabaseSync | undefined;
 let config: OpenRequest;
+let prior: DatabaseSync | undefined;
+let recovery: ReturnType<typeof recoverColumn> | undefined;
 let cursor: DatasetCursor;
 // Each approved table's columns in the order a changeset records them. The schema is fixed while the worker is open.
 let columns: Record<string, string[]>;
@@ -394,6 +396,31 @@ function initialize(input: OpenRequest): DatasetCursor {
       config.cursor.digest,
     );
   }
+  if (config.fieldRecovery) {
+    const saved = config.fieldRecovery;
+    noLinks(saved.path);
+    const info = statSync(saved.path);
+    if (!info.isFile() || info.size < 100 || info.size > config.limits.databaseBytes)
+      reject("invalid_checkpoint", "This list's saved records are damaged.");
+    prior = new DatabaseSync(sqliteFilePath(saved.path), { ...databaseOptions, readOnly: true });
+    prior.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;");
+    verifyDatasetSchema(prior, saved.schemaSql, config.tables, config.limits, false, budgets);
+    const scope = { ...config.scope, approvedRevisionHash: saved.approvedRevisionHash };
+    if (
+      prior.prepare("SELECT sql FROM sqlite_schema WHERE name=?").get(marker)?.sql !==
+        markerSchema ||
+      !prior
+        .prepare(`SELECT 1 FROM ${marker} WHERE scope=? AND revision=? AND digest=?`)
+        .get(JSON.stringify(scope), saved.cursor.revision, saved.cursor.digest)
+    )
+      reject("invalid_checkpoint", "The earlier records do not match this list's history.");
+    progress("checking the removed field");
+    const before = prior,
+      current = db;
+    recovery = datasetCheck(databaseBytes(before) + databaseBytes(current), () =>
+      recoverColumn(before, current, config.tables[0]!, saved.column, () => progress(step)),
+    );
+  }
   // table_info leaves out generated columns, as sessions do.
   const opened = db;
   columns = Object.fromEntries(
@@ -438,6 +465,7 @@ function applyEvent(
     digest(changeset) !== changesetSha256
   )
     reject("invalid_input", "Invalid saved change.");
+  if (recovery) datasetCheck(changeset.byteLength, () => recovery!.check(changeset));
   const triggers = triggersDropped
     ? []
     : db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'").all();
@@ -506,6 +534,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     progress("closing the records");
     rollback();
     sidecar?.close();
+    prior?.close();
     db.close();
     db = undefined;
     lease?.close();
@@ -784,7 +813,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       succeeded = false;
     try {
       closeSync(openSync(copyPath, "wx", 0o600));
-      db.prepare("VACUUM INTO ?").run(sqliteFilePath(copyPath));
+      if (!recovery) db.prepare("VACUUM INTO ?").run(sqliteFilePath(copyPath));
       copy = new DatabaseSync(sqliteFilePath(copyPath), databaseOptions);
       // Pure conversion helpers exist only in the disposable migration copy, never in app execution or the saved schema.
       copy.function("dohc_migration_number", { deterministic: true }, (value, group, decimal) =>
@@ -801,11 +830,24 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       const pageSize = Number(copy.prepare("PRAGMA page_size").get()!.page_size);
       copy.exec(`PRAGMA max_page_count=${Math.floor(config.limits.databaseBytes / pageSize)}`);
       progress("running the Collection change");
-      copy.exec(`BEGIN IMMEDIATE; DROP TABLE ${marker}`);
-      authorizeMigration(copy, [...new Set([...config.tables, ...command.input.tables])]);
       const migrationCopy = copy;
-      appCode(() => migrationCopy.exec(command.input.migrationSql));
-      copy.setAuthorizer(null);
+      if (recovery) {
+        if (command.input.schemaSql !== config.fieldRecovery?.schemaSql)
+          reject("invalid_input", "The saved field no longer matches this review.");
+        copy.exec("BEGIN IMMEDIATE");
+        authorize(copy, { tables: config.tables }, { initializing: true });
+        appCode(() => migrationCopy.exec(command.input.schemaSql));
+        copy.setAuthorizer(null);
+        progress("restoring saved field values");
+        datasetCheck(databaseBytes(db) + databaseBytes(prior!), () =>
+          recovery!.populate(migrationCopy),
+        );
+      } else {
+        copy.exec(`BEGIN IMMEDIATE; DROP TABLE ${marker}`);
+        authorizeMigration(copy, [...new Set([...config.tables, ...command.input.tables])]);
+        appCode(() => migrationCopy.exec(command.input.migrationSql));
+        copy.setAuthorizer(null);
+      }
       if (copy.prepare("SELECT 1 FROM sqlite_schema WHERE name=?").get(marker))
         reject(
           "invalid_checkpoint",
@@ -942,6 +984,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     // An invalid command must not silently discard an already prepared operation.
     if ((transaction || queryOnly) && !pending) rollback();
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
+      prior?.close();
       sidecar?.close();
       sidecar = undefined;
       db?.setAuthorizer(null);
@@ -979,6 +1022,7 @@ else {
   process.on("disconnect", () => {
     try {
       rollback();
+      prior?.close();
       sidecar?.close();
       db?.close();
       lease?.close();

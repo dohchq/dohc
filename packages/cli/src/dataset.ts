@@ -399,6 +399,7 @@ export const DatasetMigrationCandidate = z
     expiresAtMs: z.number().int().positive(),
     preview: migrationPreview,
     /** Set when approving restores the records saved at this journal revision, undoing the latest rules change. */
+    restoredField: identity.optional(),
     restore: z.object({ revision: z.number().int().nonnegative() }).strict().optional(),
   })
   .strict();
@@ -835,7 +836,10 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
-    historyRestoreRequest.extend({ undoRemoval: identity.optional() }),
+    historyRestoreRequest.extend({
+      undoRemoval: identity.optional(),
+      reviewRemovedField: z.literal(true).optional(),
+    }),
     ...DATASET_REQUEST_OPTIONS.filter(
       (
         option,

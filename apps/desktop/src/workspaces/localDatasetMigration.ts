@@ -141,6 +141,7 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
       migrationSql: string;
       sourceDigest: string;
       restore?: true;
+      restoreRemovedField?: true;
     },
     signal: AbortSignal | undefined,
   ): Promise<LocalDatasetMigrationPreparation> {
@@ -155,6 +156,7 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
         operationSource,
         migrationSql,
         ...(restore ? { restore } : {}),
+        ...(change.restoreRemovedField ? { restoreRemovedField: true } : {}),
         signal,
       }),
     );
@@ -164,6 +166,7 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
       !sameCursor(candidate.expected, previous.cursor) ||
       candidate.approvedRevisionHash !== revision.revisionSha256 ||
       Boolean(candidate.restore) !== Boolean(restore) ||
+      Boolean(candidate.restoredField) !== Boolean(change.restoreRemovedField) ||
       candidate.expiresAtMs <= Date.now()
     ) {
       throw new Error(
@@ -198,6 +201,7 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
      */
     async prepareRestore(input: {
       saved: DatasetHistoryRevision;
+      restoreRemovedField?: boolean;
       signal?: AbortSignal;
     }): Promise<LocalDatasetMigrationPreparation> {
       dependencies.assertCurrent();
@@ -221,8 +225,15 @@ export function createLocalDatasetMigrations(dependencies: MigrationAuthority) {
             schemaSql,
             operationSource,
             migrationSql: "SELECT 1;",
-            sourceDigest: digest(JSON.stringify(["dohc-dataset-undo-v1", input.saved])),
-            restore: true,
+            sourceDigest: digest(
+              JSON.stringify([
+                input.restoreRemovedField
+                  ? "dohc-dataset-field-restore-v1"
+                  : "dohc-dataset-undo-v1",
+                input.saved,
+              ]),
+            ),
+            ...(input.restoreRemovedField ? { restoreRemovedField: true } : { restore: true }),
           },
           input.signal,
         );

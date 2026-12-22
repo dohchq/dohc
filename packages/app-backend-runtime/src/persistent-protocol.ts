@@ -28,6 +28,14 @@ export interface PersistentOpenInput {
   directory: string;
   ownership?: WorkerOwnership;
   checkpointPath?: string;
+  /** Host-created snapshot immediately before a verified column removal. */
+  fieldRecovery?: {
+    path: string;
+    schemaSql: string;
+    column: string;
+    approvedRevisionHash: string;
+    cursor: DatasetCursor;
+  };
   requireCheckpointCursor?: boolean;
   schemaSql: string;
   tables: string[];
@@ -302,6 +310,17 @@ export function openRequest(input: PersistentOpenInput): OpenRequest {
       reject("invalid_input", "Invalid worker ownership session.");
   }
   if (input.checkpointPath) trustedPath(input.checkpointPath);
+  if (input.fieldRecovery) {
+    trustedPath(input.fieldRecovery.path);
+    checkCursor(input.fieldRecovery.cursor);
+    checkDigest(input.fieldRecovery.approvedRevisionHash);
+    if (
+      !input.checkpointPath ||
+      input.tables.length !== 1 ||
+      input.fieldRecovery.cursor.revision + 1 !== input.cursor.revision
+    )
+      reject("invalid_input", "Invalid field restore point.");
+  }
   checkCursor(input.cursor);
   if (input.cursor.revision > 0 && !input.checkpointPath)
     reject("invalid_input", "A committed dataset requires a checkpoint.");
@@ -321,6 +340,7 @@ export function openRequest(input: PersistentOpenInput): OpenRequest {
   return {
     directory: input.directory,
     checkpointPath: input.checkpointPath,
+    ...(input.fieldRecovery ? { fieldRecovery: structuredClone(input.fieldRecovery) } : {}),
     requireCheckpointCursor: input.requireCheckpointCursor === true,
     ...(input.ownership
       ? { ownership: { root: input.ownership.root, session: input.ownership.session } }

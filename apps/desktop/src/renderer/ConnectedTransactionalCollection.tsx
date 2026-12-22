@@ -1066,6 +1066,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           const sequence = request.current;
           const result = await bridge().dataset({
             action: "prepareHistoryRestore",
+            reviewRemovedField: true,
             workspaceId,
             datasetPath,
             expectedDatasetId: datasetId,

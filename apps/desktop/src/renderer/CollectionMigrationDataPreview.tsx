@@ -16,6 +16,7 @@ export interface MigrationDataPreviewProps {
   previousRevision: DatasetRevision;
   revision: DatasetRevision;
   preview: DatasetMigrationCandidate["preview"];
+  restoredField?: string;
   onLoad(
     input: { workspaceId: string; preparationId: string; after?: string; limit: number },
     signal: AbortSignal,
@@ -542,6 +543,76 @@ function ScopedPreview(props: MigrationDataPreviewProps) {
     totals.renamedColumnValues > 0 ||
     totals.unmatchedTables.length > 0;
   const showPaging = busy || history.length > 0 || page.nextCursor !== null;
+  const paging = showPaging ? (
+    <div className="flex items-center justify-between gap-3">
+      <span className="text-[12px] text-muted">
+        {busy ? "Loading changes…" : `Page ${history.length + 1}`}
+      </span>
+      <div className="flex gap-2">
+        <SecondaryButton
+          disabled={busy || history.length === 0}
+          onClick={() => void load(history.at(-1), history.slice(0, -1))}
+        >
+          Previous changes
+        </SecondaryButton>
+        <SecondaryButton
+          disabled={busy || !page.nextCursor}
+          onClick={() => {
+            if (page.nextCursor) void load(page.nextCursor, [...history, cursor]);
+          }}
+        >
+          More changes
+        </SecondaryButton>
+      </div>
+    </div>
+  ) : null;
+  const table = props.revision.definition.tables[0];
+  if (props.restoredField && table) {
+    const fields = datasetColumnFields(table);
+    const restored = fields.find((field) => field.fieldId === props.restoredField);
+    const label = fields.find(
+      (field) =>
+        field !== restored && field.sqlColumn !== table.primaryKey && field.type === "text",
+    );
+    if (restored)
+      return (
+        <section aria-label="Record changes" aria-busy={busy} className="flex flex-col gap-3">
+          <div className="max-h-[48vh] overflow-auto rounded-lg border border-line">
+            <table className="w-full table-fixed text-left text-[13px]">
+              <thead className="sticky top-0 bg-panel-2 text-muted">
+                <tr>
+                  <th className="p-3 font-medium">{label?.name ?? "Record ID"}</th>
+                  <th className="p-3 font-medium">{restored.name}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {page.changes.map((change, index) => {
+                  const id = ownValue(change.key, table.primaryKey);
+                  const name = label && ownValue(change.after, label.sqlColumn);
+                  return (
+                    <tr key={index} className="border-t border-line align-top">
+                      <td className="break-all p-3">
+                        <Value value={name || id} />
+                        {name && (
+                          <details className="mt-1 text-[11px] text-muted">
+                            <summary className="cursor-pointer">Record ID</summary>
+                            <Value value={id} mono />
+                          </details>
+                        )}
+                      </td>
+                      <td className="break-all p-3">
+                        <Value value={ownValue(change.after, restored.sqlColumn)} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {paging}
+        </section>
+      );
+  }
 
   return (
     <section
@@ -768,29 +839,7 @@ function ScopedPreview(props: MigrationDataPreviewProps) {
           );
         })
       )}
-      {showPaging ? (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[12px] text-muted">
-            {busy ? "Loading changes…" : `Page ${history.length + 1}`}
-          </span>
-          <div className="flex gap-2">
-            <SecondaryButton
-              disabled={busy || history.length === 0}
-              onClick={() => void load(history.at(-1), history.slice(0, -1))}
-            >
-              Previous changes
-            </SecondaryButton>
-            <SecondaryButton
-              disabled={busy || !page.nextCursor}
-              onClick={() => {
-                if (page.nextCursor) void load(page.nextCursor, [...history, cursor]);
-              }}
-            >
-              More changes
-            </SecondaryButton>
-          </div>
-        </div>
-      ) : null}
+      {paging}
     </section>
   );
 }

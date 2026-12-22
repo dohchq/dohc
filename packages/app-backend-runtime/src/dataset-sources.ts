@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { constants, DatabaseSync } from "node:sqlite";
 import {
@@ -176,6 +177,65 @@ export interface DatasetRevisionWithSources {
   readonly revision: DatasetRevision;
   readonly schemaSql?: string;
   readonly operationSource?: string;
+}
+
+/** Only the owner operations may regain a column. Compare the complete
+ * definitions after taking that single column out of the saved one. */
+export function removedOwnerField(
+  saved: DatasetRevisionWithSources,
+  current: DatasetRevisionWithSources,
+) {
+  const previous = structuredClone(saved.revision.definition);
+  const next = current.revision.definition;
+  const table = previous.tables[0],
+    smaller = next.tables[0];
+  if (
+    !table ||
+    !smaller ||
+    previous.tables.length !== 1 ||
+    saved.revision.revision + 1 !== current.revision.revision ||
+    ![saved, current].every(
+      ({ revision, schemaSql, operationSource }) =>
+        schemaSql &&
+        operationSource &&
+        hasGeneratedDatasetSources(revision, schemaSql, operationSource),
+    ) ||
+    !datasetRevisionsPreserveAccess(current.revision, saved.revision, { generatedSources: true }) ||
+    table.fields.some((f) => ["button", "relation", "attachment", "vector"].includes(f.type)) ||
+    previous.operations.some((op) => op.rowFilter || op.rowStamp || op.kind === "action")
+  )
+    return;
+  const key = table.fields.find((f) => f.type !== "button" && f.sqlColumn === table.primaryKey);
+  if (
+    key?.type !== "text" ||
+    key.generated !== "record-id" ||
+    previous.operations.some((op) => op.kind === "create" && op.fieldIds.includes(key.fieldId))
+  )
+    return;
+  const field = table.fields.find(
+    (f) => !smaller.fields.some((other) => other.fieldId === f.fieldId),
+  );
+  if (
+    !field ||
+    field.type === "button" ||
+    field.required ||
+    field.unique ||
+    Object.hasOwn(field, "default") ||
+    field.generated ||
+    field.relation
+  )
+    return;
+  const affected = previous.operations.filter((op) => op.fieldIds.includes(field.fieldId));
+  if (
+    affected.some((op) => op.access !== "owner") ||
+    !isDeepStrictEqual(affected.map((op) => op.kind).sort(), ["create", "edit", "read"])
+  )
+    return;
+  for (const op of affected) op.fieldIds = op.fieldIds.filter((id) => id !== field.fieldId);
+  table.fields.splice(table.fields.indexOf(field), 1);
+  previous.schemaPath = next.schemaPath;
+  previous.operationsPath = next.operationsPath;
+  if (isDeepStrictEqual(previous, next)) return { fieldId: field.fieldId, column: field.sqlColumn };
 }
 
 /** Host-verified compatibility check using stored schema and operation sources. */

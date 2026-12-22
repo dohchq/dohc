@@ -582,6 +582,8 @@ export function createRemoteDatasetData(input: {
       return result;
     },
     async prepareMigrationCandidate(value) {
+      if (value.restoreRemovedField)
+        throw new Error("Restoring field values requires a private local list.");
       if (input.shareId !== undefined)
         throw new Error("Only the Collection owner can change its rules.");
       if (
