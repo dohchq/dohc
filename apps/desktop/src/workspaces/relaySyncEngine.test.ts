@@ -136,7 +136,7 @@ function relayWaits(options: { ignoreAbort?: boolean } = {}) {
 
 function engine(input: {
   capture: WorkspaceEngineCapture;
-  onChange?: () => void;
+  onChange?: (change: { files: boolean }) => void;
   syncSharedChannels?: () => Promise<boolean>;
   afterSuccessfulPull?: (pass: {
     recovered: boolean;
@@ -493,6 +493,40 @@ describe("relaySyncEngine", () => {
     expect(listRoster).toHaveBeenCalledTimes(2);
     expect(rosters.observation("w").freshness).toBe("fresh");
     await sync.stop();
+  });
+
+  it("says files may have changed only for a pass that could have changed them", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onChange = vi.fn<(change: { files: boolean }) => void>();
+    const cap = capture();
+    const sync = engine({ capture: cap, onChange });
+    await sync.start();
+    const save = async () => {
+      onChange.mockClear();
+      sync.queueSync();
+      await vi.advanceTimersByTimeAsync(200);
+      return onChange.mock.calls.map(([change]) => change.files);
+    };
+    // Queued, started, ended: this computer's own save only moves the status.
+    expect(await save()).toEqual([false, false, false]);
+
+    pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, applied: 1 }));
+    expect(await save()).toEqual([false, false, true]);
+    // A version held behind an open conflict changes what the review shows.
+    pullMock.mockResolvedValueOnce(pullResult({ fetched: 1 }));
+    expect(await save()).toEqual([false, false, true]);
+    vi.mocked(cap.countOpenConflicts).mockResolvedValueOnce(1);
+    expect(await save()).toEqual([false, false, true]);
+    // Back to none.
+    expect(await save()).toEqual([false, false, true]);
+    pushMock.mockRejectedValueOnce(new RelayOriginDivergedError());
+    expect(await save()).toEqual([false, false, true]);
+
+    // The pull can fail after it wrote some of its pages.
+    pullMock.mockRejectedValueOnce(new Error("cut off"));
+    expect((await save()).at(-1)).toBe(true);
+    await sync.stop();
+    errorSpy.mockRestore();
   });
 
   // The first try can apply a page and then fail. The page then comes back

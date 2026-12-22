@@ -8,7 +8,7 @@ export const ISLAND_APP_ROOT = "workshop-island";
 export const ENGINE_STORE_BACKUP_DIR = ".dohc/engine/pre-v2-backup";
 export const ENGINE_STORE_UPDATE_NEXT_STEP = "Update dohc to continue. Your files are unchanged.";
 
-// `chatChanged` with an empty path list means only chat changed, as for an agent's CLI post.
+// `chatChanged` with an empty path list means only what chat views show changed: a message, a run or the sync status.
 export function activityAffectsFiles(event: { chatChanged?: true; paths?: readonly string[] }) {
   return !(event.chatChanged && event.paths?.length === 0);
 }

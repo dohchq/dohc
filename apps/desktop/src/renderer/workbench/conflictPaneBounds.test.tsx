@@ -200,3 +200,23 @@ describe("a list of open conflicts", () => {
     expect(screen.getAllByTestId("version-conflict-side-text")).toHaveLength(2);
   });
 });
+
+describe("an open conflict review", () => {
+  it.each([
+    ["a save", { paths: ["notes.md"], pathSetChanged: false }],
+    ["a sync status change", { chatChanged: true, paths: [] }],
+  ])("shows this computer's newer side after %s", async (_name, event) => {
+    let tell!: (event: object) => void;
+    bridgeMock.onWorkspaceActivity.mockImplementation((listener: typeof tell) => {
+      tell = listener;
+      return () => {};
+    });
+    await openReview([conflict()]);
+    bridgeMock.listWorkspaceVersionConflicts.mockResolvedValue({
+      conflicts: [conflict({ currentText: "saved again\n" })],
+      nextAfterConflictId: null,
+    });
+    tell({ workspaceId: "ws-1", ...event });
+    expect(await screen.findByText(/saved again/)).toBeTruthy();
+  });
+});

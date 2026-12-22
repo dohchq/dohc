@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
+import {
+  broadcastWorkspaceActivity,
+  coalesceWorkspaceActivity,
+  workspaceActivityPayload,
+  type WorkspaceActivityScope,
+} from "../../ipc/workspaceActivityBroadcast";
+import { createDesktopWorkspaceCallbacks } from "../../workspaces/desktopWorkspaceCallbacks";
+import type { RegistryEntry } from "../../workspaces/registryStore";
+import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
+import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
+import { canvasFolder, newCanvas } from "./canvasStore";
+
+vi.hoisted(() => {
+  class ObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  Object.assign(globalThis, {
+    ResizeObserver: ObserverStub,
+    IntersectionObserver: ObserverStub,
+  });
+});
+
+Element.prototype.scrollIntoView = () => undefined;
+
+const { CanvasShell } = await import("./CanvasShell");
+const { PendingSendsProvider } = await import("../workbench/pendingSends");
+
+const HOME: WorkspaceSummary = {
+  workspaceId: "home",
+  rootPath: "/tmp/home",
+  kind: "personal",
+  mode: "local-first",
+  sync: "on",
+};
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+/** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
+async function openHome() {
+  const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
+    ...newCanvas(title),
+    roomId: `room-${index}`,
+  }));
+  const texts = new Map(
+    layouts.map((layout) => [
+      `${canvasFolder(layout.id)}/canvas.dohc.json`,
+      JSON.stringify(layout),
+    ]),
+  );
+  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0 };
+  const cache = new WorkspaceFileListingCache();
+  const attachment = Symbol("home");
+  const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+  const named: Record<string, unknown> = {
+    platform: "win32",
+    openWorkspace: async () => ({ workspace: HOME }),
+    onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    listChatChannels: async () => ({
+      channels: layouts.map((layout, index) => ({
+        id: layout.roomId,
+        name: layout.channelName,
+        folderPath: canvasFolder(layout.id),
+        kind: "channel",
+        type: "chat",
+        createdAtMs: index,
+      })),
+    }),
+    listWorkspaceFiles: async () => {
+      reads.listings += 1;
+      const listing = await cache.list({
+        workspaceId: HOME.workspaceId,
+        attachmentId: attachment,
+        allowCached: true,
+        load: async () => {
+          reads.walks += 1;
+          return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
+        },
+      });
+      return { ...listing, visibility: { status: "ready", rules: [] } };
+    },
+    readWorkspaceText: async ({ relativePath }: { relativePath: string }) => {
+      const text = texts.get(relativePath);
+      if (text === undefined) throw new Error(`No ${relativePath}`);
+      reads.layouts += 1;
+      return { text, contentHash: text, truncated: false };
+    },
+    listChatUnread: async () => {
+      reads.runs += 1;
+      return { chats: [] };
+    },
+  };
+  vi.stubGlobal(
+    "dohcDesktop",
+    new Proxy(named, {
+      get(target, key) {
+        if (typeof key !== "string" || key === "then") return undefined;
+        if (key in target) return target[key];
+        if (/^on[A-Z]/u.test(key)) return () => () => undefined;
+        return () => new Promise(() => undefined);
+      },
+    }),
+  );
+  const entry: RegistryEntry = {
+    workspaceId: HOME.workspaceId,
+    rootPath: HOME.rootPath,
+    kind: "personal",
+    mode: "local-first",
+  };
+  const authorities = createWorkspaceAuthorityOwner({
+    findWorkspace: () => entry,
+    canonicalizeRoot: (path) => path,
+    createState: () => ({}),
+    disposeState: () => undefined,
+  });
+  const send = coalesceWorkspaceActivity((scope) =>
+    broadcastWorkspaceActivity({
+      windows: [
+        {
+          webContents: {
+            id: 1,
+            send: (_channel, event) => {
+              for (const listener of listeners) listener(event as WorkspaceActivityEvent);
+            },
+          },
+        },
+      ],
+      activeWorkspaceIdOf: () => HOME.workspaceId,
+      scope,
+    }),
+  );
+  const notifyRenderer = (scope?: WorkspaceActivityScope) => {
+    cache.invalidate(workspaceActivityPayload(scope));
+    send(scope);
+  };
+  const callbacks = createDesktopWorkspaceCallbacks({
+    findWorkspace: () => entry,
+    requireWorkspaceAuthority: (id) => authorities.acquire(id),
+    notifyRenderer,
+    workspaceAuthorities: authorities,
+    chatDispatchService: { scanWorkspace: async () => undefined },
+    collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
+  });
+  render(
+    <PendingSendsProvider workspaceId={HOME.workspaceId}>
+      <CanvasShell
+        workspace={HOME}
+        workspaces={[HOME]}
+        settings={null}
+        accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
+        refreshWorkspaceRegistry={async () => [HOME]}
+      />
+    </PendingSendsProvider>,
+  );
+  const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
+  await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
+  // The desk reconciles every canvas once after it opens.
+  await settle();
+  const after = async (event: () => void) => {
+    const before = { ...reads };
+    act(event);
+    await settle();
+    return {
+      layouts: reads.layouts - before.layouts,
+      listings: reads.listings - before.listings,
+      walks: reads.walks - before.walks,
+      runs: reads.runs - before.runs,
+    };
+  };
+  return {
+    after,
+    notifyRenderer,
+    statusChanged: callbacks.notifyStatusChanged,
+    sync: callbacks.createRelayOnChange(entry),
+    entry,
+  };
+}
+
+it("rereads run status, and no layout or file listing, when only a message, a run or the sync status changed", async () => {
+  const home = await openHome();
+  const quiet = { layouts: 0, listings: 0, walks: 0, runs: 1 };
+  expect(await home.after(() => home.statusChanged(home.entry))).toEqual(quiet);
+  expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
+});
+
+it("rereads every layout and the listing after a sync pass that may have changed files", async () => {
+  const home = await openHome();
+  const reads = await home.after(() => home.sync({ files: true }));
+  expect(reads).toMatchObject({ layouts: 3, runs: 1 });
+  expect(reads.listings).toBeGreaterThan(0);
+});
+
+it("keeps a file change broad when a status change shares its batch", async () => {
+  const home = await openHome();
+  const reads = await home.after(() => {
+    home.sync({ files: false });
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+    home.statusChanged(home.entry);
+  });
+  expect(reads).toMatchObject({ layouts: 3, walks: 1 });
+});

@@ -1,4 +1,3 @@
-import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { ChevronDown, FileArchive, FileText, Hourglass } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -762,8 +761,8 @@ export function ConflictReviewDialog(props: {
     }
   }, [state, moreQuery.retry]);
 
-  // A sync pass can hold a newer version behind a conflict on screen. Each
-  // pass signals without paths, so read the loaded window again then. Keys
+  // A sync pass can hold a newer version behind a conflict on screen, and a
+  // save changes this computer's side, so any activity reads the loaded window again. Keys
   // stay the conflict ids, so the open card and its combined copy survive.
   // A signal during the first load or a Show more, or a window that changes
   // during the reread, reads again once the window settles.
@@ -841,7 +840,6 @@ export function ConflictReviewDialog(props: {
     refreshRef.current = refresh;
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (event.paths?.length || !activityAffectsFiles(event)) return;
       refresh.schedule();
     });
     return () => {
