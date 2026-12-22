@@ -684,6 +684,92 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
     }
 }
 
+/// Comments follow the live files, so a share of one version, with or without
+/// paths, takes none of them, as the relay's `takesFileComments` does. A share
+/// of main takes those on its files.
+#[test]
+fn share_view_takes_file_comments_only_through_a_share_of_main() {
+    let (_scratch, _path, mut engine, live) = share_view_chat_fixture();
+    let pinned_to = |paths: Option<Vec<String>>| {
+        let mut pinned = live.clone();
+        if let Some(grant) = pinned.granted.as_mut() {
+            grant.version_id = Some("v1".to_owned());
+            if let Some(paths) = paths {
+                grant.scope = crate::ShareScope::Paths(paths);
+            }
+        }
+        pinned
+    };
+    let pinned = [pinned_to(None), pinned_to(Some(Vec::new()))];
+    let thread = |seq: i64, thread_id: &str| {
+        envelope(
+            "granter",
+            seq,
+            "chat.thread.create",
+            json!({
+                "threadId": thread_id,
+                "title": "About the file",
+                "createdAtMs": 100,
+                "linkedAtMs": 101,
+                "linkedPath": "shared/docs/in.md",
+            }),
+        )
+    };
+    for pinned in &pinned {
+        assert!(
+            matches!(
+                apply_shared_envelope(&mut engine, pinned, &thread(0, "thread-pinned"), &NoFaults),
+                Err(SyncError::ShareBoundaryViolation)
+            ),
+            "a share of one version takes no comment on its files",
+        );
+    }
+    apply_shared_envelope(&mut engine, &live, &thread(1, "thread-live"), &NoFaults)
+        .expect("a share of main takes a comment on its files");
+
+    // Ops on a comment thread this store holds on a granted file.
+    let ops = [
+        (
+            2_i64,
+            "chat.message.append",
+            thread_message(2, "thread-live", "m-pinned").payload,
+        ),
+        (
+            3,
+            "chat.reaction.set",
+            json!({"reactionId":"r","messageId":"m","threadId":"thread-live","emoji":"✅","authorId":"u","authorKind":"human","authorDisplayName":"U","state":"added","atMs":1}),
+        ),
+        (
+            4,
+            "chat.decision.set",
+            json!({"threadId":"thread-live","messageId":"m","state":"open","atMs":1}),
+        ),
+    ];
+    // A refused op leaves the peer's position where it was, so each shape
+    // takes the same seqs.
+    for pinned in &pinned {
+        for (seq, kind, payload) in &ops {
+            let op = envelope("granter", *seq, kind, payload.clone());
+            assert!(
+                matches!(
+                    apply_shared_envelope(&mut engine, pinned, &op, &NoFaults),
+                    Err(SyncError::ShareBoundaryViolation)
+                ),
+                "{kind} must not reach a file through a share of one version",
+            );
+        }
+    }
+    apply_shared_envelope(
+        &mut engine,
+        &live,
+        &thread_message(5, "thread-live", "m-live"),
+        &NoFaults,
+    )
+    .expect("a share of main takes a reply");
+    assert_eq!(message_body(&engine, "m-pinned"), None);
+    assert_eq!(message_body(&engine, "m-live").as_deref(), Some("hello"));
+}
+
 #[test]
 fn share_view_never_carries_the_readers_own_state_or_any_other_chat_kind() {
     let (_scratch, _path, mut engine, boundary) = share_view_chat_fixture();

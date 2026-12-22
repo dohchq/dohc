@@ -7954,7 +7954,7 @@ fn received_work_reference_mappings(
                             boundary.channel_wire_id.is_some() && wire == boundary.channel_wire_id
                         } else if let (Some(grant), Some(object)) = (&boundary.granted, object) {
                             crate::share::object_main_path(conn, workspace_id, &object)?.as_deref()
-                                .is_some_and(|path| crate::share::selected_path_within_grant(path, grant))
+                                .is_some_and(|path| crate::share::file_chat_within_grant(path, grant))
                         } else { false };
                         if admitted { *channel_id = local_channel; }
                         admitted
@@ -7972,7 +7972,7 @@ fn received_work_reference_mappings(
                             boundary.channel_wire_id.is_some() && wire == boundary.channel_wire_id
                         } else if let (Some(grant), Some(object)) = (&boundary.granted, object) {
                             crate::share::object_main_path(conn, workspace_id, &object)?.as_deref()
-                                .is_some_and(|path| crate::share::selected_path_within_grant(path, grant))
+                                .is_some_and(|path| crate::share::file_chat_within_grant(path, grant))
                         } else { false };
                         if admitted { *channel_id = local_channel; }
                         admitted

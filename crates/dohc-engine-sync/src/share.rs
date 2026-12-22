@@ -484,23 +484,28 @@ pub(crate) fn tracked_path_within_grant(path: &str, granted: &ShareGrant) -> boo
     classify_share_path(path) == PathClass::Tracked && path_within_grant(path, granted)
 }
 
-/// Whether `path` is inside a grant that selects PATHS.
+/// Whether `path` is inside a grant that selects PATHS, or the whole workspace.
 ///
-/// Chat and proposed changes both follow PATHS, and only paths. A grant with
-/// no paths is a VERSION share, and `path_within_grant` reads an empty path
-/// list as "every tracked path" — which for chat would admit the live
-/// discussion about every file on main, and for a change would offer an edit
-/// to a file the share never named. A version share is a snapshot; neither the
-/// conversation nor a new edit is in it. The relay refuses both shapes
-/// (`services/sync-relay/src/shareFilter.ts`: `filterFileChatOpForPathShare`
-/// and `filterProposedChangeForShare` each return early on an empty path
-/// list), and this is the recipient's own answer to the same question.
+/// A grant with no paths is a VERSION share, and `path_within_grant` reads an
+/// empty path list as "every tracked path", which would reach files the share
+/// never named. A file's comments (through `file_chat_within_grant`), a
+/// proposed change and a direct write each ask this. The relay's twin is
+/// `namesFiles` (`services/sync-relay/src/shareFilter.ts`).
 pub(crate) fn selected_path_within_grant(path: &str, granted: &ShareGrant) -> bool {
     let selects = match &granted.scope {
         ShareScope::Paths(paths) => !paths.is_empty(),
         ShareScope::Workspace => true,
     };
     selects && tracked_path_within_grant(path, granted)
+}
+
+/// Whether the comments on the file at `path` travel through this grant: a
+/// share of main that selects the path. Comments are about the live files,
+/// so a share of one version, with or without paths, carries none of them.
+/// The relay's twin is `takesFileComments`
+/// (`services/sync-relay/src/shareFilter.ts`).
+pub(crate) fn file_chat_within_grant(path: &str, granted: &ShareGrant) -> bool {
+    granted.version_id.is_none() && selected_path_within_grant(path, granted)
 }
 
 /// The BEFORE-the-transaction half of the ShareView chat boundary, for the one
@@ -555,7 +560,7 @@ fn enforce_share_view_thread_create(
         .ok_or(SyncError::InvalidInput {
             reason: "share-view chat.thread.create must carry a linkedPath string",
         })?;
-    if !selected_path_within_grant(path, granted) {
+    if !file_chat_within_grant(path, granted) {
         return Err(SyncError::ShareBoundaryViolation);
     }
     Ok(())
@@ -634,7 +639,7 @@ fn enforce_share_view_chat_boundary(
             }
             let path = thread_linked_path(tx, &op.workspace_id, thread_id)?
                 .ok_or(SyncError::ShareBoundaryViolation)?;
-            if !selected_path_within_grant(&path, granted) {
+            if !file_chat_within_grant(&path, granted) {
                 return Err(SyncError::ShareBoundaryViolation);
             }
             Ok(())
