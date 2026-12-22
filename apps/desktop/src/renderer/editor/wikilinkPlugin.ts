@@ -25,6 +25,39 @@ export type WikilinkFile = {
   where?: string;
 };
 
+const lookups = new WeakMap<ReadonlyArray<WikilinkFile>, ReadonlyMap<string, WikilinkFile>>();
+
+/** Every name a link can reach a file by. Editors given the same list share
+ *  one lookup, since building it reads every note in the home. */
+export function wikilinkLookup(
+  files: ReadonlyArray<WikilinkFile>,
+): ReadonlyMap<string, WikilinkFile> {
+  const kept = lookups.get(files);
+  if (kept) return kept;
+  const map = new Map<string, WikilinkFile>();
+  const stemCounts = new Map<string, number>();
+  for (const file of files) {
+    const stem = file.path
+      .replace(/\.(md|markdown)$/i, "")
+      .split("/")
+      .pop();
+    if (stem) stemCounts.set(stem, (stemCounts.get(stem) ?? 0) + 1);
+  }
+  for (const file of files) {
+    map.set(file.path, file);
+    const withoutExt = file.path.replace(/\.(md|markdown)$/i, "");
+    map.set(withoutExt, file);
+    const stem = withoutExt.split("/").pop();
+    if (stem && stemCounts.get(stem) === 1 && !map.has(stem)) {
+      map.set(stem, file);
+    }
+  }
+  // The link the picker writes names its file, over any other file's path.
+  for (const file of files) if (file.link) map.set(file.link, file);
+  lookups.set(files, map);
+  return map;
+}
+
 type WikilinkRange = {
   from: number;
   to: number;
