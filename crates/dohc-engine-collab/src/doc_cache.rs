@@ -1,5 +1,5 @@
 //! The writer thread's cache of live Y.Docs. It serves the replay-parity gate's
-//! base on cached local and ordinary-remote append paths, so an append does
+//! base on cached local and remote append paths, so an append does
 //! not pay a full `load_doc_in` reconstruction.
 //!
 //! ## The CACHE-VALID invariant
@@ -15,21 +15,23 @@
 //!
 //! ## Containment
 //!
-//! The cache serves local and ordinary remote parity-gate bases plus read-only
+//! The cache serves local and remote parity-gate bases plus read-only
 //! consumers: settle projection, resync, and final drain projection. Forced
-//! compaction, close, `claim_base`, origination, lineage successor, and the
-//! validation of a deferred update before it is acknowledged always fully
-//! reconstruct. Durable lineage bytes never come from the cache.
+//! compaction, close, `claim_base`, origination, and lineage successor always
+//! fully reconstruct. Durable lineage bytes never come from the cache. An
+//! update that is only being queued is judged on [`QueuedNote`], a separate
+//! copy.
 //! A resident writer cache never changes its frontier, tuple, map or
 //! accounting inside a transaction. On a hit its document does take the
 //! update there, after the row is written, because an update is judged on
 //! the note it changes (`sound_note`) and that note is this document. yrs
 //! cannot undo an apply, so the entry is marked first
 //! ([`WriterDocCache::note_takes_update`]). A marked entry is served to
-//! nobody, and only the step that has verified the append's commit unmarks
-//! it. Every other way out of the transaction leaves an entry that is
-//! removed by the hook that follows, or never served and replaced by the next
-//! install. A transaction cache advances a private copy and is discarded on
+//! nobody but that transaction, which writes a remote update's Markdown from
+//! it ([`RemoteAppendProbe::applied_note`]), and only the step that has
+//! verified the append's commit unmarks it. Every other way out of the
+//! transaction leaves an entry that is removed by the hook that follows, or
+//! never served and replaced by the next install. A transaction cache advances a private copy and is discarded on
 //! rollback. The check-4 scratch applies a gated candidate in place, so the
 //! transaction probe keeps it only after an exact commit and evicts it after
 //! any rollback or post-mutation refusal.
@@ -143,6 +145,116 @@ struct CacheEntry {
 
 type CachedGateArtifacts<'a> = (&'a Ydoc, &'a IntegratedFrontier, Option<&'a Ydoc>);
 
+/// An update acknowledged and waiting to be drained, named by the hash its
+/// stored bytes were read back under.
+pub struct QueuedUpdate {
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The note a drain of everything queued would leave: the lineage as its rows
+/// rebuild it, with its queue applied in the order a drain takes it. The next
+/// update to be acknowledged is judged on this. It is served to no reader and
+/// no durable bytes come from it.
+pub struct QueuedNote {
+    key: DocKey,
+    doc: Ydoc,
+    /// Absent until the first update judged on this note scans it.
+    frontier: Option<IntegratedFrontier>,
+    gate_scratch: Option<Ydoc>,
+    /// The lineage it was built on. `None` keeps it from being used again.
+    tuple: Option<CacheTuple>,
+    /// The hashes of the queued updates `doc` holds, in the order applied.
+    applied: Vec<String>,
+    approx_bytes: usize,
+    last_used: u64,
+}
+
+impl QueuedNote {
+    pub(crate) fn build(
+        conn: &Connection,
+        key: &DocKey,
+        queued: &[QueuedUpdate],
+    ) -> Result<Self, CollabError> {
+        let tx = conn.unchecked_transaction().map_err(map_sql)?;
+        let tuple = CacheTuple::read_current(&tx, key)?;
+        let (doc, replayed_through) =
+            crate::durable::replay_lineage::<CollabError>(&tx, key, &mut || Ok(()))?;
+        for update in queued {
+            // Judged when it was acknowledged.
+            crate::sound_note::apply_unjudged(&doc, &update.bytes)?;
+        }
+        Ok(QueuedNote {
+            key: key.clone(),
+            doc,
+            frontier: None,
+            gate_scratch: None,
+            // Rows that stop short of the head are not the lineage.
+            tuple: tuple.filter(|tuple| tuple.head_update_seq == replayed_through),
+            applied: queued.iter().map(|update| update.sha256.clone()).collect(),
+            approx_bytes: 0,
+            last_used: 0,
+        })
+    }
+
+    fn stands_for(&self, tuple: &CacheTuple, queued: &[QueuedUpdate]) -> bool {
+        self.tuple.as_ref() == Some(tuple)
+            && self.applied.len() == queued.len()
+            && self
+                .applied
+                .iter()
+                .zip(queued)
+                .all(|(applied, update)| *applied == update.sha256)
+    }
+
+    /// Judge `bytes` as the drain will, by applying it. Whether the note may
+    /// be used again: after a refusal it holds the update all the same, so
+    /// the caller drops it.
+    pub(crate) fn take_update(&mut self, bytes: &[u8]) -> Result<bool, CollabError> {
+        let mut validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
+            &self.doc,
+            self.frontier.as_ref(),
+            self.gate_scratch.as_ref(),
+            &mut false,
+            bytes,
+        )?;
+        if let Some(rebuilt) = validation.rebuilt_scratch.take() {
+            self.gate_scratch = Some(rebuilt);
+        }
+        if let Some(scratch) = &self.gate_scratch {
+            scratch.check_format_two_roots()?;
+        }
+        let mut candidate = validation.candidate;
+        candidate.stored(crate::sound_note::apply(&self.doc, bytes)?);
+        if let Some(rebuilt) = validation.rebuilt_frontier.take() {
+            // Built from this note just now. Later updates are charged as they
+            // are taken.
+            self.approx_bytes = 2 * approx_doc_bytes(&self.doc)
+                + rebuilt.approx_bytes()
+                + self.applied.iter().map(String::len).sum::<usize>();
+            self.frontier = Some(rebuilt);
+        } else {
+            self.approx_bytes += 2 * bytes.len();
+        }
+        let sha256 = crate::hex_sha256(bytes);
+        self.approx_bytes += sha256.len();
+        self.applied.push(sha256);
+        let frontier = self.frontier.as_mut().expect("the gate scanned the note");
+        let before = frontier.approx_bytes();
+        match frontier.advance(candidate, &self.doc) {
+            Ok(true) => {}
+            Ok(false) => self.gate_scratch = None,
+            // The update is good. Only the note cannot be used again.
+            Err(_) => return Ok(false),
+        }
+        self.approx_bytes = self
+            .approx_bytes
+            .saturating_sub(before)
+            .saturating_add(frontier.approx_bytes());
+        Ok(self.tuple.is_some())
+    }
+}
+
 struct CacheInstall {
     doc: Ydoc,
     frontier: IntegratedFrontier,
@@ -222,7 +334,7 @@ pub(crate) enum GateBaseSource {
     },
 }
 
-/// Proof carried from an ordinary remote admission transaction to post-commit
+/// Proof carried from a remote admission transaction to post-commit
 /// cache maintenance. The gate records the note it read and the sync caller
 /// captures the transaction's final replay tuple after projection.
 #[derive(Default)]
@@ -250,19 +362,45 @@ impl RemoteAppendProbe {
             CacheTuple::read_current(conn, key).ok().flatten(),
         ));
     }
+
+    /// The note as the admission left it, to write its Markdown from in the
+    /// same transaction. `None` when only a load can answer. It can hold an
+    /// update the transaction still rolls back, so nothing outside that
+    /// transaction may read it.
+    #[doc(hidden)]
+    pub fn applied_note<'a>(
+        &'a self,
+        conn: &Connection,
+        cache: &'a WriterDocCache,
+        key: &DocKey,
+    ) -> Result<Option<&'a Ydoc>, CollabError> {
+        let note = match self.served.as_ref().map(|served| &served.source) {
+            Some(GateBaseSource::Hit) => cache.entries.get(key).map(|entry| &entry.doc),
+            Some(GateBaseSource::Rebuilt { doc, .. }) => Some(doc),
+            // Nothing was appended, or the note was judged on a load.
+            None => return cache.doc_for_consumer(conn, key),
+        };
+        #[cfg(any(test, debug_assertions))]
+        if let Some(note) = note {
+            let loaded = crate::durable::load_doc_in(conn, key)?;
+            assert!(
+                crate::replay_parity::structurally_equal_v2(&loaded, note)?,
+                "the note an update was applied to diverges from its rows for {key:?}"
+            );
+        }
+        Ok(note)
+    }
 }
 
 /// The final replay coordinates observed after all in-transaction append work.
 /// Only a normally committed outcome may consume this token.
 struct CacheCommitToken(Option<CacheTuple>);
 
-/// How a committed update reaches a resident note.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NoteAdvance {
-    /// A hit arm applied it inside the transaction and marked the entry.
-    AppliedInTransaction,
-    /// The transaction ran on a note of its own. Apply it now.
-    ApplyNow,
+/// What an eviction can drop.
+enum Resident {
+    Entry,
+    OwnerDraft,
+    QueuedNote,
 }
 
 enum GateScratchAdvance {
@@ -270,8 +408,6 @@ enum GateScratchAdvance {
     AlreadyApplied,
     /// A cold check-4 replay produced the exact post-candidate scratch.
     Replace(Ydoc),
-    /// A deferred gate stayed cold; advance any resident companion now.
-    ApplyAfterCommit,
 }
 
 /// The single-writer-thread cache. `!Send` on purpose (it caches `Ydoc`s); it
@@ -281,6 +417,9 @@ pub struct WriterDocCache {
     pub reader_resolver: Option<std::sync::Arc<crate::reader_resolver::ReaderResolver>>,
     entries: HashMap<DocKey, CacheEntry>,
     owner_drafts: HashMap<DocKey, crate::owner_outbox::draft::CachedOwnerDraft>,
+    /// The note the next update to be queued is judged on, for the one note
+    /// last queued to.
+    queued_note: Option<QueuedNote>,
     /// Not cached state: rows cannot be rebuilt from the store, so neither
     /// eviction nor [`Self::clear`] drops them.
     owner_layers: HashMap<DocKey, crate::owner_outbox::draft::OwnerLayer>,
@@ -369,6 +508,7 @@ impl WriterDocCache {
         mut draft: crate::owner_outbox::draft::CachedOwnerDraft,
     ) {
         self.entries.remove(&key);
+        self.drop_queued_note(&key);
         self.tick.set(self.tick.get() + 1);
         draft.last_used = self.tick.get();
         self.owner_drafts.insert(key, draft);
@@ -402,13 +542,67 @@ impl WriterDocCache {
         }
     }
 
+    /// The kept note for `key` with exactly `queued` applied in that order, if
+    /// the lineage is still the one it was built on. It leaves the cache
+    /// either way: the update it takes next may never be queued.
+    pub(crate) fn take_queued_note(
+        &mut self,
+        conn: &Connection,
+        key: &DocKey,
+        queued: &[QueuedUpdate],
+    ) -> Result<Option<QueuedNote>, CollabError> {
+        let Some(held) = self.queued_note.take_if(|held| held.key == *key) else {
+            return Ok(None);
+        };
+        let Some(tuple) = CacheTuple::read_current(conn, key)? else {
+            return Ok(None);
+        };
+        if !held.stands_for(&tuple, queued) {
+            return Ok(None);
+        }
+        // As a cache hit does, prove it against a rebuild in every test and
+        // debug build.
+        #[cfg(any(test, debug_assertions))]
+        {
+            let fresh = QueuedNote::build(conn, key, queued)?;
+            assert!(
+                crate::replay_parity::structurally_equal_v2(&fresh.doc, &held.doc)?,
+                "the kept queued note diverges from its rows and queue for {key:?}"
+            );
+            if let Some(frontier) = &held.frontier {
+                frontier.assert_matches_doc(&held.doc)?;
+            }
+        }
+        self.hits.set(self.hits.get() + 1);
+        Ok(Some(held))
+    }
+
+    /// Keep the note an update was just judged on, now that the update is
+    /// queued.
+    pub fn keep_queued_note(&mut self, mut note: QueuedNote) {
+        if note.approx_bytes > self.max_total_bytes() {
+            // Keeping it would only push every other note out first.
+            self.queued_note = None;
+            return;
+        }
+        self.tick.set(self.tick.get() + 1);
+        note.last_used = self.tick.get();
+        self.queued_note = Some(note);
+        self.evict_to_budget();
+    }
+
+    /// Its lineage moved on, so it can never be used again.
+    fn drop_queued_note(&mut self, key: &DocKey) {
+        self.queued_note.take_if(|held| held.key == *key);
+    }
+
     fn touch(&self, entry: &CacheEntry) {
         self.tick.set(self.tick.get() + 1);
         entry.last_used.set(self.tick.get());
     }
 
     /// Tuple-validated base plus both parity companions for cached local and
-    /// ordinary-remote appends. Deferred remote paths remain cold.
+    /// remote appends.
     pub(crate) fn base_frontier_and_scratch_for_gate(
         &self,
         conn: &Connection,
@@ -463,7 +657,7 @@ impl WriterDocCache {
         self.drop_unverified(key, probe.note_applied, probe.scratch_mutated);
     }
 
-    /// An ordinary-remote transaction failed or rolled back after the
+    /// A remote transaction failed or rolled back after the
     /// resident note or check-4 scratch applied the candidate.
     #[doc(hidden)]
     pub fn finish_remote_gate_error(&mut self, key: &DocKey, probe: &RemoteAppendProbe) {
@@ -544,66 +738,7 @@ impl WriterDocCache {
         Ok(Some(entry))
     }
 
-    /// Advance a resident entry after a deferred remote delta committed.
-    ///
-    /// This does not serve the deferred replay gate, which remains cold under
-    /// It only keeps the already-validated cached document aligned so
-    /// the drain's final read-only projection can reuse it. The post-commit
-    /// marker tuple must prove that exactly this one row advanced the lineage;
-    /// a fold, reset, crash-after-commit, or any surprising side effect evicts.
-    pub(crate) fn finish_deferred_remote_append(
-        &mut self,
-        store: &EngineStore,
-        key: &DocKey,
-        outcome: &TxnOutcome<crate::replication::ReplicationApplyOutcome>,
-        update: &[u8],
-        candidate: Option<IntegratedFrontierDelta>,
-    ) {
-        use crate::replication::ReplicationApplyOutcome;
-
-        // The deferred append ran on a note of its own, so it verifies nothing
-        // about an update this entry's note took and never saw committed.
-        if self.holds_unverified(key) {
-            self.remove(key);
-            return;
-        }
-        match outcome {
-            TxnOutcome::Committed(ReplicationApplyOutcome::Deduped { .. }) => {}
-            TxnOutcome::Committed(ReplicationApplyOutcome::Applied { seq, .. }) => {
-                let Some(candidate) = candidate else {
-                    self.remove(key);
-                    return;
-                };
-                let Some(observed) = self.entries.get(key).map(|entry| entry.tuple.clone()) else {
-                    return;
-                };
-                let current = store
-                    .read_with(|conn| CacheTuple::read_current(conn, key))
-                    .ok()
-                    .flatten();
-                let update_sha = crate::hex_sha256(update);
-                let mut expected = observed.clone();
-                expected.head_update_seq = *seq;
-                expected.head_row_sha = Some(update_sha);
-                if *seq == observed.head_update_seq + 1 && current.as_ref() == Some(&expected) {
-                    self.advance_committed(
-                        key,
-                        update,
-                        candidate,
-                        expected,
-                        GateScratchAdvance::ApplyAfterCommit,
-                        NoteAdvance::ApplyNow,
-                    );
-                } else {
-                    self.remove(key);
-                }
-            }
-            TxnOutcome::Crashed { committed: true } => self.remove(key),
-            TxnOutcome::Crashed { committed: false } => {}
-        }
-    }
-
-    /// Advance or install the entry after an ordinary remote append and its
+    /// Advance or install the entry after a remote append and its
     /// admission transaction committed. The final tuple proves that the
     /// transaction changed the replay path by exactly the gated candidate.
     /// This includes a retained mutation whose projection was refused.
@@ -651,14 +786,9 @@ impl WriterDocCache {
             }
         };
         match served.source {
-            GateBaseSource::Hit => self.advance_committed(
-                key,
-                update,
-                candidate,
-                fresh,
-                scratch_advance,
-                NoteAdvance::AppliedInTransaction,
-            ),
+            GateBaseSource::Hit => {
+                self.advance_committed(key, update, candidate, fresh, scratch_advance)
+            }
             GateBaseSource::Rebuilt { doc, frontier } => {
                 let GateScratchAdvance::Replace(scratch) = scratch_advance else {
                     self.remove(key);
@@ -738,14 +868,9 @@ impl WriterDocCache {
                     }
                 };
                 match served.source {
-                    GateBaseSource::Hit => self.advance_committed(
-                        key,
-                        update,
-                        candidate,
-                        fresh,
-                        scratch_advance,
-                        NoteAdvance::AppliedInTransaction,
-                    ),
+                    GateBaseSource::Hit => {
+                        self.advance_committed(key, update, candidate, fresh, scratch_advance)
+                    }
                     GateBaseSource::Rebuilt { doc, frontier } => {
                         let GateScratchAdvance::Replace(scratch) = scratch_advance else {
                             self.remove(key);
@@ -785,25 +910,22 @@ impl WriterDocCache {
         candidate: IntegratedFrontierDelta,
         tuple: CacheTuple,
         scratch_advance: GateScratchAdvance,
-        note: NoteAdvance,
     ) {
+        self.drop_queued_note(key);
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
-        let unverified = entry.unverified.get();
-        let note_holds_the_commit = match note {
-            // The hit arm marked the entry and applied these bytes to it.
-            NoteAdvance::AppliedInTransaction => unverified,
-            // A marked note holds bytes that never committed. The gate
-            // admitted these bytes, so an apply failure also means the note
-            // cannot be trusted.
-            NoteAdvance::ApplyNow => !unverified && entry.doc.apply(applied).is_ok(),
-        };
-        if !note_holds_the_commit {
+        // The hit arm marked the entry and applied these bytes to its note.
+        if !entry.unverified.get() {
             self.remove(key);
             return;
         }
-        let (previous_frontier_bytes, frontier_bytes) = entry.frontier.fold(candidate);
+        let previous_frontier_bytes = entry.frontier.approx_bytes();
+        let Ok(folded) = entry.frontier.advance(candidate, &entry.doc) else {
+            self.remove(key);
+            return;
+        };
+        let frontier_bytes = entry.frontier.approx_bytes();
         entry.tuple = tuple;
         entry.approx_bytes = entry
             .approx_bytes
@@ -830,26 +952,13 @@ impl WriterDocCache {
                 entry.gate_scratch = Some(replacement);
                 true
             }
-            GateScratchAdvance::ApplyAfterCommit => {
-                if let Some(scratch) = entry.gate_scratch.as_mut() {
-                    if scratch.doc.apply(applied).is_err() {
-                        let discarded = entry
-                            .gate_scratch
-                            .take()
-                            .expect("the failed resident scratch still exists");
-                        entry.approx_bytes =
-                            entry.approx_bytes.saturating_sub(discarded.approx_bytes);
-                    } else {
-                        scratch.approx_bytes = scratch.approx_bytes.saturating_add(applied.len());
-                        entry.approx_bytes = entry.approx_bytes.saturating_add(applied.len());
-                    }
-                }
-                true
-            }
         };
         if !scratch_valid {
             self.remove(key);
             return;
+        }
+        if !folded {
+            self.evict_gate_scratch(key);
         }
         self.advances += 1;
         let entry = &self.entries[key];
@@ -863,14 +972,20 @@ impl WriterDocCache {
     /// transaction, which took the committed candidate there, and the
     /// frontier of the note as it stood before, advanced with that candidate.
     fn install_committed(&mut self, key: &DocKey, install: CacheInstall, tuple: CacheTuple) {
+        self.drop_queued_note(key);
         let CacheInstall {
             doc,
             mut frontier,
             gate_scratch,
             candidate,
         } = install;
-        frontier.fold(candidate);
-        let gate_scratch = gate_scratch.map(PersistentGateScratch::new);
+        let Ok(folded) = frontier.advance(candidate, &doc) else {
+            self.remove(key);
+            return;
+        };
+        let gate_scratch = gate_scratch
+            .filter(|_| folded)
+            .map(PersistentGateScratch::new);
         let approx_bytes = approx_doc_bytes(&doc)
             .saturating_add(frontier.approx_bytes())
             .saturating_add(
@@ -984,6 +1099,7 @@ impl WriterDocCache {
         if self.owner_drafts.remove(key).is_some() {
             self.removes += 1;
         }
+        self.drop_queued_note(key);
     }
 
     fn evict_gate_scratch(&mut self, key: &DocKey) {
@@ -1000,6 +1116,7 @@ impl WriterDocCache {
         self.removes += (self.entries.len() + self.owner_drafts.len()) as u64;
         self.entries.clear();
         self.owner_drafts.clear();
+        self.queued_note = None;
     }
 
     /// Mark `key` as an open live session: its entry is evicted last.
@@ -1174,33 +1291,41 @@ impl WriterDocCache {
             .values()
             .map(|entry| entry.approx_bytes)
             .chain(self.owner_drafts.values().map(|entry| entry.approx_bytes))
+            .chain(self.queued_note.iter().map(|note| note.approx_bytes))
             .sum()
+    }
+
+    fn resident(&self) -> usize {
+        self.entries.len() + self.owner_drafts.len() + usize::from(self.queued_note.is_some())
     }
 
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
     /// entries evict last, but the caps hold absolutely.
     fn evict_to_budget(&mut self) {
-        while self.entries.len() + self.owner_drafts.len() > self.max_entries()
-            || self.total_bytes() > self.max_total_bytes()
-        {
+        while self.resident() > self.max_entries() || self.total_bytes() > self.max_total_bytes() {
             let victim = self
                 .entries
                 .iter()
-                .map(|(key, entry)| (key, entry.last_used.get(), false))
+                .map(|(key, entry)| (key, entry.last_used.get(), Resident::Entry))
                 .chain(
                     self.owner_drafts
                         .iter()
-                        .map(|(key, entry)| (key, entry.last_used, true)),
+                        .map(|(key, entry)| (key, entry.last_used, Resident::OwnerDraft)),
+                )
+                .chain(
+                    self.queued_note
+                        .iter()
+                        .map(|note| (&note.key, note.last_used, Resident::QueuedNote)),
                 )
                 .min_by_key(|(key, tick, _)| (self.pinned.contains(*key), *tick))
-                .map(|(key, _, owner)| (key.clone(), owner));
-            let Some((victim, owner)) = victim else {
+                .map(|(key, _, kind)| (key.clone(), kind));
+            let Some((victim, kind)) = victim else {
                 return;
             };
-            if owner {
-                self.owner_drafts.remove(&victim);
-            } else {
-                self.entries.remove(&victim);
+            match kind {
+                Resident::Entry => drop(self.entries.remove(&victim)),
+                Resident::OwnerDraft => drop(self.owner_drafts.remove(&victim)),
+                Resident::QueuedNote => self.queued_note = None,
             }
             self.removes += 1;
         }

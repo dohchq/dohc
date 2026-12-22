@@ -615,7 +615,7 @@ fn an_entry_whose_note_took_an_update_no_commit_verified_is_served_to_nobody() {
 }
 
 #[test]
-fn a_deferred_append_drops_an_entry_whose_note_took_an_update_no_commit_verified() {
+fn a_deferred_append_replaces_an_entry_whose_note_took_an_update_no_commit_verified() {
     let (mut ts, key) =
         entry_whose_note_took_an_unverified_update("unverified-deferred", Regime::Replicated);
     let remote = dohc_engine_collab::RemoteUpdate {
@@ -635,10 +635,229 @@ fn a_deferred_append_drops_an_entry_whose_note_took_an_update_no_commit_verified
     )
     .expect("the deferred append");
     assert!(matches!(applied.outcome, TxnOutcome::Committed(_)));
-    assert!(
-        !ts.cache.contains_for_test(&key),
-        "a commit that never saw the note's extra letter advanced its entry"
+    let stored = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert!(!stored.doc.plaintext_string().contains('b'));
+    assert_eq!(
+        ts.cache
+            .doc_full_state_for_test(&key)
+            .map(|state| reads(&state)),
+        Some(reads(&stored.doc.encode_full_state())),
+        "a commit that never saw the note's extra letter kept it"
     );
+}
+
+/// `updates` appended with the cache kept, and with every append reading the
+/// note from its rows: the answers and the notes are the same.
+fn assert_kept_facts_answer_as_the_rows_do(tag: &str, updates: &[Vec<u8>]) {
+    let (mut kept, key) = setup(&format!("{tag}-kept"), Regime::Replicated);
+    let (mut each, _) = setup(&format!("{tag}-each"), Regime::Replicated);
+    for (at, update) in updates.iter().enumerate() {
+        each.cache.clear();
+        for local in [true, false] {
+            // The local path and the drain's take turns with the same bytes:
+            // the second finds the row already there, or is refused alike.
+            let remote = dohc_engine_collab::RemoteUpdate {
+                origin_id: "peer".into(),
+                origin_seq: at as i64,
+                bytes: update.clone(),
+            };
+            let offer = |ts: &mut TempStore| {
+                if local == (at % 2 == 0) {
+                    format!("{:?}", append(ts, &key, update))
+                } else {
+                    let answer = dohc_engine_collab::apply_remote_update(
+                        &mut ts.store,
+                        &mut ts.cache,
+                        &key,
+                        &remote,
+                        None,
+                        None,
+                        &NoFaults,
+                        3_000,
+                    );
+                    format!("{answer:?}")
+                }
+            };
+            let (kept, each) = (offer(&mut kept), offer(&mut each));
+            assert_eq!(kept, each, "{tag}: update {at}");
+        }
+    }
+    let note = |ts: &TempStore| {
+        load_persisted(&ts.store, &key)
+            .expect("load")
+            .expect("note")
+            .doc
+    };
+    assert_eq!(
+        reads(&note(&kept).encode_full_state()),
+        reads(&note(&each).encode_full_state()),
+        "{tag}"
+    );
+}
+
+/// Storing an update can delete more than its bytes name: a letter placed
+/// after a collected one is collected too. What the cache knows about the
+/// note has to follow, or it answers the next update from a letter that is
+/// no longer there.
+#[test]
+fn an_update_that_deletes_more_than_it_names_leaves_no_stale_facts() {
+    assert_kept_facts_answer_as_the_rows_do(
+        "collected-neighbour",
+        &[
+            collected(1, 0, 1),
+            text_after(2, 0, (1, 0), "x"),
+            text_at(2, 0, "y"),
+            text_at(3, 0, "z"),
+        ],
+    );
+    assert_kept_facts_answer_as_the_rows_do(
+        "collected-over-text",
+        &[
+            text_at(1, 0, "a"),
+            collected(2, 0, 1),
+            text_after(1, 1, (2, 0), "b"),
+            text_at(1, 1, "c"),
+            text_at(3, 0, "z"),
+        ],
+    );
+}
+
+/// The same when an update names what storing it deletes, or when what it
+/// brings was waiting: yrs then keeps something else than the bytes say.
+#[test]
+fn an_update_that_meets_collected_or_waiting_content_leaves_no_stale_facts() {
+    let deleting = |mut update: Vec<u8>, client: u8, clock: u8| {
+        update.pop();
+        update.extend_from_slice(&[1, client, 1, clock, 1]);
+        update
+    };
+    assert_kept_facts_answer_as_the_rows_do(
+        "named-collected-neighbour",
+        &[
+            collected(1, 0, 1),
+            deleting(text_after(2, 0, (1, 0), "x"), 2, 0),
+            text_at(2, 0, "y"),
+            text_at(3, 0, "z"),
+        ],
+    );
+    let mut letter_and_what_waited = vec![2, 1, 2, 0, 0x84, 1, 0, 1, b'x', 1, 1, 0, 0x04, 1, 9];
+    letter_and_what_waited.extend_from_slice(b"plainText");
+    letter_and_what_waited.extend_from_slice(&[1, b'a', 1, 2, 1, 0, 1]);
+    assert_kept_facts_answer_as_the_rows_do(
+        "waiting-deletion",
+        &[
+            vec![1, 1, 2, 0, 0x81, 1, 0, 1, 1, 2, 1, 0, 1],
+            letter_and_what_waited,
+            text_at(2, 0, "y"),
+            text_at(3, 0, "z"),
+        ],
+    );
+    assert_kept_facts_answer_as_the_rows_do(
+        "waiting-collected-content",
+        &[
+            vec![1, 1, 2, 0, 0x81, 1, 0, 1, 0],
+            text_at(3, 0, "z"),
+            text_at(1, 0, "a"),
+            text_at(3, 1, "y"),
+        ],
+    );
+    assert_kept_facts_answer_as_the_rows_do(
+        "waiting-letter-collected",
+        &[
+            text_after(2, 0, (1, 0), "x"),
+            collected(2, 0, 1),
+            text_at(1, 0, "a"),
+            text_at(2, 0, "y"),
+            text_at(3, 0, "z"),
+        ],
+    );
+}
+
+/// Updates no editor writes, but any device could send: collected and deleted
+/// blocks, neighbours that are missing, known clocks again, sometimes with
+/// other letters. Each client cuts its clocks into the same blocks every time.
+fn random_updates(seed: u64) -> Vec<Vec<u8>> {
+    let mut state = seed;
+    let mut below = |limit: u8| {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = state;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((mixed ^ (mixed >> 31)) % u64::from(limit)) as u8
+    };
+    let blocks: Vec<Vec<(u8, u8)>> = (0..4)
+        .map(|_| {
+            let mut clock = 0;
+            (0..26)
+                .map(|_| {
+                    let block = (clock, 1 + below(2));
+                    clock += block.1;
+                    block
+                })
+                .collect()
+        })
+        .collect();
+    let mut next = [0_u8; 4];
+    (0..12)
+        .map(|_| {
+            let first = 1 + below(3);
+            let clients = if below(3) == 0 && first > 1 {
+                vec![first, first - 1]
+            } else {
+                vec![first]
+            };
+            let mut update = vec![clients.len() as u8];
+            for client in clients {
+                let at = usize::from(client);
+                let block = match below(5) {
+                    0 => below(next[at] + 1),
+                    1 => next[at] + 1,
+                    _ => next[at],
+                };
+                next[at] = next[at].max(block + 1);
+                let (clock, len) = blocks[at][usize::from(block)];
+                update.extend_from_slice(&[1, client, clock]);
+                let content = match below(6) {
+                    0 => {
+                        update.extend_from_slice(&[0, len]);
+                        continue;
+                    }
+                    1 => 0x01,
+                    _ => 0x04,
+                };
+                let (left, right) = (below(2) == 0, below(4) == 0);
+                update.push(content | if left { 0x80 } else { 0 } | if right { 0x40 } else { 0 });
+                for _ in 0..u8::from(left) + u8::from(right) {
+                    update.extend_from_slice(&[1 + below(3), below(4)]);
+                }
+                if !left && !right {
+                    update.extend_from_slice(&[1, 9]);
+                    update.extend_from_slice(b"plainText");
+                }
+                update.push(len);
+                if content == 0x04 {
+                    let other = u8::from(below(12) == 0);
+                    update.extend((0..len).map(|unit| b'a' + (clock + unit) % 25 + other));
+                }
+            }
+            if below(2) == 0 {
+                update.extend_from_slice(&[1, 1 + below(3), 1, below(4), 1 + below(2)]);
+            } else {
+                update.push(0);
+            }
+            update
+        })
+        .collect()
+}
+
+#[test]
+fn random_updates_no_editor_writes_are_answered_as_the_rows_do() {
+    let seeds = std::env::var("DOHC_CACHE_SEEDS").map_or(40, |seeds| seeds.parse().expect("seeds"));
+    for seed in 0..seeds {
+        assert_kept_facts_answer_as_the_rows_do(&format!("random-{seed}"), &random_updates(seed));
+    }
 }
 
 #[test]

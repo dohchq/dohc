@@ -6,9 +6,8 @@ use dohc_engine_collab::live_update_application::{
 };
 use dohc_engine_collab::{
     CollabError, CompactOutcome, ContentKind, DocKey, LOGGED_SUCCESSORS, RemoteAppendProbe,
-    RemoteUpdate, ReplicationApplyOutcome, WriterDocCache,
-    apply_remote_update_in_transaction_with_projection, apply_remote_update_with_guard,
-    maybe_compact,
+    RemoteUpdate, ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
+    apply_remote_update_with_guard, maybe_compact,
 };
 use dohc_engine_domain::{
     ConflictFileState, DomainError, WriteText, enqueue_write, select_snapshot_by_path_in_tx,
@@ -8368,7 +8367,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         // only become invalid after they apply, and the drain will apply
         // them first. Anything the drain would reject becomes a refusal, not a
         // deferred update.
-        let queued: Vec<Vec<u8>> = {
+        let queued: Vec<dohc_engine_collab::QueuedUpdate> = {
             let mut queued = Vec::new();
             let rows: Vec<(String, String)> = store.read_with(|conn| {
                 let mut stmt = conn
@@ -8410,7 +8409,10 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 let queued_bytes = store
                     .get_binary_blob(&queued_payload.update_blob_sha256)?
                     .ok_or(SyncError::BlobInvalid)?;
-                queued.push(queued_bytes);
+                queued.push(dohc_engine_collab::QueuedUpdate {
+                    sha256: queued_payload.update_blob_sha256,
+                    bytes: queued_bytes,
+                });
             }
             queued
         };
@@ -8418,7 +8420,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             .map_err(map_collab_hard_error)?
             .and_then(|marker| marker.lineage_claim_id);
         let validation = if active_claim.as_deref() == Some(payload.lineage_claim_id.as_str()) {
-            dohc_engine_collab::validate_remote_update(store, &key, &queued, &bytes)
+            dohc_engine_collab::validate_remote_update(store, cache, &key, &queued, &bytes)
         } else {
             // A foreign queued lineage is validated only against its own
             // relay-ordered prefix. Replaying it on the active winner even in
@@ -8426,14 +8428,14 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             // or reject its later deltas.
             let scratch = dohc_engine_collab::Ydoc::wire();
             let mut validation = Ok(());
-            for queued_bytes in &queued {
+            for queued in &queued {
                 if let Err(error) =
-                    dohc_engine_collab::validate_replay_parity(&scratch, queued_bytes)
+                    dohc_engine_collab::validate_replay_parity(&scratch, &queued.bytes)
                 {
                     validation = Err(error);
                     break;
                 }
-                if let Err(error) = scratch.apply(queued_bytes) {
+                if let Err(error) = scratch.apply(&queued.bytes) {
                     validation = Err(error);
                     break;
                 }
@@ -8442,16 +8444,22 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             validation
                 .and_then(|()| dohc_engine_collab::validate_replay_parity(&scratch, &bytes))
                 .and_then(|()| dohc_engine_collab::apply_keeping_note_sound(&scratch, &bytes))
+                .map(|()| None)
         };
-        if let Err(error) = validation {
-            return match map_collab_payload_error(
-                error,
-                "ydoc.update bytes fail durable validation",
-            ) {
-                SyncError::InvalidInput { reason } => refuse_ydoc(store, envelope, faults, reason),
-                hard => Err(hard),
-            };
-        }
+        let queued_note = match validation {
+            Ok(queued_note) => queued_note,
+            Err(error) => {
+                return match map_collab_payload_error(
+                    error,
+                    "ydoc.update bytes fail durable validation",
+                ) {
+                    SyncError::InvalidInput { reason } => {
+                        refuse_ydoc(store, envelope, faults, reason)
+                    }
+                    hard => Err(hard),
+                };
+            }
+        };
         // A deferred coordinate is ACKED — it must be drainable later, which
         // the close/open drains only do for replicated markers. A live lease
         // over a local-only lineage is a transient local-state race. It stays
@@ -8464,7 +8472,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             });
         }
         let deferred_key = key.clone();
-        return crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
+        let outcome = crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
             // Record which coordinate is pending in the same transaction as
             // the ack: drains replay exactly these rows, never the whole
             // imported history (which after compaction would re-append
@@ -8484,7 +8492,13 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 lineage_replacement: None,
                 record_facts: Vec::new(),
             })
-        });
+        })?;
+        // Only an update that joined the queue belongs in the note kept for
+        // the next one. Every other way out drops it.
+        if let (ApplyDisposition::Applied(_), Some(queued_note)) = (&outcome.primary, queued_note) {
+            cache.keep_queued_note(queued_note);
+        }
+        return Ok(outcome);
     }
     // Base bootstrap: a fresh replica's first op for a replicated doc is the
     // base full-state — apply_remote_update requires an existing marker, so
@@ -8758,9 +8772,8 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         outcome.refusals.extend(drain.refusals);
         return Ok(outcome);
     }
-    // Only the marker is read before admission. Candidate integration and its
-    // projection doc are produced by the replay gate inside the transaction,
-    // so neither a cold doc nor the writer cache is mutated before commit.
+    // Only the marker is read before admission. The update is judged, and
+    // applied to the note, inside the transaction.
     {
         let Some(marker) =
             dohc_engine_collab::read_marker(store, &key).map_err(map_collab_hard_error)?
@@ -8976,7 +8989,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     path: &payload.path,
                 },
             )?;
-            let projected = apply_remote_update_in_transaction_with_projection(
+            let admitted = admit_remote_update_in(
                 tx,
                 gate_cache,
                 &mut cache_probe,
@@ -8987,15 +9000,27 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 op.recorded_at_ms,
             )
             .map_err(|error| map_collab_payload_error(error, "ydoc.update could not be applied"))?;
-            let applied = projected.outcome;
-            let provisional_author = projected.introduced_unattributed;
-            let update_kind = projected.content_kind;
-            record_facts = projected.record_facts;
+            let applied = admitted.outcome;
+            let provisional_author = admitted.introduced_unattributed;
+            let update_kind = admitted.content_kind;
+            record_facts = admitted.record_facts;
+            let loaded;
+            let note = match cache_probe
+                .applied_note(tx, gate_cache, &key)
+                .map_err(map_collab_hard_error)?
+            {
+                Some(note) => note,
+                None => {
+                    loaded =
+                        dohc_engine_collab::load_doc_in(tx, &key).map_err(map_collab_hard_error)?;
+                    &loaded
+                }
+            };
             // An out-of-order cross-origin update parks durably with missing
             // dependencies; a projection taken now would omit the pending remote
             // content and materialize an incomplete view. Skip — the envelope
             // that completes the dependency projects the full doc.
-            let mutation = if projected.doc.has_pending_dependencies() {
+            let mutation = if note.has_pending_dependencies() {
                 crate::apply::MutationOutcome::Applied(applied)
             } else {
                 tx.execute_batch("SAVEPOINT dohc_ydoc_projection")
@@ -9006,7 +9031,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     tx,
                     &key,
                     &update_path,
-                    &projected.doc,
+                    note,
                     update_kind,
                     &op.origin_id,
                     op.origin_seq,

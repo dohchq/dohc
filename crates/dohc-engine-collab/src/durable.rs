@@ -21,7 +21,9 @@ use dohc_engine_storage::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
-use crate::doc_cache::{GateBaseProbe, GateBaseSource, ServedGateBase, WriterDocCache};
+use crate::doc_cache::{
+    GateBaseProbe, GateBaseSource, QueuedNote, QueuedUpdate, ServedGateBase, WriterDocCache,
+};
 use crate::error::CollabError;
 use crate::limits::{DEFAULT_COMPACTION_THRESHOLD, MAX_YDOC_UPDATE_BYTES};
 use crate::replay_parity::validate_replay_parity_with_scratch;
@@ -1015,8 +1017,12 @@ fn append_local_update(
 /// A note the gate read, after the update it admitted was written as the row
 /// at `seq` and applied to it.
 pub(crate) enum AppendedNote {
-    /// The note with the update applied: what a load now reads.
-    Held(Ydoc),
+    /// The note with the update applied: what a load now reads. With it,
+    /// what storing the update did.
+    Held {
+        note: Ydoc,
+        stored: crate::sound_note::Stored,
+    },
     /// The note's replay had read a snapshot or row at or past the new row,
     /// so the note with the update applied is not what a load reads. The
     /// update was judged on a load instead.
@@ -1074,8 +1080,8 @@ pub(crate) fn note_after_append(
     update: &[u8],
 ) -> Result<AppendedNote, CollabError> {
     if replayed_through < seq {
-        crate::sound_note::apply(&note, update)?;
-        return Ok(AppendedNote::Held(note));
+        let stored = crate::sound_note::apply(&note, update)?;
+        return Ok(AppendedNote::Held { note, stored });
     }
     let before = crate::sound_note::Before::read(&note, update)?;
     before.still_holds(&load_doc_in(conn, key)?)?;
@@ -1150,7 +1156,6 @@ fn append_local_update_cached(
                 local_edit,
                 now_ms,
             )?;
-            probe.candidate = Some(validation.candidate);
             probe.rebuilt_scratch = validation.rebuilt_scratch;
             probe.served = Some(ServedGateBase {
                 source: GateBaseSource::Hit,
@@ -1161,7 +1166,9 @@ fn append_local_update_cached(
             // cache serves it to nobody.
             cache.note_takes_update(key);
             probe.note_applied = true;
-            crate::sound_note::apply(base, update)?;
+            let mut candidate = validation.candidate;
+            candidate.stored(crate::sound_note::apply(base, update)?);
+            probe.candidate = Some(candidate);
             (seq, record_facts)
         }
         None => {
@@ -1192,14 +1199,16 @@ fn append_local_update_cached(
                 local_edit,
                 now_ms,
             )?;
-            probe.candidate = Some(validation.candidate);
             probe.rebuilt_scratch = validation.rebuilt_scratch;
             // A note judged on a reload is not installed: nothing is served,
             // and the commit hook removes what the cache holds for the key.
             // (`finish_local_append`.)
-            if let AppendedNote::Held(doc) =
+            if let AppendedNote::Held { note: doc, stored } =
                 note_after_append(conn, key, base, replayed_through, seq, update)?
             {
+                let mut candidate = validation.candidate;
+                candidate.stored(stored);
+                probe.candidate = Some(candidate);
                 probe.served = Some(ServedGateBase {
                     source: GateBaseSource::Rebuilt {
                         doc,
@@ -2957,7 +2966,7 @@ pub(crate) fn record_merged_update_reading_in_tx(
     let (_, appended) = record_merged_update_keeping_base_in_tx(
         tx, key, update, false, None, None, false, elsewhere, now_ms,
     )?;
-    let Some(AppendedNote::Held(doc)) = appended else {
+    let Some(AppendedNote::Held { note: doc, .. }) = appended else {
         return load_doc_in(tx, key);
     };
     #[cfg(any(test, debug_assertions))]
@@ -3648,25 +3657,29 @@ pub fn lineage_origin_in(
 /// coordinate it can only replay later — an update the drain would refuse
 /// must never be acked.
 ///
-/// It always reads the lineage from its rows. The drain appends the update
-/// to that note and judges what the update does to it
-/// ([`crate::sound_note`]), so this applies the update to a note of its own
-/// and judges it the same way. The writer cache's note cannot stand in: it
-/// must not take an update that is only being asked about.
+/// The drain appends the update to the note its queue leaves and judges what
+/// the update does to it ([`crate::sound_note`]), so this applies the update
+/// to a note of its own and judges it the same way. The writer cache's note
+/// cannot stand in: it must not take an update that is only being asked
+/// about. That note of its own is kept between updates
+/// ([`WriterDocCache::take_queued_note`]): it stands in for the rows and the
+/// queue only while both are what it was built from. The answer carries it
+/// out, to be given back once the update is queued. Dropping it is always
+/// safe.
 pub fn validate_remote_update(
     store: &EngineStore,
+    cache: &mut WriterDocCache,
     key: &DocKey,
-    pending: &[Vec<u8>],
+    pending: &[QueuedUpdate],
     bytes: &[u8],
-) -> Result<(), CollabError> {
+) -> Result<Option<QueuedNote>, CollabError> {
     validate_update_bytes(bytes)?;
-    let base = store.read_with(|conn| load_doc_in(conn, key))?;
-    for queued in pending {
-        // Judged when it was acknowledged.
-        crate::sound_note::apply_unjudged(&base, queued)?;
-    }
-    validate_replay_parity_with_scratch(&base, bytes)?.check_format_two_roots()?;
-    crate::sound_note::apply(&base, bytes)
+    let held = store.read_with(|conn| cache.take_queued_note(conn, key, pending))?;
+    let mut queued = match held {
+        Some(held) => held,
+        None => store.read_with(|conn| QueuedNote::build(conn, key, pending))?,
+    };
+    Ok(queued.take_update(bytes)?.then_some(queued))
 }
 
 /// The content sha the lineage last durably settled (public read for the

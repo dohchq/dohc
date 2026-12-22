@@ -52,10 +52,10 @@ pub mod ydoc;
 /// from the note what an update must leave it.
 #[doc(hidden)]
 pub fn apply_keeping_note_sound(note: &Ydoc, update: &[u8]) -> Result<(), CollabError> {
-    sound_note::apply(note, update)
+    sound_note::apply(note, update).map(drop)
 }
 
-pub use doc_cache::{CacheStats, RemoteAppendProbe, WriterDocCache};
+pub use doc_cache::{CacheStats, QueuedNote, QueuedUpdate, RemoteAppendProbe, WriterDocCache};
 pub use durable::{
     add_missing_schema_version_in_tx, archive_active_lineage_in_tx, claim_base,
     claim_base_at_relay, claim_base_at_relay_in_tx, claim_base_in_tx, close_session,
@@ -93,9 +93,8 @@ pub use replay_parity::{
     validate_replay_parity_with_scratch, ReplayBatch, StructuralHold, UpdateInspection,
 };
 pub use replication::{
-    apply_remote_update, apply_remote_update_in_transaction_with_projection,
-    apply_remote_update_with_guard, RemoteApplyProjection, RemoteUpdate, ReplicationApplyOutcome,
-    UpdateOrigin,
+    admit_remote_update_in, apply_remote_update, apply_remote_update_with_guard, RemoteAdmission,
+    RemoteUpdate, ReplicationApplyOutcome, UpdateOrigin,
 };
 pub use scene::{
     encode_scene_asset_record, encode_scene_asset_records, fold_scene, import_portable_scene,

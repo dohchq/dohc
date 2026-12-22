@@ -26,11 +26,12 @@ use crate::doc_cache::{GateBaseSource, RemoteAppendProbe, ServedGateBase};
 use dohc_engine_domain::ChangeAttribution;
 
 use crate::durable::{
-    append_validated_and_index_update, blob_seq_in_log, load_doc_in, maybe_compact, read_marker_in,
-    validate_update_bytes, CompactOutcome, Regime,
+    append_validated_and_index_update, blob_seq_in_log, maybe_compact, read_marker_in,
+    validate_update_bytes, AppendedNote, CompactOutcome, Regime,
 };
 use crate::error::CollabError;
 use crate::limits::DEFAULT_COMPACTION_THRESHOLD;
+use crate::replay_parity::IntegratedFrontier;
 use crate::ydoc::{ContentKind, Ydoc};
 use crate::{DocKey, WriterDocCache};
 
@@ -81,12 +82,10 @@ pub enum ReplicationApplyOutcome {
     Deduped { seq: i64 },
 }
 
-/// One remote admission result plus the gate's isolated post-candidate doc for
-/// projection in the same transaction. The projection doc is never a cache
-/// adoption candidate or a source of durable lineage bytes.
-pub struct RemoteApplyProjection {
+/// What admitting one remote update did. The note it leaves is read through
+/// [`RemoteAppendProbe::applied_note`].
+pub struct RemoteAdmission {
     pub outcome: ReplicationApplyOutcome,
-    pub doc: Ydoc,
     pub content_kind: ContentKind,
     /// This admission added the interval's first unknown-author marker.
     pub introduced_unattributed: bool,
@@ -135,9 +134,8 @@ pub struct RemoteUpdateApplied {
 /// the spike verified), and the durable lineage the next resume reconstructs
 /// includes the remote edit.
 ///
-/// The deferred replay gate runs cold because its transaction boundary cannot
-/// satisfy the cache proof; an already-resident writer-cache entry is kept
-/// aligned after the append commits.
+/// The gate reads the writer cache's note when it still stands for the rows,
+/// and what it rebuilds otherwise is left there for the next update of a run.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_remote_update(
     store: &mut EngineStore,
@@ -175,18 +173,23 @@ pub fn apply_remote_update_with_guard(
     now_ms: i64,
     guard: impl FnOnce(&Transaction<'_>) -> Result<(), CollabError>,
 ) -> Result<RemoteUpdateApplied, CollabError> {
-    let mut candidate = None;
+    let mut probe = RemoteAppendProbe::default();
     let mut record_facts = None;
-    let outcome = store.write_with(faults, |tx| {
+    let written = store.write_with(faults, |tx| {
         guard(tx)?;
-        let (outcome, facts) = apply_remote_update_in_transaction(
+        let RemoteAdmission {
+            outcome,
+            record_facts: facts,
+            ..
+        } = admit_remote_update_in(
             tx,
+            cache,
+            &mut probe,
             key,
             remote,
             actor_origin_id,
             attribution,
             now_ms,
-            &mut candidate,
         )?;
         // The record-event decision commits with the update: this
         // apply replays a parked coordinate, and if the drain's final
@@ -215,9 +218,22 @@ pub fn apply_remote_update_with_guard(
         if matches!(outcome, ReplicationApplyOutcome::Applied { .. }) {
             dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id)?;
         }
+        probe.capture_commit(tx, key);
         Ok::<_, CollabError>(outcome)
-    })?;
-    cache.finish_deferred_remote_append(store, key, &outcome, &remote.bytes, candidate);
+    });
+    let outcome = match written {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            cache.finish_remote_gate_error(key, &probe);
+            return Err(error);
+        }
+    };
+    match &outcome {
+        TxnOutcome::Committed(_) => cache.finish_remote_append(key, &remote.bytes, probe),
+        // Durable-but-unacked: the head advanced without a verified path.
+        TxnOutcome::Crashed { committed: true } => cache.remove(key),
+        TxnOutcome::Crashed { committed: false } => cache.finish_remote_gate_error(key, &probe),
+    }
     // Self-bound the log: a genuinely-applied remote update folds the log once it
     // grows past the threshold (a replicated fold keeps a full-state snapshot,
     // never prunes — peers still bootstrap). A dedup/crash does nothing.
@@ -244,96 +260,15 @@ pub fn apply_remote_update_with_guard(
     })
 }
 
+/// Admit one remote update inside the caller's transaction, so its row can
+/// share one commit with the imported replication coordinate and peer ack.
+///
 /// Per-origin FIFO does not order cross-origin dependencies, so missing-dependency
 /// updates are durably parked; the parity gate rejects only proven divergence.
-/// `candidate` receives the gated frontier delta so the caller can keep a
-/// resident cache entry aligned after the commit.
-fn apply_remote_update_in_transaction(
-    tx: &Transaction<'_>,
-    key: &DocKey,
-    remote: &RemoteUpdate,
-    actor_origin_id: Option<&str>,
-    attribution: Option<&ChangeAttribution>,
-    now_ms: i64,
-    candidate: &mut Option<crate::replay_parity::IntegratedFrontierDelta>,
-) -> Result<
-    (
-        ReplicationApplyOutcome,
-        Option<dohc_engine_domain::CollectionRecordApplyFacts>,
-    ),
-    CollabError,
-> {
-    crate::live_update_application::require_restore_open(tx, key)?;
-    validate_update_bytes(&remote.bytes)?;
-    if remote.origin_id.is_empty()
-        || remote.origin_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-    {
-        return Err(CollabError::InvalidIdentifier {
-            reason: "remote origin_id must be non-empty and bounded".to_owned(),
-        });
-    }
-    let sha = crate::hex_sha256(&remote.bytes);
-    let origin = remote_update_origin(remote, actor_origin_id)?;
-
-    let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-    if marker.regime != Regime::Replicated {
-        return Err(CollabError::InvalidIdentifier {
-            reason: "remote update applied to a non-replicated lineage".to_owned(),
-        });
-    }
-    // Dedup before the gate — `blob_seq_in_log`'s doc explains the order.
-    if let Some(existing) = blob_seq_in_log(tx, key, &sha, &remote.bytes)? {
-        return Ok((ReplicationApplyOutcome::Deduped { seq: existing }, None));
-    }
-    crate::author_coverage::check_remote_admission_in(
-        tx,
-        key,
-        &remote.origin_id,
-        remote.origin_seq,
-        origin.actor_id(),
-        attribution,
-    )?;
-    let (base, replayed_through) =
-        crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
-    *candidate = Some(crate::replay_parity::validate_replay_parity_with_delta(
-        &base,
-        &remote.bytes,
-    )?);
-    let (seq, record_facts) = append_validated_and_index_update(
-        tx,
-        key,
-        marker.content_kind,
-        &base,
-        None,
-        &remote.bytes,
-        &sha,
-        true,
-        origin.actor_id(),
-        attribution,
-        Some((&remote.origin_id, remote.origin_seq)),
-        false,
-        now_ms,
-    )?;
-    // The note this row is appended to is `base`. A resident cache entry is
-    // another copy of it, advanced after the commit.
-    crate::durable::note_after_append(tx, key, base, replayed_through, seq, &remote.bytes)?;
-    Ok((
-        ReplicationApplyOutcome::Applied {
-            seq,
-            emit_outbound: false,
-        },
-        record_facts,
-    ))
-}
-
-/// Transaction-composable remote admission used by `dohc-engine-sync`: the
-/// Y.Doc lineage mutation shares one commit with the imported replication
-/// coordinate and peer ack. The frontier and persistent scratch serve only the
-/// parity verdict. The returned projection remains a separate fresh
-/// full-content document, while `probe` carries cache advancement evidence
-/// out of the transaction.
+/// `probe` carries what the gate read and changed out of the transaction. The
+/// caller settles the cache with it once the outcome is known.
 #[allow(clippy::too_many_arguments)]
-pub fn apply_remote_update_in_transaction_with_projection(
+pub fn admit_remote_update_in(
     tx: &Transaction<'_>,
     cache: &WriterDocCache,
     probe: &mut RemoteAppendProbe,
@@ -342,7 +277,7 @@ pub fn apply_remote_update_in_transaction_with_projection(
     actor_origin_id: Option<&str>,
     attribution: Option<&ChangeAttribution>,
     now_ms: i64,
-) -> Result<RemoteApplyProjection, CollabError> {
+) -> Result<RemoteAdmission, CollabError> {
     crate::live_update_application::require_restore_open(tx, key)?;
     validate_update_bytes(&remote.bytes)?;
     if remote.origin_id.is_empty()
@@ -360,20 +295,15 @@ pub fn apply_remote_update_in_transaction_with_projection(
             reason: "remote update applied to a non-replicated lineage".to_owned(),
         });
     }
+    // Dedup before the gate — `blob_seq_in_log`'s doc explains the order.
     if let Some(existing) = blob_seq_in_log(tx, key, &sha, &remote.bytes)? {
-        // A dedupe never reached the gate, so it has no gate scratch. Keep the
-        // projection on the byte-replay-identical cold base; do not synthesize
-        // an owned doc by applying a cached full-state encode.
-        let doc = load_doc_in(tx, key)?;
-        return Ok(RemoteApplyProjection {
+        return Ok(RemoteAdmission {
             outcome: ReplicationApplyOutcome::Deduped { seq: existing },
-            doc,
             content_kind: marker.content_kind,
             introduced_unattributed: false,
             record_facts: None,
         });
     }
-
     let introduced_unattributed = crate::author_coverage::check_remote_admission_in(
         tx,
         key,
@@ -382,109 +312,104 @@ pub fn apply_remote_update_in_transaction_with_projection(
         origin.actor_id(),
         attribution,
     )?;
-    let (projection, validation, source, seq, record_facts) = match cache
-        .base_frontier_and_scratch_for_gate(tx, key, &marker)?
-    {
-        Some((base, frontier, scratch)) => {
-            let validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
-                base,
-                Some(frontier),
-                scratch,
-                &mut probe.scratch_mutated,
-                &remote.bytes,
-            )?;
-            let projection = crate::replay_parity::build_remote_projection(base, &remote.bytes)?;
-            let (seq, record_facts) = append_validated_and_index_update(
-                tx,
-                key,
-                marker.content_kind,
-                base,
-                Some(&projection),
-                &remote.bytes,
-                &sha,
-                true,
-                origin.actor_id(),
-                attribution,
-                Some((&remote.origin_id, remote.origin_seq)),
-                false,
-                now_ms,
-            )?;
-            // The cache's note is the note. From here until the commit is
-            // verified it holds an update the store may not keep, and the
-            // cache serves it to nobody.
-            cache.note_takes_update(key);
-            probe.note_applied = true;
-            crate::sound_note::apply(base, &remote.bytes)?;
-            (
-                projection,
-                validation,
-                Some(GateBaseSource::Hit),
-                seq,
-                record_facts,
-            )
+
+    let gate_and_append = |base: &Ydoc,
+                           frontier: Option<&IntegratedFrontier>,
+                           scratch: Option<&Ydoc>,
+                           scratch_mutated: &mut bool| {
+        let validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
+            base,
+            frontier,
+            scratch,
+            scratch_mutated,
+            &remote.bytes,
+        )?;
+        if let Some(after) = validation.rebuilt_scratch.as_ref().or(scratch) {
+            after.check_format_two_roots()?;
         }
-        None => {
-            let (base, replayed_through) =
-                crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
-            let mut validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
-                &base,
-                None,
-                None,
-                &mut probe.scratch_mutated,
-                &remote.bytes,
-            )?;
-            let projection = crate::replay_parity::build_remote_projection(&base, &remote.bytes)?;
-            let frontier = validation
-                .rebuilt_frontier
-                .take()
-                .expect("a cold cached-remote gate rebuilds its frontier");
-            let (seq, record_facts) = append_validated_and_index_update(
-                tx,
-                key,
-                marker.content_kind,
-                &base,
-                Some(&projection),
-                &remote.bytes,
-                &sha,
-                true,
-                origin.actor_id(),
-                attribution,
-                Some((&remote.origin_id, remote.origin_seq)),
-                false,
-                now_ms,
-            )?;
-            // A note judged on a reload is not installed: nothing is served,
-            // and the commit hook removes what the cache holds for the key
-            // (`finish_remote_append`).
-            let source = match crate::durable::note_after_append(
-                tx,
-                key,
-                base,
-                replayed_through,
-                seq,
-                &remote.bytes,
-            )? {
-                crate::durable::AppendedNote::Held(doc) => {
-                    Some(GateBaseSource::Rebuilt { doc, frontier })
-                }
-                crate::durable::AppendedNote::Reloaded => None,
-            };
-            (projection, validation, source, seq, record_facts)
-        }
+        let (seq, record_facts) = append_validated_and_index_update(
+            tx,
+            key,
+            marker.content_kind,
+            base,
+            None,
+            &remote.bytes,
+            &sha,
+            true,
+            origin.actor_id(),
+            attribution,
+            Some((&remote.origin_id, remote.origin_seq)),
+            false,
+            now_ms,
+        )?;
+        Ok::<_, CollabError>((validation, seq, record_facts))
     };
-    probe.served = source.map(|source| ServedGateBase {
-        source,
-        observed: marker.clone(),
-    });
+
+    let (validation, seq, record_facts, note) =
+        match cache.base_frontier_and_scratch_for_gate(tx, key, &marker)? {
+            Some((base, frontier, scratch)) => {
+                let (validation, seq, record_facts) =
+                    gate_and_append(base, Some(frontier), scratch, &mut probe.scratch_mutated)?;
+                // The cache's note is the note. From here until the commit is
+                // verified it holds an update the store may not keep, and only
+                // this transaction may read it.
+                cache.note_takes_update(key);
+                probe.note_applied = true;
+                let stored = crate::sound_note::apply(base, &remote.bytes)?;
+                let note = Some((GateBaseSource::Hit, stored));
+                (validation, seq, record_facts, note)
+            }
+            None => {
+                let (base, replayed_through) =
+                    crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
+                let (mut validation, seq, record_facts) =
+                    gate_and_append(&base, None, None, &mut probe.scratch_mutated)?;
+                let frontier = validation
+                    .rebuilt_frontier
+                    .take()
+                    .expect("a cold cached-remote gate rebuilds its frontier");
+                // A note judged on a reload, or replayed from rows that stop
+                // short of the head, is not installed: nothing is served, and
+                // the commit hook removes what the cache holds for the key
+                // (`finish_remote_append`).
+                let note = match crate::durable::note_after_append(
+                    tx,
+                    key,
+                    base,
+                    replayed_through,
+                    seq,
+                    &remote.bytes,
+                )? {
+                    AppendedNote::Held { note, stored }
+                        if replayed_through == marker.head_update_seq =>
+                    {
+                        let source = GateBaseSource::Rebuilt {
+                            doc: note,
+                            frontier,
+                        };
+                        Some((source, stored))
+                    }
+                    AppendedNote::Held { .. } | AppendedNote::Reloaded => None,
+                };
+                (validation, seq, record_facts, note)
+            }
+        };
     probe.applied_seq = Some(seq);
-    probe.candidate = Some(validation.candidate);
     probe.rebuilt_scratch = validation.rebuilt_scratch;
-    Ok(RemoteApplyProjection {
+    if let Some((source, stored)) = note {
+        let mut candidate = validation.candidate;
+        candidate.stored(stored);
+        probe.candidate = Some(candidate);
+        probe.served = Some(ServedGateBase {
+            source,
+            observed: marker.clone(),
+        });
+    }
+    Ok(RemoteAdmission {
         outcome: ReplicationApplyOutcome::Applied {
             seq,
             emit_outbound: false,
         },
-        doc: projection,
         content_kind: marker.content_kind,
         introduced_unattributed,
         record_facts,
