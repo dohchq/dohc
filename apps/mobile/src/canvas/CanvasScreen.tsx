@@ -24,7 +24,8 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
-import { Check, ChevronDown, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
+import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
+import { Check, ChevronDown, Inbox, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
 import { useNoticesUnread } from "../notices/NoticesState";
 import { OfflineBand } from "../notices/OfflineBand";
@@ -238,6 +239,13 @@ function Overview() {
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
+  // Incoming belongs to the home. A layout refresh or a trip to another app to copy a link
+  // can close the picker, but must leave the draft and its native sheet mounted.
+  const [captureFrom, setCaptureFrom] = useState<"picker" | "library" | null>(null);
+  const captureSheet = useQuickCaptureSheet({
+    open: captureFrom !== null,
+    onClose: () => setCaptureFrom(null),
+  });
   const picker = typeof sheet === "object" ? sheet : null;
   const loadingId =
     selected?.status === "loading" ? selected.id : home.status === "loading" ? selection : null;
@@ -307,8 +315,29 @@ function Overview() {
       </View>
     );
   }
+  const captureRow =
+    !sampleBuild && writable && active?.role === "owner" && !choosingWorkspace ? (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          setCaptureFrom(picker ? "picker" : "library");
+          setSheet(null);
+        }}
+        android_ripple={ripple(theme)}
+        style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+      >
+        <Inbox size={22} color={theme.muted} />
+        <Text style={[styles.label, { color: theme.ink, flex: 1 }]}>
+          {workspaceWords.captureShortcut}
+        </Text>
+        <Text style={{ fontSize: 15, color: theme.muted, flexShrink: 1 }}>
+          {workspaceWords.captureDestination}
+        </Text>
+      </Pressable>
+    ) : null;
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
+      {sheet === "library" ? captureRow : null}
       {layout ? (
         <>
           <Widget compact source={{ kind: "room" }} onPress={() => open()} />
@@ -499,56 +528,63 @@ function Overview() {
           ) : null}
         </View>
       ) : null}
-      {visible && writable && picker && (loadingId === picker.id || matches(picker, canvas)) ? (
+      {captureFrom === "picker" ||
+      (visible && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
         <AddWidget
-          checking={loadingId === picker.id}
+          checking={loadingId === picker?.id}
+          captureRow={captureRow}
+          captureSheet={captureFrom === "picker" ? captureSheet : null}
           placed={placedKeys(cards, sources.target)}
           library={library}
           add={widget.add}
           close={() => setSheet(null)}
         />
       ) : null}
-      <SheetModal
-        open={visible && typeof sheet === "string"}
-        title={sheet === "canvases" ? words.canvases : words.library}
-        closeLabel={documentWords.close}
-        onClose={() => setSheet(null)}
-      >
-        {sheet === "canvases" ? (
-          <ScrollView contentContainerStyle={styles.list}>
-            {canCreate ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={create.start}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
-              >
-                <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
-                <Plus size={22} color={theme.ink} />
-              </Pressable>
-            ) : null}
-            {entries.map((entry, i) => (
-              <Pressable
-                key={entry.id}
-                accessibilityRole="button"
-                accessibilityState={{ selected: entry === selected }}
-                onPress={() => {
-                  haptics.tick();
-                  setSelection(entry.id);
-                  setSheet(null);
-                }}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
-              >
-                <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
-                {entry === selected ? <Check size={22} color={theme.ink} /> : null}
-              </Pressable>
-            ))}
-          </ScrollView>
-        ) : (
-          library
-        )}
-      </SheetModal>
+      {captureFrom === "library" ? (
+        captureSheet
+      ) : (
+        <SheetModal
+          open={visible && typeof sheet === "string"}
+          title={sheet === "canvases" ? words.canvases : words.library}
+          closeLabel={documentWords.close}
+          onClose={() => setSheet(null)}
+        >
+          {sheet === "canvases" ? (
+            <ScrollView contentContainerStyle={styles.list}>
+              {canCreate ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={create.start}
+                  android_ripple={ripple(theme)}
+                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+                >
+                  <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
+                  <Plus size={22} color={theme.ink} />
+                </Pressable>
+              ) : null}
+              {entries.map((entry, i) => (
+                <Pressable
+                  key={entry.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: entry === selected }}
+                  onPress={() => {
+                    haptics.tick();
+                    setSelection(entry.id);
+                    setSheet(null);
+                  }}
+                  android_ripple={ripple(theme)}
+                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+                >
+                  <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
+                  {entry === selected ? <Check size={22} color={theme.ink} /> : null}
+                </Pressable>
+              ))}
+            </ScrollView>
+          ) : (
+            library
+          )}
+        </SheetModal>
+      )}
     </View>
   );
 }

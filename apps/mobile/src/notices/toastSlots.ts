@@ -61,9 +61,8 @@ export function closeToast(slots: ToastSlots): ToastSlots {
   return { shown: slots.waiting, waiting: null };
 }
 
-/** Clears an active workspace-scoped Undo toast (leaving account-level Notice Done Undo alone). */
-export function clearUndoToast(slots: ToastSlots): ToastSlots {
-  return slots.shown?.holdsUndo && slots.shown.workspaceId !== undefined
-    ? { shown: slots.waiting, waiting: null }
-    : slots;
+/** Keep account-wide notices, including Done with Undo, when switching homes. */
+export function clearWorkspaceToasts({ shown, waiting }: ToastSlots): ToastSlots {
+  if (waiting?.workspaceId !== undefined) waiting = null;
+  return shown?.workspaceId !== undefined ? { shown: waiting, waiting: null } : { shown, waiting };
 }

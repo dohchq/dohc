@@ -40,12 +40,16 @@ export function AddWidget({
   placed,
   checking,
   library,
+  captureRow,
+  captureSheet,
   add,
   close,
 }: {
   placed: Set<string>;
   checking?: boolean;
   library?: ReactNode;
+  captureRow?: ReactNode;
+  captureSheet?: ReactNode;
   add(choice: Choice): void;
   close(): void;
 }) {
@@ -126,6 +130,7 @@ export function AddWidget({
   };
   const appsRead = { state: { problem: catalog?.problem ?? null }, retry: retryApps };
   const problem = [files, documents, appsRead, lists].find((v) => v.state.problem);
+  if (captureSheet) return captureSheet;
   return (
     <SheetModal
       open
@@ -167,6 +172,7 @@ export function AddWidget({
               <ChevronRight size={20} color={theme.muted} />
             </Pressable>
           ) : null}
+          {!web && !collection && !match ? captureRow : null}
           <TextInput
             key={web ? "url" : "search"}
             value={query}

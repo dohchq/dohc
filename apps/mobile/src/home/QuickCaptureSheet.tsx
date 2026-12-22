@@ -1,27 +1,45 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { TOUCH } from "../touch";
 import { useAccountStores } from "../account/AccountProvider";
+import { useWorkspaces } from "../chats/Workspaces";
+import { useShowing } from "../conversation/useVisible";
+import { useLatest } from "../useLatest";
 import {
   CAPTURE_MAX_BODY_BYTES,
   capturePayloadBytes,
   type QueuedCapture,
 } from "../server/captureQueue";
-import { newFileRequestId } from "../server/fileWrites";
+import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
 import { useTheme } from "../theme";
 import { SheetModal } from "./FileNameSheet";
 
-export function QuickCaptureSheet(props: {
+interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
   readonly onClose: () => void;
-}) {
+}
+
+export function QuickCaptureSheet(props: CaptureProps) {
+  return useQuickCaptureSheet(props);
+}
+
+// Return the sheet itself so the canvas picker can change content inside the same native modal.
+export function useQuickCaptureSheet(props: CaptureProps) {
   const { open, draft, onClose } = props;
   const theme = useTheme();
-  const { data, captureQueue } = useAccountStores();
+  const { data, signIn, captureQueue } = useAccountStores();
+  const { current } = useWorkspaces();
+  const showing = useShowing(open);
+  const writable =
+    !!data &&
+    current?.id === data.workspaceId &&
+    current.role === "owner" &&
+    canWriteFiles(data, current);
+  const allowed = useLatest(open && writable);
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
@@ -29,7 +47,9 @@ export function QuickCaptureSheet(props: {
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef<string | null>(null);
 
-  useEffect(() => {
+  const pending = useRef(false);
+  useLayoutEffect(() => {
+    pending.current = false;
     if (!open) return;
     setNote(draft?.body ?? "");
     setTitle(draft?.title ?? "");
@@ -41,6 +61,8 @@ export function QuickCaptureSheet(props: {
     requestId.current = draft?.stage === "withheld" ? draft.requestId : null;
   }, [open, draft]);
 
+  if (!open) return null;
+
   const edit = (set: (next: string) => void) => (next: string) => {
     set(next);
     setError(null);
@@ -51,7 +73,16 @@ export function QuickCaptureSheet(props: {
   };
 
   const submit = async () => {
-    if (saving || !data) return;
+    if (
+      pending.current ||
+      !allowed.current ||
+      !data?.isOpen() ||
+      !signIn?.isCurrent() ||
+      (draft && draft.workspaceId !== data.workspaceId)
+    )
+      return;
+    const stillOpen = showing();
+    if (!stillOpen()) return;
     const trimmedTitle = title.trim();
     const trimmedNote = note.trim();
     const trimmedLink = link.trim();
@@ -77,15 +108,19 @@ export function QuickCaptureSheet(props: {
     )
       return fail(workspaceWords.captureTooLarge);
     const sentId = (requestId.current ??= newFileRequestId());
+    pending.current = true;
     setSaving(true);
     setError(null);
     try {
       await captureQueue.enqueue({ ...payload, requestId: sentId });
       if (draft && draft.requestId !== sentId) void captureQueue.discard(draft.requestId);
+      if (!stillOpen() || !data.isOpen() || !signIn.isCurrent()) return;
       requestId.current = null;
       haptics.landed();
       onClose();
     } catch {
+      if (!stillOpen() || !data.isOpen() || !signIn.isCurrent()) return;
+      pending.current = false;
       setSaving(false);
       fail(workspaceWords.captureCouldntKeep);
     }
@@ -110,7 +145,7 @@ export function QuickCaptureSheet(props: {
       }
       avoidKeyboard
       onClose={onClose}
-      onAction={() => void submit()}
+      onAction={writable ? () => void submit() : undefined}
     >
       <ScrollView
         contentContainerStyle={styles.form}
@@ -162,9 +197,9 @@ export function QuickCaptureSheet(props: {
           accessibilityLabel={workspaceWords.captureLinkLabel}
           style={inputStyle}
         />
-        {error ? (
+        {!writable || error ? (
           <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-            {error}
+            {writable ? error : workspaceWords.captureUnavailable}
           </Text>
         ) : null}
       </ScrollView>
