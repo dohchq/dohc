@@ -76,7 +76,8 @@ export type AccountOperationResult =
       thread: ChatThreadResult["thread"] & { access?: MemberAccess };
     })
   | PhoneGroupsResult
-  | FileListResult
+  | (Extract<FileListResult, { ok: true }> & { settled?: true })
+  | Extract<FileListResult, { ok: false }>
   | TextReadResult
   | PageTooLargeResult
   | MissingResult;
@@ -394,7 +395,15 @@ async function answer(
   try {
     switch (request.operation) {
       case "listFiles":
-        return phoneWire("listFiles", await listFiles(files(), request.args, PLATFORM));
+        return phoneWire(
+          "listFiles",
+          settledFileList(
+            storage,
+            workspaceId,
+            member,
+            await listFiles(files(), request.args, PLATFORM),
+          ),
+        );
       case "readText":
         return phoneWire("readText", await readText(files(), request.args.path, PLATFORM));
       case "groups":
@@ -878,6 +887,31 @@ function serverDocuments(
  * engine. A text file over the desktop's editor limit is refused before its
  * body is fetched.
  */
+/**
+ * Says whether the copy's list is where the log puts every file. The copy can
+ * hold a change back, as a rename behind an open conflict, and apply it later
+ * with nothing new in the log. Only a settled list stays right until the feed
+ * reports a file added, moved or removed. The log is read after the list, so a
+ * change between the two can only make them differ.
+ */
+function settledFileList(
+  storage: SyncRelayStorage,
+  workspaceId: string,
+  member: PhoneMember | null,
+  list: FileListResult,
+): FileListResult & { settled?: true } {
+  if (!list.ok) return list;
+  const logged = storage
+    .accountFeedFilePaths(workspaceId)
+    .filter((file) => pathShown(member, file.path));
+  const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
+  const listed = new Set(list.files.map((file) => file.path));
+  return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&
+    logged.every((file) => listed.has(file.path))
+    ? { ...list, settled: true }
+    : list;
+}
+
 function serverFiles(
   storage: SyncRelayStorage,
   replica: AutomationReplica,

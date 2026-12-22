@@ -154,6 +154,7 @@ const listing = (...paths: [string, string][]) => ({
   ok: true,
   files: paths.map(([path, objectId]) => ({ path, objectId, contentKind: "text", byteLength: 1 })),
   folders: [],
+  settled: true,
 });
 const feedPath = (workspaceId: string, since: string) =>
   `/sync/${workspaceId}/ops/changes?since=${since}&hold=${FEED_HOLD_MS}`;
