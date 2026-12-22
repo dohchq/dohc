@@ -585,6 +585,69 @@ it("keeps a dragged card at its committed drop position even when the parent re-
   expect(app.style.transform).toBe("translate(20px, 108px)");
 });
 
+it("follows a neighbor that moves mid-drag, so the release lands where the widget shows", () => {
+  const onMove = vi.fn();
+  const ui = (x: number) => (
+    <CanvasStage
+      placements={[placements[0]!, { ...placements[1]!, bounds: { ...stock, x } }]}
+      camera={initial}
+      activeId="stock"
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={onMove}
+      onExpand={vi.fn()}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />
+  );
+  const { rerender } = render(ui(300));
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  fireEvent.pointerDown(screen.getByRole("group", { name: "stock" }), press);
+  fireEvent.pointerMove(stage, nearRoom);
+  expect(app.style.transform).toBe("translate(300px, 260px)");
+  rerender(ui(400));
+  expect(app.style.transform).toBe("translate(290px, 260px)");
+  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
+  fireEvent.pointerUp(stage, nearRoom);
+  expect(onMove).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 290, y: 260 });
+});
+
+it("saves nothing when a widget snaps back to where it started at a fractional zoom", () => {
+  const onMove = vi.fn();
+  const at = { x: 0, y: 0, width: 400, height: 300 };
+  render(
+    <CanvasStage
+      placements={[
+        { ...placements[0]!, bounds: at },
+        { ...placements[1]!, bounds: { ...at, x: 420, y: 40 } },
+      ]}
+      camera={{ x: 0, y: 0, zoom: 0.73 }}
+      activeId="stock"
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={onMove}
+      onExpand={vi.fn()}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />,
+  );
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const grip = screen.getByRole("group", { name: "stock" });
+  for (const by of [5, 6, 7, -5, -6, -7]) {
+    const to = { ...press, clientX: press.clientX + by };
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, to);
+    expect(stage.querySelector<HTMLElement>("[data-cv-guide=x]")!.hidden).toBe(false);
+    fireEvent.pointerUp(stage, to);
+  }
+  expect(onMove).not.toHaveBeenCalled();
+});
+
 it("moves only the ink layer with the plane, without restyling the whole stage", () => {
   vi.useFakeTimers();
   const { stage, ref } = setup(undefined, false);

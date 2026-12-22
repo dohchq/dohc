@@ -99,13 +99,15 @@ interface Gesture {
   tab?: HTMLElement;
   // The pointer's last place, and whether the key that turns snapping off is held.
   at: Point;
-  free?: boolean;
+  free: boolean;
 }
 
 // Moving farther than this is a drag, not a click.
 const CLICK_PX = 4;
 const SNAP_PX = 8;
+// How much a dragged widget grows, up to a few screen pixels for a large one.
 const LIFT = 0.015;
+const LIFT_PX = 8;
 
 function client(event: { clientX: number; clientY: number }): Point {
   return { x: event.clientX, y: event.clientY };
@@ -116,16 +118,12 @@ function snapsFreely(event: { ctrlKey: boolean; metaKey: boolean }) {
   return window.dohcDesktop?.platform === "darwin" ? event.metaKey : event.ctrlKey;
 }
 
-function preview(g: Gesture, point: Point, neighbors?: readonly Bounds[]) {
+function preview(g: Gesture, point: Point, neighbors: readonly Bounds[]) {
   const dx = point.x - g.start.x;
   const dy = point.y - g.start.y;
   const { camera: c, placement: p } = g;
   if (!p) return { camera: { ...c, x: c.x + dx, y: c.y + dy } };
-  const x = dx / c.zoom;
-  const y = dy / c.zoom;
-  const next = neighbors
-    ? snapTo(p.bounds, g.edge, x, y, neighbors, SNAP_PX / c.zoom)
-    : { bounds: adjust(p.bounds, g.edge, x, y), guides: [] };
+  const next = snapTo(p.bounds, g.edge, dx / c.zoom, dy / c.zoom, neighbors, SNAP_PX / c.zoom);
   return { id: p.id, bounds: next.bounds, guides: next.guides };
 }
 
@@ -145,8 +143,9 @@ function notched(event: WheelEvent): boolean {
   return ticks === undefined || (ticks !== 0 && ticks % 120 === 0);
 }
 
+// Snapping back to the start at a fractional zoom can miss it by a rounding error.
 function same(a: Bounds, b: Bounds) {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  return (["x", "y", "width", "height"] as const).every((k) => Math.abs(a[k] - b[k]) < 0.01);
 }
 
 const directions: Record<string, [number, number]> = {
@@ -219,7 +218,7 @@ function CanvasStageInner(props: Props) {
     for (const listener of draftCardListeners.current) listener();
   }, []);
   const guideElements = useRef<Record<Guide["axis"], HTMLElement | null>>({ x: null, y: null });
-  const lifted = useRef<{ element: HTMLElement; motion: Animation } | null>(null);
+  const lifted = useRef<{ element: HTMLElement; by: number; motion: Animation } | null>(null);
   const lastHandle = useRef<string | null>(null);
   const cardElements = useRef(new Map<string, HTMLElement>());
   const [hand, setHand] = useState(false);
@@ -408,7 +407,7 @@ function CanvasStageInner(props: Props) {
   // The widgets on screen, which a drag can line up with. A click, the modifier
   // and a canvas tab leave the widget exactly where the pointer puts it.
   function neighbors(g: Gesture, tab?: HTMLElement) {
-    if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return;
+    if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return [];
     const { width, height } = rect();
     const from = world(g.camera, { x: 0, y: 0 });
     const to = world(g.camera, { x: width, y: height });
@@ -443,17 +442,17 @@ function CanvasStageInner(props: Props) {
 
   // The scale adds to the inline translate, so every pointer move still writes
   // only where the widget is. Dropping starts from the scale on screen.
-  function lift(element: HTMLElement | null) {
+  function lift(element: HTMLElement | null, by = LIFT) {
     const before = lifted.current;
     if (before?.element === element) return;
     if (before) {
       const progress = before.motion.effect?.getComputedTiming().progress ?? 0;
       before.motion.cancel();
       lifted.current = null;
-      scale(before.element, 1 + LIFT * progress, 1);
+      scale(before.element, 1 + before.by * progress, 1);
     }
-    const motion = element && scale(element, 1, 1 + LIFT);
-    if (motion) lifted.current = { element, motion };
+    const motion = element && scale(element, 1, 1 + by);
+    if (motion) lifted.current = { element, by, motion };
   }
   function scale(element: HTMLElement, from: number, to: number) {
     const frames = [{ transform: `scale(${from})` }, { transform: `scale(${to})` }];
@@ -486,7 +485,10 @@ function CanvasStageInner(props: Props) {
       draftCard.current = { id: next.id, bounds: next.bounds };
       applyCardStyle(next.id, next.bounds);
       showGuides(g.camera, next.guides);
-      if (!g.edge && travel.current > CLICK_PX) lift(cardElements.current.get(next.id) ?? null);
+      if (!g.edge && travel.current > CLICK_PX) {
+        const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
+        lift(cardElements.current.get(next.id) ?? null, Math.min(LIFT, LIFT_PX / longest));
+      }
       notifyCardDraft();
     }
   }
@@ -557,7 +559,8 @@ function CanvasStageInner(props: Props) {
       finish();
       return;
     }
-    if (draftCard.current) applyCardStyle(draftCard.current.id, draftCard.current.bounds);
+    // A neighbor may have moved, so show where the widget would land now.
+    if (p) applyPreview(g, g.at);
   });
 
   function escape() {
@@ -592,6 +595,7 @@ function CanvasStageInner(props: Props) {
     begin({
       start: client(event),
       at: client(event),
+      free: snapsFreely(event),
       camera: live.current,
       pointerId: event.pointerId,
       handle,
@@ -676,7 +680,7 @@ function CanvasStageInner(props: Props) {
       if (!g && phase === "zoom") zoomWheel(event.delta, event);
       if (!g && phase === "start") {
         stage.current?.focus({ preventScroll: true });
-        begin({ start: event, at: event, camera: live.current, viewId });
+        begin({ start: event, at: event, free: false, camera: live.current, viewId });
       }
       if (g?.viewId === viewId && phase === "move") applyPreview(g, event);
       if (g?.viewId === viewId && phase === "end") finish(event);
@@ -712,8 +716,9 @@ function CanvasStageInner(props: Props) {
 
   const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const g = gesture.current;
-    if (g?.placement && g.free !== undefined && g.free !== snapsFreely(event)) {
-      g.free = !g.free;
+    const free = snapsFreely(event);
+    if (g?.placement && g.free !== free) {
+      g.free = free;
       applyPreview(g, g.at);
     }
     if (event.type === "keyup") {

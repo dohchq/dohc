@@ -166,7 +166,7 @@ const sides = {
 // Move or resize like `adjust`, pulling each axis to the nearest neighbor within
 // `radius`: the same edge of any card, or one gap away from a card beside it.
 // A tie goes to the closer card, then to the lower coordinate, so the order of
-// `cards` never matters. Size limits apply last and drop a guide they break.
+// `cards` never changes where it lands. Size limits apply last and drop a guide they break.
 export function snapTo(
   b: Bounds,
   edge: Edge | undefined,

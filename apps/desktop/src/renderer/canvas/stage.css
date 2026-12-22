@@ -293,6 +293,9 @@
   .cv-card[data-cv-active] {
     outline: 2px solid Highlight;
   }
+  .cv-guide {
+    background: Highlight;
+  }
 }
 
 
