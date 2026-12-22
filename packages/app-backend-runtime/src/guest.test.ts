@@ -972,21 +972,33 @@ describe("guest memory", () => {
           },
         };
       `;
-      const oneShot = Number((await evaluate(db, request("", { source: benchSource }))).resultJson);
-      expect(oneShot).toBeGreaterThan(1_400_000);
-      expect(oneShot).toBeLessThan(1_600_000);
-      const firstPersistent = Number(
-        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
-          .resultJson,
-      );
-      const secondPersistent = Number(
-        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
-          .resultJson,
-      );
-      expect(firstPersistent).toBeGreaterThan(1_400_000);
-      expect(firstPersistent).toBeLessThan(1_600_000);
-      expect(secondPersistent).toBeGreaterThan(1_400_000);
-      expect(secondPersistent).toBeLessThan(1_600_000);
+      // The guest's own deadline is wall-clock time, which a busy machine stretches whatever the code does.
+      // This thread's CPU time is the guest's own work, so only a slower Math.random can exceed the limit.
+      // Measured: native calls use 0.2-0.5 s of CPU time after the warm-up, even on one busy core, and a
+      // Math.random that calls the host uses 6-10 s.
+      const limitMs = DEFAULT_LIMITS.evaluationMs;
+      const bench = request("", {
+        source: benchSource,
+        limits: { ...DEFAULT_LIMITS, evaluationMs: 60_000 },
+      });
+      // Untimed: the first run in a process also compiles QuickJS's Wasm on this thread.
+      await evaluate(db, bench);
+      for (const [mode, options] of [
+        ["one-shot", {}],
+        ["first persistent", { persistentConnection: true }],
+        ["second persistent", { persistentConnection: true }],
+      ] as const) {
+        const start = process.threadCpuUsage();
+        const count = Number((await evaluate(db, bench, options)).resultJson);
+        const used = process.threadCpuUsage(start);
+        const cpuMs = Math.round((used.user + used.system) / 1000);
+        expect(count).toBeGreaterThan(1_400_000);
+        expect(count).toBeLessThan(1_600_000);
+        expect(
+          cpuMs,
+          `${mode}: 3,000,000 Math.random() calls used ${cpuMs} ms of CPU time; the limit is ${limitMs} ms`,
+        ).toBeLessThan(limitMs);
+      }
     });
   });
 
