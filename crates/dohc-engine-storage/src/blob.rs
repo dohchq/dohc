@@ -82,6 +82,7 @@ pub fn put_binary_blob_with_sha(
         )
         .map_err(StorageError::persist)?;
     if inserted == 0 {
+        crate::large_file::keep_inline(conn, sha256, bytes)?;
         // The row pre-existed: read it back through the verifying getter so a
         // corrupt canonical row surfaces as `BlobIntegrity` here, not as a
         // deferred failure on some later read.
@@ -139,6 +140,11 @@ pub fn get_binary_blob(conn: &Connection, sha256: &str) -> Result<Option<Vec<u8>
         return Ok(None);
     };
 
+    if bytes.is_empty() && byte_length > 0 {
+        let mut whole = Vec::new();
+        crate::large_file::copy_parts(conn, sha256, byte_length, &mut whole)?;
+        return Ok(Some(whole));
+    }
     if byte_length as usize != bytes.len() || bytes.len() > MAX_BLOB_BYTES {
         return Err(StorageError::BlobIntegrity {
             sha256: sha256.to_owned(),

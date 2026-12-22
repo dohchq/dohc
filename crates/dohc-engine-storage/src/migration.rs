@@ -5168,6 +5168,74 @@ fn validate_migration_order_uncached(migrations: &[Migration]) -> Result<(), Sto
     Ok(())
 }
 
+/// Changes a store gets only when a person first uses what needs them, so an
+/// older build keeps opening every other store. Opening a store never applies
+/// one, and its absence is not a pending migration.
+///
+/// Large files are unfinished, and a build that knows an id opens the store.
+/// One that cannot yet keep a large file out of sync must not, so the change
+/// that lets a person store one gives this entry its released id. Every build
+/// before it then refuses the store and asks for an update.
+pub(crate) static OPTIONAL_MIGRATIONS: &[Migration] = &[Migration {
+    ordinal: 1_000_000,
+    id: LARGE_FILES_MIGRATION_ID,
+    sql: include_str!("large_files.sql"),
+    sets_user_version: None,
+}];
+
+const LARGE_FILES_MIGRATION_ID: &str = "unreleased-large-files";
+
+fn optional_migration(id: &str) -> Option<&'static Migration> {
+    OPTIONAL_MIGRATIONS
+        .iter()
+        .find(|migration| migration.id == id)
+}
+
+/// Refuse a store whose optional change came from another definition.
+fn refuse_changed_optional(
+    completed_ledger: &std::collections::HashMap<String, String>,
+) -> Result<(), StorageError> {
+    for migration in OPTIONAL_MIGRATIONS {
+        if completed_ledger
+            .get(migration.id)
+            .is_some_and(|checksum| *checksum != migration_checksum(migration.sql))
+        {
+            return Err(StorageError::MigrationFailed {
+                source: Some(
+                    format!(
+                        "optional migration {} was applied from a different definition than this build's",
+                        migration.id
+                    )
+                    .into(),
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Add the large-file tables and their ledger row, once.
+pub(crate) fn enable_large_files(
+    conn: &mut Connection,
+    ctx: &MigrationContext,
+    faults: &dyn FaultInjector,
+) -> Result<MigrationOutcome, StorageError> {
+    let completed_ledger = load_completed_ledger_checksums(conn)?;
+    refuse_changed_optional(&completed_ledger)?;
+    if completed_ledger.contains_key(LARGE_FILES_MIGRATION_ID) {
+        return Ok(MigrationOutcome::Applied { newly_applied: 0 });
+    }
+    let migration = optional_migration(LARGE_FILES_MIGRATION_ID)
+        .expect("large files are an optional migration");
+    apply_transactional(
+        conn,
+        migration,
+        &migration_checksum(migration.sql),
+        ctx,
+        faults,
+    )
+}
+
 /// The refusal for a store a newer build migrated, or `None`. The ledger must
 /// be this engine's, which the baseline row proves, and hold a row
 /// `migrations` does not define. A newer build wrote that row, whether or not
@@ -5198,7 +5266,9 @@ pub(crate) fn newer_build_refusal(
     }
     Ok(rows
         .into_iter()
-        .find(|(_, id)| find_migration_index(migrations, id).is_none())
+        .find(|(_, id)| {
+            find_migration_index(migrations, id).is_none() && optional_migration(id).is_none()
+        })
         .map(|(ordinal, id)| StorageError::MigratedByNewerBuild {
             ordinal,
             // The id reaches the desktop's technical details; bound it.
@@ -5251,16 +5321,23 @@ pub(crate) fn classify_ledger(
     }
     let mut completed = 0;
     for (ordinal, id, checksum, complete, integrity_ok) in &rows {
-        let Some(index) = find_migration_index(migrations, id) else {
+        let required = find_migration_index(migrations, id);
+        let (migration, expected) = if let Some(index) = required {
+            (
+                &migrations[index],
+                expected_migration_checksum(migrations, index),
+            )
+        } else if let Some(optional) = optional_migration(id) {
+            (optional, migration_checksum(optional.sql).into())
+        } else {
             return Err(StorageError::MigratedByNewerBuild {
                 ordinal: *ordinal,
                 id: id.chars().take(64).collect(),
             });
         };
-        let migration = &migrations[index];
         if i64::from(migration.ordinal) != *ordinal
             || (*complete
-                && (checksum.as_str() != expected_migration_checksum(migrations, index).as_ref()
+                && (checksum.as_str() != expected.as_ref()
                     || integrity_ok.is_some_and(|ok| ok != 1)))
         {
             return Err(StorageError::MigrationFailed {
@@ -5273,7 +5350,7 @@ pub(crate) fn classify_ledger(
                 ),
             });
         }
-        completed += usize::from(*complete);
+        completed += usize::from(*complete && required.is_some());
     }
     Ok(if completed == migrations.len() {
         LedgerState::Current
@@ -5295,6 +5372,7 @@ pub(crate) fn run_migrations(
     validate_migration_order(migrations)?;
 
     let completed_ledger = load_completed_ledger_checksums(conn)?;
+    refuse_changed_optional(&completed_ledger)?;
     let mut newly_applied = 0u32;
     for (index, migration) in migrations.iter().enumerate() {
         // `migrate.between-steps`: a crash after a prior migration committed but
