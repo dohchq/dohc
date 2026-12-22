@@ -71,6 +71,7 @@ import { TitlebarUpdateButton } from "./UpdateButton";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
 import { OfferApp } from "./OfferApp";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
+import { ENDED_COPY_LABELS, EndedCopyDialog, type EndedCopyAction } from "./EndedCopyDialog";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
@@ -661,6 +662,7 @@ function View(props: SharedWorkspaceViewProps) {
     showNotice: notices.showDirectWriteNotice,
   });
 
+  const [endedCopy, setEndedCopy] = useState<EndedCopyAction | null>(null);
   const reopenKey = useReopenKey(workspaceId);
   useEffect(() => watchLiveSessions(workspaceId), [workspaceId]);
 
@@ -1129,8 +1131,30 @@ function View(props: SharedWorkspaceViewProps) {
                   Refresh
                 </SecondaryButton>
               ) : null}
+              {ended && !damaged
+                ? (["keep", "trash"] as const).map((action) => (
+                    <SecondaryButton
+                      key={action}
+                      data-testid={`ended-copy-${action}`}
+                      onClick={() => setEndedCopy(action)}
+                    >
+                      {ENDED_COPY_LABELS[action]}
+                    </SecondaryButton>
+                  ))
+                : null}
               <SecondaryButton onClick={openManager}>Open another workspace</SecondaryButton>
             </div>
+            {endedCopy ? (
+              <EndedCopyDialog
+                workspace={workspace}
+                action={endedCopy}
+                onClose={() => setEndedCopy(null)}
+                onDone={async () => {
+                  setEndedCopy(null);
+                  await props.refreshWorkspaceRegistry();
+                }}
+              />
+            ) : null}
             {ready && canvasId ? (
               <div
                 role="tablist"

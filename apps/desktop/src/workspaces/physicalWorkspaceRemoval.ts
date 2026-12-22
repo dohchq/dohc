@@ -5,6 +5,17 @@ import type {
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { ShareViewIdentity } from "./registryStore";
 
+// A listed workspace whose folder is gone has nothing open to close.
+export interface MissingWorkspace {
+  readonly workspaceId: string;
+  readonly registeredRootPath: string;
+  // Throws when the folder is back, so it closes the usual way.
+  assertMissing(): void;
+}
+
+const folderIsMissing = (error: unknown): boolean =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
+
 export function createPhysicalWorkspaceRemoval<
   Workspace extends { workspaceId: string; rootPath: string },
 >(dependencies: {
@@ -19,7 +30,7 @@ export function createPhysicalWorkspaceRemoval<
   onError(workspaceId: string, error: unknown): void;
 }) {
   return async function removePhysicalWorkspace(
-    binding: WorkspaceAuthorityBinding<Workspace>,
+    binding: WorkspaceAuthorityBinding<Workspace> | MissingWorkspace,
     beforeRegistryRemoval: () => void | Promise<void> = () => undefined,
     // Runs once the person has agreed, before the workspace closes.
     confirmed: () => void | Promise<void> = () => undefined,
@@ -34,16 +45,19 @@ export function createPhysicalWorkspaceRemoval<
     )
       return false;
     await confirmed();
-    await dependencies.retireBinding(binding, {
-      finalize: beforeRegistryRemoval,
-      removeBinding: () => {
-        const current = dependencies.findWorkspace(binding.workspaceId);
-        if (!current || current.rootPath !== binding.registeredRootPath) {
-          throw new Error("The workspace registry binding changed before removal completed.");
-        }
-        dependencies.removeWorkspace(binding.workspaceId);
-      },
-    });
+    const removeBinding = () => {
+      const current = dependencies.findWorkspace(binding.workspaceId);
+      if (!current || current.rootPath !== binding.registeredRootPath) {
+        throw new Error("The workspace registry binding changed before removal completed.");
+      }
+      dependencies.removeWorkspace(binding.workspaceId);
+    };
+    if ("assertMissing" in binding) {
+      binding.assertMissing();
+      removeBinding();
+    } else {
+      await dependencies.retireBinding(binding, { finalize: beforeRegistryRemoval, removeBinding });
+    }
     if (keepLocalData) return true;
     for (const remove of [dependencies.removeDrafts, dependencies.removeSecrets]) {
       try {
@@ -66,8 +80,31 @@ export function createWorkspaceForget<
   clearNotices(workspaceId: string): void;
   notifyRenderer(): void;
 }) {
+  // Null when the workspace is listed and its folder is gone.
+  function bindingOf(workspaceId: string): WorkspaceAuthorityBinding<Workspace> | null {
+    try {
+      return dependencies.currentBinding(workspaceId);
+    } catch (error) {
+      if (folderIsMissing(error)) return null;
+      throw error;
+    }
+  }
+
+  async function forgetMissing(workspaceId: string): Promise<boolean> {
+    const workspace = dependencies.findWorkspace(workspaceId);
+    if (!workspace) throw new Error("This workspace is not open. Open it again.");
+    return dependencies.removePhysicalWorkspace({
+      workspaceId,
+      registeredRootPath: workspace.rootPath,
+      assertMissing: () => {
+        if (bindingOf(workspaceId))
+          throw new Error("This workspace changed while this ran. Try again.");
+      },
+    });
+  }
+
   return async function forgetWorkspace(workspaceId: string): Promise<void> {
-    const binding = dependencies.currentBinding(workspaceId);
+    const binding = bindingOf(workspaceId);
     // A forgotten share view's folder opens as that share again. Its record
     // is saved once the workspace has closed, so it holds the access the
     // share has now, and before its row goes, so a failed write leaves the
@@ -76,11 +113,13 @@ export function createWorkspaceForget<
       const shareView = dependencies.findWorkspace(workspaceId)?.shareView;
       if (!shareView) return;
       await dependencies.forgottenShareViews.remember(
-        { workspaceId, rootPath: binding.canonicalRootPath },
+        { workspaceId, rootPath: binding!.canonicalRootPath },
         shareView,
       );
     };
-    const removed = await dependencies.removePhysicalWorkspace(binding, rememberShareView);
+    const removed = binding
+      ? await dependencies.removePhysicalWorkspace(binding, rememberShareView)
+      : await forgetMissing(workspaceId);
     if (!removed) return;
     dependencies.clearNotices(workspaceId);
     dependencies.notifyRenderer();

@@ -2052,6 +2052,16 @@ const AUTOMATION_VERBS = {
   },
 } satisfies Record<string, CliVerbSpec>;
 
+function endedCopyAction(input: VerbInput, name: "trash" | "keep") {
+  const [workspaceId, ...extra] = input.operands;
+  if (!workspaceId) fail(`ended-copy ${name} requires a workspace id`);
+  noExtraArgs(extra, `ended-copy ${name}`);
+  const previewToken = lastValue(input, "--preview-token");
+  if (!previewToken)
+    fail(`ended-copy ${name} requires --preview-token <token> from dohc ended-copy preview`);
+  return { copyId: workspaceId, previewToken };
+}
+
 const ACCOUNT_DELETE_STRAY =
   "account delete takes only --server and --preview-token; dohc reads the password from stdin or asks for it";
 
@@ -3080,6 +3090,23 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           requestId: lastValue(input, "--request-id"),
         });
       }),
+    },
+  },
+  "ended-copy": {
+    summary: "Move a copy of an ended share to the trash, or keep its files as your own.",
+    notes: [
+      "Each command names the copy by its workspace id, from dohc workspace info. Run it from a folder outside every share.",
+      "For you and agents you run only.",
+    ],
+    verbs: {
+      preview: declaredWrite("endedCopyPreview", ({ operands }) => {
+        const [workspaceId, ...extra] = operands;
+        if (!workspaceId) fail("ended-copy preview requires a workspace id");
+        noExtraArgs(extra, "ended-copy preview");
+        return { copyId: workspaceId };
+      }),
+      trash: declaredWrite("endedCopyTrash", (input) => endedCopyAction(input, "trash")),
+      keep: declaredWrite("endedCopyKeep", (input) => endedCopyAction(input, "keep")),
     },
   },
   update: {

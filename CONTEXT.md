@@ -45,7 +45,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Agent thread** | Agent's own continuing conversation in its tool. Write "agent thread" vs "chat thread" in full when both appear. | session, native session |
 | **Forwarding** | Sending a chat message to wake an agent thread; the agent decides what to post back. | mirror, delivery, dispatch |
 | **Work link / Work reference** | Server URL (`/l/<ref>`) or durable `@[work:<ref>]` chip opening an item; carries no authority. | share link, message URL, chat link |
-| **Workspace role / Member** | Retired by [ADR 0023](docs/engineering/adr/0023-share-is-the-only-access-model.md). Owner, Admin, or Member standing from workspace membership. An ended membership's copy opens read-only. Give access with Share. | guest, collaborator, teammate, ACL |
+| **Workspace role / Member** | Retired by [ADR 0023](docs/engineering/adr/0023-share-is-the-only-access-model.md). Owner, Admin, or Member standing from workspace membership. An ended membership's copy opens read-only until the person moves it to the trash or keeps its files as their own. Give access with Share. | guest, collaborator, teammate, ACL |
 | **Invite link** | Retired with workspace membership. A URL that let a signed-in server account join a workspace as a Member. | share link, share code |
 | **Share / Grant / Share access** | The only way to give access. Shared scope; per-recipient or per-link authority at View, Comment, or Edit (or read-only/read-write for chat). | export, publish, permission level, role, membership |
 | **Share link / Link holder** | Credentialed URL usable without an account by a browser or MCP agent connection. | public link, web share, guest, anonymous user |

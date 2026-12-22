@@ -437,6 +437,9 @@
     "desktop:create-incoming-webhook",
     "desktop:update-incoming-webhook",
     "desktop:rotate-incoming-webhook",
-    "desktop:delete-incoming-webhook"
+    "desktop:delete-incoming-webhook",
+    "desktop:keep-ended-copy",
+    "desktop:preview-ended-copy",
+    "desktop:trash-ended-copy"
   ]
 }

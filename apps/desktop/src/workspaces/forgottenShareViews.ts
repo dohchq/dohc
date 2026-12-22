@@ -247,6 +247,14 @@ export function createForgottenShareViews(dependencies: {
         else if (kept.length < records.length) await save(kept);
       });
     },
+    /** Drops the record for this workspace, so its folder opens as an ordinary one. */
+    async drop(workspaceId: string): Promise<void> {
+      await serial(async () => {
+        const records = await load();
+        const kept = records.filter((each) => each.workspaceId !== workspaceId);
+        if (kept.length < records.length) await save(kept);
+      });
+    },
     /**
      * Registers a folder the person chose to open: as the share they forgot
      * in it, or else as it is. The share's names stay unknown until a

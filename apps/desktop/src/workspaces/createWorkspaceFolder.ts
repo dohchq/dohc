@@ -242,6 +242,42 @@ export async function joinFolderIdentity(workspace: CreatedWorkspace): Promise<s
     : null;
 }
 
+/**
+ * The identity of a workspace's folder when dohc may move the whole folder:
+ * the real folder at the listed path, with no link in the way, still holding
+ * this workspace's own manifest. Throws in the person's words for a folder it
+ * may not move: the home folder, a disk, or one that holds dohc's own state.
+ * Null means the folder is not that workspace's, or its disk can't say which
+ * folder it is.
+ */
+export async function movableWorkspaceFolder(input: {
+  workspaceId: string;
+  rootPath: string;
+  homeDir: string;
+  stateDir: string;
+}): Promise<string | null> {
+  const { rootPath } = input;
+  if (canonicalWorkspaceRoot(rootPath) !== rootPath) return null;
+  const folder = await folderAt(rootPath);
+  const home = await homeFolder(input.homeDir);
+  if (
+    home.path === rootPath ||
+    (home.identity !== null && sameFsEntry(folder, home.identity) === "same")
+  )
+    throw new WorkspaceFolderRefusalError(HOME_FOLDER_REFUSAL);
+  if ((await isFilesystemRoot(folder)) || (await isDiskRoot(rootPath, folder)))
+    throw new WorkspaceFolderRefusalError(DISK_ROOT_REFUSAL);
+  assertNotStateFolder(rootPath, input.stateDir);
+  const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false });
+  if (!metadata) return null;
+  const manifest = await inspectManifest(metadata);
+  return manifest.kind === "valid" &&
+    manifest.workspaceId === input.workspaceId &&
+    sameFsEntry(folder, await folderAt(rootPath)) === "same"
+    ? identityOf(folder)
+    : null;
+}
+
 export async function createWorkspaceFolder(
   input: Parameters<typeof createWorkspaceFolderWithFreshness>[0],
 ): Promise<CreatedWorkspace> {

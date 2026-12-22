@@ -55,6 +55,8 @@ export async function withReceivedCanvas(
     owner: LaunchedDesktopApp;
     recipient: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
+    // Runs dohc on the recipient's computer, from a folder outside every workspace.
+    recipientCli(...args: string[]): Promise<{ stdout: string; stderr: string }>;
     // Closes the recipient's dohc and opens it again on the same profile.
     reopenRecipient(): Promise<LaunchedDesktopApp>;
     // The recipient's key in the owner's Collection grants, for removeGrant.
@@ -394,6 +396,10 @@ export async function withReceivedCanvas(
       },
       owner,
       recipient,
+      async recipientCli(...args) {
+        await waitForCliEndpoint(recipientTemp.homeDir);
+        return runDohcCli(recipientTemp, args);
+      },
       async whileOwnerOffline(work) {
         await owner!.close();
         owner = null;

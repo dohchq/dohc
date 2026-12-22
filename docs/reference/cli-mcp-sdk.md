@@ -1764,6 +1764,52 @@ Read a drawing's elements, as an open canvas holds them.
 
 With `--json`, prints `{ schemaVersion, path, live, elements: { id, type, version, x, y, width, height, angle?, text?, strokeColor?, backgroundColor?, link?, groupIds?, frameId?, containerId?, canvas?, startBinding?, endBinding?, boundElements?, points?, pointCount? }[], appState }`.
 
+### `dohc ended-copy`
+
+Move a copy of an ended share to the trash, or keep its files as your own.
+
+Each command names the copy by its workspace id, from dohc workspace info. Run it from a folder outside every share. For you and agents you run only.
+
+#### `dohc ended-copy preview`
+
+```sh
+dohc ended-copy preview <workspace-id> [options]
+```
+
+Show what a copy of an ended share still holds.
+
+It asks the server whether the share or membership really ended, and changes nothing. If the server can't be reached or you are signed out, it refuses unless the server confirmed the end before. It lists the files that may never have reached the owner, and gives the previewToken that trash and keep need.
+
+With `--json`, prints `{ schemaVersion, ok: true, copyId, name, folder, membership, checkedNow, unsent, unsentTotal, unsentComplete, typing, secrets, previewToken }` or `{ schemaVersion, ok: false, code, reason }`.
+
+#### `dohc ended-copy trash`
+
+```sh
+dohc ended-copy trash <workspace-id> [options]
+```
+
+Move a copy of an ended share to the trash.
+
+Run dohc ended-copy preview first. Files it lists may exist nowhere else. To undo it, restore the folder from the trash and open it with Open folder. It opens as the same ended copy.
+
+- `--preview-token <token>`: Use previewToken from dohc ended-copy preview. Required.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, folder, warning? }` or `{ schemaVersion, ok: false, code, reason }`.
+
+#### `dohc ended-copy keep`
+
+```sh
+dohc ended-copy keep <workspace-id> [options]
+```
+
+Keep a copy's files as your own, with no link to the ended share.
+
+Run dohc ended-copy preview first. The files stay in their folder. The copy's History, chats and recovery copies move to the trash, and it leaves the workspace list. To work on the files in dohc, choose the folder in Open folder. It becomes a new workspace of yours.
+
+- `--preview-token <token>`: Use previewToken from dohc ended-copy preview. Required.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, folder, warning? }` or `{ schemaVersion, ok: false, code, reason }`.
+
 ### `dohc update`
 
 Check for, download, and restart into a dohc update.

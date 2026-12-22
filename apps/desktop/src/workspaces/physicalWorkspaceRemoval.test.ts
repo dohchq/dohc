@@ -16,9 +16,10 @@ function harness(
     mode: "local-first",
   };
   let registered: RegistryEntry | null = registeredInitially ? workspace : null;
+  const canonicalizeRoot = vi.fn((path: string) => path);
   const owner = createWorkspaceAuthorityOwner({
     findWorkspace: () => registered,
-    canonicalizeRoot: (path) => path,
+    canonicalizeRoot,
     createState: () => ({}),
   });
   const removeWorkspace = vi.fn(() => {
@@ -50,6 +51,7 @@ function harness(
   return {
     workspace,
     owner,
+    canonicalizeRoot,
     remove,
     forget,
     removeWorkspace,
@@ -159,4 +161,28 @@ it("saves a share view's record after it closes and before its row goes, and sav
   await plain.forget("workspace");
   expect(plain.remember).not.toHaveBeenCalled();
   expect(plain.current()).toBeNull();
+});
+
+it("removes a listed workspace whose folder is gone, and leaves one whose folder came back meanwhile", async () => {
+  const confirm = vi.fn(async (_workspaceId: string) => true);
+  const h = harness(true, confirm);
+  const missing = Object.assign(new Error("no such folder"), { code: "ENOENT" });
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw missing;
+  });
+  confirm.mockImplementationOnce(async () => {
+    h.canonicalizeRoot.mockImplementation((path) => path);
+    return true;
+  });
+  await expect(h.forget("workspace")).rejects.toThrow("This workspace changed while this ran.");
+  expect(h.current()).toBe(h.workspace);
+
+  await h.owner.invalidate("workspace");
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw missing;
+  });
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
+  expect(h.removeDrafts).toHaveBeenCalledExactlyOnceWith("workspace");
+  expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
 });

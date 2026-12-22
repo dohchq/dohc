@@ -81,7 +81,7 @@ A Document Collection's records are the `.md` files directly in its folder. The 
 
 ## Consequences
 
-- Existing memberships end. Each copy opens read-only and says the membership ended. dohc keeps what it needs to open those copies until a person can remove them.
+- Existing memberships end. Each copy opens read-only and says the membership ended. A person can move an ended copy to the trash or keep its files as their own. dohc keeps what it needs to open the copies that remain.
 - New invites, joins, level and role changes, and member app shares are refused. Publications for members are withdrawn.
 - [ADR 0017](0017-folder-access-rules-live-on-the-server.md), [ADR 0018](0018-member-apps-cap-every-viewer-to-both-reaches.md), [ADR 0020](0020-collection-workspace-defaults-live-on-the-server.md), [ADR 0021](0021-admin-collection-approvals-and-demotion-policy.md) and [ADR 0022](0022-member-apps-open-without-viewer-consent.md) are superseded. Existing `.dohc-access` markers stay in owners' folders as inert files. Approver records and the owner's confirm step for Collection rules stay.
 - [ADR 0019](0019-member-app-source-stays-off-the-synced-tree.md) still holds for personal apps on a shared list.
@@ -90,4 +90,3 @@ A Document Collection's records are the `.md` files directly in its folder. The 
   - Lists on a canvas shared by link.
   - Images in an included Document Collection's records, and changing which lists a share includes.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
-  - A way to remove or detach a copy whose share or membership ended.

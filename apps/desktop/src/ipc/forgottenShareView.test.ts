@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { realpathSync } from "node:fs";
-import { cp, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { cp, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { basename, join, sep } from "node:path";
 import { CHANNELS } from "./channels";
 import type { WorkspaceSummary } from "./bridgeContract";
 import {
@@ -11,8 +11,10 @@ import {
 import {
   canonicalWorkspaceRoot,
   createWorkspaceFolderWithFreshness,
+  movableWorkspaceFolder,
   type CreatedWorkspace,
 } from "../workspaces/createWorkspaceFolder";
+import { createEndedCopies } from "../workspaces/endedCopy";
 import { createForgottenShareViews } from "../workspaces/forgottenShareViews";
 import {
   createPhysicalWorkspaceRemoval,
@@ -94,22 +96,47 @@ async function harness(home: string) {
     createState: () => ({}),
   });
   const forgottenShareViews = createForgottenShareViews({ file: profileFile });
+  const removePhysicalWorkspace = createPhysicalWorkspaceRemoval<RegistryEntry>({
+    retireBinding: (binding, retirement) => owner.retireBinding(binding, retirement),
+    findWorkspace,
+    removeWorkspace: (workspaceId) => registry.remove(workspaceId),
+    removeDrafts: async () => undefined,
+    onError: () => undefined,
+  });
   const forgetWorkspace = createWorkspaceForget({
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     findWorkspace,
-    removePhysicalWorkspace: createPhysicalWorkspaceRemoval({
-      retireBinding: (binding, retirement) => owner.retireBinding(binding, retirement),
-      findWorkspace,
-      removeWorkspace: (workspaceId) => registry.remove(workspaceId),
-      removeDrafts: async () => undefined,
-      onError: () => undefined,
-    }),
+    removePhysicalWorkspace,
     forgottenShareViews,
     clearNotices: () => undefined,
     notifyRenderer: () => undefined,
   });
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const stateDir = await createTestScratch("forgotten-share-state-");
+  const bin = await createTestScratch("forgotten-share-bin-");
+  const endedCopies = createEndedCopies({
+    findWorkspace,
+    listWorkspaces: () => registry.list(),
+    shareStanding: async () => "removed",
+    folderIdentity: (workspace) =>
+      movableWorkspaceFolder({ ...workspace, homeDir: home, stateDir }),
+    isInside: async () => false,
+    unsentFiles: async () => ({ paths: [], complete: true }),
+    hasTyping: async () => false,
+    hasSecrets: async () => false,
+    removeSecrets: async () => undefined,
+    currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
+    removePhysicalWorkspace,
+    forgottenShareViews,
+    trashItem: (path) => rename(path, join(bin, basename(path))),
+    removed: () => undefined,
+    logError: () => undefined,
+  });
+  const end = async (action: "trash" | "keep", copyId: string) => {
+    const preview = await endedCopies.preview({ copyId });
+    if (!preview.ok) return preview;
+    return endedCopies[action]({ copyId, previewToken: preview.previewToken });
+  };
   let picked = home;
   registerWorkspaceRegistryIpcHandlers<Event>({
     registerHandler: (channel, handler) => {
@@ -153,7 +180,7 @@ async function harness(home: string) {
     });
     return (JSON.parse(text) as { forgotten: Array<Record<string, unknown>> }).forgotten;
   };
-  return { registry, profileFile, openFolder, forget, records };
+  return { registry, profileFile, openFolder, forget, records, bin, end };
 }
 
 async function forgottenShare(prefix: string, shareView: ShareViewIdentity = opened) {
@@ -201,5 +228,48 @@ describe("Open folder on a forgotten share's folder", () => {
     expect(h.registry.list().map((entry) => entry.rootPath)).toEqual([
       canonicalWorkspaceRoot(share.rootPath),
     ]);
+  });
+});
+
+describe("a copy whose share ended", () => {
+  const ended = { ...opened, ended: true };
+
+  it("comes back from the trash as the same ended copy", async () => {
+    const { share, h } = await forgottenShare("ended-copy-trash-", ended);
+    const before = await folderContents(share.rootPath);
+    expect(await h.end("trash", "ws-share-view")).toMatchObject({ ok: true });
+    expect(h.registry.list()).toEqual([]);
+    await expect(stat(share.rootPath)).rejects.toMatchObject({ code: "ENOENT" });
+
+    await rename(join(h.bin, "trip-from-alex"), share.rootPath);
+    expect(await folderContents(share.rootPath)).toEqual(before);
+    await h.openFolder(share.rootPath);
+    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened({ ended: true }));
+  });
+
+  it("keeps its files with no way back into the share, even after it was removed once before", async () => {
+    const { share, h } = await forgottenShare("ended-copy-keep-", ended);
+    await h.forget("ws-share-view");
+    await h.openFolder(share.rootPath);
+    expect(await h.end("keep", "ws-share-view")).toMatchObject({ ok: true });
+    expect(h.registry.list()).toEqual([]);
+    expect(await h.records()).toEqual([]);
+    expect(await readdir(share.rootPath)).toEqual(["itinerary.md"]);
+
+    const own = await h.openFolder(share.rootPath);
+    expect(own.workspaceId).not.toBe("ws-share-view");
+    expect(h.registry.find(own.workspaceId)?.shareView).toBeUndefined();
+    expect(await readFile(join(share.rootPath, "itinerary.md"), "utf8")).toBe("# Day 1\n");
+  });
+
+  it("leaves a folder that took the copy's place", async () => {
+    const { home, share, h } = await forgottenShare("ended-copy-replaced-", ended);
+    await rename(share.rootPath, join(home, "moved-away"));
+    await mkdir(share.rootPath);
+    await writeFile(join(share.rootPath, "other.md"), "other");
+    for (const action of ["trash", "keep"] as const)
+      expect(await h.end(action, "ws-share-view")).toMatchObject({ ok: false, code: "folder" });
+    expect(await readdir(share.rootPath)).toEqual(["other.md"]);
+    expect(await readdir(h.bin)).toEqual([]);
   });
 });
