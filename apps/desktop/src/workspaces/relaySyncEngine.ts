@@ -624,9 +624,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await push();
       }
     }
-    // A move that stopped waiting needs no pull. The pass then changes nothing
-    // a person sees, a bootstrap engine stays pull-only, and the change it
-    // would have served waits for the next pull.
+    // A move that stopped waiting needs no pull. Unless it recovered the origin,
+    // the pass then changes nothing a person sees. A bootstrap engine stays
+    // pull-only, and the change it would have served waits for the next pull.
     const skipPull = () => {
       changeReported ??= servedChange;
       return rebased;

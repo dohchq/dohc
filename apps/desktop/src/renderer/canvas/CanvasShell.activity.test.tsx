@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome(cards: Card[] = []) {
+async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -107,6 +107,7 @@ async function openHome(cards: Card[] = []) {
     },
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
+      if (firstLookupError && known.size === 0) throw firstLookupError;
       return {
         links: references.map((reference) => {
           const path = known.get(reference);
@@ -219,11 +220,16 @@ it("rereads run status, and no layout or file listing, when only a message, a ru
   expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
 });
 
+const reference = "a".repeat(43);
+const card = {
+  id: "00000000-0000-4000-8000-000000000001",
+  reference,
+  z: 0,
+  bounds: { x: 0, y: 0, width: 400, height: 300 },
+};
+
 it("looks again for a widget's missing file on a status change, until it is found", async () => {
-  const reference = "a".repeat(43);
-  const home = await openHome([
-    { id: crypto.randomUUID(), reference, z: 0, bounds: { x: 0, y: 0, width: 400, height: 300 } },
-  ]);
+  const home = await openHome([card]);
   // The canvas asks once more by itself, then waits.
   await home.after(() => undefined);
   expect(await home.after(() => undefined)).toMatchObject({ links: 0 });
@@ -231,6 +237,34 @@ it("looks again for a widget's missing file on a status change, until it is foun
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
   home.known.set(reference, "Notes/late.md");
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again for a widget's missing file when a save elsewhere shares the status change's batch", async () => {
+  const home = await openHome([card]);
+  await home.after(() => undefined);
+  const saved = () =>
+    home.notifyRenderer({
+      workspaceId: HOME.workspaceId,
+      paths: ["Notes/other.md"],
+      pathSetChanged: false,
+    });
+  expect(await home.after(saved)).toMatchObject({ links: 0 });
+  const reads = await home.after(() => {
+    home.sync({ files: false });
+    saved();
+  });
+  expect(reads).toMatchObject({ layouts: 0, links: 1 });
+});
+
+it("looks again on a status change after the first lookup failed", async () => {
+  const home = await openHome([card], new Error("restarting"));
+  await home.after(() => undefined);
+  home.known.set(reference, "Notes/late.md");
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({
+    layouts: 0,
+    links: 1,
+  });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
 });
 

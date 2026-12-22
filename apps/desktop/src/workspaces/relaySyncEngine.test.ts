@@ -533,31 +533,33 @@ describe("relaySyncEngine", () => {
     pullMock.mockResolvedValueOnce(lateWrite);
     expect(await save()).toEqual([false, false, true]);
     // A quiet pull says so too, and one that only skipped says nothing.
-    const quietPull = async () => {
+    const quietPull = async (signal = new AbortController().signal) => {
       onChange.mockClear();
-      await sync.catchUp({ signal: new AbortController().signal });
+      await sync.catchUp({ signal });
       return onChange.mock.calls.map(([change]) => change.files);
     };
     pullMock.mockResolvedValueOnce(lateWrite);
+    expect(await quietPull()).toEqual([true]);
+    pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1, conflictsOpened: 1 }));
     expect(await quietPull()).toEqual([true]);
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1 }));
     expect(await quietPull()).toEqual([]);
 
     // Recovering the origin can open conflicts before the pass gives up its pull.
-    const move = new AbortController();
-    pushMock.mockRejectedValueOnce(new RelayOriginDivergedError());
-    recoverMock.mockImplementationOnce(async () => {
-      move.abort();
-      return {
-        oldOriginId: "origin_old",
-        newOriginId: "origin_new",
-        sharedPrefixLength: 0,
-        preservedOps: 0,
-      };
-    });
-    onChange.mockClear();
-    await sync.catchUp({ signal: move.signal });
-    expect(onChange.mock.calls.map(([change]) => change.files)).toEqual([true]);
+    for (const diverged of [pushMock, pullMock]) {
+      const move = new AbortController();
+      diverged.mockRejectedValueOnce(new RelayOriginDivergedError());
+      recoverMock.mockImplementationOnce(async () => {
+        move.abort();
+        return {
+          oldOriginId: "origin_old",
+          newOriginId: "origin_new",
+          sharedPrefixLength: 0,
+          preservedOps: 0,
+        };
+      });
+      expect(await quietPull(move.signal)).toEqual([true]);
+    }
 
     // The pull can fail after it wrote some of its pages.
     pullMock.mockRejectedValueOnce(new Error("cut off"));
