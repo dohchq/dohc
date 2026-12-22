@@ -306,6 +306,25 @@ it.skipIf(engine.missing)(
       expect(await a.capture.combineCanvasLayouts()).toBe(0);
       expect(await a.capture.countOpenConflicts()).toBe(1);
       expect(await ys(rootA)).toEqual([60, 50, 31]);
+
+      // A canvas changed again after its conflict opened keeps that change.
+      const second = { ...newCanvas("Stock"), cards: [left, right, third] };
+      const secondPath = marker(second.id);
+      const secondStart = print(second);
+      const savedSecond = () => readFile(join(rootA, secondPath), "utf8");
+      await writeAndCapture(a, rootA, secondPath, secondStart);
+      await pushUntilDrained(a.relay);
+      await pullCaptured(b.relay, b.capture);
+      await writeAndCapture(a, rootA, secondPath, moved(secondStart, left.id, 10));
+      await writeAndCapture(b, rootB, secondPath, moved(secondStart, right.id, 20));
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      expect(await a.capture.countOpenConflicts()).toBe(2);
+      const later = moved(await savedSecond(), third.id, 30);
+      await writeAndCapture(a, rootA, secondPath, later);
+      expect(await a.capture.combineCanvasLayouts()).toBe(0);
+      expect(await a.capture.countOpenConflicts()).toBe(2);
+      expect(await savedSecond()).toBe(later);
     } finally {
       await Promise.allSettled([b?.close(), a?.close()]);
       await relay.stop();

@@ -7981,6 +7981,8 @@ export function createWorkspaceEngineCapture(
             combined += 1;
             if (!result.placed) throw new Error("The combined layout is not in the folder.");
           } catch (error) {
+            // The canvas changed again after the conflict opened, so the person chooses.
+            if (isConflictStaleTargetCause(error)) continue;
             onError(`combine canvas layout ${current.path}`, error);
           }
         }
