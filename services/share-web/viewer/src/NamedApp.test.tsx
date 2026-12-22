@@ -203,7 +203,8 @@ it("shows the sign-in form when the session ended before the app opened", async 
     "Your session ended. Sign in again.",
   );
   expect(container.querySelector('input[name="password"]')).not.toBeNull();
-  expect(container.textContent).not.toContain("Alice");
+  for (const shown of ["Alice", "Trip planner", "Ana"])
+    expect(container.textContent).not.toContain(shown);
 });
 
 it("asks for access only when the refused account is still signed in", async () => {

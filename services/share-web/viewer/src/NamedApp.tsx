@@ -81,16 +81,10 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
       if (reason.status === 410)
         return finish(controller, LINK_REFUSALS.app_collection_missing.error);
       // The server does not say why it refused, and the session may only have ended.
-      await namedRequest("/api/account/session", controller.signal)
-        .then(accountUser)
-        .then(
-          (user) => {
-            if (controller.signal.aborted || request.current !== controller) return;
-            setAccount(user);
-            finish(controller, user ? LAUNCH_REFUSED : SESSION_ENDED);
-          },
-          () => finish(controller, CHECK_FAILED),
-        );
+      await load(controller).then(
+        (result) => finish(controller, result?.user ? LAUNCH_REFUSED : SESSION_ENDED),
+        () => finish(controller, CHECK_FAILED),
+      );
     });
   };
   const check = () => {

@@ -688,7 +688,9 @@ export function CollectionTable(props: {
       editing.notice !== undefined ||
       !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft));
   const createDirty = creating !== null;
-  const deleteDirty = deleting?.saving === true || deleting?.uncertain === true;
+  const deleteDirty =
+    deleting?.saving === true ||
+    (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
   const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
 
   useEffect(() => {
