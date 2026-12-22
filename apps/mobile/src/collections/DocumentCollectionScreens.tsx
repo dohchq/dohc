@@ -102,8 +102,8 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
 ]);
 /** At most this many linked records show under a row. */
 const ROW_LINKS = 3;
-/** Rows, day headers and footers that fill the tallest screen. */
-const SCREEN_ROWS = 40;
+/** Rows, day headers and footers that fill the tallest tablet, even with one record a day. */
+const SCREEN_ROWS = 64;
 /** At most this many tries to scroll a calendar to today while its rows are still being measured. */
 const TODAY_RETRIES = 10;
 
@@ -195,6 +195,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
   const scrollsToToday = useRef(true);
   const laidOut = useRef(false);
+  const todayRetries = useRef(0);
   // Counts the reads that ended with a calendar still to open at today. Each starts its list again: on iOS, day headers
   // already drawn keep their old offsets when the list scrolls as days are added above them, and cover records.
   const [calendarTurn, setCalendarTurn] = useState(0);
@@ -302,6 +303,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         });
         if (scrollsToToday.current) {
           laidOut.current = false;
+          todayRetries.current = 0;
           setCalendarTurn((turn) => turn + 1);
         }
         showReading(null);
@@ -403,7 +405,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (
       !scrollsToToday.current ||
       !laidOut.current ||
-      reading !== null ||
+      // Changes made elsewhere can come faster than they're read, so a read for them doesn't hold this up.
+      (reading !== null && reading !== "changed") ||
       view?.kind !== "calendar" ||
       !sections?.list.length
     )
@@ -422,7 +425,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // The list can lay out before it measures today's rows: a failed scroll tries again, a few times at most.
   const latestScrollToToday = useRef(scrollToToday);
   latestScrollToToday.current = scrollToToday;
-  const todayRetries = useRef(0);
   const pickView = useCallback(
     (next: PhoneView) => {
       // The view showing stays as it is: its list doesn't lay out again to scroll.
@@ -802,7 +804,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
               }
             : {})}
           onContentSizeChange={() => {
-            // Mid-read this waits: the read's end scrolls, even when it brought no new days to lay out.
+            // Mid-read this waits: the list the read's end starts scrolls, or this one if the read fails.
             laidOut.current = true;
             scrollToToday();
           }}
@@ -812,7 +814,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             setTimeout(() => latestScrollToToday.current(), 50);
           }}
           {...listProps}
-          // Once someone scrolls, the calendar stays where they put it.
+          // Once someone touches or scrolls the calendar, it stays where it is, so the row under a finger keeps its tap.
+          onTouchStart={() => {
+            scrollsToToday.current = false;
+          }}
           onScrollBeginDrag={() => {
             scrollsToToday.current = false;
             listProps.onScrollBeginDrag();
