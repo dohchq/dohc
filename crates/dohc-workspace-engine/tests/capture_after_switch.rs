@@ -1024,8 +1024,9 @@ async fn move_in_dohc(home: &Home, from: &str, to: &str) {
 }
 
 /// Another program can save a file before capture first looks at the path
-/// dohc just moved it to or wrote it at. The running watcher records that save
-/// by itself. It used to wait for a rescan or a restart.
+/// dohc just moved it to or wrote it at. The running watcher records that
+/// save, and then its undo, by itself. The save used to wait for a rescan or
+/// a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_save_straight_after_dohc_moves_or_writes_a_file_reaches_history() {
     let home = Home::new().await;
@@ -1037,27 +1038,34 @@ async fn a_save_straight_after_dohc_moves_or_writes_a_file_reaches_history() {
 
     let mut missed = Vec::new();
     for path in ["sub/new.txt", "sub/new.md", "written.md", "written.bin"] {
+        let (before, saved) = if path == "written.bin" {
+            (vec![0, 1], vec![0, 1, 2, 3])
+        } else {
+            let saved = format!("{path} saved straight after\n");
+            (b"before\n".to_vec(), saved.into_bytes())
+        };
         match path {
             "sub/new.txt" => move_in_dohc(&home, "old.txt", path).await,
             "sub/new.md" => move_in_dohc(&home, "old.md", path).await,
             "written.md" => home.write_text("main", path, "before\n", "api").await,
-            _ => home.write_binary("main", path, &[0, 1]).await,
+            _ => home.write_binary("main", path, &before).await,
         }
-        let saved = if path.ends_with(".bin") {
-            vec![0, 1, 2, 3]
-        } else {
-            format!("{path} saved straight after\n").into_bytes()
-        };
-        write_file(home.root(), path, &saved);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while home.head("main", path) != captured(&saved) {
-            if tokio::time::Instant::now() > deadline {
-                missed.push(path);
-                break;
+        for (what, bytes) in [("save", saved), ("undo", before)] {
+            write_file(home.root(), path, &bytes);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while home.head("main", path) != captured(&bytes) {
+                if tokio::time::Instant::now() > deadline {
+                    missed.push(format!("{path} {what}"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                home.disk(path).as_deref(),
+                Some(&bytes[..]),
+                "{path} {what}"
+            );
         }
-        assert_eq!(home.disk(path).as_deref(), Some(&saved[..]), "{path}");
     }
     assert!(missed.is_empty(), "not in History: {missed:?}");
     home.close().await;

@@ -190,3 +190,102 @@ fn non_ownable_ingest_spares_a_ydoc_head_but_retires_a_capture_head() {
         "an ordinary capture head must still retire when it stops being ownable"
     );
 }
+
+/// dohc wrote a file, and capture recorded other bytes over it. Finding dohc's
+/// own bytes there afterwards is then a change: someone undid the save, or
+/// dohc wrote the file after capture had read it.
+#[test]
+fn dohcs_own_bytes_are_a_change_once_capture_recorded_others() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let mut missed = Vec::new();
+    for (route, seen) in [
+        ("alone", &b"seen first"[..]),
+        ("binary", &b"\xff\x00"[..]),
+        ("batch", &b"seen first"[..]),
+        ("known file", &b"seen first"[..]),
+    ] {
+        let scratch = ScratchDir::new().expect("scratch");
+        let supervisor = WorkspaceSupervisor::new();
+        let (db, mut sink) = sink_for(&scratch, &supervisor);
+        runtime.block_on(async {
+            let token = CancellationToken::new;
+            sink.actor
+                .ensure_main_version(WORKSPACE_ID.into(), 1, Arc::new(NoFaults), token())
+                .await
+                .expect("main version");
+            let input = dohc_engine_domain::WriteText {
+                workspace_id: WORKSPACE_ID.into(),
+                version_id: VERSION_ID.into(),
+                object_id: "object".into(),
+                path: "note.md".into(),
+                text: "from dohc".into(),
+                moment_id: "moment".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 10,
+                request_id: None,
+            };
+            sink.actor
+                .versioned_text_publish(
+                    input,
+                    scratch.path().into(),
+                    dohc_engine_runtime::WriteConditions::default(),
+                    None,
+                    Arc::new(sink.self_writes.clone()),
+                    Arc::new(NoFaults),
+                    token(),
+                )
+                .await
+                .expect("write from dohc");
+        });
+
+        if route == "batch" {
+            let candidate = AddedTextCandidate {
+                path: "note.md",
+                media_type: "text/markdown",
+            };
+            let read = PreparedTextContent {
+                text: String::from_utf8(seen.to_vec()).expect("text"),
+                size: seen.len() as u64,
+                sha256: hex_sha256(seen),
+            };
+            let batch = vec![sink.prepared_text_capture(candidate, read)];
+            assert!(matches!(
+                sink.commit_added_text_batch(batch),
+                BatchIngestResult::Committed(_)
+            ));
+        } else if route == "known file" {
+            // Capture read this edit before dohc's write and commits it after.
+            let text = String::from_utf8(seen.to_vec()).expect("text");
+            let provenance = sink.provenance.for_path("note.md");
+            let provenance = provenance.for_ingest(IngestReason::Changed);
+            sink.ingest_text("note.md", text, &hex_sha256(seen), true, provenance)
+                .expect("late commit");
+        } else {
+            write_file(scratch.path(), "note.md", seen);
+            sink.ingest("note.md", 0, "", "text/markdown", IngestReason::Added)
+                .expect("first look");
+        }
+        let recorded = if route == "binary" {
+            binary_head(&db, "note.md")
+        } else {
+            snapshot(&db, "note.md").map(|head| hex_sha256(head.text.as_bytes()))
+        };
+        assert_eq!(recorded, Some(hex_sha256(seen)), "{route}: recorded");
+
+        write_file(scratch.path(), "note.md", b"from dohc");
+        ingest(&mut sink, "note.md").expect("dohc's bytes again");
+        if binary_head(&db, "note.md").is_some()
+            || snapshot(&db, "note.md").is_none_or(|head| head.text != "from dohc")
+        {
+            missed.push(route);
+        }
+        drop(sink);
+        supervisor.close(&db).expect("close actor");
+    }
+    assert!(missed.is_empty(), "dohc's bytes not recorded: {missed:?}");
+}
