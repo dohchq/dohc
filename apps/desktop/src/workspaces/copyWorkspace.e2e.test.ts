@@ -78,7 +78,13 @@ it.skipIf(engine.missing)(
       ),
     );
     await source.index();
+    await source.close();
 
+    const listedOld = {
+      workspaceId: old.workspaceId,
+      rootPath: old.rootPath,
+      attachmentId: Symbol("old"),
+    };
     const report = await copyWorkspace(
       {
         assertCopyable: async () => undefined,
@@ -86,7 +92,7 @@ it.skipIf(engine.missing)(
         workspaceRoots: () => [old.rootPath],
         createFolder: () => folder("new"),
         resolveReference: (wanted) =>
-          sessions.run(old, (binding) =>
+          sessions.run(listedOld, (binding) =>
             new VersionedLiveAdapter(binding.client, binding.workspace, {
               workspaceId: old.workspaceId,
             }).resolveWorkReference({ workspaceId: old.workspaceId, reference: wanted }),
@@ -124,7 +130,6 @@ it.skipIf(engine.missing)(
       ),
     ).toMatchObject({ status: "found", state: "live", path: "notes/plan.md" });
     await chats.close();
-    await source.close();
   },
   REAL_DAEMON_TEST_TIMEOUT_MS,
 );
