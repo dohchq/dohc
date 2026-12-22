@@ -486,7 +486,7 @@ it("distinguishes multiple placements of the same list switched to table", async
   close();
 });
 
-it("shows a placed Document Collection as a Collection and opens it, percent sequences kept", async () => {
+it("shows a placed Document Collection as a Collection and opens it in its workspace, percent sequences kept", async () => {
   const folder = "work/Clients 100%25";
   const s = setup();
   s.server.on(
@@ -509,7 +509,7 @@ it("shows a placed Document Collection as a Collection and opens it, percent seq
   renderToStaticMarkup(
     createElement(LocalRouteParamsContext, { value }, createElement(Destination)),
   );
-  expect(received).toEqual([{ path: folder }]);
+  expect(received).toEqual([{ ...scope, path: folder }]);
   expect(s.openList).not.toHaveBeenCalled();
   stop();
 });

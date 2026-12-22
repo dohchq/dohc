@@ -210,7 +210,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     }
     const folder = to?.kind === "file" && to.objectId ? documentCollectionFolder(to.path) : null;
     if (folder && source.kind === "list") {
-      return host.push({ pathname: "/document-collection", params: { path: param(folder) } });
+      return host.push({
+        pathname: "/document-collection",
+        params: { ...scope, path: param(folder) },
+      });
     }
     if (
       to?.kind === "file" &&
