@@ -335,6 +335,7 @@ function listInvitation(state: {
           {
             tableId: "records",
             name: "Trip budget",
+            canDelete: true,
             fields: [
               {
                 fieldId: AMOUNT,
@@ -354,6 +355,7 @@ function listInvitation(state: {
         files: {},
       },
       collectionEdit: { saved: { version: 5 } },
+      collectionDelete: { saved: { version: 5 } },
     };
     if (body.operation === "collectionEdit") state.edits.push(body.args);
     return jsonResponse({ ok: true, result: results[body.operation] });
@@ -411,6 +413,37 @@ it.each([
   expect(state.edits).toEqual([refused]);
 });
 
+it("keeps an unconfirmed List delete through signing in again", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false }, 404),
+    edits: [] as never[],
+  };
+  const answer = listInvitation(state);
+  let answerCheck = () => {};
+  const held = new Promise<void>((resolve) => (answerCheck = resolve));
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!state.user && String(input) === "/api/account/session") await held;
+    return answer(input, init);
+  });
+  await render();
+  await click("Trip budget");
+  await settle(() => named("Delete") !== undefined);
+  await click("Delete");
+  state.user = null;
+  await click("Confirm delete");
+  // The account check answers after the page shows the delete as unconfirmed.
+  await settle(() => container.textContent!.includes("dohc could not confirm the delete."));
+  await act(async () => answerCheck());
+  await settle(() => alertText() !== undefined);
+  await signInAs("alice@example.test");
+  expect(container.querySelector(".named-sign-in")).toBeNull();
+  expect(container.textContent).toContain("dohc could not confirm the delete.");
+  await click("Confirm delete");
+  await settle(() => named("Confirm delete") === undefined);
+  expect(named("Edit Amount: 960")).toBeUndefined();
+});
+
 it("warns before an unsaved List edit goes when another account signs in, and sends nothing", async () => {
   const state = {
     user: "alice" as string | null,
@@ -453,6 +486,8 @@ it("keeps today's message when a List refuses an account that is still signed in
     edits: [] as never[],
   };
   const answer = listInvitation(state);
+  const checks = () =>
+    answer.mock.calls.filter(([input]) => String(input) === "/api/account/session").length;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
     String(init?.body).includes('"collectionEdit"')
       ? jsonResponse({ ok: false }, 404)
@@ -460,7 +495,9 @@ it("keeps today's message when a List refuses an account that is still signed in
   );
   await render();
   await editAmount("1010");
+  const before = checks();
   await save();
+  await settle(() => checks() > before);
   await settle(() => container.textContent!.includes("dohc could not confirm the save."));
   expect(container.querySelector(".named-sign-in")).toBeNull();
   expect(cell()?.value).toBe("1010");
