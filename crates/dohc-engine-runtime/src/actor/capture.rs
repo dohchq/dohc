@@ -9,7 +9,7 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::ensure_mutation_version_on_store;
+use super::versions::{ensure_mutation_version_on_store, load_projection_secret_key};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
@@ -26,6 +26,7 @@ use dohc_engine_domain::{
     ensure_main_version_in_tx,
 };
 use dohc_engine_files::floor::path_collision_key;
+use dohc_engine_files::policy::{PathClassification, classify_engine_file_path};
 use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
 use dohc_engine_storage::capture_first_imports;
 use dohc_engine_storage::held_outside_changes::{self, HeldOutsideChange};
@@ -123,6 +124,26 @@ mod capture_file_hold_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A file the version does not have is new, not a missed edit. A new
+    /// protected file needs no key yet.
+    #[test]
+    fn a_new_file_is_not_a_missed_edit() {
+        let (_scratch, mut store, _) = seeded();
+        let scanned = |path: &str| CaptureManifestSeedEntry {
+            path: path.into(),
+            size: 5,
+            sha256: dohc_engine_storage::hex_sha256(b"typed"),
+        };
+        let missed = missed_edits_on_store(
+            &mut store,
+            "hold-proof",
+            "main",
+            vec![scanned(".env"), scanned("held.md"), scanned("new.md")],
+        )
+        .unwrap();
+        assert_eq!(missed, ["held.md".to_owned()].into());
     }
 
     #[test]
@@ -1230,6 +1251,23 @@ impl ActorHandle {
         .await
     }
 
+    /// Which of the scanned `files` hold bytes that are nowhere in History,
+    /// at a path where `version_id` has a file. Capture leaves a file dohc
+    /// wrote last alone on first sight, since its bytes may only be old.
+    /// Bytes no History holds are an edit capture missed. A version change
+    /// would record that edit in another version, or overwrite it.
+    pub async fn capture_missed_edits(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        files: Vec<CaptureManifestSeedEntry>,
+    ) -> Result<std::collections::HashSet<String>, RuntimeError> {
+        self.run(move |store, _cache| {
+            missed_edits_on_store(store, &workspace_id, &version_id, files)
+        })
+        .await
+    }
+
     /// Capture a secret file on the actor's single writer thread.
     pub async fn capture_secret(
         &self,
@@ -1243,6 +1281,57 @@ impl ActorHandle {
         })
         .await
     }
+}
+
+fn missed_edits_on_store(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    files: Vec<CaptureManifestSeedEntry>,
+) -> Result<std::collections::HashSet<String>, RuntimeError> {
+    let mut secret_key = None;
+    let mut missed = std::collections::HashSet::new();
+    for file in files {
+        let secret = classify_engine_file_path(&file.path) == PathClassification::Secret;
+        if !secret && store.holds_content(&file.sha256)? {
+            continue;
+        }
+        let in_version: bool = store.read_with(|conn| {
+            conn.prepare_cached(if secret {
+                "SELECT EXISTS(SELECT 1 FROM secret_files
+                 WHERE workspace_id=?1 AND version_id=?2 AND path=?3)"
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM path_aliases a
+                 JOIN snapshots s USING (workspace_id, version_id, object_id)
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)"
+            })
+            .map_err(StorageError::corrupt_public)?
+            .query_row(params![workspace_id, version_id, file.path], |row| {
+                row.get(0)
+            })
+            .map_err(StorageError::corrupt_public)
+        })?;
+        if !in_version {
+            continue;
+        }
+        if secret {
+            let key = match &secret_key {
+                Some(key) => key,
+                None => secret_key.insert(load_projection_secret_key(store)?),
+            };
+            let size = usize::try_from(file.size).unwrap_or(usize::MAX);
+            if SecretFileStore::new(store, key).secret_sha256_recorded(
+                workspace_id,
+                &file.path,
+                size,
+                &file.sha256,
+            )? {
+                continue;
+            }
+        }
+        missed.insert(file.path);
+    }
+    Ok(missed)
 }
 
 /// Capture takes in a file a publish names, as text when `text` is set. It

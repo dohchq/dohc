@@ -34,7 +34,7 @@ use crate::{
     EngineEvents,
 };
 use dohc_engine_collab::LeaseRegistry;
-use dohc_engine_domain::COLLECTION_SCHEMA_FILENAME;
+use dohc_engine_domain::{COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry};
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
     FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
@@ -3203,10 +3203,16 @@ pub(crate) async fn reconcile_full_for_switch(
             .map_err(|_| SwitchReconcileError::Unavailable)?;
     let files = FilesActorCloseGuard::new(files);
     let handle = files.handle();
-    let run = handle
+    let mut run = handle
         .reconcile(token.clone())
         .await
         .map_err(|_| SwitchReconcileError::Unavailable);
+    if undo.is_none()
+        && let Ok(ReconcileRun::Completed(plan)) = &mut run
+        && claim_missed_edits(actor, workspace_id, plan).await.is_err()
+    {
+        run = Err(SwitchReconcileError::Unavailable);
+    }
     let result = match run {
         Err(error) => Err(error),
         Ok(ReconcileRun::Cancelled) => Err(SwitchReconcileError::Cancelled),
@@ -3265,6 +3271,49 @@ pub(crate) async fn reconcile_full_for_switch(
     };
     files.close().await;
     result
+}
+
+/// Record an edit capture missed in the version about to be left. The scan
+/// offers a file dohc wrote last as `Added`, which capture leaves alone. One
+/// with bytes no History holds becomes `Changed`, so capture records it.
+async fn claim_missed_edits(
+    actor: &ActorHandle,
+    workspace_id: &str,
+    plan: &mut ReconcilePlan,
+) -> Result<(), RuntimeError> {
+    let added: Vec<CaptureManifestSeedEntry> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            CaptureOp::Ingest {
+                path,
+                size,
+                sha256,
+                reason: IngestReason::Added,
+                ..
+            } => Some(CaptureManifestSeedEntry {
+                path: path.clone(),
+                size: *size,
+                sha256: sha256.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let version_id = actor.active_version_id(workspace_id.to_owned()).await?;
+    let missed = actor
+        .capture_missed_edits(workspace_id.to_owned(), version_id, added)
+        .await?;
+    for op in &mut plan.ops {
+        if let CaptureOp::Ingest { path, reason, .. } = op
+            && missed.contains(path)
+        {
+            *reason = IngestReason::Changed;
+        }
+    }
+    Ok(())
 }
 
 /// Cancellation-safe owner for a temporary [`FilesActor`].

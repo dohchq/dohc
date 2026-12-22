@@ -667,7 +667,7 @@ async fn a_job_pending_for_another_version_keeps_a_change_missed() {
 
 /// dohc's newest job at the file could not write this head because the
 /// file had changed. The conflict stays the newest job for the readers that
-/// show it, so the change is not recorded at startup.
+/// show it, so the change is not recorded at startup, only by a switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_whose_newest_job_conflicted_stays_missed() {
     let (mut home, draft) = switched_and_closed().await;
@@ -691,6 +691,13 @@ async fn a_file_whose_newest_job_conflicted_stays_missed() {
     assert_eq!(
         home.disk("plan.md").as_deref(),
         Some(&b"plan edited while closed\n"[..])
+    );
+
+    // Leaving the version records it, over the head that never got there.
+    home.switch("main").await.expect("switch to main");
+    assert_eq!(
+        home.head(&draft, "plan.md"),
+        captured(b"plan edited while closed\n")
     );
     home.close().await;
 }
@@ -776,5 +783,195 @@ async fn a_held_file_is_missed_unless_the_last_look_predates_the_hold() {
     std::fs::write(home.root().join(STAT_HINTS), &before_the_held_look).expect("old hints");
     home.reopen().await;
     assert_eq!(home.head(&draft, "plan.md"), captured(outside));
+    home.close().await;
+}
+
+/// Main and a draft with its own `plan.md`; the other files came with the
+/// fork. A round trip leaves dohc's switch as the last to write them, so
+/// with no last look a change made while dohc is closed stays missed.
+async fn missed_in_draft(change: impl FnOnce(&Home)) -> (Home, String) {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    home.write_text(&draft, "plan.md", "Draft plan\n", "api")
+        .await;
+    home.switch("main").await.expect("switch to main");
+    home.write_text("main", "plan.md", "Main plan 2\n", "api")
+        .await;
+    home.switch(&draft).await.expect("switch to the draft");
+    home.look().await;
+    home.close().await;
+    std::fs::remove_file(home.root().join(STAT_HINTS)).expect("drop hints");
+    change(&home);
+    home.reopen().await;
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Draft plan\n", "api"));
+    assert_eq!(
+        home.head(&draft, "rec.yaml"),
+        saved(b"title: Main\n", "local-file")
+    );
+    (home, draft)
+}
+
+/// A switch records an edit dohc missed in the version it leaves, before it
+/// writes the other version's files. Where both versions held the same text,
+/// the edit used to stay in the folder and be recorded in main.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_first_records_missed_edits_in_the_version_it_leaves() {
+    let (home, draft) = missed_in_draft(|home| {
+        write_file(home.root(), "plan.md", b"plan edited while closed\n");
+        write_file(home.root(), "rec.yaml", b"title: edited while closed\n");
+        write_file(home.root(), "pic.bin", &[0, 1, 2, 3]);
+    })
+    .await;
+    let assert_heads = |home: &Home| {
+        assert_eq!(home.head("main", "plan.md"), saved(b"Main plan 2\n", "api"));
+        assert_eq!(
+            home.head("main", "rec.yaml"),
+            saved(b"title: Main\n", "local-file")
+        );
+        assert_eq!(home.head("main", "pic.bin"), saved(b"Main", "api"));
+        assert_eq!(
+            home.head(&draft, "plan.md"),
+            captured(b"plan edited while closed\n")
+        );
+        assert_eq!(
+            home.head(&draft, "rec.yaml"),
+            captured(b"title: edited while closed\n")
+        );
+        assert_eq!(home.head(&draft, "pic.bin"), captured(&[0, 1, 2, 3]));
+    };
+
+    home.switch("main").await.expect("switch to main");
+    home.look().await;
+    assert_heads(&home);
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main plan 2\n"[..]));
+    assert_eq!(
+        home.disk("rec.yaml").as_deref(),
+        Some(&b"title: Main\n"[..])
+    );
+    assert_eq!(home.disk("pic.bin").as_deref(), Some(&b"Main"[..]));
+
+    home.switch(&draft).await.expect("switch to the draft");
+    home.look().await;
+    assert_heads(&home);
+    assert_eq!(
+        home.disk("plan.md").as_deref(),
+        Some(&b"plan edited while closed\n"[..])
+    );
+    assert_eq!(home.disk("pic.bin").as_deref(), Some(&[0, 1, 2, 3][..]));
+    assert_eq!(
+        home.listing(),
+        ["gone.md", "pic.bin", "plan.md", "rec.yaml"]
+    );
+    home.close().await;
+}
+
+/// A new version starts from what the folder holds, so an edit dohc missed
+/// is recorded first and is in both versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_version_includes_missed_edits() {
+    let (home, draft) = missed_in_draft(|home| {
+        write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    })
+    .await;
+    let second = home.create_version("Second").await;
+    for version in [&draft, &second] {
+        assert_eq!(
+            home.head(version, "plan.md"),
+            captured(b"plan edited while closed\n")
+        );
+    }
+    home.close().await;
+}
+
+/// Bytes History already holds may only be old, so a switch still does not
+/// take them for an edit. Neither does it notice a deletion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_leaves_text_history_holds_and_deletions_missed() {
+    let (home, draft) = missed_in_draft(|home| {
+        write_file(home.root(), "plan.md", b"Main plan\n");
+        std::fs::remove_file(home.root().join("gone.md")).expect("delete gone.md");
+    })
+    .await;
+    home.switch("main").await.expect("switch to main");
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Draft plan\n", "api"));
+    assert_eq!(home.head(&draft, "gone.md"), saved(b"Main gone\n", "api"));
+    assert_eq!(home.disk("gone.md").as_deref(), Some(&b"Main gone\n"[..]));
+    home.close().await;
+}
+
+async fn write_secret(home: &mut Home, version: &str, text: &str) {
+    home.call(
+        "secrets.write",
+        json!({"workspaceId": WS, "versionId": version, "path": ".env", "text": text,
+            "origin": "api", "momentId": format!("secret-{version}")}),
+    )
+    .await;
+    // Opening runs the queued write.
+    home.close().await;
+    home.reopen().await;
+    assert_eq!(home.disk(".env").as_deref(), Some(text.as_bytes()));
+}
+
+async fn secret(home: &Home, version: &str) -> Value {
+    home.call(
+        "secrets.materialize",
+        json!({"versionId": version, "path": ".env"}),
+    )
+    .await["text"]
+        .clone()
+}
+
+/// A protected file with its own text in main and in a draft, last written
+/// by dohc and then changed to `text` while dohc was closed.
+async fn protected_missed_in_draft(text: &[u8]) -> (Home, String) {
+    let mut home = Home::new().await;
+    home.write_text("main", "plan.md", "Main plan\n", "api")
+        .await;
+    write_secret(&mut home, "main", "KEY=main\n").await;
+    let draft = home.create_version("Draft").await;
+    write_secret(&mut home, &draft, "KEY=draft\n").await;
+    home.close().await;
+    write_file(home.root(), ".env", text);
+    home.reopen().await;
+    assert_eq!(secret(&home, &draft).await, "KEY=draft\n", "missed");
+    (home, draft)
+}
+
+/// A switch replaces a protected file and keeps no copy, so an edit dohc
+/// missed there used to be lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_first_records_a_missed_edit_to_a_protected_file() {
+    let edit = "KEY=typed while closed\n";
+    let (home, draft) = protected_missed_in_draft(edit.as_bytes()).await;
+    home.switch("main").await.expect("switch to main");
+    assert_eq!(home.disk(".env").as_deref(), Some(&b"KEY=main\n"[..]));
+    assert_eq!(secret(&home, "main").await, "KEY=main\n");
+    assert_eq!(secret(&home, &draft).await, edit);
+
+    home.switch(&draft).await.expect("switch to the draft");
+    assert_eq!(home.disk(".env").as_deref(), Some(edit.as_bytes()));
+    home.close().await;
+}
+
+/// As for other files, protected text History holds may only be old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_leaves_protected_text_history_holds_missed() {
+    let (home, draft) = protected_missed_in_draft(b"KEY=main\n").await;
+    home.switch("main").await.expect("switch to main");
+    assert_eq!(secret(&home, &draft).await, "KEY=draft\n");
+    home.close().await;
+}
+
+/// A protected file too large for History: the switch refuses rather than
+/// replace it, and nothing changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_refuses_to_replace_a_protected_file_it_cannot_record() {
+    let large = vec![b'k'; 2 << 20];
+    let (home, draft) = protected_missed_in_draft(&large).await;
+    home.switch("main").await.expect_err("switch to main");
+    assert_eq!(home.active().await, draft);
+    assert!(home.disk(".env").as_deref() == Some(&large[..]));
+    assert_eq!(secret(&home, &draft).await, "KEY=draft\n");
     home.close().await;
 }

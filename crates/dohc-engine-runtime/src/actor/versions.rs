@@ -1171,7 +1171,9 @@ fn secret_ciphertext_sha(
     Ok(hex_sha256(&ciphertext))
 }
 
-fn load_projection_secret_key(store: &EngineStore) -> Result<SecretDataKey, RuntimeError> {
+pub(super) fn load_projection_secret_key(
+    store: &EngineStore,
+) -> Result<SecretDataKey, RuntimeError> {
     load_key_file(super::store_folder(store.database_path()))
         .map_err(DomainError::from)?
         .ok_or_else(|| {
