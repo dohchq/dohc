@@ -1260,11 +1260,12 @@ fn a_return_interrupted_at_its_unparking_finishes_once_after_a_restart() {
     for unparked in [false, true] {
         let (_scratch, path, mut store, client) = departing_b();
         let feed = client.transport();
+        let searchable =
+            "SELECT COUNT(*) FROM engine_search_files_fts WHERE object_id='doc-b' AND path='a.md'";
+        assert_eq!(count(&store, searchable), 1, "before parking");
         feed.unshare("doc-b");
         sync_parking(&client, &mut store);
         let parked_heads = "SELECT COUNT(*) FROM hosted_parked_snapshots";
-        let searchable =
-            "SELECT COUNT(*) FROM engine_search_files_fts WHERE object_id='doc-b' AND path='a.md'";
         assert_eq!(count(&store, searchable), 0, "a parked document");
         let journal = coordinates(&store);
         feed.share("doc-b", "a.md");
