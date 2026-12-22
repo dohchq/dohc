@@ -162,6 +162,7 @@ fn a_copy_from_an_older_build_stays_its_own_file_beside_a_short_named_one() {
                     summary: "Recovered from notes/late.md after this file was created on two machines.",
                     correlation: &format!("ydoc-inactive-recovery:{lineage}"),
                     author: Some(&author("owner")),
+                    moved: false,
                 },
             )
         })

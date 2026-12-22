@@ -22,6 +22,9 @@ enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Build {
     Old,
+    /// The old build, after it moved the copy once. It dropped the author from
+    /// the moved copy and kept it on the decision.
+    OldMoved,
     Current,
 }
 
@@ -35,6 +38,8 @@ pub(super) struct OldCopy<'a> {
     pub summary: &'a str,
     pub correlation: &'a str,
     pub author: Option<&'a str>,
+    /// Whether the old build had moved the copy to its second name.
+    pub moved: bool,
 }
 
 pub(super) fn old_name(original_path: &str, claim: &str, text: &str) -> String {
@@ -55,16 +60,19 @@ pub(super) fn write_old_copy(
     tx: &rusqlite::Transaction<'_>,
     copy: &OldCopy<'_>,
 ) -> Result<(String, String), SyncError> {
-    let digest = hex_sha256(
-        format!(
-            "ydoc-recovery:v2\0ws\0main\0{}\0{}\0{}\0{}",
-            copy.object_id,
-            copy.original_path,
-            copy.claim,
-            hex_sha256(copy.text.as_bytes())
-        )
-        .as_bytes(),
+    let mut path = old_name(copy.original_path, copy.claim, copy.text);
+    let mut identity = format!(
+        "ydoc-recovery:v2\0ws\0main\0{}\0{}\0{}\0{}",
+        copy.object_id,
+        copy.original_path,
+        copy.claim,
+        hex_sha256(copy.text.as_bytes())
     );
+    if copy.moved {
+        path = numbered(&path, 2);
+        identity.push_str("\01");
+    }
+    let digest = hex_sha256(identity.as_bytes());
     let object_id = format!("ydoc-recovery-object-{digest}");
     let moment_id = format!("ydoc-recovery-moment-{digest}");
     let domain = |error: dohc_engine_domain::DomainError| {
@@ -76,7 +84,7 @@ pub(super) fn write_old_copy(
             workspace_id: "ws".to_owned(),
             version_id: "main".to_owned(),
             object_id: object_id.clone(),
-            path: old_name(copy.original_path, copy.claim, copy.text),
+            path,
             text: copy.text.to_owned(),
             moment_id: moment_id.clone(),
             metadata_origin: copy.origin.to_owned(),
@@ -188,7 +196,7 @@ impl Device {
             .expect("recover")
     }
 
-    fn recover_in_old_build(&mut self) {
+    fn recover_in_old_build(&mut self, moved: bool) {
         let (kind, losing, winning) = (self.kind, self.losing.clone(), self.winning.clone());
         let (origin, summary, correlation) = match kind {
             Kind::Relay => (
@@ -214,10 +222,13 @@ impl Device {
                         origin,
                         summary,
                         correlation: &correlation,
-                        author: Some(AUTHOR),
+                        author: (!moved).then_some(AUTHOR),
+                        moved,
                     },
                 )?;
                 if kind == Kind::Relay {
+                    let first = old_name(PATH, &losing, KEPT);
+                    let path = if moved { numbered(&first, 2) } else { first };
                     tx.execute(
                         "INSERT INTO ydoc_recovery_decisions (
                              workspace_id,origin_id,origin_seq,version_id,object_id,original_path,
@@ -226,15 +237,16 @@ impl Device {
                              recovered_path,recovery_collision_ordinal,recovery_object_id,
                              recovery_moment_id,recorded_at_ms,recovery_author_json
                          ) VALUES ('ws','winner',0,'main','note',?1,'plaintext',?2,?2,1,?3,?4,
-                                   '0',?5,?6,1200,?7)",
+                                   ?8,?5,?6,1200,?7)",
                         params![
                             PATH,
                             winning,
                             losing,
-                            old_name(PATH, &losing, KEPT),
+                            path,
                             object_id,
                             moment_id,
-                            AUTHOR
+                            AUTHOR,
+                            if moved { "1" } else { "0" }
                         ],
                     )
                     .map_err(SyncError::persist)?;
@@ -253,7 +265,7 @@ impl Device {
     }
 
     /// The write of the copy finds a file another program just made at its
-    /// name, and capture records that file.
+    /// name, and capture records that file the first time it sees it.
     fn occupy(&mut self, path: &str) {
         self.engine
             .write_with(&NoFaults, |tx| {
@@ -278,7 +290,7 @@ impl Device {
                         author_json: None,
                         now_ms: 2_100,
                         request_id: None,
-                        claim_foreign_head: true,
+                        claim_foreign_head: false,
                     },
                 )
                 .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))?;
@@ -332,8 +344,8 @@ pub(super) fn numbered(path: &str, number: u32) -> String {
     format!("{} {number}).md", path.strip_suffix(").md").expect("copy"))
 }
 
-fn one_copy_survives_every_interruption(kind: Kind) {
-    for build in [Build::Old, Build::Current] {
+fn one_copy_survives_every_interruption(kind: Kind, builds: &[Build]) {
+    for &build in builds {
         for point in [
             FaultPoint::StorageAfterCommitBeforeAck,
             FaultPoint::StorageBeforePersist,
@@ -343,8 +355,12 @@ fn one_copy_survives_every_interruption(kind: Kind) {
             let short = short_name(PATH, &device.losing, KEPT);
             let first = match build {
                 Build::Old => {
-                    device.recover_in_old_build();
+                    device.recover_in_old_build(false);
                     old_name(PATH, &device.losing, KEPT)
+                }
+                Build::OldMoved => {
+                    device.recover_in_old_build(true);
+                    numbered(&old_name(PATH, &device.losing, KEPT), 2)
                 }
                 Build::Current => {
                     let fault = ScriptedFaults::crash_at(point);
@@ -368,7 +384,7 @@ fn one_copy_survives_every_interruption(kind: Kind) {
             assert!(matches!(crashed, Err(SyncError::FaultCrash)), "{context}");
             device = device.restart();
             let moved = match build {
-                Build::Old => short,
+                Build::Old | Build::OldMoved => short,
                 Build::Current => numbered(&short, 2),
             };
             for _ in 0..2 {
@@ -388,13 +404,16 @@ fn one_copy_survives_every_interruption(kind: Kind) {
 }
 
 #[test]
-fn a_relay_recovery_interrupted_at_any_step_keeps_one_copy() {
-    one_copy_survives_every_interruption(Kind::Relay);
+fn a_relay_recovery_interrupted_around_its_commits_keeps_one_copy() {
+    one_copy_survives_every_interruption(
+        Kind::Relay,
+        &[Build::Old, Build::OldMoved, Build::Current],
+    );
 }
 
 #[test]
-fn a_local_recovery_interrupted_at_any_step_keeps_one_copy() {
-    one_copy_survives_every_interruption(Kind::Local);
+fn a_local_recovery_interrupted_around_its_commits_keeps_one_copy() {
+    one_copy_survives_every_interruption(Kind::Local, &[Build::Old, Build::Current]);
 }
 
 #[test]
@@ -423,4 +442,90 @@ fn a_persons_file_with_a_recovered_name_is_never_taken_for_the_copy() {
             assert_eq!(device.files(), expected, "{kind:?}");
         }
     }
+}
+
+#[test]
+fn a_relay_copy_whose_name_and_ids_come_from_different_builds_is_refused() {
+    for build in [Build::Old, Build::Current] {
+        let mut device = Device::new(Kind::Relay);
+        let long = old_name(PATH, &device.losing, KEPT);
+        let short = short_name(PATH, &device.losing, KEPT);
+        let other = if build == Build::Old {
+            device.recover_in_old_build(false);
+            short
+        } else {
+            device.recover(&NoFaults);
+            long
+        };
+        device
+            .engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE ydoc_recovery_decisions SET recovered_path=?1",
+                    [&other],
+                )
+                .map_err(SyncError::persist)
+            })
+            .expect("change the name alone");
+        assert!(
+            matches!(
+                repair_conflicted_ydoc_recoveries(&mut device.engine, "ws", &NoFaults),
+                Err(SyncError::CoordinateDiverged)
+            ),
+            "{build:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_that_already_holds_the_marker_is_read_back_at_the_right_place() {
+    let mut device = Device::new(Kind::Relay);
+    let tagged = short_name("v1.md", &device.losing, KEPT);
+    let marker = tagged
+        .strip_prefix("v1")
+        .and_then(|rest| rest.strip_suffix(".md"))
+        .expect("marker")
+        .to_owned();
+    // Everything after the last dot is this file's extension.
+    let original = format!(
+        "notes/v1.0{}",
+        numbered(&format!("{marker}.md"), 7).trim_end_matches(".md")
+    );
+    let first = format!(
+        "notes/v1{marker}.0{}",
+        original.strip_prefix("notes/v1.0").expect("rest")
+    );
+    let copy = first.replacen(
+        &marker,
+        numbered(&format!("{marker}.md"), 2).trim_end_matches(".md"),
+        1,
+    );
+    seed_text_head(&mut device.engine, "mine", &first, PERSON);
+    let key = DocKey::new("ws", "main", "note").expect("key");
+    let (losing, winning) = (device.losing.clone(), device.winning.clone());
+    let made = device
+        .engine
+        .write_with(&NoFaults, |tx| {
+            recover_lineage_in_tx(
+                tx,
+                &key,
+                &original,
+                RecoveryEnvelopeBinding {
+                    content_kind: "plaintext",
+                    update_blob_sha256: &winning,
+                    lineage_claim_id: &winning,
+                    is_base_state: true,
+                },
+                &losing,
+                KEPT,
+                Some(AUTHOR),
+                "winner",
+                0,
+                1_200,
+                None,
+            )
+        })
+        .expect("recover");
+    assert!(matches!(made, TxnOutcome::Committed(made) if made.path == copy));
+    assert_eq!(device.repair(), [copy.as_str()]);
 }
