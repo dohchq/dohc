@@ -142,8 +142,8 @@ import {
 } from "./localIntakes";
 
 /**
- * Collections of one home that keep a running worker. Reading more than this many in turn stops and starts a worker
- * for each read, so it covers a full canvas of lists. Each worker holds about 45 MiB until it has been idle for 30 s.
+ * How many of a home's Collections keep a running worker. Using more than this in turn restarts workers, so it covers
+ * a canvas of twelve lists. Each worker holds about 48 MiB until it has been idle for 30 seconds.
  */
 const COLLECTION_WORKERS = 12;
 
