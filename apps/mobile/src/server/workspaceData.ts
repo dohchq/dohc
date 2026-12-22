@@ -2216,9 +2216,10 @@ export function createWorkspaceData(options: {
       if (target.listeners.size === 1) {
         // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
         if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
-          forget(target);
+          // Marked first: `forget` tells the listener.
           target.stale = true;
           target.state = { ...target.state, stale: true };
+          forget(target);
         }
         if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
           void read(target);

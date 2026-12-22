@@ -411,6 +411,39 @@ it("does not confirm a layout from a widget save's own read, which another objec
   data.stop();
 });
 
+it("never tells a listener that a layout read before it listened is confirmed", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, model, rows, close } = open();
+  const told: string[] = [];
+  const stop = model.subscribe(() =>
+    told.push(...rows().map((row) => (row.status === "ready" ? row.objectId : row.status))),
+  );
+  close();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const reply = deferred<Answer>();
+  server.on("POST", arrange, () => reply.promise);
+  const saving = changeWidget(data, signIn, add);
+  await expect.poll(() => server.paths()).toContain("POST " + arrange);
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  await expect.poll(rows).toMatchObject([{ status: "ready", objectId: "b" }]);
+  const held = deferred<Answer>();
+  const reads = () => server.calls.filter((call) => call.path === prefix + "readText").length;
+  const before = reads();
+  server.on("POST", prefix + "readText", () => held.promise);
+  reply.resolve(receipt);
+  await expect.poll(reads).toBeGreaterThan(before);
+  told.length = 0;
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(told).toContain("loading");
+  expect(told).not.toContain("a");
+  held.resolve(read(layout));
+  await saving;
+  stop();
+  data.stop();
+});
+
 it("confirms a tapped canvas first, and lets a stopped home hold nothing back", async () => {
   const list = Array.from({ length: 5 }, (_, i) => ({
     id: crypto.randomUUID(),
