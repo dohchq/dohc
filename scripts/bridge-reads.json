@@ -37,6 +37,7 @@
     "apps/desktop/src/renderer/OpenSharedView.tsx | getDefaultShareRoot",
     "apps/desktop/src/renderer/OpenSharedView.tsx | getRelayReceivedShare",
     "apps/desktop/src/renderer/ServerAccountDeleteDialog.tsx | previewServerAccountDeletion",
+    "apps/desktop/src/renderer/ShareHandoffSurface.tsx | getDefaultShareRoot",
     "apps/desktop/src/renderer/ShareHandoffSurface.tsx | getRelayReceivedShare",
     "apps/desktop/src/renderer/StopAndRestoreDialog.tsx | listRelayShareLinks",
     "apps/desktop/src/renderer/StopAndRestoreDialog.tsx | listRelayShares",

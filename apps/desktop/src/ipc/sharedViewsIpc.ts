@@ -84,6 +84,7 @@ const SHARE_VIEW_HOLD_MS = 25_000;
 
 const ENDED_BEFORE_OPENING =
   "This share ended before it could be opened. Ask the owner to share again.";
+const COULD_NOT_OPEN = "dohc could not open the share. Try again.";
 
 export function registerSharedViewsIpcHandlers<
   Sender,
@@ -468,15 +469,17 @@ export function registerSharedViewsIpcHandlers<
     reopen: boolean;
     done: ReturnType<typeof openShareAsView>;
   }>();
-  async function openSharedView(
-    input: OpenSharedViewPayload,
-    context?: { event: Event },
-  ): ReturnType<typeof openShareAsView> {
+  async function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
     const parsed = parseShareCode(input.shareCode);
     if (!parsed) {
       throw new Error("That doesn't look like a share code. Copy it again and retry.");
     }
-    const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
+    // Loading credentials starts a new session, which would stop the open this
+    // press waits for. An invitation was looked up with the current ones.
+    if (input.reopen) await warmCredentialCache();
+    const credentials = requireCredentials(
+      input.reopen ? currentCredentials() : await loadAndCacheCurrentCredentials(),
+    );
     if (!credentials.relayUrl || !relayUrlsMatch(credentials.relayUrl, parsed.relayUrl)) {
       // Security gate, not cosmetics: the session token is only ever sent to
       // the relay this machine signed in with — never to a URL that arrived
@@ -489,13 +492,10 @@ export function registerSharedViewsIpcHandlers<
     const key = JSON.stringify([parsed.shareId, parsed.relayUrl, credentials.userId]);
     const running = input.reopen ? [...opens].find((open) => open.key === key) : undefined;
     if (running) {
-      try {
-        return await running.done;
-      } catch (error) {
-        if (running.reopen) throw error;
-      }
-      // It failed over a code or a folder this person never saw here.
-      return await openSharedView(input, context);
+      return await running.done.catch((error: unknown) => {
+        // A pasted code's error can name a code or a folder the card never showed.
+        throw running.reopen ? error : new Error(COULD_NOT_OPEN);
+      });
     }
     const open = {
       key,
@@ -634,7 +634,7 @@ export function registerSharedViewsIpcHandlers<
     if (existingEntries.length > 0) {
       throw new Error(
         input.reopen
-          ? "dohc could not open the share. Try again."
+          ? COULD_NOT_OPEN
           : "Choose an empty folder. The shared files will be placed inside it.",
       );
     }

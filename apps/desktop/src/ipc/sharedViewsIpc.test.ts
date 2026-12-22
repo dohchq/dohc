@@ -343,11 +343,11 @@ describe("registered received-view handlers", () => {
       expect(h.registry.size).toBe(1);
       // Presses the invitation, and returns once the press waits.
       const pressAndWait = async () => {
-        const [loads, lookups] = [h.load.mock.calls.length, h.fetchInfo.mock.calls.length];
+        const [warms, lookups] = [h.warm.mock.calls.length, h.fetchInfo.mock.calls.length];
         const answered = vi.fn();
         const pressed = h.invoke(channel, { ...h.openPayload, reopen: true });
         void pressed.then(answered, answered);
-        await vi.waitFor(() => expect(h.load).toHaveBeenCalledTimes(loads + 1));
+        await vi.waitFor(() => expect(h.warm).toHaveBeenCalledTimes(warms + 1));
         await new Promise((resolve) => setImmediate(resolve));
         // An open of its own would have looked the share up by now.
         expect(h.fetchInfo).toHaveBeenCalledTimes(lookups);
@@ -375,14 +375,54 @@ describe("registered received-view handlers", () => {
       expect(h.createFolder).toHaveBeenCalledOnce();
     });
 
-    it("opens the canvas itself when the open it waited for failed", async () => {
+    it("says in its own words when the pasted open it waited for failed, then opens", async () => {
       const { h, first, finish, pressAndWait } = await whileCopying();
       const { pressed } = await pressAndWait();
       finish(new Error("the connection dropped"));
       await expect(first).rejects.toThrow("choose another empty folder");
-      await expect(pressed).resolves.toMatchObject({ workspace: { shareView: {} } });
-      expect(h.createFolder).toHaveBeenCalledTimes(2);
+      await expect(pressed).rejects.toThrow("dohc could not open the share. Try again.");
+      await h.invoke(channel, { ...h.openPayload, reopen: true });
       expect(h.registry.size).toBe(1);
+    });
+
+    it("does not stop an open still looking the share up when pressed again", async () => {
+      const h = await harness();
+      h.registry.clear();
+      let answer = () => {};
+      h.fetchInfo.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve(info))),
+      );
+      const payload = { ...h.openPayload, reopen: true };
+      const first = h.invoke(channel, payload);
+      await vi.waitFor(() => expect(h.fetchInfo).toHaveBeenCalledOnce());
+      const again = h.invoke(channel, payload);
+      await vi.waitFor(() => expect(h.warm).toHaveBeenCalledTimes(2));
+      await new Promise((resolve) => setImmediate(resolve));
+      answer();
+      expect(await again).toEqual(await first);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("gives every waiting press the same failure, and starts no other open", async () => {
+      const h = await harness();
+      h.registry.clear();
+      h.createFolder.mockRejectedValueOnce(new Error("disk"));
+      const payload = { ...h.openPayload, reopen: true };
+      const results = await Promise.allSettled([
+        h.invoke(channel, payload),
+        h.invoke(channel, payload),
+      ]);
+      expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("asks to press again, not for a folder, when files took its folder meanwhile", async () => {
+      const h = await harness();
+      h.registry.clear();
+      h.readDir.mockResolvedValueOnce(["left.md"]);
+      await expect(h.invoke(channel, { ...h.openPayload, reopen: true })).rejects.toThrow(
+        "dohc could not open the share. Try again.",
+      );
     });
 
     it("gives another account its own copy, not the one being made", async () => {
