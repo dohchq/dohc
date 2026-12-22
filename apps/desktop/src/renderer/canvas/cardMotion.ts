@@ -54,6 +54,7 @@ export function useCardMotion(options: Options) {
   useEffect(
     () => () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
     },
     [],
   );
@@ -150,6 +151,7 @@ export function useCardMotion(options: Options) {
     const small = onScreen({ ...bounds, ...slides.current.get(id)?.at }, camera);
     if (expandedId) {
       const { offsetLeft: x, offsetTop: y, offsetWidth: width, offsetHeight: height } = element;
+      if (!width || !height) return;
       expanded.current = {
         id,
         left: x,
@@ -157,7 +159,7 @@ export function useCardMotion(options: Options) {
         right: view.width - x - width,
         bottom: view.height - y - height,
       };
-      if (!still && width && height) grow(id, element, small, { x, y, width, height }, 1);
+      if (!still) grow(id, element, small, { x, y, width, height }, 1);
     } else if (!still && before) {
       const { left: x, top: y, right, bottom } = before;
       const large = { x, y, width: view.width - x - right, height: view.height - y - bottom };
@@ -190,7 +192,10 @@ export function useCardMotion(options: Options) {
       for (const { id, bounds } of placements) {
         const was = before.get(id);
         const slide = slides.current.get(id);
-        if (slide && samePlace(slide.to, bounds)) continue;
+        if (slide && samePlace(slide.to, bounds)) {
+          slide.to = bounds;
+          continue;
+        }
         slides.current.delete(id);
         const element = cards.current.get(id);
         if (!element || (was && samePlace(was, bounds))) continue;

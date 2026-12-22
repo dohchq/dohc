@@ -1049,7 +1049,7 @@ function CanvasStageInner(props: Props) {
               id: "reset",
               label: "Reset size",
               icon: <RotateCcw size={15} />,
-              onSelect: () => move(p.id, { ...p.bounds, ...widgetSize(source) }),
+              onSelect: () => void onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
             });
           if (onRemove && actions.length) actions.push("separator");
           if (onRemove)
