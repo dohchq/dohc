@@ -124,7 +124,7 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     // While typing in a note. The rest of the sentence stays out of it.
     const editor = plan.getByTestId("markdown-editor");
     await editor.getByText("Book the hall.").click();
-    await page.keyboard.type("Now ");
+    await page.keyboard.type(" Now");
     await expect(editor).toContainText("Now");
     const written = await editor.textContent();
     await go(page, 2);
