@@ -103,12 +103,18 @@ describe("signing in", () => {
       status: 200,
       body: { user: { id: "u-1", email: SAVED.email } },
     });
-    const reconnecting = vi.fn();
+    const steps: string[] = [];
     const code = vi.fn();
-    expect(await account.signIn(server.origin, code, reconnecting)).toBe("signed-in");
+    const signIn = account.signIn(
+      server.origin,
+      code,
+      (active) => steps.push(active ? "reconnecting" : "reconnected"),
+      () => steps.push("approved"),
+    );
+    expect(await signIn).toBe("signed-in");
     expect(tokens.current()?.userId).toBe("u-1");
     expect(code).toHaveBeenCalledOnce();
-    expect(reconnecting.mock.calls).toEqual([[true], [false]]);
+    expect(steps).toEqual(["approved", "reconnecting", "reconnected"]);
     expect(server.paths().filter((path) => path.endsWith("/token"))).toHaveLength(1);
   });
 

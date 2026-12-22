@@ -74,13 +74,15 @@ export interface Account {
   restore(): Promise<void>;
   /**
    * Signs in to `origin` through the device flow, superseding any sign-in in progress. `onCode` gets the code and the
-   * approval page while the sign-in is still current. Rejects with a ServerError when the server can't be used, and
+   * approval page while the sign-in is still current. `approved` runs once the code is spent, before the account is
+   * read. Rejects with a ServerError when the server can't be used, and
    * at once on a signed-in phone, which signs out first through Settings, where Sign out says what it deletes.
    */
   signIn(
     origin: string,
     onCode: (code: { readonly userCode: string; readonly approvalUrl: string }) => void,
     reconnecting?: (active: boolean) => void,
+    approved?: () => void,
   ): Promise<SignInOutcome>;
   /** Ends a sign-in in progress. A completed sign-in stays. */
   cancelSignIn(): void;
@@ -374,7 +376,7 @@ export function createAccount(options: {
       return restoring;
     },
 
-    async signIn(origin, onCode, reconnecting) {
+    async signIn(origin, onCode, reconnecting, approved) {
       if (state.status === "signed-in") throw new Error("This phone is already signed in.");
       if (unrevoked) throw new Error("This phone is still signing out.");
       const attempt = advance();
@@ -396,6 +398,7 @@ export function createAccount(options: {
         if (outcome.kind === "token") token = outcome.token;
         if (!isCurrent()) throw new ServerError("cancelled");
         if (outcome.kind !== "token") return outcome.kind;
+        approved?.();
         const client = createServerClient({
           origin,
           token: outcome.token,
