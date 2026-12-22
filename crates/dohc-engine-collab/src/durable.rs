@@ -221,6 +221,9 @@ impl<'a> IncomingBase<'a> {
         validate_update_size(bytes)?;
         let doc = validate_replay_parity_with_scratch(&Ydoc::wire(), bytes)?;
         doc.check_format_two_roots()?;
+        // A base is the update the lineage's empty note takes, and every
+        // later update is judged on the note it leaves.
+        crate::sound_note::check_base(&doc, bytes)?;
         Ok(doc)
     }
 }
@@ -1193,6 +1196,7 @@ fn append_local_update_cached(
             probe.rebuilt_scratch = validation.rebuilt_scratch;
             // A note judged on a reload is not installed: nothing is served,
             // and the commit hook removes what the cache holds for the key.
+            // (`finish_local_append`.)
             if let AppendedNote::Held(doc) =
                 note_after_append(conn, key, base, replayed_through, seq, update)?
             {

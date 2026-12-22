@@ -16,10 +16,10 @@
 //! ## Containment
 //!
 //! The cache serves local and ordinary remote parity-gate bases plus read-only
-//! consumers: settle projection, resync, deferred-update validation, and final
-//! drain projection. Forced compaction, close, `claim_base`, origination, and
-//! lineage successor always fully reconstruct. Durable lineage bytes never
-//! come from the cache.
+//! consumers: settle projection, resync, and final drain projection. Forced
+//! compaction, close, `claim_base`, origination, lineage successor, and the
+//! validation of a deferred update before it is acknowledged always fully
+//! reconstruct. Durable lineage bytes never come from the cache.
 //! A resident writer cache never changes its frontier, tuple, map or
 //! accounting inside a transaction. On a hit its document does take the
 //! update there, after the row is written, because an update is judged on
@@ -619,9 +619,15 @@ impl WriterDocCache {
             commit,
         } = probe;
         let Some(served) = served else {
-            // Nothing was served, or the update was refused after the gate
-            // and only its savepoint rolled back.
-            self.drop_unverified(key, note_applied, scratch_mutated);
+            if applied_seq.is_some() {
+                // A row was appended to a note judged on a reload. What the
+                // cache holds for the key no longer names the head.
+                self.remove(key);
+            } else {
+                // Nothing was appended: a dedupe, or an update refused after
+                // the gate whose savepoint alone rolled back.
+                self.drop_unverified(key, note_applied, scratch_mutated);
+            }
             return;
         };
         let (Some(seq), Some(candidate), Some(CacheCommitToken(Some(fresh)))) =

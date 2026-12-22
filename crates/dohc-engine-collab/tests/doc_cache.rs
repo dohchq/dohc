@@ -900,6 +900,36 @@ fn an_item_placed_between_two_collections_is_refused() {
 }
 
 #[test]
+fn a_base_that_places_an_item_between_two_collections_is_refused() {
+    use dohc_engine_collab::claim_base;
+
+    let mut ts = fresh_store("base-between-collections");
+    let key = test_key();
+    seed_parents(&mut ts.store, &key, 1_000);
+    // One update: a keyed value under one root, a letter under the plain
+    // text, and a letter placed after that letter and before that value.
+    let mut base = vec![3, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    base.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+    base.extend_from_slice(b"plainText");
+    base.extend_from_slice(&[1, b'a']);
+    base.extend_from_slice(&[1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]);
+
+    let answer = claim_base(
+        &mut ts.store,
+        &key,
+        ContentKind::Plaintext,
+        &base,
+        &NoFaults,
+        2_000,
+    );
+    assert!(
+        matches!(answer, Err(CollabError::ReplayParityViolation { .. })),
+        "the base was answered {answer:?}"
+    );
+    assert!(read_marker(&ts.store, &key).expect("marker").is_none());
+}
+
+#[test]
 fn a_lineage_installed_again_from_its_log_refuses_what_an_append_refuses() {
     use dohc_engine_collab::{reinstall_lineage_in_tx, LoggedBaseOrigin, LoggedUpdate};
 

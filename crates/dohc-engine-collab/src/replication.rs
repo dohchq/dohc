@@ -454,7 +454,8 @@ pub fn apply_remote_update_in_transaction_with_projection(
                 now_ms,
             )?;
             // A note judged on a reload is not installed: nothing is served,
-            // and the commit hook leaves the cache without an entry for it.
+            // and the commit hook removes what the cache holds for the key
+            // (`finish_remote_append`).
             let source = match crate::durable::note_after_append(
                 tx,
                 key,

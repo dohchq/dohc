@@ -4,30 +4,34 @@
 //! about the note. What yrs then does when it stores the update is not in
 //! either: it cuts a block at the edge of what the note already holds, joins
 //! waiting blocks, and gives an item the collection and key of the items it
-//! lands beside. Two properties of a note can be lost that way, and a note
+//! lands beside. Three properties of a note can be lost that way, and a note
 //! without them cannot be put right by a later update.
 //!
-//! - **Sound.** Every item's length is its content's length, and every stored
-//!   item sits beside items of its own collection and key. A note that loses
-//!   this stands at clocks its own full state does not encode, and the gate
-//!   can end up refusing every later update.
+//! - **Exact.** Every item's length is its content's length.
+//! - **Placed.** Every stored item sits beside items of its own collection
+//!   and key.
 //! - **Replays.** A fresh document that takes what the note has stored ends
-//!   up at the note's clocks and deletions. A note that loses this never
-//!   folds again.
+//!   up at the note's clocks and deletions.
 //!
-//! Both are read from the note itself, before and after the update is
-//! applied to it, by every path that writes the update as a row. The note is
-//! the one loaded from those rows or the writer cache's note for them, so
-//! what yrs did to it is what a later load holds, and nothing here argues
-//! about how yrs cuts or orders blocks. An update is refused only when the
-//! note had the property before and lacks it after: a note that already
-//! lacks one is left as it is.
+//! A note that is not exact or not placed stands at clocks its own full state
+//! does not encode, and the gate can end up refusing every later update. A
+//! note that does not replay never folds again.
+//!
+//! Each is read from the note itself, before and after the update is applied
+//! to it, by every path that writes the update as a row. The note is the one
+//! loaded from those rows or the writer cache's note for them, so what yrs
+//! did to it is what a later load holds, and nothing here argues about how
+//! yrs cuts or orders blocks. An update is refused only when the note had a
+//! property before and lacks it after. A note that already lacks one is left
+//! as it is on that one, and is still judged on the others. A lineage's base
+//! is the update its empty note takes, and an empty note has all three.
 
 use crate::{CollabError, Ydoc};
 
 /// What was true of a note before an update was applied to it.
 pub(crate) struct Before {
-    sound: bool,
+    exact: bool,
+    placed: bool,
     /// `None` when the update cannot change whether the note replays.
     replays: Option<bool>,
 }
@@ -47,7 +51,8 @@ impl Before {
                 || note.has_skipped_clocks()
                 || crate::replay_parity::carries_known_clock(note, update)?;
             Ok(Before {
-                sound: is_sound(note),
+                exact: note.first_inexact_item().is_none(),
+                placed: note.first_misplaced_item().is_none(),
                 replays: may_reorder.then(|| replays(note)),
             })
         })
@@ -57,17 +62,15 @@ impl Before {
     /// the note had.
     pub(crate) fn still_holds(&self, note: &Ydoc) -> Result<(), CollabError> {
         contained(|| {
-            if self.sound {
-                if note.first_inexact_item().is_some() {
-                    return Err(refused(
-                        "the update would leave an item whose length is not its content's",
-                    ));
-                }
-                if note.first_misplaced_item().is_some() {
-                    return Err(refused(
-                        "the update would leave an item beside one of another collection or key",
-                    ));
-                }
+            if self.exact && note.first_inexact_item().is_some() {
+                return Err(refused(
+                    "the update would leave an item whose length is not its content's",
+                ));
+            }
+            if self.placed && note.first_misplaced_item().is_some() {
+                return Err(refused(
+                    "the update would leave an item beside one of another collection or key",
+                ));
             }
             if self.replays == Some(true) && !replays(note) {
                 return Err(refused(
@@ -93,8 +96,10 @@ pub(crate) fn apply_unjudged(note: &Ydoc, update: &[u8]) -> Result<(), CollabErr
     contained(|| note.apply(update))
 }
 
-fn is_sound(note: &Ydoc) -> bool {
-    note.first_inexact_item().is_none() && note.first_misplaced_item().is_none()
+/// Refuse `base`, which `note` has taken on nothing, as any other update the
+/// lineage's empty note takes.
+pub(crate) fn check_base(note: &Ydoc, base: &[u8]) -> Result<(), CollabError> {
+    Before::read(&Ydoc::wire(), base)?.still_holds(note)
 }
 
 /// The fold's own read-back, taken on what the note has stored. With nothing
@@ -176,14 +181,8 @@ mod tests {
 
     #[test]
     fn an_update_that_puts_an_item_between_two_collections_is_refused() {
-        // A keyed value under one root and a letter under the plain text.
-        let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
-        keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
-        keyed_and_letter.extend_from_slice(b"plainText");
-        keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
-        let note = note_holding(&[keyed_and_letter]);
-        // Placed after the letter and before the keyed value.
-        let reason = refusal(&note, &[1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]);
+        let note = note_holding(&[keyed_value_and_letter()]);
+        let reason = refusal(&note, &letter_between_the_two());
         assert!(reason.contains("another collection or key"), "{reason}");
     }
 
@@ -218,12 +217,62 @@ mod tests {
         assert_eq!(reads_replay(&gapped, &text_at(3, 0, "z")), Some(true));
     }
 
+    /// A keyed value under one root and a letter under the plain text.
+    fn keyed_value_and_letter() -> Vec<u8> {
+        let mut update = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+        update.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+        update.extend_from_slice(b"plainText");
+        update.extend_from_slice(&[1, b'a', 0]);
+        update
+    }
+
+    /// One letter placed after that letter and before that keyed value.
+    fn letter_between_the_two() -> Vec<u8> {
+        vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]
+    }
+
     #[test]
     fn a_note_that_already_lacks_a_property_is_not_judged_on_it() {
         let note = note_holding(&[text_before(1, 0, (2, 0), "\u{1f600}x")]);
         apply_unjudged(&note, &awaited_item_and_collected_block()).expect("applies");
         assert!(note.first_inexact_item().is_some());
         apply(&note, &text_at(3, 0, "z")).expect("an ordinary edit");
+    }
+
+    #[test]
+    fn a_note_that_lacks_one_property_is_still_judged_on_the_others() {
+        // Not exact, and still placed.
+        let note = note_holding(&[text_before(1, 0, (2, 0), "\u{1f600}x")]);
+        apply_unjudged(&note, &awaited_item_and_collected_block()).expect("applies");
+        assert!(note.first_inexact_item().is_some());
+        apply(&note, &keyed_value_and_letter()).expect("an ordinary edit");
+        let reason = refusal(&note, &letter_between_the_two());
+        assert!(reason.contains("another collection or key"), "{reason}");
+
+        // Not placed, and still exact.
+        let note = note_holding(&[keyed_value_and_letter()]);
+        apply_unjudged(&note, &letter_between_the_two()).expect("applies");
+        assert!(note.first_misplaced_item().is_some());
+        apply(&note, &text_before(1, 0, (2, 0), "\u{1f600}x")).expect("waiting text");
+        let reason = refusal(&note, &awaited_item_and_collected_block());
+        assert!(reason.contains("length is not its content's"), "{reason}");
+    }
+
+    #[test]
+    fn a_base_is_judged_as_the_update_an_empty_note_takes() {
+        let base = |updates: &[Vec<u8>]| {
+            let merged = crate::merge_updates(updates).expect("the updates merge");
+            let note = Ydoc::wire();
+            note.apply(&merged).expect("the base applies");
+            check_base(&note, &merged)
+        };
+        base(&[text_at(1, 0, "ab"), keyed_value_and_letter()]).expect("an ordinary base");
+        let misplaced = base(&[keyed_value_and_letter(), letter_between_the_two()]);
+        assert!(
+            matches!(&misplaced, Err(CollabError::ReplayParityViolation { reason })
+                if reason.contains("another collection or key")),
+            "the base was answered {misplaced:?}"
+        );
     }
 
     #[test]

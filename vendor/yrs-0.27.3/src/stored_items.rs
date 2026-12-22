@@ -66,11 +66,12 @@ pub fn first_misplaced_item<T: ReadTxn>(txn: &T) -> Option<ID> {
 }
 
 fn sits_with(item: &Item, neighbour: &Item) -> bool {
-    let same_collection = match (&item.parent, &neighbour.parent) {
-        (TypePtr::Branch(a), TypePtr::Branch(b)) => a == b,
-        // Only an item under a collection is stored as an item.
-        _ => true,
-    };
+    // Only an item under a collection is stored as an item, so anything else
+    // is not a neighbour this item sits with.
+    let same_collection = matches!(
+        (&item.parent, &neighbour.parent),
+        (TypePtr::Branch(a), TypePtr::Branch(b)) if a == b
+    );
     same_collection && item.parent_sub == neighbour.parent_sub
 }
 
