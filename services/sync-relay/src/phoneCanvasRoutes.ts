@@ -13,6 +13,7 @@ import { guardedStreamResponse, type createLinkResponseStreams } from "./linkRes
 import { cursorCodec } from "./requestInputs";
 import {
   accountNames,
+  appendNamedChatMessage,
   asDeletedLine,
   type createNamedRecipientChat,
   namedByAccount,
@@ -85,7 +86,7 @@ function received(storage: SyncRelayStorage, userId: string, shareId: string) {
 
 type Canvas = NonNullable<ReturnType<typeof received>>;
 
-function roomFor(storage: SyncRelayStorage, userId: string, shareId: string) {
+function roomFor(storage: SyncRelayStorage, userId: string, shareId: string, writing: boolean) {
   const canvas = received(storage, userId, shareId);
   const roomId = storage.canvasRoomShareId(shareId);
   if (!canvas || !roomId) throw notFound();
@@ -93,7 +94,7 @@ function roomFor(storage: SyncRelayStorage, userId: string, shareId: string) {
     storage,
     actorUserId: userId,
     shareId: roomId,
-    action: "read",
+    action: writing ? "append" : "read",
   });
   const { workspaceId, granterUserId } = canvas.share;
   if (
@@ -107,7 +108,11 @@ function roomFor(storage: SyncRelayStorage, userId: string, shareId: string) {
   const selector = room.effectiveSelector;
   if (!("kind" in selector) || selector.kind !== "chat") throw notFound();
   const { channelWireId } = selector;
+  const canPost =
+    (canvas.selector.access === "comment" || canvas.selector.access === "edit") &&
+    selector.access === "read-write";
   if (
+    (writing && !canPost) ||
     storage.findChannelCreateKind(workspaceId, channelWireId) !== "channel" ||
     storage.findChannelCreateFolderPath(workspaceId, channelWireId) !== canvas.root ||
     storage.listChannelCreates(workspaceId).find((group) => group.channelWireId === channelWireId)
@@ -121,7 +126,7 @@ function roomFor(storage: SyncRelayStorage, userId: string, shareId: string) {
     room.grant.generation,
     channelWireId,
   ]);
-  return { room, revision, channelWireId };
+  return { room, revision, canPost, channelWireId };
 }
 
 function visible({ root, selector }: Canvas, path: string) {
@@ -141,7 +146,7 @@ export function createPhoneCanvasRoutes(
   > &
     Pick<
       Parameters<typeof createNamedRecipientChat>[0],
-      "reads" | "activity" | "lookupUserDisplayName"
+      "reads" | "activity" | "lookupUserDisplayName" | "refreshMentionAccountNames"
     > & {
       storage: SyncRelayStorage;
       phoneCollections: PhoneCollections;
@@ -273,9 +278,13 @@ export function createPhoneCanvasRoutes(
     query: URLSearchParams,
     recheck: () => Promise<void>,
   ) {
-    if ([...query.keys()].some((key) => key !== "before") || query.getAll("before").length > 1)
+    const writing = request.method === "POST";
+    if (
+      [...query.keys()].some((key) => writing || key !== "before") ||
+      query.getAll("before").length > 1
+    )
       throw badRequest("Invalid Room request.");
-    const current = () => roomFor(storage, userId, shareId);
+    const current = () => roomFor(storage, userId, shareId, writing);
     const initial = storage.readShareTx(current);
     const authorize = () => {
       request.signal.throwIfAborted();
@@ -291,6 +300,31 @@ export function createPhoneCanvasRoutes(
       channelWireId: initial.channelWireId,
       signal: request.signal,
     };
+    if (writing) {
+      const input = await readAction(request, 400 * 1024);
+      if (Object.keys(input).some((key) => key !== "id" && key !== "body"))
+        throw badRequest("Expected id and body.");
+      await recheck();
+      const { messageId } = await appendNamedChatMessage({
+        ...target,
+        userId,
+        id: input.id,
+        body: input.body,
+        humanOnly: true,
+        bindRequest: true,
+        lane: "chat",
+        lookupUserDisplayName: options.lookupUserDisplayName,
+        refreshMentionAccountNames: options.refreshMentionAccountNames,
+        nowMs: options.nowMs,
+        authorizeAppend: authorize,
+        authorizeRetry: authorize,
+        afterNameLookup: recheck,
+        recheckRead: authorize,
+      });
+      await recheck();
+      authorize();
+      return answer({ messageId });
+    }
     query.set("limit", "40");
     const maxResponseBytes = 1024 * 1024;
     const page = await readSharedChannelPage({
@@ -326,6 +360,7 @@ export function createPhoneCanvasRoutes(
         };
       });
       const result = {
+        canPost: initial.canPost,
         messages,
         olderCursor: "olderCursor" in page ? page.olderCursor : null,
       };
@@ -338,7 +373,12 @@ export function createPhoneCanvasRoutes(
   return async (request: Request, route: PhoneCanvasRoute) => {
     const room = route.route === "phone-canvas-room";
     const lists = route.route === "phone-canvas-lists";
-    if (request.method !== (lists ? "POST" : "GET")) throw relayError("method_not_allowed");
+    if (
+      lists
+        ? request.method !== "POST"
+        : request.method !== "GET" && !(room && request.method === "POST")
+    )
+      throw relayError("method_not_allowed");
     const session = async () => {
       const current = await bearerAccountSession(storage, options.resolveAccountSession, request);
       request.signal.throwIfAborted();

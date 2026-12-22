@@ -708,12 +708,14 @@ It does not open web content, resolve links, or write to the owner's files.
 An authorized recipient can see the preview limit and the saved file's byte
 count or a lower bound on visible files. Neither reports the owner's quota.
 
-The phone reads the Room at
+The phone reads the Room or posts text at
 `/sync/account/received-canvases/:shareId/room`. The relay resolves the linked
 chat grant and checks both grants for the same named recipient, owner and
 workspace. The channel must be the ordinary chat in this canvas folder. View
-allows reading. This route takes no posts. The phone clears history on
-backgrounding.
+allows reading. Posting also requires Comment or Edit and a writable Room.
+The relay stamps the human author, checks both grants again at commit and
+binds retries to the original message. The phone keeps a draft in memory
+and retries only when the person asks. It clears history on backgrounding.
 
 The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
 The relay supplies the workspace and grant from the invitation. Only this
