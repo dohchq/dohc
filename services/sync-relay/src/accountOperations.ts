@@ -397,11 +397,8 @@ async function answer(
       case "listFiles":
         return phoneWire(
           "listFiles",
-          settledFileList(
-            storage,
-            workspaceId,
-            member,
-            await listFiles(files(), request.args, PLATFORM),
+          await serverFileList(storage, replica, workspaceId, member, () =>
+            listFiles(files(), request.args, PLATFORM),
           ),
         );
       case "readText":
@@ -882,25 +879,28 @@ function serverDocuments(
 }
 
 /**
- * The files in the copy's active version. A hidden file, or for a Member one
- * their reach hides, is never listed, and reads as missing without asking the
- * engine. A text file over the desktop's editor limit is refused before its
- * body is fetched.
+ * The copy's file list, and whether it is settled: right until the feed reports
+ * a file added, moved or removed. The copy can hold a change back, as a rename
+ * behind an open conflict or a record edit, and apply it later with nothing new
+ * in the log. So a list is settled only when nothing could be holding a change
+ * back before it was read, and the log then puts every file where it lists it.
  */
-/**
- * Says whether the copy's list is where the log puts every file. The copy can
- * hold a change back, as a rename behind an open conflict, and apply it later
- * with nothing new in the log. Only a settled list stays right until the feed
- * reports a file added, moved or removed. The log is read after the list, so a
- * change between the two can only make them differ.
- */
-function settledFileList(
+async function serverFileList(
   storage: SyncRelayStorage,
+  replica: AutomationReplica,
   workspaceId: string,
   member: PhoneMember | null,
-  list: FileListResult,
-): FileListResult & { settled?: true } {
-  if (!list.ok) return list;
+  read: () => Promise<FileListResult>,
+): Promise<FileListResult & { settled?: true }> {
+  const mayHoldBack =
+    replica.mayHoldBack() ||
+    (
+      await new VersionedLiveAdapter(replica.client, replica.workspace, {
+        workspaceId,
+      }).listTextConflicts({ workspaceId, status: "open", bodies: "withheld" })
+    ).conflicts.length > 0;
+  const list = await read();
+  if (!list.ok || mayHoldBack) return list;
   const logged = storage
     .accountFeedFilePaths(workspaceId)
     .filter((file) => pathShown(member, file.path));
@@ -912,6 +912,12 @@ function settledFileList(
     : list;
 }
 
+/**
+ * The files in the copy's active version. A hidden file, or for a Member one
+ * their reach hides, is never listed, and reads as missing without asking the
+ * engine. A text file over the desktop's editor limit is refused before its
+ * body is fetched.
+ */
 function serverFiles(
   storage: SyncRelayStorage,
   replica: AutomationReplica,

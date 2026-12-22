@@ -72,6 +72,11 @@ export interface AutomationReplica {
    * inside a sync callback, which holds the lane it waits for.
    */
   step(signal?: AbortSignal): Promise<boolean>;
+  /**
+   * Whether the copy may hold back a file change it pulled because a record
+   * edit had the file open: until a sync that no record edit overlapped ends.
+   */
+  mayHoldBack(): boolean;
   /** Serializes record draft preparation and delivery without delaying ordinary sync. */
   withRecordWork<T>(work: () => Promise<T>): Promise<T>;
   /** Serializes a brief engine mutation with the sync lane so background pulls cannot interleave. */
@@ -529,11 +534,19 @@ export async function startAutomationReplicas(options: {
     );
     let recordChain: Promise<unknown> = Promise.resolve();
     let syncChain: Promise<unknown> = Promise.resolve();
+    let recordEditsBegun = 0;
+    let recordEditsRunning = 0;
     const withRecordWork = <T>(work: () => Promise<T>): Promise<T> => {
-      const run = recordChain.then(() => {
+      const run = recordChain.then(async () => {
         replicaSignal.throwIfAborted();
         current();
-        return work();
+        recordEditsBegun += 1;
+        recordEditsRunning += 1;
+        try {
+          return await work();
+        } finally {
+          recordEditsRunning -= 1;
+        }
       });
       recordChain = run.catch(() => undefined);
       return run;
@@ -609,6 +622,8 @@ export async function startAutomationReplicas(options: {
     // Pushes, then pulls, each for at most `rounds`, so a copy that always
     // has more to push still pulls. Answers whether it caught up.
     let running = 0;
+    // The record edits begun when the last full sync that overlapped none of them ran.
+    let recordEditsSynced = -1;
     const syncRounds = (rounds: number, callerSignal?: AbortSignal): Promise<boolean> => {
       if (callerSignal?.aborted) return Promise.reject(callerSignal.reason);
       running += 1;
@@ -625,6 +640,7 @@ export async function startAutomationReplicas(options: {
           observe(() => options.onError?.(error, row.workspaceId));
         }
         const head = logHead(row.workspaceId);
+        const recordEdits = recordEditsRunning === 0 ? recordEditsBegun : -1;
         let pushMore = true,
           pullMore = true;
         for (let round = 0; pushMore && round < rounds; round++)
@@ -647,6 +663,7 @@ export async function startAutomationReplicas(options: {
           return false;
         }
         replica.pulledHead = Math.max(replica.pulledHead, head);
+        if (recordEdits === recordEditsBegun) recordEditsSynced = recordEdits;
         // The first sync that catches a registered copy up since it fell behind, such as a request's, asks for the pass
         // that replays its writes. A replay that fails after that waits for the pass's own retry.
         if (!replayed && !replayAsked && replicas.get(row.workspaceId) === replica) {
@@ -704,6 +721,7 @@ export async function startAutomationReplicas(options: {
       signal: replicaSignal,
       nextRequestId,
       pulledHead: 0,
+      mayHoldBack: () => recordEditsRunning > 0 || recordEditsSynced !== recordEditsBegun,
       withRecordWork,
       withSyncPaused,
       sync(callerSignal?: AbortSignal): Promise<void> {

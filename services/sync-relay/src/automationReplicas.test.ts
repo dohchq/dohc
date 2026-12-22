@@ -760,6 +760,33 @@ describe("the automation replicas", () => {
     expect(readdirSync(folder), "only the fresh incarnation").toEqual(["1"]);
   });
 
+  it("may hold a change back from a record edit's start until a sync no record edit overlapped", async () => {
+    const { storage } = await relay();
+    fakeEngine();
+    const { running } = await stepped(storage, () => automation([WORKSPACE]));
+    const copy = running.replica(WORKSPACE)!;
+    expect(copy.mayHoldBack()).toBe(false);
+    let finish!: () => void;
+    const editing = copy.withRecordWork(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    expect(copy.mayHoldBack()).toBe(true);
+    await copy.sync();
+    finish();
+    await editing;
+    expect(copy.mayHoldBack(), "the sync ran during the edit").toBe(true);
+    await copy.sync();
+    expect(copy.mayHoldBack()).toBe(false);
+    await expect(copy.withRecordWork(() => Promise.reject(new Error("no")))).rejects.toThrow("no");
+    expect(copy.mayHoldBack()).toBe(true);
+    await copy.sync();
+    expect(copy.mayHoldBack()).toBe(false);
+  });
+
   it("refuses the phone's writes in a copy whose folder was lost, and replays none of them in its new folder", async () => {
     const { storage, raw } = await relay();
     const engine = fakeEngine();

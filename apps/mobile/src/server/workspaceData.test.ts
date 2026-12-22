@@ -1253,12 +1253,17 @@ describe("the file list when only file content changes", () => {
             call.path === `/sync/${id}/ops/${name}` &&
             (path === undefined || (call.body as { path: string }).path === path),
         ).length,
-      async say(changed: object) {
+      async say(changed: object | "replace") {
         const answered = waiting;
         waiting = deferred<Answer>();
         at += 1;
         on(at, () => waiting.promise);
-        answered.resolve(feed({ cursor: `0.${at}.0`, changed }));
+        answered.resolve(
+          feed({
+            cursor: `0.${at}.0`,
+            ...(changed === "replace" ? { replace: true } : { changed }),
+          }),
+        );
         await vi.waitFor(() => expect(count(server, feedPath(id, `0.${at}.0`))).toBe(1));
         await settled();
         await settled();
@@ -1356,6 +1361,23 @@ describe("the file list when only file content changes", () => {
     await say(kept("object-b"));
     expect(reads("listFiles")).toBe(4);
     expect(data.state(views.files).value).toHaveLength(3);
+    data.stop();
+  });
+
+  it("reads a list again whose read failed after the feed replaced everything", async () => {
+    const refused: Answer = { status: 400, body: { ok: false, error: "no", code: "bad_request" } };
+    const { data, reads, say, ready } = workspace("ws-replaced", [
+      () => list("0.10.0", ...AB),
+      () => refused,
+      () => list("0.12.0", ...AB),
+    ]);
+    data.subscribe(views.files, () => {});
+    await ready();
+    await say("replace");
+    expect(data.state(views.files)).toMatchObject({ value: null, problem: "refused" });
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(3);
+    expect(data.state(views.files)).toMatchObject({ problem: null, value: [{}, {}] });
     data.stop();
   });
 

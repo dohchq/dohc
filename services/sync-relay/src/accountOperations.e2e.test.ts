@@ -306,6 +306,7 @@ async function relayAndOwner(
       signal: copy.lifetime,
       nextRequestId: copy.nextRequestId,
       withRecordWork: (work) => work(),
+      mayHoldBack: () => false,
       busy: () => false,
       sync,
       step: async () => {
@@ -387,7 +388,7 @@ it.skipIf(engine.missing)(
         .toBe(print(finished));
       return finished;
     });
-    const { owner, storage, openCopy, relayUrl } = await relayAndOwner(undefined, rootPath);
+    const { owner, storage, openCopy, relayUrl, route } = await relayAndOwner(undefined, rootPath);
     const client = createServerClient({
       origin: relayUrl,
       token: "session:owner",
@@ -432,6 +433,7 @@ it.skipIf(engine.missing)(
       layout,
     };
     await expect.poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS }).toEqual([ready]);
+    expect(await route("listFiles")).toMatchObject({ settled: true });
     const edited = { ...layout, title: "Summer fair" };
     await owner.request(
       "versionedText.write",
@@ -442,6 +444,7 @@ it.skipIf(engine.missing)(
     await expect
       .poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
+    expect(await route("listFiles")).toMatchObject({ settled: true });
     await first.close();
     disk.crash();
     expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
