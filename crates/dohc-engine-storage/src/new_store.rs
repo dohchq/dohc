@@ -119,7 +119,6 @@ mod tests {
             let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
             let names: Vec<String> = statement
                 .column_names()
-                .into_iter()
                 .map(str::to_owned)
                 .collect();
             let mut rows = statement.query([]).unwrap();
@@ -213,6 +212,12 @@ mod tests {
         for _ in 0..8 {
             let scratch = ScratchDir::new().unwrap();
             let path = scratch.join("engine.db");
+            // Openers can also collide while turning WAL on, before any of
+            // them creates the store.
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "journal_mode", "WAL")
+                .unwrap();
             let start = std::sync::Barrier::new(4);
             let opened: Vec<_> = std::thread::scope(|scope| {
                 let openers: Vec<_> = [false, true, false, true]
