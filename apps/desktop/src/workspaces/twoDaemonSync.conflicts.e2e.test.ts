@@ -335,7 +335,7 @@ it.skipIf(engine.missing)(
 );
 
 it.skipIf(engine.missing)(
-  "keeps every move when one computer combines a canvas the other has already changed again",
+  "offers every move when one computer combines a canvas the other has already changed again",
   async () => {
     const workspaceId = "two-daemon-canvas-late";
     const token = `test:${workspaceId}`;
@@ -396,17 +396,26 @@ it.skipIf(engine.missing)(
         await pullCaptured(a.relay, a.capture);
         rounds.push([await a.capture.combineCanvasLayouts(), onB]);
       }
-      const open = [await a.capture.countOpenConflicts(), await b.capture.countOpenConflicts()];
-      expect({ rounds, a: await ys(rootA), b: await ys(rootB), open }).toEqual({
-        rounds: [
-          [0, 1],
-          [0, 0],
-          [0, 0],
-        ],
-        a: [10, 20, 30],
-        b: [10, 20, 30],
-        open: [0, 0],
-      });
+      expect(rounds).toEqual([
+        [0, 1],
+        [0, 0],
+        [0, 0],
+      ]);
+      expect(await ys(rootB)).toEqual([10, 20, 30]);
+      expect(await b.capture.countOpenConflicts()).toBe(0);
+
+      // A had a conflict open, so it keeps its own moves until the person takes B's copy.
+      expect(await ys(rootA)).toEqual([10, 0, 30]);
+      const all = await saved(rootB);
+      const { conflicts } = await a.capture.listOpenConflictsPage();
+      const offered = conflicts.find((conflict) => conflict.incoming.text === all);
+      if (!offered) throw new Error("A does not offer the copy with every move.");
+      await a.capture.resolveConflict(offered.id, { kind: "apply-incoming" });
+      expect(await saved(rootA)).toBe(all);
+      await pushUntilDrained(a.relay);
+      await pullCaptured(b.relay, b.capture);
+      expect(await saved(rootB)).toBe(all);
+      expect(await b.capture.countOpenConflicts()).toBe(0);
     } finally {
       await Promise.allSettled([b?.close(), a?.close()]);
       await relay.stop();
