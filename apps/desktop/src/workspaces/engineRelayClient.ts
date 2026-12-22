@@ -474,6 +474,19 @@ const SYNC_PASS_METHODS: ReadonlySet<string> = new Set([
   "sync.recoverOrigin",
 ]);
 
+const MAX_USED_PULL_PAGES = 5;
+
+// The engine takes a fetched page before it applies it. If a busy store stops
+// the apply, the session sends the same request again and finds the page gone.
+// The cursor has not moved, so fetching again returns the same changes.
+function isUsedPullPage(error: unknown): boolean {
+  return (
+    error instanceof DaemonRefusalError &&
+    error.wireCode === "INVALID_PARAMS" &&
+    error.message === "pull page token is stale or foreign"
+  );
+}
+
 function translateRelayError(method: string, error: unknown): never {
   if (!(error instanceof DaemonRefusalError)) throw error;
   const savedClaimRefusal = method === "sync.push" && error.message === "relay-claim-refused";
@@ -875,6 +888,7 @@ export class EngineRelayClient {
         let conflictsOpened = 0;
         let nextCursor = 0;
         let previousCursor: number | null = null;
+        let usedPages = 0;
         const declines: SharingDeclined[] = [];
         const changed = new Map<
           string,
@@ -891,11 +905,20 @@ export class EngineRelayClient {
             await request("sync.fetchPull", { workspaceId: workspace.workspaceId }),
           );
           const result = await runBatch(async (materializePage) => {
-            const page = decodeOrdinarySyncResult(
-              "sync.applyPull",
-              await request("sync.applyPull", { workspaceId: workspace.workspaceId, pageToken }),
-            );
+            let answer: JsonValue;
+            try {
+              answer = await request("sync.applyPull", {
+                workspaceId: workspace.workspaceId,
+                pageToken,
+              });
+            } catch (error) {
+              if (!isUsedPullPage(error) || usedPages >= MAX_USED_PULL_PAGES) throw error;
+              usedPages += 1;
+              return { status: "retry" as const };
+            }
+            const page = decodeOrdinarySyncResult("sync.applyPull", answer);
             if (page.status === "retry") return page;
+            usedPages = 0;
             assertRelayPullProgress(
               "sync.applyPull",
               previousCursor,
