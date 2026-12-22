@@ -494,6 +494,8 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
       await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
       await expect(room).toHaveCount(0);
     };
+    const dismissNotice = () =>
+      page.getByRole("button", { name: "Dismiss workspace notice" }).click();
     const fillWindowWithRoom = async () => {
       await room.locator(".cv-grip").press("Enter");
       await expect(room).toHaveAttribute("data-cv-expanded");
@@ -508,7 +510,8 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
           box(".cv-actions"),
         ];
         return {
-          tabInView: current.left >= row.left - 1 && current.right <= row.right + 1,
+          tabInView:
+            current.width > 0 && current.left >= row.left - 1 && current.right <= row.right + 1,
           clearOfTools: strip.right <= tools.left || strip.bottom <= tools.top,
         };
       });
@@ -534,10 +537,10 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
         await expect(notices).toContainText("Removed from canvas.");
         expect((await notices.boundingBox())!.y).toBeGreaterThanOrEqual(0);
         await removeRoom();
+        await dismissNotice();
       }
       if (level >= 3) {
         // The tabs leave an empty canvas and the drawing tools in reach.
-        await page.getByRole("button", { name: "Dismiss workspace notice" }).click();
         await start("Library").click({ trial: true });
         await page.getByRole("button", { name: "Draw on canvas" }).click();
         await page.getByRole("button", { name: "Done drawing" }).click();
@@ -548,6 +551,7 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
         expect((await room.boundingBox())!.height - head.height).toBeGreaterThan(50);
         await page.getByRole("button", { name: "Back to canvas" }).click({ trial: true });
         await removeRoom();
+        await dismissNotice();
         await expect.poll(footer).toEqual({ tabInView: true, clearOfTools: true });
       }
       if (level === 5) break;
@@ -558,6 +562,25 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
         view.submenu!.items.find((item) => item.label === "Zoom in")!.click();
       });
     }
+    // A taller window shows the canvas title again, still clear of the tabs.
+    const small = await page.evaluate(() => window.innerHeight);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 1030));
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeGreaterThan(small + 100);
+    await start("Room").click({ trial: true });
+    await start("Library").click({ trial: true });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1, 1));
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeLessThanOrEqual(small);
+    // The canvas list still opens while a full-size widget has the tabs' place.
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Settle canvas" }).click();
+    await dismissNotice();
+    await fillWindowWithRoom();
+    await expect(page.locator(".cv-strip")).toBeHidden();
+    await page.getByRole("button", { name: "Workspace menu" }).click();
+    await page.getByRole("menuitem", { name: "Settled canvases" }).click();
+    const list = page.getByRole("group", { name: "Settled canvases" });
+    await expect(list).toBeInViewport({ ratio: 1 });
+    await list.getByRole("button", { name: "Back" }).click({ trial: true });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
