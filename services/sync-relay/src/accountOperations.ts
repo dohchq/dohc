@@ -881,9 +881,9 @@ function serverDocuments(
 /**
  * The copy's file list, and whether it is settled: right until the feed reports
  * a file added, moved or removed. The copy can hold a change back, as a rename
- * behind an open conflict or a record edit, and apply it later with nothing new
- * in the log. So a list is settled only when nothing could be holding a change
- * back before it was read, and the log then puts every file where it lists it.
+ * behind an open conflict, and apply it later with nothing new in the log. So a
+ * list is settled only when the copy held no work before it was read, and the
+ * log then puts every file where it lists it.
  */
 async function serverFileList(
   storage: SyncRelayStorage,
@@ -892,15 +892,9 @@ async function serverFileList(
   member: PhoneMember | null,
   read: () => Promise<FileListResult>,
 ): Promise<FileListResult & { settled?: true }> {
-  const mayHoldBack =
-    replica.mayHoldBack() ||
-    (
-      await new VersionedLiveAdapter(replica.client, replica.workspace, {
-        workspaceId,
-      }).listTextConflicts({ workspaceId, status: "open", bodies: "withheld" })
-    ).conflicts.length > 0;
+  const { holdsWork } = replica;
   const list = await read();
-  if (!list.ok || mayHoldBack) return list;
+  if (!list.ok || holdsWork) return list;
   const logged = storage
     .accountFeedFilePaths(workspaceId)
     .filter((file) => pathShown(member, file.path));

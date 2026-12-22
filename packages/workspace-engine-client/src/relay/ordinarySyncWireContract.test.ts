@@ -55,6 +55,7 @@ const push = {
 };
 const pull = {
   ...push,
+  holdsWork: true,
   fetched: 2,
   applied: 1,
   refused: 1,
@@ -95,6 +96,7 @@ describe("ordinary native sync contract", () => {
       skipped: 0,
       conflictsOpened: 0,
       hasMore: false,
+      holdsWork: true,
       nextCursor: 9,
       pendingCursor: pull.pendingCursor,
       changedPaths: [change],
@@ -112,6 +114,7 @@ describe("ordinary native sync contract", () => {
       { skipped: Number.MAX_SAFE_INTEGER + 1 },
       { conflictsOpened: 0.5 },
       { hasMore: null },
+      { holdsWork: undefined },
       { status: "crashedAfterApply" },
       { status: "crashedAfterRemoteCommit" },
       { pendingCursor: null },

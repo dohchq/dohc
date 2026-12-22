@@ -103,7 +103,7 @@ async function setup(options: { copies?: boolean; conflictOpen?: boolean } = {})
             signal: lifetime.signal,
             nextRequestId: () => ++requestId,
             withRecordWork: <T>(work: () => Promise<T>) => work(),
-            mayHoldBack: () => false,
+            holdsWork: false,
             busy: () => false,
             step: async () => true,
             sync: async () => {

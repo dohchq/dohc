@@ -339,6 +339,7 @@ describe("the automation replicas", () => {
     const filePaths = new Map<string, string>();
     let pulledPaths: Map<string, string> | null = null;
     // Pull pages the relay holds for the copy beyond the one every pull answers, and the cursor each page moves to.
+    let holdsWork = false;
     let pullPages = 0;
     let pullCursor = 0;
     let pullGate: { reached(): void; open: Promise<void> } | null = null;
@@ -449,6 +450,7 @@ describe("the automation replicas", () => {
                     nextCursor: ++pullCursor,
                     pendingCursor: { kind: "relay", token: "t" },
                     hasMore: pullPages > 0,
+                    holdsWork,
                     fetched: 0,
                     applied: 0,
                     refused: 0,
@@ -496,6 +498,9 @@ describe("the automation replicas", () => {
         receipts = value;
       },
       folderHandles,
+      holdWork: (value: boolean) => {
+        holdsWork = value;
+      },
       failFolderCloses: (count: number) => {
         failFolderCloses = count;
       },
@@ -760,31 +765,17 @@ describe("the automation replicas", () => {
     expect(readdirSync(folder), "only the fresh incarnation").toEqual(["1"]);
   });
 
-  it("may hold a change back from a record edit's start until a sync no record edit overlapped", async () => {
+  it("holds work until a pull says it applied everything", async () => {
     const { storage } = await relay();
-    fakeEngine();
+    const engine = fakeEngine();
+    engine.holdWork(true);
     const { running } = await stepped(storage, () => automation([WORKSPACE]));
     const copy = running.replica(WORKSPACE)!;
-    expect(copy.mayHoldBack()).toBe(false);
-    let finish!: () => void;
-    const editing = copy.withRecordWork(
-      () =>
-        new Promise<void>((resolve) => {
-          finish = resolve;
-        }),
-    );
-    await vi.waitFor(() => expect(finish).toBeDefined());
-    expect(copy.mayHoldBack()).toBe(true);
+    expect(copy.holdsWork).toBe(true);
+    engine.holdWork(false);
+    expect(copy.holdsWork).toBe(true);
     await copy.sync();
-    finish();
-    await editing;
-    expect(copy.mayHoldBack(), "the sync ran during the edit").toBe(true);
-    await copy.sync();
-    expect(copy.mayHoldBack()).toBe(false);
-    await expect(copy.withRecordWork(() => Promise.reject(new Error("no")))).rejects.toThrow("no");
-    expect(copy.mayHoldBack()).toBe(true);
-    await copy.sync();
-    expect(copy.mayHoldBack()).toBe(false);
+    expect(copy.holdsWork).toBe(false);
   });
 
   it("refuses the phone's writes in a copy whose folder was lost, and replays none of them in its new folder", async () => {

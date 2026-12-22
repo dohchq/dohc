@@ -887,6 +887,10 @@ pub enum SyncPassOutcome {
         pushed: usize,
         fetched: usize,
         has_more: bool,
+        /// Work this replica pulled but has yet to apply. Applying it later
+        /// can change its files with nothing new to pull. False after a push,
+        /// which does not look.
+        holds_work: bool,
         applied: usize,
         refused: usize,
         skipped: usize,
@@ -2877,6 +2881,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         crate::live_audit::enrollment::pending_in_tx(conn, workspace_id)
                     })
                     .map_err(local)?,
+            holds_work: false,
             applied: 0,
             refused: publication_refusals.len(),
             skipped: 0,
@@ -3082,10 +3087,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         }
 
+        let holds_work = crate::deferred::has_unapplied(store, workspace_id)?;
         let pending_cursor = RelayCursor {
             cursor,
-            bootstrap_complete: bootstrap_complete
-                || (!has_more && !crate::deferred::has_unapplied(store, workspace_id)?),
+            bootstrap_complete: bootstrap_complete || (!has_more && !holds_work),
             replication_epoch: identity.replication_epoch,
             stream_identity: identity.stream_identity,
             settlement_report_id,
@@ -3112,6 +3117,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             pushed: 0,
             fetched,
             has_more: has_more || reference_pages_remaining,
+            holds_work,
             applied,
             refused,
             skipped,

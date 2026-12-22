@@ -89,6 +89,7 @@ class MockDaemon implements EngineDaemonClient {
             skipped: 2,
             conflictsOpened: 1,
             hasMore: false,
+            holdsWork: false,
             nextCursor: 9,
             pendingCursor: { kind: "relay", token: "cursor-9" },
             changedPaths: [
@@ -148,6 +149,7 @@ class MockDaemon implements EngineDaemonClient {
             refusals: [],
             refusalCount: 0,
             hasMore: false,
+            holdsWork: false,
             nextCursor: 13,
             changedPaths: [],
             pendingCursor: { kind: "shareView", token: "share-cursor-13" },
@@ -247,6 +249,7 @@ describe("EngineRelayClient", () => {
           skipped: 0,
           conflictsOpened: 0,
           hasMore: page === 1,
+          holdsWork: false,
           nextCursor: page,
           pendingCursor: { kind: "relay", token: `cursor-${page}` },
           changedPaths: [
@@ -453,6 +456,7 @@ describe("EngineRelayClient", () => {
         refusals: [],
         // The engine ends the page there: no more, and the cursor where it was.
         hasMore: first,
+        holdsWork: false,
         nextCursor: 1,
         changedPaths: first
           ? [{ path: "Plans/a.md", operation: "write", contentKind: "text" }]
@@ -511,6 +515,7 @@ describe("EngineRelayClient", () => {
           },
         ],
         hasMore: true,
+        holdsWork: false,
         nextCursor: 1,
         changedPaths: [],
         pendingCursor: { kind: "shareView", token: "share-cursor-1" },
@@ -858,6 +863,7 @@ describe("EngineRelayClient", () => {
           ownerAdmissionPending: [],
           fetched: first ? 2 : 3,
           hasMore: first,
+          holdsWork: false,
           applied: first ? 1 : 2,
           skipped: 1,
           conflictsOpened: first ? 1 : 0,

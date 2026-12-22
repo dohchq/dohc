@@ -155,10 +155,13 @@ async function computer(input: {
     await client.waitForExit();
   };
   cleanup.push(close);
+  let holdsWork = true;
   return {
     client,
     workspace,
     lifetime: lifetime.signal,
+    /** What the engine said of the last page it pulled. */
+    holdsWork: () => holdsWork,
     request,
     nextRequestId,
     async push(): Promise<number> {
@@ -172,7 +175,8 @@ async function computer(input: {
     },
     async sync(): Promise<void> {
       await this.push();
-      for (let more = true; more;) more = (await replication.pull()).hasMore;
+      for (let more = true; more;)
+        more = (await replication.pull(undefined, (page) => (holdsWork = page.holdsWork))).hasMore;
     },
   };
 }
@@ -306,7 +310,9 @@ async function relayAndOwner(
       signal: copy.lifetime,
       nextRequestId: copy.nextRequestId,
       withRecordWork: (work) => work(),
-      mayHoldBack: () => false,
+      get holdsWork() {
+        return copy.holdsWork();
+      },
       busy: () => false,
       sync,
       step: async () => {

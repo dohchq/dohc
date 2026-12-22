@@ -96,8 +96,6 @@ class TestEngine implements EngineTransport {
   readonly files = new VersionedLoopbackEngine();
   readonly failing = new Map<string, Error>();
   readonly listedHidden: string[] = [];
-  /** The open conflicts the copy has. */
-  readonly conflicts: JsonValue[] = [];
   onEvent() {
     return () => undefined;
   }
@@ -106,8 +104,6 @@ class TestEngine implements EngineTransport {
     const failure = this.failing.get(request.method);
     if (failure) throw failure;
     if (request.method.startsWith("chats.")) return await this.chats.sendRequest(request);
-    if (request.method === "conflicts.list")
-      return { id: request.id, result: { conflicts: this.conflicts, nextAfterConflictId: null } };
     const response = await this.files.sendRequest(request);
     if (request.method !== "versionedText.list" || this.listedHidden.length === 0) return response;
     const page = response.result as { files: Array<Record<string, JsonValue>> };
@@ -129,7 +125,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
   let requestId = 0;
   let opensCaughtUp = true;
   let opens = true;
-  let holdsBack = false;
+  let holdsWork = false;
   const lifetime = new AbortController();
   const copies = await startServerCopies({
     storage,
@@ -160,7 +156,9 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
             signal: lifetime.signal,
             nextRequestId: () => ++requestId,
             withRecordWork: <T>(work: () => Promise<T>) => work(),
-            mayHoldBack: () => holdsBack,
+            get holdsWork() {
+              return holdsWork;
+            },
             busy: () => running > 0,
             step: async () => true,
             sync: async (signal?: AbortSignal) => {
@@ -203,8 +201,8 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
     opensBehind() {
       opensCaughtUp = false;
     },
-    holdsBack(value: boolean) {
-      holdsBack = value;
+    setHoldsWork(value: boolean) {
+      holdsWork = value;
     },
     holdOpens() {
       opens = false;
@@ -795,43 +793,14 @@ describe("whether the server's copy lists every file where the log puts it", () 
     expect(await settled()).toBeUndefined();
   });
 
-  it("doesn't while the copy may hold a rename back, though a later save at the old path hides it in the log", async () => {
-    const { engine, file, settled, holdsBack } = await trip();
+  it("doesn't while the copy holds work, as a rename a later save at the old path hides in the log", async () => {
+    const { file, settled, setHoldsWork } = await trip();
     await file("plan", "docs/plan.md", "docs/plan.md");
     await file("plan", "docs/new.md", null);
     await file("plan", "docs/plan.md", null);
-    const side = {
-      path: "docs/plan.md",
-      contentKind: "text",
-      snapshot: null,
-      binarySha256: null,
-      binaryByteLength: null,
-      binaryObjectId: null,
-      binaryLatestMomentId: null,
-      metadataSummary: null,
-      metadataCorrelationId: null,
-    };
-    engine.conflicts.push({
-      id: "conflict",
-      workspaceId: "trip",
-      path: "docs/plan.md",
-      targetVersionId: "main",
-      sourceVersionId: "main",
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      status: "open",
-      chosenFrom: "current",
-      resolution: null,
-      metadata: { origin: "sync", summary: null, correlationId: null },
-      base: side,
-      current: side,
-      incoming: side,
-    });
-    expect(await settled(), "an open conflict").toBeUndefined();
-    engine.conflicts.pop();
-    holdsBack(true);
-    expect(await settled(), "a record edit").toBeUndefined();
-    holdsBack(false);
+    setHoldsWork(true);
+    expect(await settled()).toBeUndefined();
+    setHoldsWork(false);
     expect(await settled()).toBe(true);
   });
 });
@@ -901,7 +870,7 @@ describe("an account's chat writes through the server's copy", () => {
       signal: lifetime.signal,
       nextRequestId: () => ++requestId,
       withRecordWork: (work) => work(),
-      mayHoldBack: () => false,
+      holdsWork: false,
       busy: () => false,
       sync: async () => {
         syncs.push("trip");

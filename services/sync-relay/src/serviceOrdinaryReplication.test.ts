@@ -17,6 +17,7 @@ const page = (nextCursor = 1, hasMore = false) =>
     status: "complete",
     nextCursor,
     hasMore,
+    holdsWork: false,
     pendingCursor: { kind: "relay", token: `issued-${nextCursor}` },
     fetched: 1,
     applied: 1,

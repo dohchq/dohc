@@ -309,7 +309,7 @@ async function server(
     sync,
     step: async () => true,
     withRecordWork: (work) => work(),
-    mayHoldBack: () => false,
+    holdsWork: false,
     busy: () => false,
     get pulledHead() {
       return pulledHead;

@@ -254,7 +254,7 @@ it.skipIf(engine.missing)(
       signal: copy.lifetime,
       nextRequestId: copy.nextRequestId,
       withRecordWork: (work) => work(),
-      mayHoldBack: () => false,
+      holdsWork: false,
       busy: () => false,
       step: async () => true,
       sync: async () => {
