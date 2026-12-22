@@ -14,6 +14,7 @@ import {
   type TextStyle,
   type ViewInstance,
 } from "react-native";
+import Animated, { useReducedMotion } from "react-native-reanimated";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -22,22 +23,24 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { AgentMark } from "../AgentMark";
 import { useAccountStores } from "../account/AccountProvider";
 import { rememberAgentCard } from "../chats/AgentCardSheet";
-import { choose } from "../confirm";
 import { copyText, useCopiedMark } from "../copy";
 import { haptics } from "../haptics";
 import { ActionPill } from "../notices/ActionPill";
 import { sampleBuild } from "../sampleBuild";
+import { emojiKey } from "../server/outbox";
 import { markColor, useTheme, type Theme } from "../theme";
 import { ChatMarkdownView, segmentNode } from "./ChatMarkdownView";
 import { DecisionCard } from "./DecisionCard";
 import { FileButtons, FilePicture } from "./MessageFiles";
 import { ReactionDetailSheet } from "./ReactionDetailSheet";
 import { RevealAboveComposer } from "./revealAboveComposer";
+import { Rise } from "./Rise";
+import { KeepsDrags, SwipeToReply } from "./SwipeToReply";
 import { bodyBlocks, segmentWords, timeOf } from "./serverMessages";
 import { localOffers } from "./outboxMessages";
 import { reactionWait } from "./reactions";
 import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from "./types";
-import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
+import type { AnswerActions, JustSent, LocalActions, ReactActions } from "./useOutbox";
 import type { WakeRetry } from "./chatWakeState";
 import { WakeState } from "./WakeState";
 import { symbolFallback } from "../symbolFallback";
@@ -53,13 +56,15 @@ import { SpringPressable } from "../SpringPressable";
 // Where writes are on, a message the server has offers its reactions, Add reaction and Reply; one only this phone has
 // offers Reply when a reply can wait for it. A message that asks a question or a poll shows its card, which takes
 // answers where writes are on. A message the server has shows where each agent it woke stands, and, where writes are
-// on, Try again on an agent that didn't start or wasn't confirmed.
+// on, Try again on an agent that didn't start or wasn't confirmed. A swipe left is Reply, and a long press on the
+// author's mark or byline is Add reaction.
 export const MessageRow = memo(function MessageRow({
   message,
   continued,
   afterExtras,
   onOpenReplies,
   onPrefetchReplies,
+  justSent,
   actions,
   react,
   onReply,
@@ -76,6 +81,8 @@ export const MessageRow = memo(function MessageRow({
   afterExtras: boolean;
   onOpenReplies?(message: Message): void;
   onPrefetchReplies?(message: Message): void;
+  /** Where a message this phone sends rises into place as its row mounts. */
+  justSent?: JustSent;
   /** What a message only this phone has offers, and a reaction it keeps. */
   actions?: LocalActions;
   /** Reactions, where writes are on. */
@@ -117,34 +124,24 @@ export const MessageRow = memo(function MessageRow({
     !actions?.blocked &&
     message.local === undefined &&
     Boolean(message.threadId);
-  // A long press on the gutter or byline offers what the row's own controls do, in one sheet.
-  const menu =
-    reacts || replies || copies || named.length > 0
-      ? () => {
-          haptics.tick();
-          const options = [
-            ...(reacts ? [{ label: chatWords.addReaction, run: () => setPicking(true) }] : []),
-            ...(named.length > 0
-              ? [{ label: chatWords.whoReacted, run: () => showRoster(named[0]!.emoji) }]
-              : []),
-            ...(replies ? [{ label: chatWords.reply, run: () => onReply?.(message) }] : []),
-            ...(copies
-              ? [{ label: chatWords.copyText, run: () => copyText(messageText(message)) }]
-              : []),
-          ];
-          void choose({ options }).then((index) => {
-            if (index !== null) options[index]?.run();
-          });
-        }
-      : undefined;
-  return (
+  const pick = reacts
+    ? () => {
+        haptics.tick();
+        setPicking(true);
+      }
+    : undefined;
+  const [rises] = useState(() => message.local !== undefined && justSent?.has(message.id) === true);
+  useEffect(() => {
+    if (rises) justSent?.delete(message.id);
+  }, [rises, justSent, message.id]);
+  const row = (
     <View style={[styles.row, { paddingTop }]}>
-      <Pressable style={styles.gutter} onLongPress={menu} disabled={!menu} accessible={false}>
+      <Pressable style={styles.gutter} onLongPress={pick} disabled={!pick} accessible={false}>
         {continued ? null : <Avatar author={message.author} size={36} />}
       </Pressable>
       <View style={styles.main}>
         {continued ? null : (
-          <Pressable style={styles.byline} onLongPress={menu} disabled={!menu} accessible={false}>
+          <Pressable style={styles.byline} onLongPress={pick} disabled={!pick} accessible={false}>
             <Text
               style={[styles.author, { color: theme.ink }]}
               accessibilityElementsHidden={agent}
@@ -173,11 +170,13 @@ export const MessageRow = memo(function MessageRow({
           <LocalFooter mark={message.local} actions={actions} theme={theme} />
         ) : null}
         {message.decision ? (
-          <DecisionCard
-            message={message}
-            decision={message.decision}
-            {...(answers ? { answers } : {})}
-          />
+          <KeepsDrags>
+            <DecisionCard
+              message={message}
+              decision={message.decision}
+              {...(answers ? { answers } : {})}
+            />
+          </KeepsDrags>
         ) : null}
         {wakes && !deleted && message.local === undefined ? (
           <WakeState
@@ -261,12 +260,31 @@ export const MessageRow = memo(function MessageRow({
           author={message.author}
           top={paddingTop}
           name={name}
-          {...(menu ? { onLongPress: menu } : {})}
+          onLongPress={pick ?? ignored}
         />
       ) : null}
     </View>
   );
+  // Kept while Reply comes and goes, as it does while a message sends, so the row doesn't mount again.
+  const swipes =
+    onReply && !deleted ? (
+      <SwipeToReply
+        enabled={replies}
+        onReply={() => {
+          setPicking(false);
+          onReply(message);
+        }}
+      >
+        {row}
+      </SwipeToReply>
+    ) : (
+      row
+    );
+  return rises ? <Rise>{swipes}</Rise> : swipes;
 });
+
+/** Holding an agent's mark where no reaction can be added does nothing, rather than open its card. */
+const ignored = () => {};
 
 /**
  * A post in a posts Group's feed, as the desktop's card draws it: its author and time, its heading and the start of its
@@ -532,6 +550,19 @@ export function LocalFooter({
 /** The desktop's reaction choices (apps/desktop/src/renderer/workbench/chatMessages.tsx). */
 const REACTION_CHOICES = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
 
+const POP_MS = 260;
+
+/** A reaction this phone just added, popping on its chip. */
+const POP = {
+  animationName: {
+    "0%": { transform: [{ scale: 1 }] },
+    "40%": { transform: [{ scale: 1.22 }] },
+    "100%": { transform: [{ scale: 1 }] },
+  },
+  animationDuration: POP_MS,
+  animationTimingFunction: "ease-out",
+} as const;
+
 /** A message's title and words as text, as Copy copies them. */
 const messageText = (message: Message) =>
   [message.title, message.body]
@@ -716,6 +747,19 @@ function MessageActions({
   const opener = useRef<ViewInstance>(null);
   const reveal = useContext(RevealAboveComposer);
   const picker = useRef<ScrollViewInstance>(null);
+  // The emoji this phone just added, while its chip pops.
+  const [popping, setPopping] = useState<string | null>(null);
+  const reduced = useReducedMotion();
+  useEffect(() => {
+    if (popping === null) return;
+    const done = setTimeout(() => setPopping(null), POP_MS);
+    return () => clearTimeout(done);
+  }, [popping]);
+  const give = (emoji: string) => {
+    void react.react(message, emoji).then((added) => {
+      if (added && !reduced) setPopping(emojiKey(emoji));
+    });
+  };
   const locked = (emoji: string) => blocked || reactionWait(message, emoji) === null;
   const problem = react.problems.get(message.id);
   const close = () => {
@@ -728,18 +772,26 @@ function MessageActions({
   return (
     <>
       <View style={styles.reactions}>
-        {(message.reactions ?? []).map((reaction) => (
-          <ReactionChip
-            key={reaction.emoji}
-            reaction={reaction}
-            disabled={locked(reaction.emoji)}
-            onPress={() => react.react(message, reaction.emoji)}
-            {...(onRoster && reaction.authors?.length
-              ? { onLongPress: () => onRoster(reaction.emoji) }
-              : {})}
-            theme={theme}
-          />
-        ))}
+        {(message.reactions ?? []).map((reaction) => {
+          const showWho =
+            onRoster && reaction.authors?.length ? () => onRoster(reaction.emoji) : undefined;
+          // While writes wait, Add reaction can't open the choices that hold Who reacted, so a tap shows it.
+          const shows = blocked ? showWho : undefined;
+          return (
+            <Animated.View
+              key={reaction.emoji}
+              style={popping === emojiKey(reaction.emoji) ? POP : undefined}
+            >
+              <ReactionChip
+                reaction={reaction}
+                disabled={!shows && locked(reaction.emoji)}
+                onPress={shows ?? (() => give(reaction.emoji))}
+                {...(showWho ? { onLongPress: showWho } : {})}
+                theme={theme}
+              />
+            </Animated.View>
+          );
+        })}
         <RipplePressable
           radius={13}
           ref={opener}
@@ -779,71 +831,73 @@ function MessageActions({
         {trailing}
       </View>
       {picking ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.pickerScroll}
-          contentContainerStyle={styles.picker}
-          ref={picker}
-          onLayout={() => {
-            if (picker.current) reveal?.(picker.current);
-          }}
-        >
-          <SpringPressable
-            onPress={close}
-            accessibilityRole="button"
-            accessibilityLabel={confirmWords.cancel}
-            android_ripple={ripple(theme, true)}
-            style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+        <KeepsDrags>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.pickerScroll}
+            contentContainerStyle={styles.picker}
+            ref={picker}
+            onLayout={() => {
+              if (picker.current) reveal?.(picker.current);
+            }}
           >
-            <SymbolView
-              name="xmark"
-              size={14}
-              weight="semibold"
-              tintColor={theme.muted}
-              fallback={<X size={16} color={theme.muted} strokeWidth={2.5} />}
-            />
-          </SpringPressable>
-          {REACTION_CHOICES.map((emoji) => (
             <SpringPressable
-              key={emoji}
-              disabled={locked(emoji)}
-              onPress={() => {
-                react.react(message, emoji);
-                close();
-              }}
+              onPress={close}
               accessibilityRole="button"
-              accessibilityLabel={emoji}
-              accessibilityState={{
-                disabled: locked(emoji),
-                selected: message.reactions?.some((each) => each.emoji === emoji && each.mine),
-              }}
+              accessibilityLabel={confirmWords.cancel}
               android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.choice, pressFill(theme, pressed)]}
+              style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
             >
-              <Text style={styles.choiceEmoji}>{emoji}</Text>
+              <SymbolView
+                name="xmark"
+                size={14}
+                weight="semibold"
+                tintColor={theme.muted}
+                fallback={<X size={16} color={theme.muted} strokeWidth={2.5} />}
+              />
             </SpringPressable>
-          ))}
-          {onRoster && message.reactions?.some((reaction) => reaction.authors?.length) ? (
-            <SpringPressable
-              onPress={() => {
-                const first = message.reactions?.find((reaction) => reaction.authors?.length);
-                close();
-                if (first) onRoster(first.emoji);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={chatWords.whoReacted}
-              android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.rosterTouch, pressOpacity(pressed)]}
-            >
-              <View style={[styles.rosterPill, { borderColor: theme.reactionLine }]}>
-                <Text style={[styles.rosterText, { color: theme.muted }]}>
-                  {chatWords.whoReacted}
-                </Text>
-              </View>
-            </SpringPressable>
-          ) : null}
-        </ScrollView>
+            {REACTION_CHOICES.map((emoji) => (
+              <SpringPressable
+                key={emoji}
+                disabled={locked(emoji)}
+                onPress={() => {
+                  give(emoji);
+                  close();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={emoji}
+                accessibilityState={{
+                  disabled: locked(emoji),
+                  selected: message.reactions?.some((each) => each.emoji === emoji && each.mine),
+                }}
+                android_ripple={ripple(theme, true)}
+                style={({ pressed }) => [styles.choice, pressFill(theme, pressed)]}
+              >
+                <Text style={styles.choiceEmoji}>{emoji}</Text>
+              </SpringPressable>
+            ))}
+            {onRoster && message.reactions?.some((reaction) => reaction.authors?.length) ? (
+              <SpringPressable
+                onPress={() => {
+                  const first = message.reactions?.find((reaction) => reaction.authors?.length);
+                  close();
+                  if (first) onRoster(first.emoji);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={chatWords.whoReacted}
+                android_ripple={ripple(theme, true)}
+                style={({ pressed }) => [styles.rosterTouch, pressOpacity(pressed)]}
+              >
+                <View style={[styles.rosterPill, { borderColor: theme.reactionLine }]}>
+                  <Text style={[styles.rosterText, { color: theme.muted }]}>
+                    {chatWords.whoReacted}
+                  </Text>
+                </View>
+              </SpringPressable>
+            ) : null}
+          </ScrollView>
+        </KeepsDrags>
       ) : null}
       {problem ? (
         <Text style={[styles.localText, { color: theme.danger }]} accessibilityRole="alert">
