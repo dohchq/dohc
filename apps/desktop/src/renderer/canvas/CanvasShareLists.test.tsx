@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
@@ -301,14 +310,19 @@ describe("What this invitation includes", () => {
       expect.objectContaining({ operationIds: [READ] }),
     ]);
   });
-  it.each(["delete", "action"])(
-    "distinguishes a granted %s from editing in the desktop widget",
-    async (kind) => {
+  it.each([
+    { kind: "delete", readOnly: false },
+    { kind: "action", readOnly: false },
+    { kind: "action", readOnly: true },
+  ])(
+    "describes a granted $kind (readOnly=$readOnly) outside the desktop widget",
+    async ({ kind, readOnly }) => {
       const u = userEvent.setup();
       const operation = {
         ...described.operations[1],
         operationId: id(21),
         kind,
+        readOnly,
         label: "Extra operation",
       };
       bridgeMock.dataset.mockResolvedValue({
@@ -319,9 +333,12 @@ describe("What this invitation includes", () => {
       await u.click(await screen.findByRole("button", { name: "Include Stock" }));
       await u.click(screen.getByTestId("share-access"));
       await u.click(await screen.findByTestId("share-access-edit"));
-      await u.click(screen.getByRole("checkbox", { name: /Extra operation/ }));
-      expect(detail("Stock · Items")).not.toContain("Can read and change records");
-      expect(detail("Stock · Items")).toContain("changes allowed outside the widget");
+      if (!readOnly) await u.click(screen.getByRole("checkbox", { name: /Extra operation/ }));
+      expect(detail("Stock · Items")).toContain(
+        readOnly
+          ? "View only here · other actions outside the widget"
+          : "View only here · changes allowed outside the widget",
+      );
     },
   );
   it("applies only the first click when an owner double-clicks Include", async () => {
@@ -612,6 +629,30 @@ describe("Share canvas", () => {
     expect(
       screen.getByRole("region", { name: "What this invitation includes" }).textContent,
     ).toContain("They get the whole history");
+  });
+
+  it("does not change another list's actions when Leave out moves a label under a second click", async () => {
+    const u = user();
+    sheet({ lists: [stock, { ...stock, name: "Prices", datasetId: id(20) }] });
+    await choose(u, "edit");
+    await u.click(screen.getByRole("button", { name: "Include Stock" }));
+    await u.click(screen.getByRole("button", { name: "Include Prices" }));
+    await u.click(screen.getByRole("button", { name: "Leave out Prices" }));
+    const change = screen.getByRole("checkbox", { name: /Edit stock/ }) as HTMLInputElement;
+    fireEvent.click(change.closest("label")!, { detail: 2 });
+    expect(change.checked).toBe(false);
+    fireEvent.click(change, { detail: 2 });
+    expect(change.checked).toBe(false);
+    await u.click(change.closest("label")!);
+    expect(change.checked).toBe(true);
+    await u.click(change);
+    expect(change.checked).toBe(false);
+    await u.keyboard(" ");
+    expect(change.checked).toBe(true);
+    await share(u);
+    expect(sentLists()).toEqual([
+      expect.objectContaining({ datasetId: stock.datasetId, operationIds: [READ, EDIT] }),
+    ]);
   });
 
   it("offers write actions only at Edit, and lowering the level drops them", async () => {

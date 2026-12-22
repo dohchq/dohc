@@ -272,6 +272,14 @@ export function CanvasShareLists(props: {
           <div
             key={datasetId}
             data-testid={`canvas-share-list-${datasetId}`}
+            onClickCapture={(event) => {
+              // Opening or closing a picker can move a button or checkbox label
+              // under a second click. Cancel the label's native activation too.
+              if (event.detail > 1) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
             className="flex flex-col gap-2"
           >
             <div className="flex items-center gap-2 text-[13px]">
@@ -282,11 +290,9 @@ export function CanvasShareLists(props: {
                   size="compact"
                   disabled={props.disabled}
                   aria-label={`${pick && !chosen.length ? "Cancel including" : label} ${name}`}
-                  onClick={(event) => {
-                    // Expanding the actions can move another list into the second click.
-                    if (event.detail > 1) return;
-                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId));
-                  }}
+                  onClick={() =>
+                    props.onPick(dataset, pick ? null : reads.map((op) => op.operationId))
+                  }
                 >
                   {label}
                 </SecondaryButton>
