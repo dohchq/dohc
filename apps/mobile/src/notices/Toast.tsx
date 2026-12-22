@@ -39,6 +39,8 @@ export interface ToastMessage {
   readonly holdsUndo?: boolean;
   /** Set on workspace-scoped Undo toasts (such as file Delete) so switching workspaces clears them. */
   readonly workspaceId?: string;
+  /** A screen revealing work behind this toast can reserve its measured height. */
+  readonly onHeight?: (height: number) => void;
 }
 
 // Any screen shows a toast through this; the root layout owns the one on screen.
@@ -72,6 +74,8 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
   const titleLines = useLineClamp(message.titleLines ?? 4);
   const bodyLines = useLineClamp(3);
   const [open, setOpen] = useState(false);
+  const { onHeight } = message;
+  useEffect(() => () => onHeight?.(0), [onHeight]);
   const toggle = () => setOpen((value) => !value);
   const fades = success && !message.holdsUndo;
   const reduced = useReducedMotion();
@@ -82,6 +86,7 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
   }, [fades, onClose]);
   return (
     <Animated.View
+      onLayout={onHeight ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}
       entering={reduced ? FADE_IN : RISE_IN}
       exiting={FADE_OUT}
       style={[

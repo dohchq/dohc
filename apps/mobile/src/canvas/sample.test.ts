@@ -149,17 +149,20 @@ describe("sample canvas launch", () => {
       changes: changes(before, moved),
       additions: additions(moved),
     };
-    expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
-    expect(await writes.arrangeCanvas(body)).toMatchObject({ ok: true });
+    const saved = await writes.arrangeCanvas(body);
+    expect(saved).toMatchObject({ ok: true, insertedCard: read().layout.cards[1] });
+    const replay = await writes.arrangeCanvas(body);
+    expect(replay).toMatchObject({ ok: true });
+    expect(replay).not.toHaveProperty("insertedCard");
     const other = { ...card, id: crypto.randomUUID() };
     const concurrent = additions(shifted([...before, other], other.id, 160, 0));
-    expect(
-      await writes.arrangeCanvas({
-        ...body,
-        requestId: crypto.randomUUID(),
-        additions: concurrent,
-      }),
-    ).toMatchObject({ ok: true });
+    const skipped = await writes.arrangeCanvas({
+      ...body,
+      requestId: crypto.randomUUID(),
+      additions: concurrent,
+    });
+    expect(skipped).toMatchObject({ ok: true });
+    expect(skipped).not.toHaveProperty("insertedCard");
     const reopened = shownCards(read().layout);
     expect(placedAll(reopened, body.additions)).toBe(true);
     expect(placedAll(reopened, concurrent)).toBe(false);

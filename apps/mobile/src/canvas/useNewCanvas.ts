@@ -12,7 +12,7 @@ import { canvasCreation } from "./connected/create";
 export function useNewCanvas(
   allowed: boolean,
   home: Inventory,
-  setSheet: (sheet: null) => void,
+  beginCreation: () => boolean,
   select: (id: string) => void,
 ) {
   const { data, signIn } = useAccountStores();
@@ -40,13 +40,13 @@ export function useNewCanvas(
         busy.current ||
         !writable.current ||
         !data.isOpen() ||
-        !signIn.isCurrent()
+        !signIn.isCurrent() ||
+        !beginCreation()
       )
         return;
       busy.current = true;
       clear(notice);
       setSaving(true);
-      setSheet(null);
       const status = await create();
       if (pending.current?.run !== run) return;
       busy.current = false;

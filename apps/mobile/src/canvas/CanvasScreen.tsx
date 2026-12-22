@@ -6,7 +6,15 @@ import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
@@ -35,6 +43,10 @@ import { shownCards, type ConnectedCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
+import { AddWidget } from "./AddWidget";
+import { placedKeys } from "./arrangement";
+import { targetOf, matches, type ReadyCanvas, type Target } from "./connected/widget";
+import { useAddWidget } from "./useAddWidget";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
 
@@ -145,7 +157,8 @@ function Overview() {
   const insets = useSafeAreaInsets();
   const { fontScale, width } = useWindowDimensions();
   const [selection, setSelection] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<"canvases" | "library" | null>(null);
+  const [sheet, setSheet] = useState<"canvases" | "library" | Target | null>(null);
+  const stage = useRef<ScrollViewInstance>(null);
   const [dock, setDock] = useState(0);
   const register = useContext(SetToastDock);
   useEffect(
@@ -164,10 +177,8 @@ function Overview() {
   const entries = current && home.status === "ready" ? home.canvases : [];
   const selected = selectedCanvas(entries, selection);
   const canvas = selected?.status === "ready" ? selected : null;
-  const [editing, edit] = useState<{ canvas: NonNullable<typeof canvas>; adding: boolean } | null>(
-    null,
-  );
-  const layout = (current && editing ? editing.canvas : canvas)?.layout;
+  const [editing, edit] = useState<ReadyCanvas | null>(null);
+  const layout = (current && editing ? editing : canvas)?.layout;
   const selectedId = canvas?.id;
   useEffect(() => {
     if (selectedId) setSelection(selectedId);
@@ -227,13 +238,30 @@ function Overview() {
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
-  const create = useNewCanvas(writable, home, setSheet, setSelection);
+  const picker = typeof sheet === "object" ? sheet : null;
+  const loadingId =
+    selected?.status === "loading" ? selected.id : home.status === "loading" ? selection : null;
+  const widget = useAddWidget(
+    canvas,
+    writable && !editing && !choosingWorkspace,
+    picker,
+    setSheet,
+    loadingId,
+  );
+  const [reveal, setReveal] = useState<{ id: string; y: number } | null>(null);
+  useEffect(() => {
+    if (!reveal || reveal.id !== widget.added || !widget.toastHeight) return;
+    stage.current?.scrollTo({ y: Math.max(0, reveal.y - 24), animated: true });
+    setReveal(null);
+  }, [reveal, widget.added, widget.toastHeight]);
+  const create = useNewCanvas(writable && !widget.saving, home, widget.beginCreation, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
   const canCreate = create.canStart;
   const more = entries.length > 1 || canCreate;
   const title = selected ? nameOf(selected, entries.indexOf(selected)) : null;
   const loading =
     create.saving ||
+    widget.saving ||
     choosingWorkspace ||
     workspaces.status === "loading" ||
     home.status === "loading" ||
@@ -262,19 +290,15 @@ function Overview() {
   };
   const side = { paddingLeft: 18 + insets.left, paddingRight: 18 + insets.right };
   if (editing && current) {
-    const bound =
-      canvas?.id === editing.canvas.id &&
-      canvas.objectId === editing.canvas.objectId &&
-      canvas.roomId === editing.canvas.roomId;
+    const bound = matches(targetOf(editing), canvas);
     return (
       <View style={[styles.root, { backgroundColor: theme.bg }]}>
         <Paper />
         <Suspense fallback={<HoldScreen />}>
           <Arrange
-            canvas={editing.canvas}
+            canvas={editing}
             writable={writable && bound}
             checking={writable && (loading || failure)}
-            adding={editing.adding}
             sources={sources}
             refresh={refresh}
             close={() => edit(null)}
@@ -283,8 +307,33 @@ function Overview() {
       </View>
     );
   }
+  const library = (
+    <ScrollView contentContainerStyle={styles.list}>
+      {layout ? (
+        <>
+          <Widget compact source={{ kind: "room" }} onPress={() => open()} />
+          {cards
+            .filter((c) => c.reference !== "room")
+            .map((c) => (
+              <Widget
+                key={c.id}
+                compact
+                source={sources.source(c.id)}
+                sticky={c.sticky}
+                onPress={() => open(c.id)}
+              />
+            ))}
+        </>
+      ) : null}
+      {!sampleBuild ? <ActionPill label={workspaceWords.allWork} onPress={allWork} /> : null}
+      {current ? <ActionPill label={words.refresh} onPress={retry} /> : null}
+    </ScrollView>
+  );
   return (
-    <View style={[styles.root, { backgroundColor: theme.bg }]}>
+    <View
+      onStartShouldSetResponderCapture={widget.captureRepeat}
+      style={[styles.root, { backgroundColor: theme.bg }]}
+    >
       <Paper />
       <View style={[styles.bar, side, { paddingTop: insets.top + 8 }]}>
         <Pressable
@@ -310,8 +359,9 @@ function Overview() {
         <Menu />
       </View>
       <ScrollView
+        ref={stage}
         key={selected?.id ?? selection ?? "empty"}
-        contentContainerStyle={[styles.stage, side]}
+        contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
         <OfflineBand onRetry={retry} />
         {loading ? (
@@ -343,7 +393,15 @@ function Overview() {
           </View>
         ) : rows.length ? (
           rows.map((row) => (
-            <View key={row[0]!.id} style={styles.row}>
+            <View
+              key={row[0]!.id}
+              style={styles.row}
+              onLayout={({ nativeEvent }) => {
+                const id = widget.added;
+                if (id && row.some((card) => card.id === id))
+                  setReveal({ id, y: nativeEvent.layout.y });
+              }}
+            >
               {row.map((card) => {
                 const room = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
@@ -372,13 +430,13 @@ function Overview() {
             data
               ?.state(views.files)
               .value?.some((f) => f.path === inkPath(canvasFolder(canvas.id))) ? (
-              <ActionPill label={words.drawing} onPress={() => edit({ canvas, adding: false })} />
+              <ActionPill label={words.drawing} onPress={() => edit(canvas)} />
             ) : null}
             <ActionPill label={words.room} onPress={() => open()} />
           </View>
         )}
       </ScrollView>
-      {!create.saving && (title || !sampleBuild) ? (
+      {!create.saving && !widget.saving && (title || !sampleBuild) ? (
         <View
           onLayout={(e) => setDock(e.nativeEvent.layout.height)}
           style={[styles.bar, side, { paddingBottom: insets.bottom + 12 }]}
@@ -411,7 +469,7 @@ function Overview() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={words.arrange}
-              onPress={() => edit({ canvas, adding: false })}
+              onPress={() => edit(canvas)}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.float, styles.circle, colors, pressOpacity(pressed)]}
             >
@@ -423,7 +481,7 @@ function Overview() {
               accessibilityRole="button"
               accessibilityLabel={words.library}
               android_ripple={ripple(theme, false, theme.bg)}
-              onPress={() => setSheet("library")}
+              onPress={() => setSheet(canvas && writable ? targetOf(canvas) : "library")}
               style={({ pressed }) => [
                 styles.circle,
                 styles.add,
@@ -441,78 +499,55 @@ function Overview() {
           ) : null}
         </View>
       ) : null}
+      {visible && writable && picker && (loadingId === picker.id || matches(picker, canvas)) ? (
+        <AddWidget
+          checking={loadingId === picker.id}
+          placed={placedKeys(cards, sources.target)}
+          library={library}
+          add={widget.add}
+          close={() => setSheet(null)}
+        />
+      ) : null}
       <SheetModal
-        open={visible && sheet !== null}
+        open={visible && typeof sheet === "string"}
         title={sheet === "canvases" ? words.canvases : words.library}
         closeLabel={documentWords.close}
         onClose={() => setSheet(null)}
       >
-        <ScrollView contentContainerStyle={styles.list}>
-          {sheet === "canvases" ? (
-            <>
-              {canCreate ? (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={create.start}
-                  android_ripple={ripple(theme)}
-                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
-                >
-                  <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
-                  <Plus size={22} color={theme.ink} />
-                </Pressable>
-              ) : null}
-              {entries.map((entry, i) => (
-                <Pressable
-                  key={entry.id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: entry === selected }}
-                  onPress={() => {
-                    haptics.tick();
-                    setSelection(entry.id);
-                    setSheet(null);
-                  }}
-                  android_ripple={ripple(theme)}
-                  style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
-                >
-                  <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
-                  {entry === selected ? <Check size={22} color={theme.ink} /> : null}
-                </Pressable>
-              ))}
-            </>
-          ) : (
-            <>
-              {layout ? (
-                <>
-                  {canvas && writable ? (
-                    <ActionPill
-                      label={words.add}
-                      onPress={() => {
-                        setSheet(null);
-                        edit({ canvas, adding: true });
-                      }}
-                    />
-                  ) : null}
-                  <Widget compact source={{ kind: "room" }} onPress={() => open()} />
-                  {cards
-                    .filter((c) => c.reference !== "room")
-                    .map((c) => (
-                      <Widget
-                        key={c.id}
-                        compact
-                        source={sources.source(c.id)}
-                        sticky={c.sticky}
-                        onPress={() => open(c.id)}
-                      />
-                    ))}
-                </>
-              ) : null}
-              {!sampleBuild ? (
-                <ActionPill label={workspaceWords.allWork} onPress={allWork} />
-              ) : null}
-              {current ? <ActionPill label={words.refresh} onPress={retry} /> : null}
-            </>
-          )}
-        </ScrollView>
+        {sheet === "canvases" ? (
+          <ScrollView contentContainerStyle={styles.list}>
+            {canCreate ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={create.start}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+              >
+                <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
+                <Plus size={22} color={theme.ink} />
+              </Pressable>
+            ) : null}
+            {entries.map((entry, i) => (
+              <Pressable
+                key={entry.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: entry === selected }}
+                onPress={() => {
+                  haptics.tick();
+                  setSelection(entry.id);
+                  setSheet(null);
+                }}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
+              >
+                <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
+                {entry === selected ? <Check size={22} color={theme.ink} /> : null}
+              </Pressable>
+            ))}
+          </ScrollView>
+        ) : (
+          library
+        )}
       </SheetModal>
     </View>
   );

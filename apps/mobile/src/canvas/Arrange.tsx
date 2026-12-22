@@ -39,18 +39,17 @@ type Props = {
   writable: boolean;
   checking: boolean;
   sources: ReturnType<typeof useCanvasSources>;
-  adding: boolean;
   refresh(): Promise<void>;
   close(): void;
 };
 
 export default function Arrange(props: Props) {
-  const { canvas, writable, checking, sources, adding, refresh, close } = props;
+  const { canvas, writable, checking, sources, refresh, close } = props;
   const { layout, id, objectId, roomId } = canvas;
   const { data, signIn, apps } = useAccountStores();
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
-  const [library, showLibrary] = useState(adding);
+  const [library, showLibrary] = useState(false);
   const { report, clear } = useFailureReport();
   const original = useMemo(() => shownCards(layout), [layout]);
   const [history, setHistory] = useState<Cards[]>([original]);
@@ -382,16 +381,7 @@ export default function Arrange(props: Props) {
     <SafeAreaView style={{ flex: 1, paddingVertical: 8 }}>
       {library && !stale ? (
         <AddWidget
-          placed={
-            new Set(
-              cards.flatMap((c) => {
-                if (c.reference === "room") return ["room"];
-                if (c.view && (c.view.kind !== "table" || c.view.field)) return [];
-                const key = arrangement.widgetKey(c.choice?.source ?? sources.target(c.reference));
-                return key ? [key] : [];
-              }),
-            )
-          }
+          placed={arrangement.placedKeys(cards, sources.target)}
           close={() => showLibrary(false)}
           add={(choice) => {
             const card = arrangement.place(draft, choice, randomUUID());

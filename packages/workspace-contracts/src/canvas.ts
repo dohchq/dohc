@@ -384,6 +384,14 @@ export const ArrangeCanvas = CanvasEdit.extend({
 });
 export type ArrangeCanvas = z.infer<typeof ArrangeCanvas>;
 
+/** A single Add can offer Undo only for the placement this write inserted.
+ * A duplicate or replay also succeeds, but leaves the layout alone. */
+export function insertedWidget(before: Layout, after: Layout, edit: ArrangeCanvas) {
+  if (before === after || edit.changes.length || edit.additions?.length !== 1) return;
+  const card = after.cards.at(-1);
+  return card && card.id === edit.additions[0]!.id && isKnownCard(card) ? card : undefined;
+}
+
 /** Compare only the cards the phone touched. The saved order and every
  * other field come from the current layout. */
 export function arrangeCanvas(

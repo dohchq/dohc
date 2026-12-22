@@ -575,8 +575,9 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     },
     ops(name, args) {
       if ((name === "arrangeCanvas" || name === "drawCanvas") && !joined) {
-        const { key, path, objectId } =
+        const { key, ...saved } =
           name === "drawCanvas" ? drawSampleCanvas(args, reads) : arrangeSampleCanvas(args, reads);
+        const { path, objectId } = saved;
         if (name === "drawCanvas" && !files.some((f) => f.path === path)) {
           files = [...files, { path, objectId, page: false }];
           reads.set(views.files.id, files);
@@ -584,7 +585,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         }
         states.delete(key);
         for (const notify of listeners) notify();
-        return { ok: true, path, objectId };
+        return { ok: true, ...saved };
       }
       if (name !== "createCanvas" || joined) return chatOps(name, args);
       const canvas = newSampleCanvas(args);
