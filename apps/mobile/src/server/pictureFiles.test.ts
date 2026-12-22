@@ -344,6 +344,24 @@ describe("a refusal", () => {
     await expect(show(launch(), signIn)).rejects.toMatchObject({ problem: "offline" });
   });
 
+  it("counts after the person has switched to another workspace", async () => {
+    const { server, serve, signIn, files, launch } = setup();
+    serve(PHOTO, () => picture(1));
+    await show(files, signIn);
+    const answer = deferred<Answer>();
+    server.on("GET", route(PHOTO), () => answer.promise, "offline");
+    let open = true;
+    const checking = files.open(signIn, { ...workspace(), isOpen: () => open }, PHOTO, {
+      maxBytes: 1000,
+    });
+    open = false;
+    answer.resolve(refusal);
+    await expect(checking).rejects.toMatchObject({ problem: "cancelled" });
+    files.flush();
+    await expect(show(launch(), signIn)).rejects.toMatchObject({ problem: "offline" });
+    expect(onDisk()).toEqual([]);
+  });
+
   it("counts at the second read, when the system deleted the file during the first", async () => {
     const { server, serve, signIn, files, launch } = setup();
     serve(PHOTO, () => picture(1));

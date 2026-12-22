@@ -264,7 +264,6 @@ export function createPictureFiles(
             if (answer.notModified) throw new ServerError("invalid", 304);
           }
         } catch (error) {
-          check();
           if (!(error instanceof ServerError)) throw error;
           const { problem, status } = error;
           // A picture past this screen's own limit says nothing of one kept for a screen with a higher limit.
@@ -272,6 +271,8 @@ export function createPictureFiles(
             refusals.set(key, (refusals.get(key) ?? 0) + 1);
             remove(here);
           }
+          // After the refusal, which counts even when this screen's workspace is no longer the open one.
+          check();
           // Not at a 429, nor once a download began: either can mean that the file has changed.
           const unanswered =
             (problem === "offline" && status === null) ||
