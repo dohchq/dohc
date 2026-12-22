@@ -105,7 +105,13 @@ afterEach(() => {
 
 describe("CloudSyncSettings", () => {
   it("says how far this home's files are, and that nothing is lost while offline", () => {
-    const status = { ...stopped("ws-1").status, syncPause: undefined };
+    const status = {
+      pendingChangeCount: 0,
+      lastSyncedAtMs: null,
+      historyRecordingUnavailable: false,
+      historyShareView: false,
+      liveSessionsGeneration: 0,
+    };
     const line = (syncStatus: CloudSettings["syncStatus"]) => {
       cleanup();
       render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { syncStatus })} />);
@@ -121,7 +127,7 @@ describe("CloudSyncSettings", () => {
     const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
     expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");
     expect(line({ ...synced, state: "local-changes" })).toBeNull();
-    expect(line({ ...synced, historyCaptureFailed: true })).toBeNull();
+    expect(line({ ...synced, historyCaptureFailed: true, engineStoreRefused: null })).toBeNull();
     expect(line({ ...synced, syncNotRunning: true })).toBeNull();
     const failed = { ...status, state: "sync-failed" as const };
     const failure = { detail: "", sinceMs: 1, attempts: 1 };
