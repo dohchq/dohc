@@ -472,6 +472,29 @@ describe("WorkspaceNotices", () => {
     expect(await within(center).findByText(/usage record changed outside dohc/)).toBeTruthy();
   });
 
+  it("leads to sync settings only when the server doesn't have the workspace", async () => {
+    const user = userEvent.setup();
+    const onOpenSyncSettings = vi.fn();
+    const failing = (cause: "workspace-unavailable" | "server-unreachable") => (
+      <Owner
+        onOpenSyncSettings={onOpenSyncSettings}
+        syncStatus={{
+          ...SYNCED,
+          syncFailure: { cause, detail: "workspace unavailable", sinceMs: 1, attempts: 3 },
+        }}
+      />
+    );
+    const { rerender } = render(failing("workspace-unavailable"));
+    const center = await openNotices(user);
+    await user.click(await within(center).findByRole("button", { name: "Open sync settings" }));
+    expect(onOpenSyncSettings).toHaveBeenCalledOnce();
+
+    rerender(failing("server-unreachable"));
+    const reopened = await openNotices(user);
+    expect(await within(reopened).findByText(/could not reach the server/)).toBeTruthy();
+    expect(within(reopened).queryByRole("button", { name: "Open sync settings" })).toBeNull();
+  });
+
   it("does not duplicate error words when retrying a stopped usage record fails, and offers Usage record controls in Privacy", async () => {
     const user = userEvent.setup();
     let handle = null as WorkspaceNoticesHandle | null;
