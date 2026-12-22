@@ -153,7 +153,10 @@ it("takes no edits while the open has not answered, and names no reason yet", as
   expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
 });
 
-it("opens a page waiting for its live host again when only the sync status changed", async () => {
+it.each([
+  ["only the sync status changed", []],
+  ["a save to another file shares the status change's batch", ["notes/other.md"]],
+])("opens a page waiting for its live host again when %s", async (_name, paths) => {
   const bridge = deferredBridge();
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const open = vi.fn(async () => ({ available: false, liveHostUnavailable: true }));
@@ -167,8 +170,7 @@ it("opens a page waiting for its live host again when only the sync status chang
   });
   const statusChanged = () =>
     act(() => {
-      for (const listener of listeners)
-        listener({ workspaceId: "ws-1", chatChanged: true, paths: [] });
+      for (const listener of listeners) listener({ workspaceId: "ws-1", chatChanged: true, paths });
     });
   render(<Harness path="notes/a.md" />);
   await waitFor(() => expect(screen.getByTestId("live-host-unavailable").textContent).toBe("true"));
