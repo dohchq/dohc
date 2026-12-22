@@ -494,6 +494,11 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
       await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
       await expect(room).toHaveCount(0);
     };
+    const zoom = (label: string) =>
+      app.evaluate(({ Menu }, name) => {
+        const view = Menu.getApplicationMenu()!.items.find((item) => item.label === "View")!;
+        view.submenu!.items.find((item) => item.label === name)!.click();
+      }, label);
     const dismissNotice = () =>
       page.getByRole("button", { name: "Dismiss workspace notice" }).click();
     const fillWindowWithRoom = async () => {
@@ -557,10 +562,7 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
       if (level === 5) break;
       // Tabs under the pointer never scroll, so keep it off their row.
       await page.mouse.move(1, 1);
-      await app.evaluate(({ Menu }) => {
-        const view = Menu.getApplicationMenu()!.items.find((item) => item.label === "View")!;
-        view.submenu!.items.find((item) => item.label === "Zoom in")!.click();
-      });
+      await zoom("Zoom in");
     }
     // A taller window shows the canvas title again, still clear of the tabs.
     const small = await page.evaluate(() => window.innerHeight);
@@ -580,7 +582,13 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
     await page.getByRole("menuitem", { name: "Settled canvases" }).click();
     const list = page.getByRole("group", { name: "Settled canvases" });
     await expect(list).toBeInViewport({ ratio: 1 });
-    await list.getByRole("button", { name: "Back" }).click({ trial: true });
+    // However long the list is, its Back button stays below the header at every zoom.
+    await list.evaluate((element) => (element.style.height = "100vh"));
+    for (let level = 5; level >= 1; level--) {
+      await expect.poll(innerWidth).toBeGreaterThan(width / 1.2 ** level - 2);
+      await list.getByRole("button", { name: "Back" }).click({ trial: true });
+      if (level > 1) await zoom("Zoom out");
+    }
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
