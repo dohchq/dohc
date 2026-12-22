@@ -967,7 +967,7 @@ Returns `{ ok: true, versions: { kind, id, name, createdAtMs, canMergeIntoMain, 
 
 ### `dohc_create_version`
 
-Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the edits open in dohc, and refuses when it can't. Owner workspace only.
+Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the active version's files and the edits open in dohc. When a file stops that, the reason names it and says whether the version was made. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -977,7 +977,7 @@ Returns `{ ok: true, version: { id, name } } | { ok: false, reason }`.
 
 ### `dohc_switch_version`
 
-Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, and refuses when it can't. Owner workspace only.
+Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, then checks every file it has to change. When a file stops that, nothing switches and the reason names it. If a file could not be replaced after the switch, the reason says so. Switch to the same version again to finish. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 

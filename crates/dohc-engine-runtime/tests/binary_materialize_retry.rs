@@ -86,7 +86,9 @@ async fn inactive_binary_rollback_cancels_the_original_pending_job_before_reopen
             CancellationToken::new(),
         )
         .await
-        .expect("activate branch");
+        .expect("activate branch")
+        .complete()
+        .expect("every file switched");
     let rollback = actor
         .versioned_text_rollback(
             RollbackTextFileMutation {

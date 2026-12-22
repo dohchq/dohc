@@ -1,3 +1,4 @@
+import { VersionFilesError } from "@dohc/workspace-engine-client";
 import { describe, expect, it } from "vitest";
 import type { VersionChange } from "../versionRounds";
 import {
@@ -78,4 +79,13 @@ describe("workspace version actions", () => {
       expect(h.steps).toEqual([]);
     },
   );
+
+  it("repaints the window after a switch that left files unwritten", async () => {
+    const files = [{ reason: "old-text" as const, count: 1, files: [{ path: "a.md" }] }];
+    const h = setup({ fails: new VersionFilesError({ kind: "unwritten", files }) });
+    await expect(
+      h.actions.switch(h.operation, { versionId: "draft" }, "agent"),
+    ).rejects.toBeInstanceOf(VersionFilesError);
+    expect(h.steps).toEqual(["round", "switch", "repaint ws-1", "told {}", "pending ws-1"]);
+  });
 });

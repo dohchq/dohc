@@ -140,7 +140,7 @@ async fn preserves_hold(target_path: &str, crash: bool) {
     let before = actor.capture_file_holds(WS.into()).await.unwrap();
     if crash {
         let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
-        assert!(
+        assert_eq!(
             actor
                 .set_active_version(
                     switch(&scratch, "target", 7),
@@ -148,7 +148,9 @@ async fn preserves_hold(target_path: &str, crash: bool) {
                     CancellationToken::new()
                 )
                 .await
-                .is_err()
+                .unwrap()
+                .complete(),
+            None
         );
         assert!(faults.fired(), "switch must reach placement with a hold");
         assert_eq!(
@@ -173,7 +175,9 @@ async fn preserves_hold(target_path: &str, crash: bool) {
                 CancellationToken::new(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .complete()
+            .expect("every file switched");
         assert_eq!(actor.capture_file_holds(WS.into()).await.unwrap(), before);
     }
     assert_eq!(
@@ -196,7 +200,9 @@ async fn preserves_hold(target_path: &str, crash: bool) {
             CancellationToken::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .complete()
+        .expect("every file switched");
     assert_eq!(actor.capture_file_holds(WS.into()).await.unwrap(), before);
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("file-0000.txt")).unwrap(),
@@ -251,7 +257,9 @@ async fn switch_hold_interactive_cost() {
                 CancellationToken::new(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .complete()
+            .expect("every file switched");
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         *at_target = !*at_target;
         println!("BENCH_SAMPLE {index} {elapsed:.6}");

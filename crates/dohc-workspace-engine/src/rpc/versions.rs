@@ -31,12 +31,18 @@ use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::Request;
 use dohc_engine_protocol::wire::WorkspaceHandle;
+use dohc_engine_runtime::BlockedFile;
 use dohc_engine_runtime::CancellationToken;
+use dohc_engine_runtime::LeftHolding;
 use dohc_engine_runtime::NoFaults;
 use dohc_engine_runtime::RuntimeError;
+use dohc_engine_runtime::SwitchBlock;
+use dohc_engine_runtime::UnwrittenFile;
+use dohc_engine_runtime::VersionSwitch;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -77,9 +83,90 @@ pub(super) enum VersionFenceIntent {
 
 pub(super) enum VersionFenceOutcome {
     UndoCommitted(dohc_engine_runtime::HistoryUndoResult),
-    AlreadyActive,
     CreateReplay(VersionRecord),
-    Committed(VersionRecord),
+    Created(VersionRecord),
+    /// The version is active, though each `unwritten` file does not show it.
+    Active {
+        version: VersionRecord,
+        unwritten: Vec<UnwrittenFile>,
+    },
+    /// These files stop the version change, so nothing changed.
+    Blocked(Vec<BlockedFile>),
+}
+
+/// How many files a version answer names for each reason.
+const NAMED_FILES: usize = 3;
+
+/// Group `files` by reason, in the reasons' own order. Each group counts all
+/// its files and carries the first [`NAMED_FILES`].
+fn files_by_reason<K: Ord>(
+    files: impl IntoIterator<Item = (K, &'static str, Value)>,
+) -> Vec<Value> {
+    let mut groups: BTreeMap<K, (&'static str, usize, Vec<Value>)> = BTreeMap::new();
+    for (key, reason, file) in files {
+        let (_, count, named) = groups.entry(key).or_insert((reason, 0, Vec::new()));
+        *count += 1;
+        if named.len() < NAMED_FILES {
+            named.push(file);
+        }
+    }
+    groups
+        .into_values()
+        .map(|(reason, count, files)| json!({ "reason": reason, "count": count, "files": files }))
+        .collect()
+}
+
+fn blocked_json(blocked: Vec<BlockedFile>) -> Value {
+    let files = blocked.into_iter().map(|BlockedFile { path, block }| {
+        let file = json!({ "path": path });
+        match block {
+            SwitchBlock::Open => (0, "open", file),
+            SwitchBlock::Denied => (1, "denied", file),
+            SwitchBlock::TooLarge { bytes, limit } => (
+                2,
+                "too-large",
+                json!({ "path": path, "byteLength": bytes, "limitBytes": limit }),
+            ),
+            SwitchBlock::Unsaveable => (3, "unsaveable", file),
+            SwitchBlock::HeldChange => (4, "held-change", file),
+            SwitchBlock::JustSaved => (5, "just-saved", file),
+            SwitchBlock::Unwritten => (6, "unwritten", file),
+        }
+    });
+    json!({ "blocked": files_by_reason(files) })
+}
+
+fn active_version_json(version: &VersionRecord, unwritten: Vec<UnwrittenFile>) -> Value {
+    let mut value = version_record_json(version);
+    if !unwritten.is_empty() {
+        let files = unwritten.into_iter().map(|UnwrittenFile { path, holds }| {
+            let file = json!({ "path": path });
+            match holds {
+                LeftHolding::OldText => (0, "old-text", file),
+                LeftHolding::NewEdit => (1, "new-edit", file),
+                LeftHolding::Nothing => (2, "missing", file),
+            }
+        });
+        value["unwritten"] = Value::Array(files_by_reason(files));
+    }
+    value
+}
+
+/// Run the writes that already wait, and return the files that still cannot
+/// take theirs.
+async fn waiting_writes(
+    open: &OpenWorkspace,
+    self_writes: &SelfWriteSuppression,
+) -> Result<Vec<BlockedFile>, WireError> {
+    open.actor
+        .materialize_replay_pending_for_fence(
+            open.root.clone(),
+            open.workspace_id.clone(),
+            Arc::new(self_writes.scoped(&open.root)),
+            now_ms()?,
+        )
+        .await
+        .map_err(map_runtime)
 }
 
 fn unsettled_fork_error(_content_kind: ContentKind) -> WireError {
@@ -387,11 +474,11 @@ impl EngineService {
             )
             .await?;
         match fence {
-            VersionFenceOutcome::CreateReplay(version) => Ok(version_record_json(&version)),
-            VersionFenceOutcome::AlreadyActive => {
-                unreachable!("fork fences never return AlreadyActive");
+            VersionFenceOutcome::CreateReplay(version) | VersionFenceOutcome::Created(version) => {
+                Ok(version_record_json(&version))
             }
-            VersionFenceOutcome::Committed(version) => Ok(version_record_json(&version)),
+            VersionFenceOutcome::Blocked(blocked) => Ok(blocked_json(blocked)),
+            VersionFenceOutcome::Active { .. } => unreachable!("fork fences never switch"),
             VersionFenceOutcome::UndoCommitted(_) => unreachable!("version fences never undo"),
         }
     }
@@ -591,7 +678,22 @@ impl VersionFence {
                 )
                 .await?;
                 if active.version_id == *target_version_id {
-                    return Ok(VersionFenceOutcome::AlreadyActive);
+                    // Its last switch may still owe writes.
+                    let unwritten = open
+                        .actor
+                        .finish_active_version(
+                            open.workspace_id.clone(),
+                            active.version_id.clone(),
+                            open.root.clone(),
+                            Arc::new(self.self_writes.scoped(&open.root)),
+                            now_ms()?,
+                        )
+                        .await
+                        .map_err(map_runtime)?;
+                    return Ok(VersionFenceOutcome::Active {
+                        version: active,
+                        unwritten,
+                    });
                 }
                 (active.version_id, None)
             }
@@ -723,9 +825,18 @@ impl VersionFence {
                 if keep_write {
                     settle_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
                         .await?;
-                } else {
+                } else if let Err(error) =
                     close_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
-                        .await?;
+                        .await
+                {
+                    // Most often the note's file could not be written, so name it.
+                    if !undo {
+                        let blocked = waiting_writes(&open, &self_writes).await?;
+                        if !blocked.is_empty() {
+                            return Ok(VersionFenceOutcome::Blocked(blocked));
+                        }
+                    }
+                    return Err(error);
                 }
             }
 
@@ -781,15 +892,10 @@ impl VersionFence {
                         .map_err(map_runtime)?;
                 }
             } else {
-                open.actor
-                    .materialize_replay_pending_for_fence(
-                        open.root.clone(),
-                        open.workspace_id.clone(),
-                        Arc::new(self_writes.scoped(&open.root)),
-                        now_ms()?,
-                    )
-                    .await
-                    .map_err(map_runtime)?;
+                let blocked = waiting_writes(&open, &self_writes).await?;
+                if !blocked.is_empty() {
+                    return Ok(VersionFenceOutcome::Blocked(blocked));
+                }
             }
 
             if let Some(probe) = &probe {
@@ -828,13 +934,25 @@ impl VersionFence {
                 })?;
                 driver.request_manifest_refresh();
             }
-            reconcile.map_err(|error| map_switch_reconcile_error(error, &detached_operation))?;
+            match reconcile {
+                Err(capture_driver::SwitchReconcileError::TooLarge { path, bytes }) if !undo => {
+                    return Ok(VersionFenceOutcome::Blocked(vec![BlockedFile {
+                        path,
+                        block: SwitchBlock::TooLarge {
+                            bytes,
+                            limit: dohc_engine_domain::MAX_SECRET_FILE_BYTES as u64,
+                        },
+                    }]));
+                }
+                reconciled => reconciled
+                    .map_err(|error| map_switch_reconcile_error(error, &detached_operation))?,
+            };
 
             if let Some(probe) = &probe {
                 probe.pause_version_commit_if_armed().await;
             }
 
-            let version = match intent {
+            match intent {
                 VersionFenceIntent::Undo {
                     operation_id,
                     request_id,
@@ -903,18 +1021,19 @@ impl VersionFence {
                         // Placement receipts and watcher events update the existing manifest.
                         // Rebuilding it here would rehash unrelated files on the next Undo.
                     });
-                    return Ok(VersionFenceOutcome::UndoCommitted(result));
+                    Ok(VersionFenceOutcome::UndoCommitted(result))
                 }
                 VersionFenceIntent::Fork { input } => open
                     .actor
                     .create_named_version(input, Arc::new(NoFaults), token)
                     .await
-                    .map_err(map_runtime)?,
+                    .map(VersionFenceOutcome::Created)
+                    .map_err(map_runtime),
                 VersionFenceIntent::Switch {
                     target_version_id,
                     now_ms: switch_now_ms,
                 } => {
-                    let version = open
+                    let switched = open
                         .actor
                         .set_active_version(
                             dohc_engine_runtime::ActiveVersionSwitch {
@@ -929,6 +1048,12 @@ impl VersionFence {
                         )
                         .await
                         .map_err(map_runtime)?;
+                    let (version, unwritten) = match switched {
+                        VersionSwitch::Active { version, unwritten } => (version, unwritten),
+                        VersionSwitch::Blocked(blocked) => {
+                            return Ok(VersionFenceOutcome::Blocked(blocked));
+                        }
+                    };
                     match open
                         .actor
                         .reconcile_collections(
@@ -959,10 +1084,9 @@ impl VersionFence {
                             );
                         }
                     }
-                    version
+                    Ok(VersionFenceOutcome::Active { version, unwritten })
                 }
-            };
-            Ok(VersionFenceOutcome::Committed(version))
+            }
         };
         if undo {
             // Fork and switch share this future type with the inline Undo continuation.
@@ -1095,8 +1219,8 @@ impl EngineService {
         let open = self.open(Some(&handle))?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
         let cancellation = OperationCancellation::new(ctx);
-        // Oracle ordering: reject an unknown target, and return a true no-op
-        // for the already-active version, before disturbing live sessions.
+        // Oracle ordering: reject an unknown target before disturbing live
+        // sessions. The fence leaves them alone for the already-active version.
         let versions = Self::read_under_ctx(
             &cancellation,
             "versions.setActive (target validation)",
@@ -1113,10 +1237,7 @@ impl EngineService {
             open.actor.active_version(open.workspace_id.clone()),
         )
         .await?;
-        if active.version_id == target.version_id {
-            return Ok(version_record_json(&target));
-        }
-        if target.archived_at_ms.is_some() {
+        if active.version_id != target.version_id && target.archived_at_ms.is_some() {
             return Err(WireError::new(ErrorCode::InvalidParams, "version-archived"));
         }
 
@@ -1135,11 +1256,13 @@ impl EngineService {
             )
             .await?;
         match fence {
-            VersionFenceOutcome::AlreadyActive => Ok(version_record_json(&target)),
-            VersionFenceOutcome::CreateReplay(_) => {
-                unreachable!("switch fences never return CreateReplay");
+            VersionFenceOutcome::Active { version, unwritten } => {
+                Ok(active_version_json(&version, unwritten))
             }
-            VersionFenceOutcome::Committed(version) => Ok(version_record_json(&version)),
+            VersionFenceOutcome::Blocked(blocked) => Ok(blocked_json(blocked)),
+            VersionFenceOutcome::CreateReplay(_) | VersionFenceOutcome::Created(_) => {
+                unreachable!("switch fences never create");
+            }
             VersionFenceOutcome::UndoCommitted(_) => unreachable!("version fences never undo"),
         }
     }
@@ -1236,11 +1359,39 @@ mod tests {
     use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::Request;
     use dohc_engine_protocol::wire::WorkspaceHandle;
-    use dohc_engine_runtime::WorkspaceSupervisor;
+    use dohc_engine_runtime::{BlockedFile, SwitchBlock, WorkspaceSupervisor};
     use dohc_engine_testkit::ScratchDir;
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// Many files of one reason must not hide another reason.
+    #[test]
+    fn a_refusal_counts_every_file_and_names_three_for_each_reason() {
+        let file = |path: &str, block| BlockedFile {
+            path: path.into(),
+            block,
+        };
+        let large = SwitchBlock::TooLarge {
+            bytes: 12,
+            limit: 10,
+        };
+        assert_eq!(
+            super::blocked_json(vec![
+                file("e.md", large),
+                file("a.md", SwitchBlock::Open),
+                file("b.md", SwitchBlock::Open),
+                file("c.md", SwitchBlock::Open),
+                file("d.md", SwitchBlock::Open),
+            ]),
+            json!({ "blocked": [
+                { "reason": "open", "count": 4,
+                    "files": [{ "path": "a.md" }, { "path": "b.md" }, { "path": "c.md" }] },
+                { "reason": "too-large", "count": 1,
+                    "files": [{ "path": "e.md", "byteLength": 12, "limitBytes": 10 }] },
+            ] })
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn history_operation_restored_path_is_leased_during_final_placement() {

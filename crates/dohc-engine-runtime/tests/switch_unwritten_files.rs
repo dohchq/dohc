@@ -1,0 +1,508 @@
+//! A version change checks every file it touches first, and names the ones
+//! that cannot change. After it starts, it names the ones it left unwritten.
+use dohc_engine_domain::{CaptureIngest, CreateNamedVersion, VersionedTextStore};
+use dohc_engine_runtime::{
+    ActiveVersionSwitch, ActorHandle, BlockedFile, CancellationToken, LeftHolding, NoFaults,
+    SelfWriteRecorder, SwitchBlock, UnwrittenFile, VersionSwitch, WorkspaceSupervisor,
+};
+use dohc_engine_storage::{
+    EngineStore,
+    held_outside_changes::{self, HeldOutsideChange},
+    hex_sha256,
+};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const WS: &str = "ws-switch-unwritten";
+const MAIN: [(&str, &str); 3] = [
+    ("both.md", "main both\n"),
+    ("gone.md", "main only\n"),
+    ("same.md", "same\n"),
+];
+const TARGET: [(&str, &str); 3] = [
+    ("both.md", "target both\n"),
+    ("new/made.md", "target only\n"),
+    ("same.md", "same\n"),
+];
+
+fn seed(store: &mut EngineStore, version: &str, path: &str, text: &str, now: i64) -> String {
+    VersionedTextStore::new(store)
+        .capture_ingest(
+            &CaptureIngest {
+                workspace_id: WS.into(),
+                version_id: version.into(),
+                path: path.into(),
+                text: text.into(),
+                metadata_origin: "capture".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: now,
+                request_id: None,
+                claim_foreign_head: false,
+            },
+            &NoFaults,
+        )
+        .unwrap()
+        .snapshot
+        .object_id
+}
+
+struct Fixture {
+    scratch: ScratchDir,
+    supervisor: WorkspaceSupervisor,
+    actor: ActorHandle,
+    both_object: String,
+}
+
+impl Fixture {
+    /// `main` is active and on disk. `target` changes `both.md`, drops
+    /// `gone.md`, adds `new/made.md` and keeps `same.md`.
+    fn new() -> Self {
+        let scratch = ScratchDir::new().unwrap();
+        let database = engine_db_path(&scratch).unwrap();
+        let mut store = EngineStore::open(&database, 1).unwrap();
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version(WS, "main", 1, &NoFaults)
+            .unwrap();
+        for (path, text) in MAIN {
+            seed(&mut store, "main", path, text, 2);
+            std::fs::write(scratch.path().join(path), text).unwrap();
+        }
+        VersionedTextStore::new(&mut store)
+            .create_named_version(
+                &CreateNamedVersion {
+                    workspace_id: WS.into(),
+                    new_version_id: "target".into(),
+                    name: "Target".into(),
+                    from_version_id: "main".into(),
+                    now_ms: 3,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .unwrap();
+        for table in ["snapshots", "path_aliases"] {
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE version_id = 'target' AND path = 'gone.md'"
+                        ),
+                        [],
+                    )
+                    .map_err(dohc_engine_storage::StorageError::persist_public)
+                })
+                .unwrap();
+        }
+        let mut both_object = String::new();
+        for (path, text) in TARGET {
+            let object = seed(&mut store, "target", path, text, 4);
+            if path == "both.md" {
+                both_object = object;
+            }
+        }
+        drop(store);
+        let supervisor = WorkspaceSupervisor::new();
+        let actor = supervisor.open(&database, 5).unwrap().actor;
+        Self {
+            scratch,
+            supervisor,
+            actor,
+            both_object,
+        }
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        self.scratch.path().join(path)
+    }
+
+    async fn switch_with(&self, self_writes: Arc<dyn SelfWriteRecorder>) -> VersionSwitch {
+        self.actor
+            .set_active_version(
+                ActiveVersionSwitch {
+                    workspace_id: WS.into(),
+                    version_id: "target".into(),
+                    root_dir: self.scratch.path().to_path_buf(),
+                    self_writes,
+                    now_ms: 6,
+                },
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn switch(&self) -> VersionSwitch {
+        self.switch_with(Arc::new(())).await
+    }
+
+    async fn active(&self) -> String {
+        self.actor
+            .active_version(WS.into())
+            .await
+            .unwrap()
+            .version_id
+    }
+
+    /// The switch names exactly `path`, and nothing changed.
+    async fn assert_refused(&self, path: &str, block: SwitchBlock) {
+        let before = self.on_disk();
+        let blocked = VersionSwitch::Blocked(vec![BlockedFile {
+            path: path.into(),
+            block,
+        }]);
+        assert_eq!(self.switch().await, blocked);
+        assert_eq!(self.active().await, "main");
+        assert_eq!(self.on_disk(), before);
+        assert_eq!(self.switch_jobs(), 0, "a refused switch leaves no write");
+    }
+
+    async fn assert_switches(&self) {
+        let switched = self.switch().await;
+        assert_eq!(
+            switched.complete().expect("every file switched").version_id,
+            "target"
+        );
+        assert_eq!(self.on_disk(), files(&TARGET));
+    }
+
+    fn switch_jobs(&self) -> i64 {
+        rusqlite::Connection::open(engine_db_path(&self.scratch).unwrap())
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM materialization_jobs WHERE job_id GLOB 'version-switch-*'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Every file both versions name, with the text one that opens has.
+    fn on_disk(&self) -> Vec<(String, String)> {
+        ["both.md", "gone.md", "new/made.md", "same.md"]
+            .into_iter()
+            .filter(|path| self.file(path).exists())
+            .map(|path| {
+                let text = std::fs::read_to_string(self.file(path)).unwrap_or_default();
+                (path.to_owned(), text)
+            })
+            .collect()
+    }
+
+    fn close(&self) {
+        self.supervisor
+            .close(&engine_db_path(&self.scratch).unwrap())
+            .unwrap();
+    }
+}
+
+fn files(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect()
+}
+
+fn unwritten(path: &str, holds: LeftHolding) -> Vec<UnwrittenFile> {
+    vec![UnwrittenFile {
+        path: path.into(),
+        holds,
+    }]
+}
+
+fn left(switched: VersionSwitch) -> Vec<UnwrittenFile> {
+    match switched {
+        VersionSwitch::Active { version, unwritten } => {
+            assert_eq!(version.version_id, "target");
+            unwritten
+        }
+        VersionSwitch::Blocked(blocked) => panic!("refused: {blocked:?}"),
+    }
+}
+
+/// Runs `then` as the switch starts to write `path`, after its check.
+struct AsItWrites<F> {
+    path: &'static str,
+    then: F,
+}
+
+impl<F: Fn() + Send + Sync> SelfWriteRecorder for AsItWrites<F> {
+    fn record(&self, _workspace_id: &str, path: &str, _sha256: &str) {
+        if path == self.path {
+            (self.then)();
+        }
+    }
+
+    fn retract(&self, _workspace_id: &str, _path: &str, _sha256: &str) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_no_history_holds_refuses_the_switch() {
+    let home = Fixture::new();
+    for path in ["both.md", "gone.md"] {
+        let kept = std::fs::read(home.file(path)).unwrap();
+        std::fs::write(home.file(path), "typed after the scan\n").unwrap();
+        home.assert_refused(path, SwitchBlock::JustSaved).await;
+        std::fs::write(home.file(path), kept).unwrap();
+    }
+    home.assert_switches().await;
+    home.close();
+}
+
+/// dohc keeps a live note's outside change for a person to decide on. Asking
+/// again would not record it, so the switch does not ask for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_outside_change_refuses_the_switch_as_one() {
+    const OUTSIDE: &str = "changed outside\n";
+    let home = Fixture::new();
+    home.close();
+    let database = engine_db_path(&home.scratch).unwrap();
+    let mut store = EngineStore::open(&database, 5).unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            held_outside_changes::record_in(
+                tx,
+                &HeldOutsideChange {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    object_id: home.both_object.clone(),
+                    path: "both.md".into(),
+                    observed_sha256: hex_sha256(OUTSIDE.as_bytes()),
+                    observed_size: OUTSIDE.len() as u64,
+                    first_observed_at_ms: 5,
+                    observed_at_ms: 5,
+                    taken_sha256: None,
+                },
+            )
+        })
+        .unwrap();
+    drop(store);
+    std::fs::write(home.file("both.md"), OUTSIDE).unwrap();
+    let home = Fixture {
+        actor: home.supervisor.open(&database, 5).unwrap().actor,
+        ..home
+    };
+    home.assert_refused("both.md", SwitchBlock::HeldChange)
+        .await;
+    // A later save is not the change it holds.
+    std::fs::write(home.file("both.md"), "changed again\n").unwrap();
+    home.assert_refused("both.md", SwitchBlock::JustSaved).await;
+    home.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_saved_during_the_switch_is_named_every_time() {
+    let home = Fixture::new();
+    let both = home.file("both.md");
+    let saves = AsItWrites {
+        path: "both.md",
+        then: move || std::fs::write(&both, "saved during\n").unwrap(),
+    };
+    let named = unwritten("both.md", LeftHolding::NewEdit);
+    assert_eq!(left(home.switch_with(Arc::new(saves)).await), named);
+    assert_eq!(home.active().await, "target");
+    let mut expected = files(&TARGET);
+    expected[0].1 = "saved during\n".into();
+    assert_eq!(home.on_disk(), expected);
+
+    // Asking again never turns that into a plain yes.
+    assert_eq!(left(home.switch().await), named);
+    assert_eq!(home.on_disk(), expected);
+
+    std::fs::write(home.file("both.md"), "target both\n").unwrap();
+    home.assert_switches().await;
+    home.close();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_it_cannot_change_refuses_the_switch() {
+    let home = Fixture::new();
+    std::fs::create_dir(home.file("new")).unwrap();
+    let lock = LockedFolder::new(&home.file("new"));
+    if std::fs::write(home.file("new/probe"), "").is_ok() {
+        return; // An administrator can write anywhere.
+    }
+    home.assert_refused("new/made.md", SwitchBlock::Denied)
+        .await;
+    drop(lock);
+    home.assert_switches().await;
+    home.close();
+}
+
+/// A folder that takes no new files, until this drops.
+struct LockedFolder(PathBuf);
+
+impl LockedFolder {
+    fn new(folder: &Path) -> Self {
+        let locked = Self(folder.to_path_buf());
+        locked.set(true);
+        locked
+    }
+
+    #[cfg(unix)]
+    fn set(&self, locked: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if locked { 0o555 } else { 0o755 };
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn set(&self, locked: bool) {
+        let mut icacls = std::process::Command::new("icacls");
+        icacls.arg(&self.0);
+        if locked {
+            icacls.args(["/deny", "*S-1-1-0:(WD)"]);
+        } else {
+            icacls.args(["/remove:d", "*S-1-1-0"]);
+        }
+        assert!(icacls.output().unwrap().status.success());
+    }
+}
+
+impl Drop for LockedFolder {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+#[cfg(windows)]
+mod held_open {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    const READ: u32 = 0x1;
+    const WRITE: u32 = 0x2;
+    const DELETE: u32 = 0x4;
+
+    fn hold(file: &Path, writes: bool, share: u32) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(writes)
+            .share_mode(share)
+            .open(file)
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_another_program_has_open_refuses_the_switch() {
+        let home = Fixture::new();
+        for path in ["both.md", "gone.md"] {
+            for (writes, share) in [
+                (false, READ),
+                (false, 0),
+                // As Node opens a file to write it.
+                (true, READ | WRITE | DELETE),
+            ] {
+                let held = hold(&home.file(path), writes, share);
+                home.assert_refused(path, SwitchBlock::Open).await;
+                drop(held);
+            }
+        }
+        // Both versions agree on this file, so nothing needs it.
+        let _same = hold(&home.file("same.md"), false, READ);
+        home.assert_switches().await;
+        home.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_file_both_versions_agree_on_stops_nothing() {
+        let home = Fixture::new();
+        let same = hold(&home.file("same.md"), false, 0);
+        assert_eq!(left(home.switch().await), []);
+        drop(same);
+        assert_eq!(home.on_disk(), files(&TARGET));
+        home.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_read_only_file_is_deleted_but_not_replaced() {
+        let home = Fixture::new();
+        let read_only = |path: &str, on: bool| {
+            let mut permissions = std::fs::metadata(home.file(path)).unwrap().permissions();
+            permissions.set_readonly(on);
+            std::fs::set_permissions(home.file(path), permissions).unwrap();
+        };
+        read_only("both.md", true);
+        read_only("gone.md", true);
+        home.assert_refused("both.md", SwitchBlock::Denied).await;
+        read_only("both.md", false);
+        home.assert_switches().await;
+        home.close();
+    }
+
+    /// A scanner that holds a file for a moment stops nothing, even one that
+    /// keeps it from being read, as the plan needs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_that_closes_during_the_check_is_switched() {
+        for share in [READ, 0] {
+            let home = Fixture::new();
+            let held = hold(&home.file("both.md"), false, share);
+            let (switched, ()) = tokio::join!(home.switch(), async {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                drop(held);
+            });
+            assert_eq!(left(switched), []);
+            assert_eq!(home.on_disk(), files(&TARGET));
+            home.close();
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asking_again_finishes_a_write_another_program_stopped() {
+        let home = Fixture::new();
+        let held = Arc::new(std::sync::Mutex::new(None));
+        let opens = AsItWrites {
+            path: "both.md",
+            then: {
+                let (both, held) = (home.file("both.md"), Arc::clone(&held));
+                move || *held.lock().unwrap() = Some(hold(&both, false, READ))
+            },
+        };
+        let named = unwritten("both.md", LeftHolding::OldText);
+        assert_eq!(left(home.switch_with(Arc::new(opens)).await), named);
+        assert_eq!(home.active().await, "target");
+        assert_eq!(left(home.switch().await), named, "still open");
+
+        held.lock().unwrap().take();
+        home.assert_switches().await;
+        home.close();
+    }
+
+    /// A write that waited from before stops the next version change, and is
+    /// named the same way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_that_already_waits_is_named() {
+        let home = Fixture::new();
+        let held = Arc::new(std::sync::Mutex::new(None));
+        let opens = AsItWrites {
+            path: "both.md",
+            then: {
+                let (both, held) = (home.file("both.md"), Arc::clone(&held));
+                move || *held.lock().unwrap() = Some(hold(&both, false, READ))
+            },
+        };
+        let _ = home.switch_with(Arc::new(opens)).await;
+        let waiting = || {
+            home.actor.materialize_replay_pending_for_fence(
+                home.scratch.path().to_path_buf(),
+                WS.into(),
+                Arc::new(()),
+                7,
+            )
+        };
+        assert_eq!(
+            waiting().await.unwrap(),
+            [BlockedFile {
+                path: "both.md".into(),
+                block: SwitchBlock::Open,
+            }]
+        );
+        held.lock().unwrap().take();
+        assert_eq!(waiting().await.unwrap(), []);
+        assert_eq!(home.on_disk(), files(&TARGET));
+        home.close();
+    }
+}

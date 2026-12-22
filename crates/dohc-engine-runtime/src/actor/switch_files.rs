@@ -1,0 +1,492 @@
+//! The files that stop a version change, and the ones a change left unwritten.
+
+use super::ActorHandle;
+use super::materialization::{
+    MaterializationReplayScope, SelfWriteRecorder, replay_pending_materializations,
+    switch_job_matches_active,
+};
+use super::versions::{SwitchProjection, load_projection_secret_key};
+use crate::error::RuntimeError;
+use dohc_engine_crypto::SecretDataKey;
+use dohc_engine_domain::{MAX_SECRET_FILE_BYTES, SecretFileStore, VersionRecord};
+use dohc_engine_files::policy::names_env_template;
+use dohc_engine_files::{
+    ChangeBlock, NoBackoff, PlacementHolds, PlannedChange, ProjectionProbe, ProjectionTargetKind,
+    ProjectionTargetStamp, ProjectionTargetState, StdBackoff, Unsaveable,
+};
+use dohc_engine_storage::{
+    EngineStore, JobStatus, MaterializationJob, MaterializationOperation, NoFaults, Preimage,
+    StorageError, hex_sha256,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Why a file stops a version change. Nothing has changed when one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SwitchBlock {
+    /// Another program has it open.
+    Open,
+    /// The file or its folder is read-only, or dohc lacks permission.
+    Denied,
+    /// History cannot hold what is there, in bytes.
+    TooLarge { bytes: u64, limit: u64 },
+    /// A link, a folder, or a protected file that is not text.
+    Unsaveable,
+    /// It changed outside dohc while its note is live, and waits for a person.
+    HeldChange,
+    /// Its text is in no History: it was saved after the scan.
+    JustSaved,
+    /// An earlier change still waits to be written there, for another reason.
+    Unwritten,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedFile {
+    pub path: String,
+    pub block: SwitchBlock,
+}
+
+/// What a file holds after a version change that could not write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeftHolding {
+    /// The text it had before.
+    OldText,
+    /// Text no History holds: it was saved during the change.
+    NewEdit,
+    /// Nothing. The file is missing.
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnwrittenFile {
+    pub path: String,
+    pub holds: LeftHolding,
+}
+
+/// What asking for a version did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a version change can be refused"]
+pub enum VersionSwitch {
+    /// The version is active. Each `unwritten` file does not show it yet.
+    Active {
+        version: VersionRecord,
+        unwritten: Vec<UnwrittenFile>,
+    },
+    /// Nothing changed, because these files could not.
+    Blocked(Vec<BlockedFile>),
+}
+
+impl VersionSwitch {
+    /// The version, once every file shows it.
+    pub fn complete(self) -> Option<VersionRecord> {
+        match self {
+            Self::Active { version, unwritten } if unwritten.is_empty() => Some(version),
+            _ => None,
+        }
+    }
+}
+
+/// A file the planner left out because it could not read it or does not own
+/// what is there, at a path the version change would write or delete.
+pub(super) struct SkippedFile {
+    pub(super) path: String,
+    pub(super) operation: MaterializationOperation,
+    pub(super) secret: bool,
+    /// It exists but did not open.
+    pub(super) unreadable: bool,
+}
+
+/// Compares the file at a path with what History holds. A protected file is
+/// compared with its own path's History only.
+#[derive(Default)]
+struct FileHistory {
+    key: Option<SecretDataKey>,
+}
+
+impl FileHistory {
+    fn secrets<'a>(
+        &'a mut self,
+        store: &'a mut EngineStore,
+    ) -> Result<SecretFileStore<'a>, RuntimeError> {
+        if self.key.is_none() {
+            self.key = Some(load_projection_secret_key(store)?);
+        }
+        let key = self.key.as_ref().expect("secret key loaded");
+        Ok(SecretFileStore::new(store, key))
+    }
+
+    /// Whether any version's History holds the bytes at `path`.
+    fn holds(
+        &mut self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        probe: &ProjectionProbe,
+        path: &str,
+        secret: bool,
+        sha256: &str,
+    ) -> Result<bool, RuntimeError> {
+        if !secret {
+            return Ok(store.holds_content(sha256)?);
+        }
+        let ProjectionTargetStamp::File { byte_length, .. } = probe.stamp(path) else {
+            return Ok(false);
+        };
+        Ok(self.secrets(store)?.secret_sha256_recorded(
+            workspace_id,
+            path,
+            usize::try_from(byte_length).unwrap_or(usize::MAX),
+            sha256,
+        )?)
+    }
+
+    /// Whether the disk already shows what `job` writes for `version_id`.
+    fn shows(
+        &mut self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        version_id: &str,
+        state: &ProjectionTargetState,
+        job: &MaterializationJob,
+    ) -> Result<bool, RuntimeError> {
+        let sha256 = match (state, job.operation) {
+            (ProjectionTargetState::Absent, MaterializationOperation::Delete) => return Ok(true),
+            (
+                ProjectionTargetState::Text { sha256 } | ProjectionTargetState::Binary { sha256 },
+                MaterializationOperation::Write,
+            ) => sha256,
+            _ => return Ok(false),
+        };
+        if !is_secret_job(&job.job_id) {
+            return Ok(sha256 == &job.content_sha256);
+        }
+        Ok(self
+            .secrets(store)?
+            .materialize_secret_file(workspace_id, version_id, &job.target_path)?
+            .is_some_and(|text| &hex_sha256(text.as_bytes()) == sha256))
+    }
+}
+
+pub(super) fn is_secret_switch_job(job_id: &str) -> bool {
+    job_id.starts_with("version-switch-secret-mat_")
+}
+
+fn is_secret_job(job_id: &str) -> bool {
+    is_secret_switch_job(job_id) || job_id.starts_with("secret-mat_")
+}
+
+fn target_kind(secret: bool) -> ProjectionTargetKind {
+    if secret {
+        ProjectionTargetKind::Secret
+    } else {
+        ProjectionTargetKind::Plaintext
+    }
+}
+
+fn change_block(block: ChangeBlock) -> SwitchBlock {
+    match block {
+        ChangeBlock::Open => SwitchBlock::Open,
+        ChangeBlock::Denied => SwitchBlock::Denied,
+    }
+}
+
+/// Bytes no History holds. A person decides about ones the scan held back, so
+/// asking again would not help.
+fn unrecorded_block(
+    store: &EngineStore,
+    workspace_id: &str,
+    path: &str,
+    sha256: &str,
+) -> Result<SwitchBlock, RuntimeError> {
+    let held = store.read_with(|connection| {
+        dohc_engine_storage::held_outside_changes::hold_in(connection, workspace_id, path)
+    })?;
+    Ok(if held.is_some_and(|held| held.observed_sha256 == sha256) {
+        SwitchBlock::HeldChange
+    } else {
+        SwitchBlock::JustSaved
+    })
+}
+
+/// The files that stop a planned version change. A held file never does: its
+/// write waits for the hold.
+///
+/// An unreadable file that opens by the time this has retried is no block, so
+/// the caller plans once more to include it. On that `last` plan it is one.
+pub(super) fn switch_blocks(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    probe: &ProjectionProbe,
+    holds: &PlacementHolds,
+    projections: &[SwitchProjection],
+    skipped: &[SkippedFile],
+    last: bool,
+) -> Result<Vec<BlockedFile>, RuntimeError> {
+    let mut blocked = Vec::new();
+    for file in skipped.iter().filter(|file| !file.unreadable) {
+        let block = match probe.unsaveable(&file.path, target_kind(file.secret)) {
+            Some(Unsaveable::TooLarge { bytes, .. }) if file.secret => SwitchBlock::TooLarge {
+                bytes,
+                limit: MAX_SECRET_FILE_BYTES as u64,
+            },
+            Some(Unsaveable::TooLarge { bytes, limit }) => SwitchBlock::TooLarge { bytes, limit },
+            Some(Unsaveable::NotAFile) => SwitchBlock::Unsaveable,
+            None => continue,
+        };
+        blocked.push(BlockedFile {
+            path: file.path.clone(),
+            block,
+        });
+    }
+
+    let unreadable: Vec<&SkippedFile> = skipped.iter().filter(|file| file.unreadable).collect();
+    // Replay completes a protected job at an env template without running it.
+    let planned: Vec<(&SwitchProjection, bool)> = projections
+        .iter()
+        .map(|projection| (projection, projection.is_secret()))
+        .filter(|(projection, secret)| {
+            let path = &projection.spec.target_path;
+            !holds.blocks(path) && !(*secret && names_env_template(path))
+        })
+        .collect();
+    let changes: Vec<PlannedChange<'_>> = unreadable
+        .iter()
+        .map(|file| PlannedChange {
+            path: &file.path,
+            operation: file.operation,
+            exists: true,
+        })
+        .chain(planned.iter().map(|(projection, _)| PlannedChange {
+            path: &projection.spec.target_path,
+            operation: projection.operation,
+            exists: matches!(projection.spec.preimage, Preimage::Present(_)),
+        }))
+        .collect();
+    let mut stopped: HashSet<usize> = HashSet::new();
+    for (index, block) in probe.blocked_changes(&changes, &StdBackoff) {
+        stopped.insert(index);
+        blocked.push(BlockedFile {
+            path: changes[index].path.to_owned(),
+            block: change_block(block),
+        });
+    }
+    if last {
+        for (index, file) in unreadable.iter().enumerate() {
+            if !stopped.contains(&index) {
+                blocked.push(BlockedFile {
+                    path: file.path.clone(),
+                    block: SwitchBlock::Open,
+                });
+            }
+        }
+    }
+
+    let mut history = FileHistory::default();
+    for (index, (projection, secret)) in planned.iter().enumerate() {
+        let path = &projection.spec.target_path;
+        if let Preimage::Present(sha256) = &projection.spec.preimage
+            && !stopped.contains(&(unreadable.len() + index))
+            && !history.holds(store, workspace_id, probe, path, *secret, sha256)?
+        {
+            blocked.push(BlockedFile {
+                path: path.clone(),
+                block: unrecorded_block(store, workspace_id, path, sha256)?,
+            });
+        }
+    }
+    Ok(blocked)
+}
+
+/// What each file holds that a replay for `version_id` did not write.
+pub(super) fn unwritten_files(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    root_dir: &Path,
+    failed: &[MaterializationJob],
+) -> Result<Vec<UnwrittenFile>, RuntimeError> {
+    let probe = ProjectionProbe::new(root_dir).ok();
+    let mut history = FileHistory::default();
+    let mut files: Vec<UnwrittenFile> = Vec::new();
+    for job in failed {
+        let path = &job.target_path;
+        if files.iter().any(|file| &file.path == path) {
+            continue;
+        }
+        let secret = is_secret_job(&job.job_id);
+        let mut holds = LeftHolding::OldText;
+        if let Some(probe) = &probe {
+            let state = probe.probe(path, target_kind(secret));
+            if history.shows(store, workspace_id, version_id, &state, job)? {
+                continue;
+            }
+            holds = match &state {
+                ProjectionTargetState::Absent => LeftHolding::Nothing,
+                ProjectionTargetState::Unreadable => LeftHolding::OldText,
+                ProjectionTargetState::Text { sha256 }
+                | ProjectionTargetState::Binary { sha256 }
+                    if history.holds(store, workspace_id, probe, path, secret, sha256)? =>
+                {
+                    LeftHolding::OldText
+                }
+                _ => LeftHolding::NewEdit,
+            };
+        }
+        files.push(UnwrittenFile {
+            path: path.clone(),
+            holds,
+        });
+    }
+    Ok(files)
+}
+
+/// Why each write that already waited, and still does, cannot land. One that
+/// ended without writing waits no more: the scan records what is there.
+pub(super) fn waiting_write_blocks(
+    store: &EngineStore,
+    root_dir: &Path,
+    failed: &[MaterializationJob],
+) -> Result<Vec<BlockedFile>, RuntimeError> {
+    let probe = ProjectionProbe::new(root_dir).ok();
+    let mut files: Vec<BlockedFile> = Vec::new();
+    for job in failed {
+        let path = &job.target_path;
+        let waits = store
+            .load_materialization_job(&job.job_id)?
+            .is_some_and(|job| job.status == JobStatus::Pending);
+        if !waits || files.iter().any(|file| &file.path == path) {
+            continue;
+        }
+        let kind = target_kind(is_secret_job(&job.job_id));
+        let block = probe.as_ref().and_then(|probe| {
+            let change = PlannedChange {
+                path,
+                operation: job.operation,
+                exists: probe.probe(path, kind) != ProjectionTargetState::Absent,
+            };
+            // Its write has just retried.
+            match probe.blocked_changes(&[change], &NoBackoff).pop() {
+                Some((_, block)) => Some(change_block(block)),
+                None => probe
+                    .unsaveable(path, kind)
+                    .map(|_| SwitchBlock::Unsaveable),
+            }
+        });
+        files.push(BlockedFile {
+            path: path.clone(),
+            block: block.unwrap_or(SwitchBlock::Unwritten),
+        });
+    }
+    Ok(files)
+}
+
+/// The active version's own switch jobs that are the last word at their path
+/// and ended without writing it.
+fn conflicted_switch_jobs(
+    store: &EngineStore,
+    workspace_id: &str,
+) -> Result<Vec<MaterializationJob>, RuntimeError> {
+    let ids: Vec<String> = store.read_with(|connection| {
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT j.job_id FROM materialization_jobs j \
+                 WHERE j.workspace_id = ?1 AND j.status = 'conflict' \
+                   AND j.job_id GLOB 'version-switch-*' \
+                   AND j.rowid = (SELECT n.rowid FROM materialization_jobs n \
+                       WHERE n.workspace_id IN (?1, '') AND n.target_path = j.target_path \
+                       ORDER BY n.created_at_ms DESC, n.rowid DESC LIMIT 1) \
+                 ORDER BY j.target_path",
+            )
+            .map_err(StorageError::corrupt_public)?;
+        statement
+            .query_map([workspace_id], |row| row.get(0))
+            .map_err(StorageError::corrupt_public)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::corrupt_public)
+    })?;
+    active_switch_jobs(store, ids)
+}
+
+/// The jobs among `ids` whose content the active version still has.
+fn active_switch_jobs(
+    store: &EngineStore,
+    ids: Vec<String>,
+) -> Result<Vec<MaterializationJob>, RuntimeError> {
+    let mut jobs = Vec::new();
+    for id in ids {
+        if let Some(job) = store.load_materialization_job(&id)?
+            && switch_job_matches_active(store, &job)?
+        {
+            jobs.push(job);
+        }
+    }
+    Ok(jobs)
+}
+
+/// Run the writes the switch to the active version still owes, then name each
+/// file that does not show it.
+pub(super) fn finish_active_version_on_store(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    root_dir: &Path,
+    self_writes: &dyn SelfWriteRecorder,
+    now_ms: i64,
+) -> Result<Vec<UnwrittenFile>, RuntimeError> {
+    let waiting = store.read_with(|connection| {
+        dohc_engine_storage::pending_switch_jobs_in(connection, workspace_id)
+    })?;
+    let waiting: HashSet<String> =
+        active_switch_jobs(store, waiting.into_iter().map(|(id, _)| id).collect())?
+            .into_iter()
+            .map(|job| job.job_id)
+            .collect();
+    let mut failed = Vec::new();
+    if !waiting.is_empty() {
+        failed = replay_pending_materializations(
+            store,
+            root_dir,
+            MaterializationReplayScope {
+                holds: None,
+                workspace_id,
+                self_writes: Some(self_writes),
+                progress: None,
+                file_outcomes_settled: false,
+                released_hold_paths: None,
+                planned_against_active_heads: false,
+            },
+            now_ms,
+            &NoFaults,
+            Some(&waiting),
+            false,
+        )?
+        .failed_jobs;
+    }
+    failed.extend(conflicted_switch_jobs(store, workspace_id)?);
+    unwritten_files(store, workspace_id, version_id, root_dir, &failed)
+}
+
+impl ActorHandle {
+    /// Finish a switch to the version that is already active. Returns the
+    /// files that still do not show it.
+    pub async fn finish_active_version(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        root_dir: PathBuf,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+    ) -> Result<Vec<UnwrittenFile>, RuntimeError> {
+        self.run(move |store, _cache| {
+            finish_active_version_on_store(
+                store,
+                &workspace_id,
+                &version_id,
+                &root_dir,
+                self_writes.as_ref(),
+                now_ms,
+            )
+        })
+        .await
+    }
+}

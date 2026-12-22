@@ -16,6 +16,7 @@ import type {
 } from "@dohc/workspace-contracts/engine";
 import { MAX_DESKTOP_CAPTURE_TEXT_BYTES } from "./engineTextLimits";
 import type { SharedFileUpdate, SharedFileUpdateState } from "../ydoc/ydocWireContract";
+import { VersionFilesError } from "./versionFilesError";
 import { createHash, randomUUID } from "node:crypto";
 import {
   DaemonClientCapabilityError,
@@ -407,7 +408,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     versionId: string;
   }): Promise<VersionRecord> {
     this.assertWorkspace(input.workspaceId);
-    return this.request(VERSIONED_METHOD.versionsSetActive, input);
+    const answer = await this.request(VERSIONED_METHOD.versionsSetActive, input);
+    if ("blocked" in answer)
+      throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
+    const { unwritten, ...version } = answer;
+    if (unwritten) throw new VersionFilesError({ kind: "unwritten", files: unwritten });
+    return version;
   }
 
   async setVersionArchived(input: {
@@ -425,9 +431,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     fromVersionId: string;
   }): Promise<VersionRecord> {
     this.assertWorkspace(input.workspaceId);
-    return this.request(VERSIONED_METHOD.versionsCreateNamed, input, {
+    const answer = await this.request(VERSIONED_METHOD.versionsCreateNamed, input, {
       idempotencyKey: this.createId("version"),
     });
+    if ("blocked" in answer)
+      throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
+    return answer;
   }
 
   async listVersions(input: {

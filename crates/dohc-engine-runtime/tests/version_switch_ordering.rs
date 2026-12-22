@@ -1,8 +1,8 @@
 use dohc_engine_crypto::create_key_file;
 use dohc_engine_domain::{CreateNamedVersion, SecretWrite, WriteText};
 use dohc_engine_runtime::{
-    ActiveVersionSwitch, CancellationToken, NoFaults, RuntimeError, SecretWriteDisk,
-    WorkspaceSupervisor,
+    ActiveVersionSwitch, BlockedFile, CancellationToken, LeftHolding, NoFaults, RuntimeError,
+    SecretWriteDisk, SwitchBlock, UnwrittenFile, VersionSwitch, WorkspaceSupervisor,
 };
 use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_testkit::{EngineDbScan, ScratchDir, engine_db_path};
@@ -196,7 +196,9 @@ async fn plaintext_never_leaks_across_a_version_switch_and_back() {
                 CancellationToken::new(),
             )
             .await
-            .unwrap_or_else(|error| panic!("switch to {version_id}: {error}"));
+            .unwrap_or_else(|error| panic!("switch to {version_id}: {error}"))
+            .complete()
+            .expect("every file switched");
         assert_eq!(
             std::fs::read_to_string(&env_path).expect("projected secret"),
             **expected,
@@ -233,7 +235,7 @@ impl FolderToFile {
         self.scratch.path().join("plans")
     }
 
-    async fn switch(&self, faults: Arc<dyn FaultInjector>) -> Result<(), RuntimeError> {
+    async fn switch(&self, faults: Arc<dyn FaultInjector>) -> VersionSwitch {
         self.actor
             .set_active_version(
                 ActiveVersionSwitch {
@@ -247,7 +249,7 @@ impl FolderToFile {
                 CancellationToken::new(),
             )
             .await
-            .map(drop)
+            .expect("switch")
     }
 
     /// Close the workspace, which releases the database to read its jobs.
@@ -367,16 +369,16 @@ async fn a_crash_between_the_folder_deletes_and_the_write_finishes_at_the_next_s
         inner: plans.join("trip.md"),
         fired: AtomicBool::new(false),
     });
-    let error = fixture
-        .switch(faults.clone())
-        .await
-        .expect_err("the crash fails the switch");
-    assert!(
-        matches!(
-            error,
-            RuntimeError::ActiveVersionMaterializationIncomplete { .. }
-        ),
-        "{error:?}"
+    let VersionSwitch::Active { version, unwritten } = fixture.switch(faults.clone()).await else {
+        panic!("nothing stops the switch before it starts");
+    };
+    assert_eq!(version.version_id, "later");
+    assert_eq!(
+        unwritten,
+        [UnwrittenFile {
+            path: "plans".into(),
+            holds: LeftHolding::Nothing,
+        }]
     );
     assert!(
         faults.fired.load(Ordering::Acquire),
@@ -400,7 +402,7 @@ async fn a_crash_between_the_folder_deletes_and_the_write_finishes_at_the_next_s
 // A link never clears a folder. Windows gets a junction, which needs no
 // privilege to make.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_link_keeps_its_folder_and_the_file_unwritten() {
+async fn a_link_that_keeps_a_folder_refuses_the_switch() {
     let fixture = folder_to_file("ws-folder-keeps-link").await;
     // An empty target, so a switch that followed the link would find nothing
     // there to keep the folder.
@@ -420,10 +422,16 @@ async fn a_link_keeps_its_folder_and_the_file_unwritten() {
             .success(),
         "junction"
     );
-    fixture.switch(Arc::new(NoFaults)).await.expect("switch");
+    assert_eq!(
+        fixture.switch(Arc::new(NoFaults)).await,
+        VersionSwitch::Blocked(vec![BlockedFile {
+            path: "plans".into(),
+            block: SwitchBlock::Unsaveable,
+        }])
+    );
     fixture.close();
     let plans = fixture.plans();
-    assert!(plans.is_dir(), "a folder with a link stays");
+    assert!(plans.join("trip.md").is_file(), "nothing was deleted");
     assert!(
         std::fs::symlink_metadata(&link)
             .expect("link")
@@ -517,7 +525,9 @@ async fn an_archived_version_cannot_become_active_and_the_active_one_cannot_be_a
     assert_eq!(restored.archived_at_ms, None);
     switch("feature")
         .await
-        .expect("switch to the restored version");
+        .expect("switch to the restored version")
+        .complete()
+        .expect("every file switched");
     assert_eq!(
         reason(archive("feature", Some(20)).await.expect_err("active")),
         "version-is-active"

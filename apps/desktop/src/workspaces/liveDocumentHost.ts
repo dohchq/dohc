@@ -64,11 +64,12 @@ export interface LiveDocumentHost<Session extends HostedSession> {
   vacate<T>(change: PathChange, work: (vacancy: Vacancy) => Promise<T>): Promise<T>;
   // Runs on the capture chain. Settles and closes sessions and leaves pending
   // writes alone. `tryEvery` tries every session, settles a dead generation
-  // too, and throws the first failure.
+  // too, and throws the first failure. `failure` turns one session's failure
+  // into the error to throw.
   closeSessions(
     paths: readonly string[] | "all",
     summary: string,
-    options?: { tryEvery: true },
+    options?: { tryEvery?: true; failure?: (path: string, error: unknown) => unknown },
   ): Promise<void>;
   // The change holding a path, if any. Opens, settles and payments wait for it.
   removalOver(path: string): { operation: "delete" | "move"; inProgress: string } | null;
@@ -131,7 +132,10 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
   const closeMatching = async (
     match: (path: string) => boolean,
     summary: string,
-    tryEvery = false,
+    {
+      tryEvery = false,
+      failure = (_path, error) => error,
+    }: { tryEvery?: boolean; failure?: (path: string, error: unknown) => unknown } = {},
   ): Promise<void> => {
     const failures: unknown[] = [];
     for (const entry of [...sessions.values()]) {
@@ -144,8 +148,9 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
         }
         await entry.close({ settle: false });
       } catch (error) {
-        if (!tryEvery) throw error;
-        failures.push(error);
+        const thrown = failure(entry.path, error);
+        if (!tryEvery) throw thrown;
+        failures.push(thrown);
       }
     }
     if (failures.length > 0) throw failures[0];
@@ -257,7 +262,7 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
           ? () => true
           : (path) => paths.some((changed) => pathIsAtOrUnder(path, changed)),
         summary,
-        options?.tryEvery,
+        options,
       );
     },
 

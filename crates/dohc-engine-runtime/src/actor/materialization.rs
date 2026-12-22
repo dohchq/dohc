@@ -1,4 +1,5 @@
 use super::ActorHandle;
+use super::switch_files::{BlockedFile, is_secret_switch_job, waiting_write_blocks};
 use super::versions::{projection_target_alias, switch_projection_job_id};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::{SecretDataKey, SecretPlaintext, load_key_file};
@@ -188,9 +189,9 @@ impl ActorHandle {
         workspace_id: String,
         self_writes: Arc<dyn SelfWriteRecorder>,
         now_ms: i64,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Vec<BlockedFile>, RuntimeError> {
         self.run(move |store, _cache| {
-            replay_pending_materializations(
+            let replay = replay_pending_materializations(
                 store,
                 &root_dir,
                 MaterializationReplayScope {
@@ -206,16 +207,8 @@ impl ActorHandle {
                 &NoFaults,
                 None,
                 false,
-            )
-            .and_then(|summary| {
-                if summary.failed == 0 {
-                    Ok(())
-                } else {
-                    Err(RuntimeError::ActiveVersionMaterializationIncomplete {
-                        failed_jobs: summary.failed,
-                    })
-                }
-            })
+            )?;
+            waiting_write_blocks(store, &root_dir, &replay.failed_jobs)
         })
         .await
     }
@@ -468,6 +461,15 @@ fn active_projection_coordinates(
         .map_err(RuntimeError::from)
 }
 
+/// Whether the active version still has the content switch job `job` carries.
+pub(super) fn switch_job_matches_active(
+    store: &EngineStore,
+    job: &MaterializationJob,
+) -> Result<bool, RuntimeError> {
+    let secret = is_secret_switch_job(&job.job_id);
+    Ok(switch_projection_matches_active(store, job, secret)?.is_some())
+}
+
 fn switch_projection_matches_active(
     store: &EngineStore,
     job: &MaterializationJob,
@@ -544,6 +546,8 @@ pub(super) struct MaterializationReplaySummary {
     /// Jobs a symlink or reparse point kept from their target.
     pub(super) blocked: usize,
     pub(super) hard_errors: Vec<(String, String)>,
+    /// Each job `failed` counts, in replay order.
+    pub(super) failed_jobs: Vec<MaterializationJob>,
 }
 
 impl MaterializationReplaySummary {
@@ -1086,6 +1090,7 @@ fn replay_materializations(
             selected_seen: 0,
             blocked: 0,
             hard_errors: Vec::new(),
+            failed_jobs: Vec::new(),
         });
     }
     let loaded_holds;
@@ -1156,6 +1161,7 @@ fn replay_materializations(
             selected_seen: 0,
             blocked: 0,
             hard_errors: Vec::new(),
+            failed_jobs: Vec::new(),
         };
         let mut secret_key: Option<SecretDataKey> = None;
         // Writes this replay cancelled as superseded, before it reached them.
@@ -1227,7 +1233,15 @@ fn replay_materializations(
         let switch_writes = switch_writes_to_prepare(&jobs, holds);
         let mut prepared = PreparedTemps::default();
         let mut next_prepared = 0;
+        // A failed job is counted in many places below, so the next turn of the
+        // loop names it.
+        let name_failed = |summary: &mut MaterializationReplaySummary, next: usize| {
+            if summary.failed > summary.failed_jobs.len() {
+                summary.failed_jobs.push(jobs[next - 1].clone());
+            }
+        };
         for (index, job) in jobs.iter().enumerate() {
+            name_failed(&mut summary, index);
             if switch_writes.get(next_prepared) == Some(&index) {
                 let chunk = &switch_writes
                     [next_prepared..switch_writes.len().min(next_prepared + PREPARED_CHUNK)];
@@ -1690,6 +1704,7 @@ fn replay_materializations(
                 }
             }
         }
+        name_failed(&mut summary, jobs.len());
         if workspace_recovery {
             reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
         }

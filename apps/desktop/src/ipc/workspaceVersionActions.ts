@@ -3,6 +3,7 @@ import type {
   WorkspaceVersionConflictResolution,
 } from "../workspaces/workspaceEngineCapture";
 import type { createVersionRounds, VersionChange } from "../versionRounds";
+import { VersionFilesError } from "@dohc/workspace-engine-client";
 
 type VersionCapture = Pick<
   WorkspaceEngineCapture,
@@ -54,9 +55,15 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
     const run = async () => {
       // The round can wait for the windows, so check again.
       operation.assertCurrent();
-      const result = await write(capture);
-      deps.notifyRenderer({ workspaceId });
-      return result;
+      try {
+        const result = await write(capture);
+        deps.notifyRenderer({ workspaceId });
+        return result;
+      } catch (error) {
+        // It can have changed the version and still left files unwritten.
+        if (error instanceof VersionFilesError) deps.notifyRenderer({ workspaceId });
+        throw error;
+      }
     };
     try {
       // A window saved its own edits before it asked. An agent's change waits

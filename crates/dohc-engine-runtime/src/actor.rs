@@ -26,6 +26,7 @@ mod capture;
 mod capture_move;
 mod recovery_import;
 mod store_root;
+mod switch_files;
 use crate::supervisor::{ActorOpenMode, PreparedStore};
 pub use recovery_import::{
     RecoveryImport, RecoveryImportOutcome, RecoveryImportResult, RecoveryUpdate,
@@ -84,6 +85,7 @@ pub use relay::{
     RelayConfiguration, RelayOperation, RelayOperationOutcome, ShareViewIdentityRecord,
 };
 pub use secrets::SecretWriteDisk;
+pub use switch_files::{BlockedFile, LeftHolding, SwitchBlock, UnwrittenFile, VersionSwitch};
 pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,

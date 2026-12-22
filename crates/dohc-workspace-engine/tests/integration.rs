@@ -78,5 +78,7 @@ mod rpc_ydoc;
 mod shadow_replay;
 #[path = "stop_signal.rs"]
 mod stop_signal;
+#[path = "switch_blocked_files.rs"]
+mod switch_blocked_files;
 #[path = "ydoc_replay_parity.rs"]
 mod ydoc_replay_parity;
