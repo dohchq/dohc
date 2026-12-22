@@ -977,6 +977,7 @@ export function currentObjectFile(
     versionId: string;
     objectId: string;
     epochLogFloor: number;
+    inPlace?: boolean;
   },
 ): CurrentFileStateRow | null | "reset" {
   const params = [input.workspaceId, input.versionId, input.objectId, input.epochLogFloor];
@@ -988,7 +989,7 @@ export function currentObjectFile(
        WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?
        ORDER BY relay_seq DESC LIMIT 32
      )
-     SELECT current.path, current.blob_sha256, current.content_kind, moment.relay_seq,
+     SELECT current.path, current.blob_sha256, current.content_kind, moment.relay_seq, moment.path AS moment_path,
        (SELECT MIN(relay_seq) FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
         WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?) AS oldest_relay_seq
      FROM moments moment LEFT JOIN sync_relay_current_files current
@@ -997,7 +998,12 @@ export function currentObjectFile(
      ORDER BY moment.relay_seq DESC`,
     )
     .all(...params, ...params);
-  const row = rows.find((candidate) => typeof candidate.path === "string");
+  const at = rows.findIndex((candidate) => typeof candidate.path === "string"),
+    row = rows[at];
+  // A path's row is the last change taken there, so later moments at that same path were all refused.
+  // One that names another path, or none, may have moved or deleted the file.
+  if (row && input.inPlace && rows.slice(0, at).some((later) => later.moment_path !== row.path))
+    return null;
   if (row)
     return {
       path: String(row.path),
