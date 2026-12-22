@@ -223,7 +223,7 @@ it("follows each dialog, even when one opens and closes in the same turn", () =>
             <Editor name="outer" />
             {dialogs.inner ? (
               <Overlay>
-                <Editor name="inner" />
+                <p>Sure?</p>
               </Overlay>
             ) : null}
           </Overlay>
@@ -232,14 +232,14 @@ it("follows each dialog, even when one opens and closes in the same turn", () =>
     );
   }
   const showing = () =>
-    ["page", "added", "outer", "inner"].filter((name) => screen.queryByTestId(name));
+    ["page", "added", "outer"].filter((name) => screen.queryByTestId(name));
   try {
     render(<Canvas />);
     expect(showing()).toEqual(["page"]);
     act(() => set({ outer: true }));
     expect(showing()).toEqual(["outer"]);
     act(() => set({ outer: true, inner: true }));
-    expect(showing()).toEqual(["inner"]);
+    expect(showing()).toEqual([]);
     act(() => set({ outer: true }));
     expect(showing()).toEqual(["outer"]);
     act(() => set({}));

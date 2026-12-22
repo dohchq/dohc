@@ -48,10 +48,7 @@ export function CanvasTopLayer(props: { children: ReactNode }) {
     const box = layer.current;
     if (!onCanvas || !box) return;
     const place = () => {
-      const cover =
-        !visible ||
-        box.closest("[hidden], [inert]") !== null ||
-        underDialog(box);
+      const cover = !visible || box.closest("[hidden], [inert]") !== null || underDialog(box);
       box.togglePopover?.(!cover);
       setCovered(cover);
     };
