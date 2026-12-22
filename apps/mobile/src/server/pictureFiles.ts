@@ -1,11 +1,11 @@
 import { Directory, File, Paths } from "expo-file-system";
 import { z } from "zod";
 import type { SignIn } from "./account";
-import { segment, type WorkspaceRole } from "./api";
+import { segment } from "./api";
 import { MAX_WORKSPACE_UPLOAD_BYTES, safeCachedFileName } from "./binaryFiles";
 import { ServerError } from "./client";
 import { newFileRequestId } from "./fileWrites";
-import { cacheScope } from "./workspaceData";
+import { cacheScope, type WorkspaceData } from "./workspaceData";
 
 // Workspace pictures kept in the phone's cache folder, so a chat, page or file opened again shows them without
 // downloading them again. The system may delete the folder at any time.
@@ -48,7 +48,7 @@ export interface OpenPicture {
 }
 
 type PictureSignIn = Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">;
-type PictureWorkspace = { readonly workspaceId: string; readonly role: WorkspaceRole };
+type PictureWorkspace = Pick<WorkspaceData, "workspaceId" | "role" | "isOpen">;
 
 export type PictureFiles = ReturnType<typeof createPictureFiles>;
 
@@ -216,9 +216,11 @@ export function createPictureFiles(
       if (!drops.has(scope)) drops.set(scope, 0);
       const started = generation(scope);
       const check = () => {
-        if (generation(scope) !== started || !signIn.isCurrent())
+        if (generation(scope) !== started || !signIn.isCurrent() || !workspace.isOpen())
           throw new ServerError("cancelled");
       };
+      // A picture can wait its turn past the end of its workspace.
+      check();
       const read = (ifNoneMatch: string | null) =>
         signIn.client.bytesConditional(
           "GET",
@@ -253,6 +255,14 @@ export function createPictureFiles(
         let answer: Awaited<ReturnType<typeof read>>;
         try {
           answer = await read(kept?.etag ?? null);
+          check();
+          if (answer.notModified) {
+            if (kept && intact(kept)) return show(kept);
+            // The system deleted it meanwhile.
+            answer = await read(null);
+            check();
+            if (answer.notModified) throw new ServerError("invalid", 304);
+          }
         } catch (error) {
           check();
           if (!(error instanceof ServerError)) throw error;
@@ -275,14 +285,6 @@ export function createPictureFiles(
           )
             return show(kept);
           throw error;
-        }
-        check();
-        if (answer.notModified) {
-          if (kept && intact(kept)) return show(kept);
-          // The system deleted it meanwhile.
-          answer = await read(null);
-          check();
-          if (answer.notModified) throw new ServerError("invalid", 304);
         }
         const { value, etag } = answer;
         // iOS answers a small file's 304 from its own cache, as a 200 with the same ETag.
@@ -369,7 +371,8 @@ async function picturesTurn<T>(run: () => Promise<T>): Promise<T> {
 }
 
 export interface PictureCache {
-  picture(path: string): Promise<string>;
+  /** With `objectId`, only while that object is at `path`. */
+  picture(path: string, objectId?: string): Promise<string>;
   close(): void;
 }
 
@@ -384,14 +387,16 @@ export function createPictureCache(
   const pictures = new Map<string, Promise<string>>();
   const releases: (() => void)[] = [];
   return {
-    picture(path) {
-      const kept = pictures.get(path);
+    picture(path, objectId) {
+      const key = JSON.stringify([path, objectId]);
+      const kept = pictures.get(key);
       if (kept) return kept;
       const loading = picturesTurn(async () => {
         signal.throwIfAborted();
         const opened = await files.open(signIn, workspace, path, {
           signal,
           maxBytes: MAX_WORKSPACE_UPLOAD_BYTES,
+          expectedObjectId: objectId,
         });
         if (signal.aborted) {
           opened.release();
@@ -400,9 +405,9 @@ export function createPictureCache(
         releases.push(opened.release);
         return opened.uri;
       });
-      pictures.set(path, loading);
+      pictures.set(key, loading);
       loading.catch(() => {
-        if (pictures.get(path) === loading) pictures.delete(path);
+        if (pictures.get(key) === loading) pictures.delete(key);
       });
       return loading;
     },

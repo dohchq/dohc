@@ -188,14 +188,14 @@ export function FilePicture({
     if (!pictures) return;
     let current = true;
     setPicture({ status: "loading" });
-    pictures.picture(path).then(
+    pictures.picture(path, objectId).then(
       (uri) => current && setPicture({ status: "ready", uri, aspect: null }),
       () => current && setPicture({ status: "failed" }),
     );
     return () => {
       current = false;
     };
-  }, [pictures, path]);
+  }, [pictures, path, objectId]);
   if (picture.status === "failed" || pictures === undefined)
     return <FileButtons files={[{ path, ...(objectId ? { objectId } : {}) }]} theme={theme} />;
   const name = nameOf(path);

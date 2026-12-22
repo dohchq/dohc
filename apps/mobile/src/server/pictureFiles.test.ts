@@ -126,7 +126,11 @@ const onDisk = () =>
         .sort()
     : [];
 
-const workspace = (workspaceId = "ws-a", role: WorkspaceRole = "owner") => ({ workspaceId, role });
+const workspace = (workspaceId = "ws-a", role: WorkspaceRole = "owner") => ({
+  workspaceId,
+  role,
+  isOpen: () => true,
+});
 
 function setup(options: Parameters<typeof createPictureFiles>[0] = {}) {
   const server = testServer();
@@ -340,7 +344,38 @@ describe("a refusal", () => {
     await expect(show(launch(), signIn)).rejects.toMatchObject({ problem: "offline" });
   });
 
-  it("counts when the screen closes before its body arrives", async () => {
+  it("counts at the second read, when the system deleted the file during the first", async () => {
+    const { server, serve, signIn, files, launch } = setup();
+    serve(PHOTO, () => picture(1));
+    await show(files, signIn);
+    const writing = deferred<void>();
+    let download: Promise<unknown> = Promise.resolve();
+    server.on(
+      "GET",
+      route(PHOTO),
+      async () => {
+        rmSync(folder(), { recursive: true });
+        const reached = deferred<void>();
+        disk.beforeWrite = () => {
+          reached.resolve();
+          return writing.promise;
+        };
+        download = show(files, signIn);
+        await reached.promise;
+        return { status: 304 };
+      },
+      picture(2),
+      refusal,
+      "offline",
+    );
+    await expect(show(files, signIn)).rejects.toMatchObject({ problem: "not-found" });
+    writing.resolve();
+    await download;
+    files.flush();
+    await expect(show(launch(), signIn)).rejects.toMatchObject({ problem: "offline" });
+  });
+
+  it("counts before its body arrives, and once the screen has closed", async () => {
     const { serve, signIn, server, files } = setup();
     serve(PHOTO, () => picture(1));
     await show(files, signIn);
@@ -349,13 +384,10 @@ describe("a refusal", () => {
       origin: server.origin,
       token: "tok",
       signal: new AbortController().signal,
-      fetch: async () => ({
-        status: 404,
-        json: async () => {
-          closing.abort();
-          throw new Error("aborted");
-        },
-      }),
+      fetch: async () => {
+        closing.abort();
+        return { status: 404, json: () => new Promise(() => {}) };
+      },
     });
     await expect(
       files.open({ ...signIn, client }, workspace(), PHOTO, {
@@ -683,6 +715,33 @@ describe("one screen's pictures", () => {
     expect(await again.picture(PHOTO)).toBe(uri);
     expect(sent(server)).toEqual([null, '"1-100"']);
     again.close();
+  });
+
+  it("downloads nothing that was still waiting its turn when the workspace ended", async () => {
+    const { server, signIn, files } = setup();
+    const answer = deferred<Answer>();
+    const paths = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"];
+    for (const path of paths) server.on("GET", route(path), () => answer.promise);
+    let open = true;
+    const screen = createPictureCache(signIn, { ...workspace(), isOpen: () => open }, files);
+    const loading = Promise.allSettled(paths.map((path) => screen.picture(path)));
+    await vi.waitFor(() => expect(server.calls).toHaveLength(3));
+    files.drop(JSON.stringify([signIn.origin, "u-1", "ws-a"]));
+    open = false;
+    answer.resolve(picture(1));
+    expect((await loading).map((each) => each.status)).toEqual(Array(4).fill("rejected"));
+    expect(server.calls).toHaveLength(3);
+    expect(onDisk()).toEqual([]);
+  });
+
+  it("asks for a linked object, and shows no other one offline", async () => {
+    const { server, signIn, files } = setup();
+    server.on("GET", `${route(PHOTO)}&expectedObjectId=a`, picture(1));
+    server.on("GET", `${route(PHOTO)}&expectedObjectId=b`, "offline");
+    const screen = createPictureCache(signIn, workspace(), files);
+    await screen.picture(PHOTO, "a");
+    await expect(screen.picture(PHOTO, "b")).rejects.toMatchObject({ problem: "offline" });
+    screen.close();
   });
 
   it("keeps a picture without an ETag only until it closes", async () => {

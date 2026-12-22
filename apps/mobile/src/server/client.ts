@@ -624,11 +624,11 @@ export function createServerClient(options: {
             return { notModified: true, etag: etag ?? request.ifNoneMatch };
           }
           if (response.status < 200 || response.status > 299) {
-            // A refusal counts even once the screen that asked has closed: what it kept may have to go.
-            const errBody = await response.json().catch(() => undefined);
+            // What was kept may have to go, so this neither waits for the body nor yields to a screen that has closed.
+            void response.body?.cancel().catch(() => undefined);
             const problem = statusProblem(response.status);
             if (problem === "signed-out") options.onSignedOut?.();
-            throw new ServerError(problem, response.status, refusalCode(errBody));
+            throw new ServerError(problem, response.status);
           }
           const limit = request?.maxBytes;
           const rawLen = response.headers?.get("content-length") ?? null;
