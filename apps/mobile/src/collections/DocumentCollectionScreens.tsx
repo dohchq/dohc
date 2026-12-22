@@ -123,12 +123,18 @@ export function DocumentCollectionScreen() {
     instance,
   } = useLocalSearchParams<{ path?: string; workspace?: string; instance?: string }>();
   const { data } = useAccountStores();
-  // Opened from a canvas, it names the workspace showing then: after a switch, this folder may be another workspace's.
+  // The link names the workspace showing then: after a switch, this folder may be another workspace's.
   const elsewhere =
     (workspace !== undefined && workspace !== data?.workspaceId) ||
     (instance !== undefined && instance !== String(data?.instance));
   if (!data || data.joined || !path || elsewhere)
-    return <ScreenFailure text={collectionWords.collectionFailed} />;
+    // The header is the screen's, not the records', so it would keep the last list's name and buttons.
+    return (
+      <>
+        <Stack.Screen options={{ title: "", headerRight: undefined }} />
+        <ScreenFailure text={collectionWords.collectionFailed} />
+      </>
+    );
   return <DocumentRecords key={`${data.instance}:${path}`} collectionPath={path} />;
 }
 

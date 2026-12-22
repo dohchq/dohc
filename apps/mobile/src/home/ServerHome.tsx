@@ -43,6 +43,7 @@ import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
+import { documentCollectionRoute } from "../collections/documentCollectionRoute";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
@@ -238,7 +239,7 @@ export function ServerHome() {
             onClose={() => setCreatingCollection(false)}
             onCreated={(folder) => {
               setCreatingCollection(false);
-              router.push({ pathname: "/document-collection", params: { path: folder } });
+              if (data) router.push(documentCollectionRoute(data.workspaceId, folder));
             }}
           />
         </>
@@ -706,11 +707,10 @@ function Files({
           return (
             <RowPressable
               onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
-              onPress={() =>
-                datasetId
-                  ? router.push({ pathname: "/collection", params: { id: datasetId } })
-                  : router.push({ pathname: "/document-collection", params: { path: path ?? "" } })
-              }
+              onPress={() => {
+                if (datasetId) router.push({ pathname: "/collection", params: { id: datasetId } });
+                else if (path) router.push(documentCollectionRoute(workspaceId, path));
+              }}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
               accessibilityRole="button"
