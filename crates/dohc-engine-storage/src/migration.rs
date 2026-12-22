@@ -5172,7 +5172,7 @@ fn quick_check_ok(conn: &Connection) -> Result<bool, StorageError> {
 /// unique ids. The runner trusts slice order to be ordinal order, so a list
 /// appended out of order would otherwise apply DDL out of order with no other
 /// trip. Fail closed instead.
-fn validate_migration_order(migrations: &[Migration]) -> Result<(), StorageError> {
+pub(crate) fn validate_migration_order(migrations: &[Migration]) -> Result<(), StorageError> {
     if is_baseline_prefix(migrations) {
         let valid = *BASELINE_ORDER_VALID
             .get_or_init(|| validate_migration_order_uncached(BASELINE_MIGRATIONS).is_ok());

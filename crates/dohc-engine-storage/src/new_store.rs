@@ -10,8 +10,8 @@
 use crate::error::StorageError;
 use crate::faults::{FaultInjector, FaultPoint};
 use crate::migration::{
-    BASELINE_MIGRATIONS, MigrationContext, apply_migration, expected_migration_checksum,
-    record_migration, should_crash,
+    BASELINE_MIGRATIONS, Migration, MigrationContext, apply_migration, expected_migration_checksum,
+    record_migration, should_crash, validate_migration_order,
 };
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -20,14 +20,24 @@ const LAST_INCLUDED: &str = "v2-history-reference-indexes";
 
 /// Make the empty database `conn` a store of the given role, in one
 /// transaction. A crash leaves the database empty. The caller checks its
-/// pages. False means another opener filled the database first.
+/// pages. False means another opener wrote to the database first.
 pub(crate) fn create(
     conn: &mut Connection,
     ctx: &MigrationContext,
     passive: bool,
     faults: &dyn FaultInjector,
 ) -> Result<bool, StorageError> {
-    let migrations = BASELINE_MIGRATIONS;
+    create_with(conn, BASELINE_MIGRATIONS, ctx, passive, faults)
+}
+
+fn create_with(
+    conn: &mut Connection,
+    migrations: &[Migration],
+    ctx: &MigrationContext,
+    passive: bool,
+    faults: &dyn FaultInjector,
+) -> Result<bool, StorageError> {
+    validate_migration_order(migrations)?;
     let included = migrations
         .iter()
         .position(|migration| migration.id == LAST_INCLUDED)
@@ -39,7 +49,10 @@ pub(crate) fn create(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StorageError::migration)?;
-    if crate::schema::has_any_user_object(&tx)? {
+    let version: i64 = tx
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(StorageError::corrupt)?;
+    if version != 0 || crate::schema::has_any_user_object(&tx)? {
         return Ok(false);
     }
     tx.execute_batch(SCHEMA).map_err(StorageError::migration)?;
@@ -136,7 +149,7 @@ mod tests {
         }
     }
 
-    fn replayed(migrations: &[crate::migration::Migration]) -> Connection {
+    fn replayed(migrations: &[Migration]) -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         run_migrations(&mut conn, migrations, &context(), &NoFaults).unwrap();
         conn
@@ -155,6 +168,35 @@ mod tests {
             strings(&created, "SELECT \"table\" FROM pragma_foreign_key_check"),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_migration_added_after_the_schema_file_runs_on_a_new_store() {
+        let mut migrations = BASELINE_MIGRATIONS.to_vec();
+        migrations.push(Migration {
+            ordinal: migrations.last().unwrap().ordinal + 1,
+            id: "test-added-later",
+            sql: "CREATE TABLE added_later (role TEXT); \
+                  INSERT INTO added_later SELECT store_role FROM engine_ownership;",
+            sets_user_version: None,
+        });
+        let mut created = Connection::open_in_memory().unwrap();
+        assert!(create_with(&mut created, &migrations, &context(), false, &NoFaults).unwrap());
+        assert_eq!(contents(&created), contents(&replayed(&migrations)));
+
+        // It runs before the store becomes passive.
+        let mut passive = Connection::open_in_memory().unwrap();
+        assert!(create_with(&mut passive, &migrations, &context(), true, &NoFaults).unwrap());
+        assert_eq!(strings(&passive, "SELECT role FROM added_later"), ["owner"]);
+        assert!(crate::schema::store_is_passive(&passive).unwrap());
+    }
+
+    #[test]
+    fn a_file_stamped_by_another_program_is_left_alone() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        assert!(!create(&mut conn, &context(), false, &NoFaults).unwrap());
+        assert!(!crate::schema::has_any_user_object(&conn).unwrap());
     }
 
     #[test]
