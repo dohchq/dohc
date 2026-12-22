@@ -216,6 +216,17 @@ it("saves the record of a copy whose move dohc stopped before its files left", a
   expect(h.removeSecrets).toHaveBeenCalledOnce();
 });
 
+it("removes a copy dohc stopped recording after its folder left, whatever the server says", async () => {
+  const h = harness();
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw Object.assign(new Error("no such folder"), { code: "ENOENT" });
+  });
+  h.shareStanding.mockResolvedValue("open");
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "moving" } });
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
+});
+
 it("finishes a copy that already left: its secrets go before its row, and it saves no record", async () => {
   const h = harness();
   h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "moved" } });

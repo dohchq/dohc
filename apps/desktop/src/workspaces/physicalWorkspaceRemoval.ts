@@ -103,7 +103,9 @@ export function createWorkspaceForget<
     // the person answered: the share can open again while they decide.
     const confirmEnded = async () => {
       const view = dependencies.findWorkspace(workspaceId)?.shareView;
-      if (!view || view.detached === "moved") return;
+      // Files that left by the person's choice need no second answer, even when
+      // dohc stopped before it could record that they had.
+      if (!view || view.detached) return;
       const standing =
         view.ended === true ? await dependencies.shareStanding(workspaceId, view) : "open";
       if (standing !== "removed")
