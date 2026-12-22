@@ -119,6 +119,7 @@ import type {
   LiveDocumentSessions,
 } from "../workspaces/engineYDocSessionIpc";
 import { createDrawing, editDrawing } from "../workspaces/drawingEdit";
+import { UNFINISHED_DOWNLOAD } from "../workspaces/unfinishedDownloadWords";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
 import {
   historyExcludesSubtree,
@@ -500,10 +501,15 @@ interface DesktopCliServerDependencies<State> {
 }
 
 /**
- * A joined copy the engine closed for its access refuses every request, so the
- * CLI says why instead of passing on the engine's refusal code.
+ * An unfinished download may lack files, so an agent working there would take
+ * them for missing. A joined copy the engine closed for its access refuses
+ * every request, so the CLI says why instead of passing on the engine's
+ * refusal code.
  */
-function refuseClosedCopy(workspace: RegistryEntry): void {
+function refuseUnreadyWorkspace(workspace: RegistryEntry): void {
+  if (workspace.joinBootstrapPending) {
+    throw new Error(`${UNFINISHED_DOWNLOAD} Run this again once the home opens.`);
+  }
   const rebuild = workspace.shareView?.rebuild;
   if (!rebuild) return;
   if (workspace.shareView?.ended === true || rebuild.stopped?.reason === "ended") {
@@ -580,7 +586,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     if (!workspace || resolve(workspace.rootPath) !== resolve(requested.rootPath)) {
       throw new Error("dohc: not inside a dohc workspace");
     }
-    refuseClosedCopy(workspace);
+    refuseUnreadyWorkspace(workspace);
     await openWorkspaceActivity(workspace);
     // A share view has no capture. Its files resolve through the view's own
     // engine session, and its History is what its share imported.
@@ -1699,7 +1705,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     withPhysicalWorkspaceOperation(requested.workspaceId, (operation) => {
       if (resolve(operation.workspace.rootPath) !== resolve(requested.rootPath))
         throw new Error("The workspace attachment changed.");
-      refuseClosedCopy(operation.workspace);
+      refuseUnreadyWorkspace(operation.workspace);
       return run(operation);
     });
 
