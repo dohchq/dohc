@@ -9816,7 +9816,7 @@ export const serverAccountOperations = {
 // workspaces names a copy no window has open, so main finds and checks it.
 export const endedCopyOperations = {
   previewEndedCopy: {
-    capabilityId: "device.endedCopy.preview",
+    capabilityId: "device.ended.copy.preview",
     scope: "device",
     channel: "desktop:preview-ended-copy",
     payload: EndedCopyInput,
@@ -9824,7 +9824,7 @@ export const endedCopyOperations = {
     guard: "trusted-sender",
   },
   trashEndedCopy: {
-    capabilityId: "device.endedCopy.trash",
+    capabilityId: "device.ended.copy.trash",
     scope: "device",
     channel: "desktop:trash-ended-copy",
     payload: EndedCopyActionInput,
@@ -9832,7 +9832,7 @@ export const endedCopyOperations = {
     guard: "trusted-sender",
   },
   keepEndedCopy: {
-    capabilityId: "device.endedCopy.keep",
+    capabilityId: "device.ended.copy.keep",
     scope: "device",
     channel: "desktop:keep-ended-copy",
     payload: EndedCopyActionInput,

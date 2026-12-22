@@ -30,7 +30,7 @@ const previewToken = {
 export const ENDED_COPY_WRITE_DECLARATIONS = {
   endedCopyPreview: {
     access: "write",
-    capabilityId: "device.endedCopy.preview",
+    capabilityId: "device.ended.copy.preview",
     ipc,
     socket: {
       verb: "endedCopyPreview",
@@ -53,7 +53,7 @@ export const ENDED_COPY_WRITE_DECLARATIONS = {
   },
   endedCopyTrash: {
     access: "write",
-    capabilityId: "device.endedCopy.trash",
+    capabilityId: "device.ended.copy.trash",
     ipc,
     socket: {
       verb: "endedCopyTrash",
@@ -77,7 +77,7 @@ export const ENDED_COPY_WRITE_DECLARATIONS = {
   },
   endedCopyKeep: {
     access: "write",
-    capabilityId: "device.endedCopy.keep",
+    capabilityId: "device.ended.copy.keep",
     ipc,
     socket: {
       verb: "endedCopyKeep",
