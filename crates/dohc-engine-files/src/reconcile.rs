@@ -3335,7 +3335,14 @@ mod scoped_reconcile_tests {
                     .acknowledge_capture(&look, &ack_all_applied(&look))
                     .unwrap();
             }
-            assert_eq!(looks, if hard_linked { 0 } else { 2 });
+            // Unix sees a hard link in the listing and leaves every look to a full
+            // scan. Windows finds it on opening the file and skips both names.
+            let expected = match hard_linked {
+                false => 2,
+                true if cfg!(unix) => 0,
+                true => 1,
+            };
+            assert_eq!(looks, expected);
             assert_eq!(controller.scoped_scan_count(), looks);
         }
     }
