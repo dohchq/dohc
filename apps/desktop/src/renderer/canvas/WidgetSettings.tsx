@@ -143,12 +143,14 @@ export function WidgetFrame({
   if (extraMenu.length > 0) items.push(...extraMenu, "separator");
   // A widget with nothing to change, like one in a received canvas, shows no menu.
   const entries = actions.length ? [...items, ...actions] : items.slice(0, -1);
+  // Otherwise a menu that lost its last row while open would open itself when a row came back.
+  if (open && entries.length === 0) setOpen(false);
   return (
     <>
       <div className="cv-head">
         {title}
         {list?.undo && (
-          <HeadButton label="Undo last edit" {...list.undo}>
+          <HeadButton label="Undo last edit" data-cv-undo="" {...list.undo}>
             <Undo2 size={16} aria-hidden />
           </HeadButton>
         )}

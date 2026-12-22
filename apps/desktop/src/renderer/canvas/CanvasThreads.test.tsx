@@ -95,6 +95,17 @@ it("shows only messages and the composer while a thread is at rest", async () =>
   expect(bridgeMock.openCanvasThread).toHaveBeenCalledOnce();
 });
 
+it("reads the thread again when someone comes back to dohc", async () => {
+  thread();
+  await screen.findByText("The shop is ready.");
+  views.main = {
+    ...main,
+    messages: [{ id: "3", author: "user", text: "Answered in T3 Code", truncated: false }],
+  };
+  fireEvent.focus(window);
+  expect(await screen.findByText("Answered in T3 Code")).toBeTruthy();
+});
+
 it("shows a child that needs an answer, and says whose thread a message goes to", async () => {
   const child = { id: "research", title: "Check shipping", status: "waiting", waiting: true };
   views.main = { ...main, status: "running", children: [child] };

@@ -97,6 +97,10 @@ describe("Menu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
     await user.click(trigger);
     expect(names()).toEqual(["Rename", "More"]);
+    await user.keyboard("m{ArrowRight}");
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
+    await user.keyboard("{ArrowLeft}");
+    expect(names()).toEqual(["Rename", "More"]);
   });
 
   it("keeps a disabled row reachable but never picks it", async () => {

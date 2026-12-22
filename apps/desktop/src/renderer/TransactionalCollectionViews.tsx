@@ -77,7 +77,7 @@ type Loaded = {
   columns: Column[];
   calendar: TransactionalPage | null;
   nearby: string[];
-  /** A widget's calendar is empty because its records have no date. */
+  /** A widget's list holds records with no date, which no month shows. */
   undated: boolean;
   moreGroups: boolean;
   nextGroup: GroupCursor | null;
@@ -169,6 +169,18 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       nextGroup: GroupCursor | null = null;
     if (view.kind === "calendar") {
       const range = calendarRange(view.dateField!, month);
+      const hasUndated = async () =>
+        parsePage(
+          await readPage({
+            ...base,
+            limit: 1,
+            filters: [...view.filters, { fieldId: range.fieldId, value: null }],
+          }),
+          fields.map((field) => field.fieldId),
+          1,
+        ).rows.length > 0;
+      const canBeUndated = !fields.find((field) => field.fieldId === range.fieldId)?.required;
+      const undatedRead = widget && canBeUndated ? hasUndated().catch(() => false) : false;
       const result = await readPage({
         ...base,
         limit: 50,
@@ -205,21 +217,11 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               nearest(range.end, "9999-12-31", "asc"),
             ])
           ).flat();
-          if (widget && !nearby.length)
-            undated =
-              parsePage(
-                await readPage({
-                  ...base,
-                  limit: 1,
-                  filters: [...view.filters, { fieldId: range.fieldId, value: null }],
-                }),
-                fields.map((field) => field.fieldId),
-                1,
-              ).rows.length > 0;
         } catch {
           signal.throwIfAborted();
         }
       }
+      undated = await undatedRead;
     } else {
       const field = fields.find((field) => field.fieldId === view.groupBy);
       if (!field) throw Error("Choose a readable field for this board.");

@@ -275,6 +275,7 @@ export function Menu(props: {
       ]
     : props.items;
   const shownParent = parent?.items ? parent.id : null;
+  if (parentId !== shownParent) setParentId(shownParent);
   const rows = items.filter(
     (entry): entry is MenuItem => entry !== MENU_SEPARATOR && !isSectionLabel(entry),
   );
@@ -422,6 +423,12 @@ export function Menu(props: {
       if (!letter) event.preventDefault();
       setMarked(true);
       rowElements.current[next]?.focus();
+    } else if (event.key === "ArrowRight" && marked && rows[current()]?.items) {
+      event.preventDefault();
+      pick(rows[current()]!, true);
+    } else if (event.key === "ArrowLeft" && shownParent !== null) {
+      event.preventDefault();
+      pick(rows[0]!, true);
     } else if (event.key === "Escape") {
       // useDismiss already closed it; one Escape closes one surface.
       event.stopPropagation();

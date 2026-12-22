@@ -3516,7 +3516,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     });
     entries.push({
       id: "search",
-      label: "Search and filter",
+      label: toolsOpen ? "Hide search and filter" : "Search and filter",
       icon: icon(Search),
       disabled: paused,
       onSelect: () => setToolsOpen(!toolsOpen),
@@ -3525,7 +3525,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     for (const { id, label, disabled, onClick } of customActions)
       entries.push({ id: "action:" + id, label, disabled, onSelect: onClick });
     const more = menu.flatMap(({ commands }) => commands.flatMap((c) => (c ? [item(c)] : [])));
-    if (more.length)
+    if (more.length === 1) entries.push(...more);
+    else if (more.length)
       entries.push({
         id: "more",
         label: "More",

@@ -266,15 +266,16 @@ async function pick(name: string, role: "menuitem" | "menuitemradio" = "menuitem
   await waitFor(() => expect(row().getAttribute("aria-disabled")).not.toBe("true"));
   fireEvent.click(row());
 }
-/** A list in a canvas widget, holding one record. Its read answers `undated` to a search for records with no date. */
+/** A list in a canvas widget, holding one record. It is on the calendar when `dated`, and also found without a date when `undated`. */
 function widgetList(
   view: CollectionTableView,
   more: Partial<ComponentProps<typeof TransactionalCollectionPage>> & {
+    dated?: boolean;
     undated?: boolean;
     compact?: boolean;
   } = {},
 ) {
-  const { undated = false, compact, ...props } = more;
+  const { dated = false, undated = false, compact, ...props } = more;
   const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } }];
   const invoke = async ({
     operationId,
@@ -283,7 +284,7 @@ function widgetList(
     if (operationId === "edit")
       return { result: { id: 1, version: 2, priorValues: { status: "Todo" } } };
     const { range, group, filters } = input as Record<string, AppBackendJson>;
-    if (range) return { result: { ...empty, range } };
+    if (range) return { result: { ...empty, range, rows: dated ? rows : [] } };
     if (group) {
       const { value } = group as { value: AppBackendJson };
       return { result: { ...empty, group, rows: value === "Todo" ? rows : [] } };
@@ -327,7 +328,7 @@ it("shows only records in a widget and keeps every other control in its one menu
   await pick("Search and filter");
   expect(document.activeElement).toBe(screen.getByRole("searchbox"));
   expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
-  await pick("Search and filter");
+  await pick("Hide search and filter");
   expect(screen.queryByRole("searchbox")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
   expect(screen.queryByRole("menuitem", { name: "Refresh", hidden: true })).toBeNull();
@@ -421,12 +422,14 @@ it("offers the date fields when a widget's calendar has none chosen", async () =
   expect(await screen.findByTestId("calendar")).toBeTruthy();
 });
 
-it("mentions records without a date only when they explain an empty calendar", async () => {
+it("mentions records without a date only when a widget's calendar leaves some out", async () => {
   const calendar: CollectionTableView = { ...table, kind: "calendar", dateField: "date" };
   const words = "See undated records in Table.";
-  widgetList(calendar, { undated: true });
-  expect(await screen.findByText(words)).toBeTruthy();
-  cleanup();
+  for (const dated of [false, true]) {
+    widgetList(calendar, { dated, undated: true });
+    expect(await screen.findByText(words)).toBeTruthy();
+    cleanup();
+  }
   widgetList(calendar);
   await screen.findByTestId("calendar");
   await viewIdle("calendar");

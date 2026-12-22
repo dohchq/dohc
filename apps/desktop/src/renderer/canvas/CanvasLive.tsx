@@ -608,8 +608,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
     );
   return x === y;
 };
-// Expanding keeps a list's shape, so only the widget's own width counts.
-const compactFor = (props: LiveProps) => props.placement.bounds.width < 520;
+const compactFor = (props: LiveProps) => !props.expanded && props.placement.bounds.width < 520;
 
 export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const { ctx, placement, onTitle } = props;

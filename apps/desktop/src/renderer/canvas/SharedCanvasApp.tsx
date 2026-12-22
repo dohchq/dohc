@@ -132,7 +132,9 @@ function AppSession({
   if (!opened || opened.viewId !== viewId)
     return (
       <div className="cv-empty px-4">
-        <p>{problem ?? "This app can use shared list actions."}</p>
+        <p>
+          {problem ?? "This app can use shared list actions. It can’t connect to the internet."}
+        </p>
         <SecondaryButton
           size="compact"
           disabled={!!viewId}

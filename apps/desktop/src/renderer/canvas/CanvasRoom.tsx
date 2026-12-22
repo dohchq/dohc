@@ -427,7 +427,9 @@ const Room = memo(function Room({
 
   return (
     <div className="cv-room" data-canvas-room>
-      {shared && <p className="cv-room-audience">Others may read past messages.</p>}
+      {shared && (
+        <p className="cv-room-audience">Everyone invited to this canvas can read its history.</p>
+      )}
       <WorkReferences.Provider value={links}>
         <ChatLane
           asking={!!question.panel}

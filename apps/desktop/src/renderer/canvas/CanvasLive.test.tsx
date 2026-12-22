@@ -945,9 +945,9 @@ it("re-renders a table widget for its source, view, width and History action", (
   expect(probe.views.at(-1)).toMatchObject({ offerHistory });
   view.rerender(live({}));
   expect(probe.views.at(-1)).toMatchObject({ offerHistory: undefined });
-  // A narrow list keeps its shape when it expands.
+  // A narrow list has room for its table when it expands.
   view.rerender(live({}, { expanded: true }));
-  expect(probe.views.at(-1)).toMatchObject({ compact: true });
+  expect(probe.views.at(-1)).toMatchObject({ compact: false });
 });
 
 it("routes schedule settings from a table widget to Automations instead of Agents", () => {
