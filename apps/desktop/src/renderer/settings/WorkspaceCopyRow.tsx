@@ -237,6 +237,11 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
             )}
           </>
         )}
+        {copying ? (
+          <p role="status" className="m-0 text-[13px] text-muted">
+            A large workspace can take a few minutes. Keep dohc open.
+          </p>
+        ) : null}
         {alert ? (
           <p
             role="alert"
