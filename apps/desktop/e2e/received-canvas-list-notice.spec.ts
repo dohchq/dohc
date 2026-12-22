@@ -10,7 +10,7 @@ import { withReceivedCanvas } from "./helpers/receivedCanvas";
 test("@canvas-cutover-shares an automation notifies someone who has a list only through operations until they can't read it", async () => {
   test.setTimeout(300_000);
   await withReceivedCanvas(
-    async ({ ownerRoot, owner, page, title, stock, dataset, cli, grantId }) => {
+    async ({ ownerRoot, owner, recipient, page, title, stock, dataset, cli, grantId }) => {
       const described = await dataset<{ dataset: { tables: Array<{ name: string }> } }>({
         action: "describe",
         datasetPath: stock.datasetPath,
@@ -78,13 +78,15 @@ automations:
       await expect
         .poll(newestRun, { timeout: 90_000 })
         .toMatchObject({ count: 1, state: "done", error: null });
-      // dohc reads notices when a window gets focus, which a test window never
-      // does, or when the shared view refreshes.
-      const refresh = () => page.getByRole("button", { name: "Refresh", exact: true }).click();
-      await refresh();
+      // dohc fetches notices when a window gets focus, which a test window never does.
+      const focus = () =>
+        recipient.app.evaluate(({ app, BrowserWindow }) =>
+          app.emit("browser-window-focus", {}, BrowserWindow.getAllWindows()[0]!),
+        );
       const center = mine.getByTestId("notice-center");
       const openNotices = () =>
         expect(async () => {
+          await focus();
           if (!(await center.isVisible())) await mine.getByTestId("notice-center-toggle").click();
           await expect(center).toContainText("Paper lanterns came in", { timeout: 2_000 });
         }).toPass({ timeout: 90_000 });
@@ -109,7 +111,6 @@ automations:
         state: "failed",
         error: expect.stringContaining("cannot read"),
       });
-      await refresh();
       await openNotices();
       await expect(center).not.toContainText("Glass beads");
 
