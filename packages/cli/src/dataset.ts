@@ -916,7 +916,7 @@ export const DatasetMigrationPreparation = z
       .max(256 * 1024),
     expiresAtMs: z.number().int().positive(),
     preservesAccess: z.boolean().optional(),
-    /** The optional field a private list can remove, subject to a fresh check at approval. */
+    /** The empty field a private list can remove or add for Calendar, rechecked at approval. */
     unusedField: identity.optional(),
     boundApps: z.array(DatasetBoundApp).max(100).optional(),
     boundAppsIncomplete: z.literal(true).optional(),

@@ -128,12 +128,12 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(orders.getByRole("list", { name: "Doing" })).toContainText("Blue print");
     await settings(orders, "Calendar", "menuitemradio");
     await button(orders, "Add a date field").click();
-    const dateFields = page.getByRole("dialog", { name: "Fields and names" });
-    await expect(dateFields.getByLabel("Name", { exact: true })).toHaveValue("Date");
-    await button(dateFields, "Cancel").click();
-    await expect(dateFields).toBeHidden();
+    await expect(orders.locator(".rbc-month-view")).toBeVisible();
+    const dateAdded = page
+      .getByTestId("workspace-shell-notice")
+      .filter({ hasText: "Added Date to Orders" });
+    await button(dateAdded, "Undo").click();
     await button(orders, "Add a date field").click();
-    await addField(page, "Date");
     await expect(orders.locator(".rbc-month-view")).toBeVisible();
     await place(page, "Calendar", "Orders");
     await expect(page.locator(".cv-saving")).toBeEmpty();

@@ -62,7 +62,11 @@ import {
   hasGeneratedDatasetSources,
 } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
-import { removesOnlyNulls, noSavedFieldUses, type RemovedField } from "../workspaces/unusedField";
+import {
+  onlyNullColumnChange,
+  noSavedFieldUses,
+  type GuardedField,
+} from "../workspaces/unusedField";
 import { generateDatasetRelationChoices } from "../workspaces/datasetRelationChoices";
 import { collectionChangeProposal } from "../workspaces/collectionChange";
 import {
@@ -245,10 +249,10 @@ export function createDatasetHandler<
   /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
   callerKey?(caller: Caller): unknown;
 }) {
-  type PrivateField = RemovedField & { datasetPath: string; host: LocalDatasetHost };
-  // One confirmed removal per list for the life of its attachment. Keep
+  type PrivateField = GuardedField & { datasetPath: string; host: LocalDatasetHost };
+  // One confirmed field change per list for the life of its attachment. Keep
   // the cursor and field identity, never the preview, records or sources.
-  type Removal = {
+  type FieldReceipt = {
     id: string;
     field: PrivateField;
     caller: unknown;
@@ -257,7 +261,7 @@ export function createDatasetHandler<
     cursor: LocalDatasetMigrationPreparation["expected"];
     previousHash: string;
   };
-  const removals = new WeakMap<AbortSignal, Map<string, Removal>>();
+  const fieldReceipts = new WeakMap<AbortSignal, Map<string, FieldReceipt>>();
   const migrations = new Map<
     string,
     {
@@ -1028,7 +1032,7 @@ export function createDatasetHandler<
             return privateHome() && host.privateList(datasetId) ? host : null;
           };
           const unusedHere = async (
-            field: RemovedField & { datasetPath: string },
+            field: GuardedField & { datasetPath: string },
             host: LocalDatasetHost,
             signal: AbortSignal,
           ) => {
@@ -1147,7 +1151,9 @@ export function createDatasetHandler<
                 throw new Error("This Collection review expired. Prepare the change again.");
               const reviewRequired = () =>
                 new FieldReviewRequiredError(
-                  "The list or its uses changed. Review this field removal again.",
+                  pending.unused?.addedDate
+                    ? "The list or its uses changed. Review the date field again."
+                    : "The list or its uses changed. Review this field removal again.",
                 );
               const field = input.onlyIfUnused ? pending.unused : undefined;
               if (
@@ -1211,10 +1217,10 @@ export function createDatasetHandler<
               }
             });
             migrationAuthority.assertCurrent();
-            const receipts = removals.get(operation.signal);
+            const receipts = fieldReceipts.get(operation.signal);
             receipts?.delete(candidate.datasetId);
             if (input.onlyIfUnused && pending.unused && !pending.review.candidate.restore) {
-              const held = receipts ?? new Map<string, Removal>();
+              const held = receipts ?? new Map<string, FieldReceipt>();
               held.set(candidate.datasetId, {
                 id: input.preparationId,
                 field: pending.unused,
@@ -1224,7 +1230,7 @@ export function createDatasetHandler<
                 cursor: result.cursor,
                 previousHash: pending.review.previousRevision.revisionSha256,
               });
-              removals.set(operation.signal, held);
+              fieldReceipts.set(operation.signal, held);
             }
             dependencies.collectionRulesChanged?.(input.workspaceId, candidate.datasetId);
             return { kind: "migrated" as const, ...result };
@@ -1375,28 +1381,28 @@ export function createDatasetHandler<
           if (input.action === "prepareHistoryRestore") {
             const unavailable = () =>
               new FieldReviewRequiredError(
-                "The list changed or Undo expired. Check History before restoring the field.",
+                "The list changed or Undo expired. Check History before changing the field.",
               );
-            const receipts = removals.get(operation.signal);
-            const removed = input.undoRemoval && receipts?.get(input.datasetId);
+            const receipts = fieldReceipts.get(operation.signal);
+            const receipt = input.undoRemoval && receipts?.get(input.datasetId);
             if (input.undoRemoval) {
               if (
-                !removed ||
-                removed.caller !== key ||
-                removed.id !== input.undoRemoval ||
-                removed.scope !== operation.scope ||
-                removed.credentialGeneration !== credentialGeneration ||
-                removed.cursor.workspaceId !== input.workspaceId ||
-                removed.field.datasetId !== input.datasetId ||
+                !receipt ||
+                receipt.caller !== key ||
+                receipt.id !== input.undoRemoval ||
+                receipt.scope !== operation.scope ||
+                receipt.credentialGeneration !== credentialGeneration ||
+                receipt.cursor.workspaceId !== input.workspaceId ||
+                receipt.field.datasetId !== input.datasetId ||
                 request.action !== "prepareHistoryRestore" ||
-                request.datasetPath !== removed.field.datasetPath ||
-                removed.previousHash !== input.targetRevisionSha256 ||
-                removed.cursor.approvedRevisionHash !== input.changedRevisionSha256 ||
+                request.datasetPath !== receipt.field.datasetPath ||
+                receipt.previousHash !== input.targetRevisionSha256 ||
+                receipt.cursor.approvedRevisionHash !== input.changedRevisionSha256 ||
                 !privateHome()
               )
                 throw unavailable();
               receipts?.delete(input.datasetId);
-              if ((await privateHost(input.datasetId, operation.signal)) !== removed.field.host)
+              if ((await privateHost(input.datasetId, operation.signal)) !== receipt.field.host)
                 throw unavailable();
             }
             if (!data.historyRevision)
@@ -1406,7 +1412,7 @@ export function createDatasetHandler<
             await requireMain();
             const approved = await data.approvedArtifacts(input.datasetId);
             current();
-            if (removed && !sameCursor(removed.cursor, approved.cursor)) throw unavailable();
+            if (receipt && !sameCursor(receipt.cursor, approved.cursor)) throw unavailable();
             if (
               !approved.active ||
               approved.revision.revision !== input.revision ||
@@ -1444,12 +1450,12 @@ export function createDatasetHandler<
                 entry.schema.revisionHash === changed.revision.revisionSha256
               ) {
                 const prepared = await prepareMigration({ undo: saved });
-                if (removed) {
+                if (receipt) {
                   const pending = migrations.get(prepared.preparationId);
                   if (
                     !pending ||
-                    !sameCursor(removed.cursor, prepared.expected) ||
-                    prepared.candidate.restore?.revision !== removed.cursor.revision - 1
+                    !sameCursor(receipt.cursor, prepared.expected) ||
+                    prepared.candidate.restore?.revision !== receipt.cursor.revision - 1
                   ) {
                     pending?.clear();
                     await migrationAuthority.discardMigrationCandidate({
@@ -1460,13 +1466,13 @@ export function createDatasetHandler<
                     });
                     throw unavailable();
                   }
-                  pending.unused = removed.field;
+                  pending.unused = receipt.field;
                 }
                 return await preparedWithBoundApps(prepared);
               }
             }
             // A notice must never generate or apply a compensating change.
-            if (removed) throw unavailable();
+            if (receipt) throw unavailable();
             const generated = generateDatasetHistoryRestore(approved, saved, changed);
             const expected = describeDatasetRevision({
               definition: generated.definition,
@@ -1857,7 +1863,8 @@ export function createDatasetHandler<
             const result = await preparedWithBoundApps(prepared);
             if (
               input.action === "prepareSchemaChange" &&
-              input.change.kind === "removeField" &&
+              (input.change.kind === "removeField" ||
+                (input.change.kind === "addField" && input.change.field.type === "date")) &&
               request.action === "prepareSchemaChange" &&
               request.checkUnused &&
               privateHome() &&
@@ -1867,11 +1874,22 @@ export function createDatasetHandler<
                 approved.operationSource,
               )
             ) {
-              const {
+              const { datasetId, change } = input;
+              const { tableId } = change;
+              const fieldId =
+                change.kind === "removeField"
+                  ? change.fieldId
+                  : generated.definition.tables
+                      .find((table) => table.tableId === tableId)
+                      ?.fields.at(-1)?.fieldId;
+              if (!fieldId) return result;
+              const field: GuardedField & { datasetPath: string } = {
                 datasetId,
-                change: { tableId, fieldId },
-              } = input;
-              const field = { datasetId, tableId, fieldId, datasetPath: request.datasetPath };
+                tableId,
+                fieldId,
+                datasetPath: request.datasetPath,
+                ...(change.kind === "addField" && { addedDate: true }),
+              };
               try {
                 const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(5000)]);
                 const host = await privateHost(datasetId, signal);
@@ -1885,7 +1903,7 @@ export function createDatasetHandler<
                     signal,
                   });
                 if (
-                  (await removesOnlyNulls(result, fieldId, next, signal)) &&
+                  (await onlyNullColumnChange(result, field, next, signal)) &&
                   (await unusedHere(field, host, signal))
                 ) {
                   const pending = migrations.get(prepared.preparationId);

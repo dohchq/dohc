@@ -52,6 +52,7 @@ import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { calendarDate } from "../collections/calendarDateChoice";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
 import {
@@ -837,6 +838,17 @@ export function CanvasAdd({
       setFilter("");
       setLimit(60);
       return;
+    }
+    // Match an unpinned placement while the newly added Date can still be undone.
+    if (!choosing && source.kind === "table" && source.view?.kind === "calendar") {
+      const date = calendarDate(session, source.datasetId);
+      if (
+        date &&
+        "fieldId" in date &&
+        date.tableId === source.tableId &&
+        date.fieldId === source.view.field
+      )
+        source = { ...source, view: { kind: "calendar" } };
     }
     if (line && source.kind === "file")
       ctx.open(source, undefined, undefined, undefined, undefined, {

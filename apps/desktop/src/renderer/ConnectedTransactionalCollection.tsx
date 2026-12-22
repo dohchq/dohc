@@ -68,7 +68,10 @@ import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWrites
 import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
-import { removeUnusedField } from "./collections/removeUnusedField";
+import { addCalendarDate, readableCalendarDate } from "./collections/calendarDate";
+import { finishDate, retiredDate, useCalendarDate } from "./collections/calendarDateChoice";
+import { listDefaults } from "./collections/datasetDefinitionFromDrafts";
+import { changeEmptyField } from "./collections/changeEmptyField";
 import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
 import { collectionFieldDelivery } from "./collections/recordFieldWrites";
@@ -93,7 +96,7 @@ export interface ConnectedTransactionalCollectionProps {
   workspaceId: string;
   datasetPath: string;
   expectedDatasetId?: string;
-  directFieldRemoval?: boolean;
+  directFieldChanges?: boolean;
   placementView?: TransactionalCollectionPageProps["placementView"];
   tableId: string;
   onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
@@ -396,10 +399,55 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     !retainedOrphanedDraftPaths(workspaceId).length &&
     !hasKeptRecordDraft(workspaceId) &&
     !hasKeptAutomationDraft(workspaceId);
-  const directRemoval = props.directFieldRemoval && owner && !copy && onNotice;
+  const directNotice = props.directFieldChanges && owner && !copy && onNotice;
+  const calendar = useCalendarDate(session, datasetId);
+  const date =
+    calendar && "fieldId" in calendar && calendar.tableId === tableId ? calendar : undefined;
+  const view = props.placementView?.value;
+  const target = useRef(view);
+  target.current = view;
+  function addDate() {
+    if (
+      !dataset ||
+      !directNotice ||
+      view?.kind !== "calendar" ||
+      view.dateField ||
+      !table ||
+      table.fields.some(
+        (f) =>
+          f.type === "date" || f.name.toLowerCase() === listDefaults.calendar.field.toLowerCase(),
+      )
+    ) {
+      setEditingFields("date");
+      return;
+    }
+    const token = request.current;
+    void addCalendarDate({
+      session,
+      workspaceId,
+      dataset,
+      tableId,
+      datasetPath,
+      notice: directNotice,
+      report: onError,
+      clean,
+      current: () =>
+        pageOpen.current &&
+        token === request.current &&
+        target.current?.viewId === view.viewId &&
+        target.current.kind === "calendar" &&
+        !target.current.dateField &&
+        !sessionChanging.current,
+      openDialog: () => setEditingFields("date"),
+    });
+  }
   // Button fields: what each shows, and presses in flight from this window.
   // A table with none asks main nothing.
   const table = dataset?.tables.find((candidate) => candidate.tableId === tableId);
+  useLayoutEffect(() => {
+    if (!date || !dataset || dataset.revision <= date.revision) return;
+    finishDate(session, datasetId, date, readableCalendarDate(dataset, date));
+  }, [date, dataset, session, datasetId]);
   const buttonFields = useMemo(
     () => table?.fields.flatMap((field) => (field.type === "button" ? [field.name] : [])) ?? [],
     [table],
@@ -426,10 +474,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   useEffect(
     () =>
       bridge().onCollectionRecordsChanged((event) => {
-        if (event.workspaceId === workspaceId && event.datasetId === describedId.current)
+        if (event.workspaceId === workspaceId && event.datasetId === describedId.current) {
+          if (date && date.hash === described.current?.revisionSha256)
+            finishDate(session, event.datasetId, date);
           setRecordsChanged((value) => value + 1);
+        }
       }),
-    [workspaceId],
+    [workspaceId, session, date],
   );
   // A change to this Collection's fields applied, as from a chat's change card, so the page reads it again.
   useEffect(
@@ -1128,11 +1179,12 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               ? () => setEditingFields(true)
               : undefined
           }
-          onAddDateField={
-            governs && !copy?.offline && !refreshingFields
-              ? () => setEditingFields("date")
-              : undefined
+          onAddDateField={governs && !copy?.offline && !refreshingFields ? addDate : undefined}
+          addingDateField={
+            retiredDate(session, dataset.revisionSha256) ||
+            (!!calendar && ("adding" in calendar || calendar.revision > dataset.revision))
           }
+          automaticDate={date}
           onCustomize={automations.collectionPath !== null ? () => setCustomizing(true) : undefined}
           onManageAccess={owner && !copy?.offline ? () => setManagingAccess(true) : undefined}
           onExportRecovery={owner && !copy?.offline ? () => setExportingRecovery(true) : undefined}
@@ -1378,19 +1430,19 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onError={onError}
           onNotice={(message) => onNotice?.(message)}
           onRemoveUnused={
-            directRemoval
+            directNotice
               ? async (prepared, name) => {
                   // Main can announce a revision change before the approval reply.
                   // Keep this dialog busy on its original revision until it answers.
                   setRemovingFrom(dataset);
                   try {
-                    const result = await removeUnusedField(bridge(), {
+                    const result = await changeEmptyField(bridge(), {
                       workspaceId,
                       datasetPath,
                       prepared,
                       name,
                       clean,
-                      notice: directRemoval,
+                      notice: directNotice,
                       report: onError,
                     });
                     if (result === "done" && pageOpen.current) setEditingFields(false);
@@ -1425,7 +1477,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             signal.throwIfAborted();
             const result = await bridge().dataset({
               action: "prepareSchemaChange",
-              ...(checkUnused && directRemoval && clean() ? { checkUnused: true as const } : {}),
+              ...(checkUnused && directNotice && clean() ? { checkUnused: true as const } : {}),
               workspaceId,
               datasetPath,
               expectedDatasetId: datasetId,

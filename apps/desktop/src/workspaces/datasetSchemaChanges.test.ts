@@ -13,7 +13,7 @@ import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddr
 import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { createDatasetHandler } from "../ipc/datasetIpc";
-import { noSavedFieldUses, removesOnlyNulls } from "./unusedField";
+import { noSavedFieldUses, onlyNullColumnChange } from "./unusedField";
 import { ipcWireError, readError } from "../ipc/errorWords";
 
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -243,9 +243,11 @@ const call = (revision: DatasetRevision, operationId: string, input = {}, key = 
 const approve = async (
   setup: Awaited<ReturnType<typeof fixture>>,
   review: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["prepare"]>>,
+  guarded = false,
 ) => {
   const result = await setup.handler("owner", {
     action: "approveMigration",
+    ...(guarded ? { onlyIfUnused: true } : {}),
     workspaceId: "w",
     preparationId: review.preparationId,
     revisionSha256: review.revision.revisionSha256,
@@ -820,6 +822,102 @@ it("conditionally removes a generated owner-only null column without relaxing ac
   });
 });
 
+const addDate = {
+  kind: "addField",
+  tableId: id(2),
+  field: { name: "Date", type: "date", required: false, unique: false },
+} as const;
+
+it.each([0, 101])(
+  "undoes the first Date on a canvas list with %i records, including new owner operations",
+  async (rows) => {
+    const fresh = structuredClone(definition);
+    fresh.operations.pop();
+    for (const op of fresh.operations) op.access = op.kind === "create" ? "link" : "helper";
+    const f = await fixture(fresh);
+    for (let i = 0; i < rows; i++)
+      await f.host.action(
+        call(f.revision, id(6), { values: { [id(4)]: "Order " + i } }, "row-" + i),
+      );
+    const prepared = await f.prepare(addDate, undefined, true);
+    const date = prepared.revision.definition.tables[0]!.fields.at(-1)!;
+    expect(prepared.unusedField).toBe(date.fieldId);
+    expect(prepared.revision.definition.operations).toHaveLength(fresh.operations.length + 3);
+    expect(DesktopDatasetResult.parse(prepared)).toEqual(prepared);
+    expect(DatasetResult.safeParse(prepared).success).toBe(false);
+    if (!rows) {
+      const altered = structuredClone(prepared);
+      const copy = altered.revision.definition.operations.find((op) =>
+        op.fieldIds.includes(date.fieldId),
+      )!;
+      copy.fieldIds = [date.fieldId];
+      expect(
+        await onlyNullColumnChange(
+          altered,
+          { fieldId: date.fieldId, addedDate: true },
+          async () => {
+            throw Error("Unexpected continuation");
+          },
+          AbortSignal.timeout(5000),
+        ),
+      ).toBe(false);
+    }
+    const added = await approve(f, prepared, true);
+    const request = {
+      action: "prepareHistoryRestore",
+      workspaceId: "w",
+      datasetPath: "people/dataset.json",
+      expectedDatasetId: id(1),
+      revision: added.revision.revision,
+      revisionSha256: added.revision.revisionSha256,
+      changedRevisionSha256: added.revision.revisionSha256,
+      targetRevisionSha256: f.revision.revisionSha256,
+      undoRemoval: prepared.preparationId,
+    };
+    await expect(f.handler("other", request)).rejects.toThrow();
+    const files = new Map(f.files);
+    const undo = await f.handler("owner", request);
+    if (undo.kind !== "migration-prepared") throw Error("Expected Undo");
+    expect(undo.candidate.restore?.revision).toBe(prepared.expected.revision);
+    expect(undo.expected).toEqual(added.cursor);
+    await expect(f.handler("owner", request)).rejects.toThrow();
+    const restored = await approve(f, undo, true);
+    expect(restored.revision.definition).toEqual(f.revision.definition);
+    expect(f.files).toEqual(files);
+    const again = await f.prepare(addDate, undefined, true);
+    expect(again.unusedField).toBeDefined();
+    expect(again.candidate.preview.tables[0]!.beforeRows).toBe(rows);
+  },
+  30000,
+);
+
+it("requires the first date to be visible, optional and unused", async () => {
+  const f = await fixture();
+  const ordinary = await f.prepare(addDate);
+  expect(ordinary.unusedField).toBeUndefined();
+  const review = await f.prepare(addDate, undefined, true);
+  expect(review.unusedField).toBeDefined();
+  const added = await approve(f, review, true);
+  expect(
+    (
+      await f.prepare(
+        { ...addDate, field: { ...addDate.field, name: "Due" } },
+        added.revision,
+        true,
+      )
+    ).unusedField,
+  ).toBeUndefined();
+  const hidden = structuredClone(definition);
+  hidden.operations.unshift({
+    ...hidden.operations[0]!,
+    operationId: id(29),
+    name: "other",
+    access: "helper",
+  });
+  const h = await fixture(hidden);
+  expect((await h.prepare(addDate, undefined, true)).unusedField).toBeUndefined();
+});
+
 async function removedNotes() {
   const f = await withNotes();
   const review = await f.remove();
@@ -1083,6 +1181,17 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
     );
   await writeCard({ kind: "calendar" });
   expect(await unused()).toBe(false);
+  const dateUnused = () =>
+    noSavedFieldUses(f.root, { ...field, addedDate: true }, AbortSignal.timeout(5000));
+  expect(await dateUnused()).toBe(true);
+  await writeCard({ kind: "calendar", sort: { fieldId: field.fieldId, direction: "asc" } });
+  expect(await dateUnused()).toBe(false);
+  await writeCard({ kind: "calendar", filters: [{ fieldId: field.fieldId, value: null }] });
+  expect(await dateUnused()).toBe(false);
+  await writeCard({ kind: "calendar", field: field.fieldId });
+  expect(await dateUnused()).toBe(false);
+  await writeCard({ kind: "board" });
+  expect(await dateUnused()).toBe(false);
   await writeCard({ kind: "table", filters: [{ fieldId: id(4), value: null }] });
   expect(await unused()).toBe(false);
   await writeCard({ kind: "table" });
@@ -1097,9 +1206,9 @@ it("rejects a preview changing a surviving value or a non-owner action", async (
   const f = await withNotes();
   const review = await f.remove();
   const check = () =>
-    removesOnlyNulls(
+    onlyNullColumnChange(
       review,
-      f.fieldId,
+      { fieldId: f.fieldId },
       async () => {
         throw Error("Unexpected continuation");
       },

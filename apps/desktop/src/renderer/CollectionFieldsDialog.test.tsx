@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   datasetColumnFields,
@@ -7,7 +7,12 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
-import { removeUnusedField } from "./collections/removeUnusedField";
+import { deferred } from "../testing/deferred";
+import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { useCanvasFieldRemoval } from "./fieldRemoval";
+import { addCalendarDate } from "./collections/calendarDate";
+import { calendarDate } from "./collections/calendarDateChoice";
+import { changeEmptyField } from "./collections/changeEmptyField";
 import { FieldReviewRequiredError, ipcWireError } from "../ipc/errorWords";
 import { CollectionFieldsDialog, type CollectionFieldsDialogProps } from "./CollectionFieldsDialog";
 
@@ -140,7 +145,211 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
   };
   return { props, ...render(<CollectionFieldsDialog {...props} />) };
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function calendar(saving = Promise.resolve()) {
+  const { result } = renderHook(
+    () => {
+      const session = useWorkspaceSession();
+      useCanvasFieldRemoval(
+        session,
+        () => true,
+        () => saving,
+      );
+      return session;
+    },
+    {
+      wrapper: ({ children }) => (
+        <WorkspaceSessionProvider workspaceId="w">{children}</WorkspaceSessionProvider>
+      ),
+    },
+  );
+  const send = vi.fn();
+  vi.stubGlobal("dohcDesktop", { dataset: send });
+  const prepared = {
+    ...preparation(),
+    kind: "migration-prepared",
+    preservesAccess: true,
+    unusedField: id(4),
+  };
+  const { tables, operations } = prepared.revision.definition;
+  Object.assign(tables[0]!.fields[1]!, { name: "Date", type: "date", sqlColumn: "date" });
+  operations[0]!.fieldIds.push(id(4));
+  const input = {
+    session: result.current,
+    workspaceId: "w",
+    datasetPath: "People/dataset.json",
+    dataset,
+    tableId: id(2),
+    clean: vi.fn(() => true),
+    current: vi.fn(() => true),
+    openDialog: vi.fn(),
+    notice: vi.fn(),
+    report: vi.fn(),
+  };
+  return { input, prepared, send };
+}
+
+it("waits for the calendar layout and submits only once across two placements", async () => {
+  const saving = deferred();
+  const { input, prepared, send } = calendar(saving.promise);
+  send.mockResolvedValueOnce(prepared).mockImplementationOnce(async () => {
+    // A rules-changed event can reach the other calendar before approval answers.
+    expect(calendarDate(input.session, dataset.datasetId)).toMatchObject({
+      fieldId: id(4),
+      hash: prepared.revision.revisionSha256,
+    });
+    input.current.mockReturnValue(false);
+    return { kind: "migrated", cursor: prepared.expected, revision: prepared.revision };
+  });
+  const first = addCalendarDate(input);
+  await addCalendarDate({ ...input });
+  expect(send).not.toHaveBeenCalled();
+  saving.resolve();
+  await first;
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ action: "prepareSchemaChange", checkUnused: true }),
+  );
+  expect(send).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ action: "approveMigration", onlyIfUnused: true }),
+  );
+  expect(input.notice).toHaveBeenCalledWith(
+    "Added Date to People",
+    expect.any(Function),
+    expect.objectContaining({ onDismiss: expect.any(Function) }),
+  );
+  send.mockResolvedValueOnce({ kind: "description", dataset });
+  input.notice.mock.calls[0]![2].onDismiss();
+  await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
+});
+
+it.each(["no proof", "new draft", "left calendar"])(
+  "discards Date without approval on %s",
+  async (reason) => {
+    const { input, prepared, send } = calendar();
+    send
+      .mockImplementationOnce(async () => {
+        if (reason === "new draft") input.clean.mockReturnValue(false);
+        if (reason === "left calendar") input.current.mockReturnValue(false);
+        return reason === "no proof" ? { ...prepared, unusedField: undefined } : prepared;
+      })
+      .mockResolvedValueOnce({ kind: "migration-discarded" });
+    await addCalendarDate(input);
+    expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+      "prepareSchemaChange",
+      "discardMigration",
+    ]);
+    expect(input.openDialog).toHaveBeenCalledTimes(reason === "left calendar" ? 0 : 1);
+    expect(input.report).not.toHaveBeenCalled();
+    expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
+  },
+);
+
+it.each([
+  ["refused", true],
+  ["failed preparation", true],
+  ["removed", false],
+  ["hidden", false],
+  ["dismissed after removal", false],
+] as const)("saves only a still-readable calendar date when Undo is %s", async (reason, keep) => {
+  const { input, prepared, send } = calendar();
+  send.mockResolvedValueOnce(prepared).mockResolvedValueOnce({
+    kind: "migrated",
+    cursor: prepared.expected,
+    revision: prepared.revision,
+  });
+  const dismiss = reason === "dismissed after removal";
+  if (!dismiss)
+    send.mockRejectedValueOnce(
+      reason === "failed preparation" ? Error("Offline") : new FieldReviewRequiredError("In use"),
+    );
+  const { tables, operations } = structuredClone(prepared.revision.definition);
+  if (reason === "hidden") operations[0]!.fieldIds = [id(3)];
+  send.mockResolvedValueOnce({
+    kind: "description",
+    dataset: reason === "removed" || dismiss ? dataset : { ...dataset, tables, operations },
+  });
+  await addCalendarDate(input);
+  const choice = calendarDate(input.session, dataset.datasetId);
+  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
+  const save = vi.fn();
+  choice.placements.set("calendar/orders", { reference: "orders", save });
+  if (dismiss) input.notice.mock.calls[0]![2].onDismiss();
+  else input.notice.mock.calls[0]![1]();
+  await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
+  expect(save).toHaveBeenCalledTimes(keep ? 1 : 0);
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "approveMigration",
+    ...(dismiss ? [] : ["prepareHistoryRestore"]),
+    "describe",
+  ]);
+});
+
+it("does not save a calendar choice or retry when Undo approval has an unknown outcome", async () => {
+  const { input, prepared, send } = calendar();
+  const cursor = prepared.expected;
+  const lost = Error("Lost reply");
+  send
+    .mockResolvedValueOnce(prepared)
+    .mockResolvedValueOnce({ kind: "migrated", cursor, revision: prepared.revision })
+    .mockResolvedValueOnce({
+      ...prepared,
+      candidate: { ...prepared.candidate, restore: { revision: cursor.revision - 1 } },
+    })
+    .mockRejectedValueOnce(lost);
+  await addCalendarDate(input);
+  const choice = calendarDate(input.session, dataset.datasetId);
+  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
+  const save = vi.fn();
+  choice.placements.set("calendar/orders", { reference: "orders", save });
+  input.notice.mock.calls[0]![1]();
+  await waitFor(() =>
+    expect(input.report).toHaveBeenCalledWith(expect.stringContaining("History"), lost, null),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "approveMigration",
+    "prepareHistoryRestore",
+    "approveMigration",
+  ]);
+});
+
+it("still offers the date editor when an unproven preview cannot be discarded", async () => {
+  const { input, prepared, send } = calendar();
+  send
+    .mockResolvedValueOnce({ ...prepared, unusedField: undefined })
+    .mockRejectedValueOnce(Error("Expired"));
+  await addCalendarDate(input);
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "discardMigration",
+  ]);
+  expect(input.openDialog).toHaveBeenCalledOnce();
+});
+
+it.each(["refused", "lost reply"])("never resubmits a Date approval after %s", async (reason) => {
+  const { input, prepared, send } = calendar();
+  const error = reason === "refused" ? new FieldReviewRequiredError("Review") : Error("Lost reply");
+  send.mockResolvedValueOnce(prepared).mockRejectedValueOnce(error);
+  await addCalendarDate(input);
+  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
+    "prepareSchemaChange",
+    "approveMigration",
+  ]);
+  expect(input.openDialog).toHaveBeenCalledTimes(reason === "refused" ? 1 : 0);
+  if (reason === "lost reply")
+    expect(input.report).toHaveBeenCalledWith(expect.stringContaining("History"), error, null);
+  expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
+});
 
 it("warns before approving a field hidden by a canvas list's custom read action", async () => {
   const prepared = preparation();
@@ -244,7 +453,7 @@ it("keeps Undo available for each list while edits are saving and sends it once"
     prepared.previousRevision.definition.tables[0]!.name = name;
     const cursor = { ...prepared.expected, datasetId };
     send.mockResolvedValueOnce({ kind: "migrated", cursor, revision: prepared.revision });
-    await removeUnusedField(
+    await changeEmptyField(
       { dataset: send },
       {
         workspaceId: "w",
@@ -310,7 +519,7 @@ it.each(["refused", "unknown"] as const)(
       reviewer: "owner",
       onPrepare,
       onRemoveUnused: (prepared, name) =>
-        removeUnusedField(
+        changeEmptyField(
           { dataset: send },
           {
             prepared,

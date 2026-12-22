@@ -11,19 +11,24 @@ import { readWorkspaceText } from "./workspaceAssets";
 import { joinedThroughServer } from "./syncHistory";
 import { readOwnedLocalStateFolder } from "./workspaceLocalState";
 
-export type RemovedField = { datasetId: string; tableId: string; fieldId: string };
+export type GuardedField = {
+  datasetId: string;
+  tableId: string;
+  fieldId: string;
+  addedDate?: true;
+};
 
-// Only for the host's generated removeField after its source and SQL have matched.
-// The field must disappear solely from the owner's generated operations. In
-// particular, the helper and link operations a fresh list starts with must stay intact.
-export async function removesOnlyNulls(
+// After the generated source and SQL match, compare both directions by taking
+// the optional column out of the larger definition and each preview row.
+export async function onlyNullColumnChange(
   review: DatasetMigrationPreparation,
-  fieldId: string,
+  { fieldId, addedDate }: Pick<GuardedField, "fieldId" | "addedDate">,
   next: (after: string) => Promise<DatasetMigrationPreviewPage>,
   signal: AbortSignal,
 ) {
   const { previousRevision, revision, candidate } = review;
-  const expected = structuredClone(previousRevision.definition);
+  const expected = structuredClone((addedDate ? revision : previousRevision).definition);
+  const smaller = (addedDate ? previousRevision : revision).definition;
   const table = expected.tables[0];
   if (
     !table ||
@@ -45,6 +50,16 @@ export async function removesOnlyNulls(
     field.unique
   )
     return false;
+  if (
+    addedDate &&
+    (!review.preservesAccess ||
+      field.type !== "date" ||
+      table.fields.some((f) => f.type === "date" && f.fieldId !== fieldId) ||
+      !expected.operations
+        .find((op) => op.kind === "read" && op.readOnly && op.tableId === table.tableId)
+        ?.fieldIds.includes(fieldId))
+  )
+    return false;
   const column = field.sqlColumn;
   const affected = expected.operations.filter((op) => op.fieldIds.includes(fieldId));
   if (
@@ -55,10 +70,32 @@ export async function removesOnlyNulls(
   )
     return false;
   for (const op of affected) op.fieldIds = op.fieldIds.filter((id) => id !== fieldId);
+  // A fresh list starts with helper/link operations. Adding its first field
+  // generates owner-only copies. Undo must also remove exactly those copies.
+  if (addedDate)
+    for (const op of affected) {
+      if (smaller.operations.some((old) => old.operationId === op.operationId)) continue;
+      const sources = smaller.operations.filter(
+        (old) => old.tableId === table.tableId && old.kind === op.kind,
+      );
+      const source = sources[0];
+      if (
+        !source ||
+        sources.some((old) => old.access === "owner") ||
+        !isDeepStrictEqual(op, {
+          ...source,
+          access: "owner",
+          operationId: op.operationId,
+          name: "owner_" + op.operationId.replaceAll("-", ""),
+        })
+      )
+        return false;
+      expected.operations.splice(expected.operations.indexOf(op), 1);
+    }
   table.fields = table.fields.filter((f) => f.fieldId !== fieldId);
-  expected.schemaPath = revision.definition.schemaPath;
-  expected.operationsPath = revision.definition.operationsPath;
-  if (!isDeepStrictEqual(expected, revision.definition)) return false;
+  expected.schemaPath = smaller.schemaPath;
+  expected.operationsPath = smaller.operationsPath;
+  if (!isDeepStrictEqual(expected, smaller)) return false;
 
   const { tables, firstPage } = candidate.preview;
   const totals = tables[0];
@@ -66,7 +103,7 @@ export async function removesOnlyNulls(
     ...datasetColumnFields(table).map((f) => f.sqlColumn),
     "_record_version",
   ].sort();
-  const original = [...retained, column].sort();
+  const extended = [...retained, column].sort();
   if (
     !totals ||
     tables.length !== 1 ||
@@ -74,33 +111,36 @@ export async function removesOnlyNulls(
     totals.deletedRows ||
     totals.beforeRows !== totals.afterRows ||
     totals.changedRows !== totals.beforeRows ||
-    !isDeepStrictEqual(Object.keys(totals.beforeValues).sort(), original) ||
-    !isDeepStrictEqual(Object.keys(totals.afterValues).sort(), retained) ||
-    totals.beforeValues[column] !== 0
+    !isDeepStrictEqual(Object.keys(totals.beforeValues).sort(), addedDate ? retained : extended) ||
+    !isDeepStrictEqual(Object.keys(totals.afterValues).sort(), addedDate ? extended : retained) ||
+    (addedDate ? totals.afterValues : totals.beforeValues)[column] !== 0
   )
     return false;
 
-  // Dropping a column emits every record. Counts alone treat "" like null.
+  // A column change emits every record. Counts alone treat "" like null.
   const seen = new Set<string>();
   let page = firstPage;
   for (;;) {
     signal.throwIfAborted();
-    for (const { table: name, kind, key, before, after } of page.changes) {
-      const id = before?.[table.primaryKey];
+    for (const change of page.changes) {
+      const { table: name, kind, key } = change;
+      const withField = addedDate ? change.after : change.before;
+      const withoutField = addedDate ? change.before : change.after;
+      const id = withField?.[table.primaryKey];
       if (
         name !== table.sqlName ||
         kind !== "update" ||
-        !before ||
-        !after ||
-        before[column] !== null ||
+        !withField ||
+        !withoutField ||
+        withField[column] !== null ||
         typeof id !== "string" ||
         seen.has(id) ||
         key[table.primaryKey] !== id ||
-        !isDeepStrictEqual(Object.keys(after).sort(), retained)
+        !isDeepStrictEqual(Object.keys(withoutField).sort(), retained)
       )
         return false;
-      const { [column]: _removed, ...kept } = before;
-      if (!isDeepStrictEqual(kept, after)) return false;
+      const { [column]: _removed, ...kept } = withField;
+      if (!isDeepStrictEqual(kept, withoutField)) return false;
       seen.add(id);
     }
     if (page.nextCursor === null) return seen.size === totals.beforeRows;
@@ -113,7 +153,7 @@ export async function removesOnlyNulls(
 
 // Check saved work, including settled and deleted canvases. External file
 // changes after this snapshot are independent of the list's journal.
-export async function noSavedFieldUses(root: string, field: RemovedField, signal: AbortSignal) {
+export async function noSavedFieldUses(root: string, field: GuardedField, signal: AbortSignal) {
   if (await joinedThroughServer(root)) return false;
   const empty = await readOwnedLocalStateFolder(
     root,
@@ -142,7 +182,8 @@ export async function noSavedFieldUses(root: string, field: RemovedField, signal
           if (!isWorkCard(card) || !card.view) continue;
           const { kind, field: chosen, filters, sort } = card.view;
           if (
-            (kind !== "table" && !chosen) ||
+            // An unpinned calendar will return to its original empty state on Undo.
+            (!chosen && (kind === "board" || (kind === "calendar" && !field.addedDate))) ||
             chosen === field.fieldId ||
             sort?.fieldId === field.fieldId ||
             filters?.some((f) => f.fieldId === field.fieldId)

@@ -1,3 +1,4 @@
+import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { WidgetViews } from "./canvas/WidgetSettings";
@@ -198,7 +199,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   placementView?: {
     compact?: boolean;
     value: CollectionTableView;
-    change(view: CollectionTableView): void;
+    change(view: CollectionTableView, defer?: DateChoice): void;
   };
   icon?: string;
   onSetIcon?(icon: string | undefined): void;
@@ -244,8 +245,10 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   onPasteRows?(text: string, labels: string[]): string | void;
   onPendingResponses?(): void;
   onReviewSchema?(): void;
-  /** Opens the fields dialog on a new Date field, for a calendar that has none. */
+  /** Adds the first date or opens the editor when a choice is needed. */
   onAddDateField?(): void;
+  addingDateField?: boolean;
+  automaticDate?: DateChoice;
   onCustomize?(): void;
   /** Opens the file that describes the Collection. */
   onOpenSource?(): void;
@@ -753,22 +756,32 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const dateFields = fields.filter((field) => field.type === "date");
   // Resolve a newly added field only when unambiguous. Never redirect a saved placement to
   // a different field if access to its original field changed.
+  const automatic = props.automaticDate;
+  const firstDate = dateFields.length === 1 ? dateFields[0] : undefined;
+  const temporary =
+    automatic?.hash === dataset.revisionSha256 && automatic.fieldId === firstDate?.fieldId;
   let shownView = selectedView;
   if (
     selectedView?.kind === "calendar" &&
     (placement
-      ? !selectedView.dateField && dateFields.length === 1
+      ? !selectedView.dateField && firstDate
       : !dateFields.some((field) => field.fieldId === selectedView.dateField))
   ) {
-    shownView = { ...selectedView, dateField: dateFields[0]?.fieldId };
+    shownView = {
+      ...selectedView,
+      dateField: placement ? firstDate?.fieldId : dateFields[0]?.fieldId,
+    };
   } else if (placement && selectedView?.kind === "board" && !selectedView.groupBy) {
     const groupBy = boardGroup(groupable);
     if (groupBy) shownView = { ...selectedView, groupBy };
   }
   // Pin an unambiguous choice so another field won't displace it and + can find this widget again.
   useLayoutEffect(() => {
-    if (placement && shownView && shownView !== placement.value) placement.change(shownView);
-  }, [placement, shownView]);
+    if (!placement || !shownView || shownView === placement.value) return;
+    if (shownView.kind === "calendar" && props.addingDateField) return;
+    if (shownView.kind === "calendar" && temporary) placement.change(shownView, automatic);
+    else placement.change(shownView);
+  }, [placement, shownView, temporary, automatic, props.addingDateField]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
@@ -2867,6 +2880,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ...criteria,
         ...(kind === "board" && { groupBy: boardGroup(groupable) }),
         ...(kind === "calendar" &&
+          !temporary &&
+          !props.addingDateField &&
           dateFields.length === 1 && { dateField: dateFields[0]!.fieldId }),
       });
       return;
@@ -3604,7 +3619,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         !dateFields.length &&
         (!placement || props.onAddDateField) ? (
           <CalendarNeedsDateField
-            disabled={writeDisabled || editor !== null}
+            disabled={writeDisabled || editor !== null || props.addingDateField}
             onAddDateField={props.onAddDateField}
           />
         ) : placement &&
