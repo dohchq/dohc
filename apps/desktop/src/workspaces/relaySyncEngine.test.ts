@@ -781,6 +781,32 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("keeps backing off while each sync still fails after its pull", async () => {
+      const waits = relayWaits();
+      const local = capture();
+      const sync = engine({ capture: local, waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      const reads = waits.sinces().length;
+
+      vi.mocked(local.countOpenConflicts).mockRejectedValue(new Error("engine busy"));
+      for (const pulls of [2, 3, 4]) {
+        await sync.retryNow({ countsAsAttempt: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pullMock).toHaveBeenCalledTimes(pulls);
+        expect(sync.snapshot().syncFailure).not.toBeNull();
+        expect(waits.sinces()).toHaveLength(reads);
+      }
+
+      vi.mocked(local.countOpenConflicts).mockResolvedValue(0);
+      await sync.retryNow({ countsAsAttempt: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
     it("pulls once on reconnecting when the same change keeps coming back", async () => {
       const waits = relayWaits();
       const sync = engine({ capture: capture(), waitForChange: waits.wait });

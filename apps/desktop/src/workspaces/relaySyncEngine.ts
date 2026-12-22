@@ -815,7 +815,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         if (pulled !== undefined) {
           const { cursor, servedChange, recovered } = pulled;
           pulled = undefined;
-          watchPast(cursor, servedChange, recovered);
+          // The pass can still fail after its pull, and then nothing recovered.
+          watchPast(cursor, servedChange, recovered && syncFailure === null);
         }
         scheduleIdlePull();
         scheduleWatchedUpload();
