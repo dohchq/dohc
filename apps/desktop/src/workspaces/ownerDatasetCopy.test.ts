@@ -129,12 +129,14 @@ it("persists real owner reads across restart, catches up, refuses offline writes
   let copy = await createOwnerDatasetCopy(options),
     offline = false,
     denied = false,
-    archived = false;
+    archived = false,
+    held: Promise<void> | undefined;
   const blob = vi.fn(async (input: Parameters<DatasetReplicaSource["blob"]>[0]) =>
     host.replicaBlob(actor, { ...scope, ...input }),
   );
   const source: DatasetReplicaSource = {
     async capture() {
+      await held;
       if (denied) throw new DatasetCopyRefusedError();
       if (offline) throw new DatasetCopyOfflineError("offline");
       // As the host refuses a copy of an archived Collection.
@@ -165,6 +167,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
   const remote = {
     invoke,
     async describe() {
+      if (denied) throw new Error("Workspace not found.");
       if (offline) throw new TypeError("fetch failed");
       return { ...host.describe(actor, scope), archived, ...(archived ? { operations: [] } : {}) };
     },
@@ -314,6 +317,17 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       result: ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
       copy: { offline: true, updateFailed: true },
     };
+    const unsent = {
+      key: id(7),
+      kind: "edit" as const,
+      record: { id: 1, key: "1" },
+      operationId: id(5),
+      values: {},
+      baseVersion: 1,
+      label: "Saved the edit",
+      undo: false,
+    };
+    await copy.saveOfflineWrites(id(2), [unsent], signal);
     denied = true;
     found = changed();
     await copy.data(remote, source, signal).invoke(read);
@@ -324,17 +338,36 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         .data(remote, source, signal)
         .invoke({ ...pinned, operationId: id(5), input: { name: "No" }, idempotencyKey: "no" }),
     ).rejects.toThrow("read-only until dohc can update its copy on this device");
+    expect((await copy.readOfflineWrites(id(2), signal)).writes).toEqual([unsent]);
     await copy.close();
-    copy = await createOwnerDatasetCopy(options);
-    found = changed();
+    copy = await createOwnerDatasetCopy({ ...options, slowMs: 100 });
     await copy.data(remote, source, signal).invoke(read);
+    await expect
+      .poll(async () => (await copy.data(remote, source, signal).inspect!(id(1))).copy)
+      .toMatchObject(kept.copy);
+    // A slow answer to the next try doesn't make the page take changes for this server again.
+    const answer = Promise.withResolvers<void>();
+    held = answer.promise;
+    try {
+      found = changed();
+      await copy.data(remote, source, signal).invoke(read);
+      await found;
+      expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
+      expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
+        writes: [unsent],
+        serverOnline: false,
+      });
+      // The same copy goes on once the server has the Collection again.
+      denied = false;
+      found = changed();
+    } finally {
+      answer.resolve();
+    }
     await found;
-    expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
-    // The same copy goes on once the server has the Collection again.
-    denied = false;
-    found = changed();
-    await copy.data(remote, source, signal).invoke(read);
-    await found;
+    expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
+      writes: [unsent],
+      serverOnline: true,
+    });
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: kept.result,
       copy: { offline: false },
@@ -429,6 +462,7 @@ it.each(["status", "closing"])(
     let copy = await createOwnerDatasetCopy(options),
       offline = false,
       holdMutation = false;
+    let updateSignal: AbortSignal | undefined;
     let mutationStarted!: () => void, releaseMutation!: () => void;
     const started = new Promise<void>((resolve) => {
         mutationStarted = resolve;
@@ -444,7 +478,8 @@ it.each(["status", "closing"])(
         releaseDeletion = resolve;
       });
     const source: DatasetReplicaSource = {
-      async capture() {
+      async capture(signal) {
+        updateSignal = signal;
         if (offline) throw new DatasetCopyOfflineError("offline");
         return host.replicaCapture(actor, scope);
       },
@@ -536,6 +571,8 @@ it.each(["status", "closing"])(
           await copy.data(remote, source, signal).deletionStatus!({ datasetId: id(1) }),
         ).toEqual({ deleted: true });
       }
+      // An update still downloading stops, so it leaves none of the deleted Collection behind.
+      expect(updateSignal?.aborted).toBe(true);
       releaseMutation();
       expect(await pendingMutation).toMatchObject({
         error: expect.objectContaining({ message: expect.stringContaining("unavailable") }),

@@ -142,8 +142,7 @@ async function prefetch(
         if (record.cursor.revision !== ++revision || revision > through.revision)
           throw Error("The Collection history is out of order.");
       for (let i = 0; i < records.length; i += PREFETCH_CONCURRENCY) {
-        // Drain every open file before removing the spool. A transport error must
-        // not cancel a sibling response that could confirm access was revoked.
+        // Drain every open file before removing the spool.
         const fetched = await Promise.all(
           records.slice(i, i + PREFETCH_CONCURRENCY).map((record) =>
             fetchRecord(record).catch((error: unknown) => {
@@ -323,6 +322,7 @@ export async function createOwnerDatasetCopy(
   });
   const revoke = async () => {
     denied = true;
+    lifetime.abort();
     writes.clear(options.scope);
     reads.clear(options.scope);
     clearTimeout(retry);
@@ -384,7 +384,12 @@ export async function createOwnerDatasetCopy(
     });
   // What a read shows now, without asking the server. A copy that can't be
   // brought up to date takes no change either, as the page would not show it.
-  const notUpdated = () => updateFailed && !signedOut && reachable !== false && !slow;
+  // A server that refused still counts as refusing while the next try waits for its answer.
+  const notUpdated = () =>
+    updateFailed &&
+    !signedOut &&
+    reachable !== false &&
+    (!slow || failure instanceof DatasetCopyRefusedError);
   const offlineNow = () => signedOut || reachable === false || slow || updateFailed;
   const kept = () => {
     const copy = (savedAtMs: number) => ({
@@ -508,8 +513,8 @@ export async function createOwnerDatasetCopy(
       } else if (error instanceof DatasetCopyOfflineError) reachable = false;
       else if (error instanceof DatasetCopyRefusedError) {
         // A server that lost its storage refuses like one that ended access, so the copy stays, as it
-        // may be the only one left. Only a confirmed deletion erases it. Changes don't wait for this
-        // server, so the copy is behind, not offline.
+        // may be the only one left. Only a confirmed deletion erases it. The page takes no new changes,
+        // as this server may never take them, so the copy shows as behind, not offline.
         reachable = true;
         updateFailed = true;
       } else {

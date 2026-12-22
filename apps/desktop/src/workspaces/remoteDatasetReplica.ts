@@ -40,7 +40,7 @@ async function relayRefused(response: Response, signal: AbortSignal): Promise<bo
   );
 }
 
-/** Only fetch transport failures permit stale reads; invalid responses and lost access never do. */
+/** Says whether the server was out of reach or refused, so the copy can tell the two apart. */
 export function createRemoteDatasetReplicaSource(input: {
   workspaceId: string;
   datasetId: string;
