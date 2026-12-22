@@ -8,9 +8,9 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  manageList,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -213,6 +213,7 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     ids.push((await id())!);
     const choir = await createCanvasList(page, "Choir");
     // A small dialog keeps its canvas and what was typed, even with focus out of it.
+    await widgetMenu(choir, "Search and filter");
     await choir.getByRole("button", { name: "Filter", exact: true }).click();
     const filter = page.getByRole("dialog", { name: "Filter records" });
     await filter.getByLabel("Filter value").fill("Alto");
@@ -221,7 +222,7 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await expect(filter.getByLabel("Filter value")).toHaveValue("Alto");
     expect(await id()).toBe(ids[3]);
     await filter.getByRole("button", { name: "Close filter" }).click();
-    await manageList(choir, "Create form");
+    await widgetMenu(choir, "Create form");
     await page
       .getByTestId("create-dataset-form-dialog")
       .getByRole("button", { name: "Create form", exact: true })
