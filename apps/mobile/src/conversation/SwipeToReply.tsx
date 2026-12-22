@@ -121,8 +121,15 @@ export function KeepsDrags({ children }: { children: ReactNode }) {
 }
 
 function Held({ swipe, children }: { swipe: PanGesture; children: ReactNode }) {
-  // It never activates, so the swipe waits for it until the finger lifts.
-  const hold = useManualGesture({ block: swipe });
+  // It never activates, so the swipe waits for it until the finger lifts. It has to end itself there: until it does, the
+  // swipe goes on waiting, and nothing inside takes another touch.
+  const hold = useManualGesture({
+    block: swipe,
+    onTouchesUp: (event) => {
+      if (event.numberOfTouches === 0) GestureStateManager.fail(event.handlerTag);
+    },
+    onTouchesCancel: (event) => GestureStateManager.fail(event.handlerTag),
+  });
   return (
     <GestureDetector gesture={hold}>
       <View collapsable={false}>{children}</View>
@@ -144,7 +151,8 @@ function ReplyMark({ x, reduced }: { x: SharedValue<number>; reduced: boolean })
   });
   return (
     <View
-      style={styles.end}
+      // Behind the row as it slides away, and over the words of one that stays still.
+      style={[styles.end, reduced && styles.over]}
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
@@ -164,6 +172,7 @@ function ReplyMark({ x, reduced }: { x: SharedValue<number>; reduced: boolean })
 
 const styles = StyleSheet.create({
   end: { position: "absolute", top: 0, bottom: 0, right: 16, justifyContent: "center" },
+  over: { zIndex: 1 },
   mark: {
     width: 34,
     height: 34,
