@@ -52,7 +52,7 @@ export function showsGranterEmail(selectorJson: string): boolean {
 export function createShareSummaries(
   storage: Pick<SyncRelayStorage, "findChannelCreateKind" | "canvasRoomShareId"> & {
     readonly members: Pick<WorkspaceMembers, "roleOf">;
-  } & Partial<Pick<SyncRelayStorage, "memberReach">>,
+  } & Partial<Pick<SyncRelayStorage, "memberReach" | "sharedCollections">>,
   labels: (
     shareId: string,
     reader: ShareLabelReader,
@@ -101,6 +101,19 @@ export function createShareSummaries(
         }
       : {};
   };
+  // A canvas share states the Document Collections it includes by folder, for
+  // the person the owner named. A list that ended stays stated: what a share
+  // was given never changes, so a recipient's copy keeps matching it.
+  const includedCollections = (
+    row: Pick<SyncRelayShareWithGrantRow, "share" | "grant">,
+    selector: StoredAnyShareSelector | null,
+  ) =>
+    selector &&
+    !("kind" in selector) &&
+    row.grant.principalKind !== "link" &&
+    row.grant.parentGrantId === null
+      ? (storage.sharedCollections?.(row.share.shareId) ?? null)
+      : null;
   const shareSummaryBase = (
     row: SyncRelayShareWithGrantRow,
     reader: ShareLabelReader,
@@ -114,6 +127,7 @@ export function createShareSummaries(
       storedSelector && storedSelectorReadable(storedSelector, grant.access)
         ? storedSelector
         : null;
+    const collections = includedCollections(row, selector);
     return {
       shareId: share.shareId,
       ...labels(share.shareId, reader),
@@ -124,7 +138,14 @@ export function createShareSummaries(
       // caller's own share and ending it must remain possible — the reverse
       // path is the invariant here, and listing it reveals nothing the
       // caller did not already have.
-      selector,
+      selector: collections ? { ...selector, collections: collections.paths } : selector,
+      ...(collections && reader === "owner" && collections.active.length < collections.paths.length
+        ? {
+            endedCollections: collections.paths.filter(
+              (path) => !collections.active.includes(path),
+            ),
+          }
+        : {}),
       ...groupFileScope(share.workspaceId, selector, grant.access),
       access: grant.access,
       grantId: grant.grantId,

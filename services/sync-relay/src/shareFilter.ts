@@ -10,7 +10,10 @@ import {
   isShareAccessValue,
   isValidShareVersionId,
   prepareSharePath,
+  SHARED_COLLECTION_DEFINITION,
   shareCoversLinkPath,
+  sharedCollectionLevel,
+  sharedCollectionOf,
   visibleSharePath,
 } from "@dohc/security-contract/share-selector";
 import {
@@ -37,6 +40,7 @@ import {
   type StoredWorkspaceShareSelector,
   type WorkspaceShareSelector,
 } from "./workspaceReach";
+import type { SharedCollections } from "./storage/sharedCollections";
 export type { StoredWorkspaceShareSelector, WorkspaceShareSelector };
 
 // Share grants: the server-side filter that decides which replicated ops (and
@@ -81,6 +85,9 @@ export interface PathShareSelector extends StoredShareSelector {
   // A workspace member's file reach (`workspaceFileReach`). Never stored.
   wholeWorkspace?: true;
   levelAt?: (path: string) => ShareAccess | null;
+  // The Document Collections a canvas share includes. Never stored in the
+  // selector: only share authorization adds them, for a person the owner named.
+  collections?: SharedCollections;
 }
 
 export interface WorkspaceFileSelector extends StoredShareSelector {
@@ -217,6 +224,7 @@ export function effectiveShareSelector(
   lists: CanvasListFolders,
   selector: StoredAnyShareSelector,
   access: unknown,
+  collections?: SharedCollections | null,
 ): Exclude<AnyShareSelector, WorkspaceShareSelector> | null {
   if ("kind" in selector) {
     if (selector.kind === "workspace" || !isChatShareAccessValue(access)) return null;
@@ -226,10 +234,35 @@ export function effectiveShareSelector(
   }
   if (!isShareAccessValue(access)) return null;
   const leavesOut = listsLeftOut(selector.paths, lists);
+  if (collections && selector.versionId === null)
+    return withCollections(selector, access, collections, leavesOut ?? (() => false));
   return {
     ...selector,
     access,
     ...(leavesOut ? { levelAt: levelLeavingOut(leavesOut, access) } : {}),
+  };
+}
+
+// A canvas share with its Document Collections: each list's records and
+// definition by their own rule, then the canvas by its own. `paths` names the
+// lists it still reaches, so every path check starts from both.
+function withCollections(
+  canvas: StoredShareSelector,
+  access: ShareAccess,
+  collections: SharedCollections,
+  leavesOut: (path: string) => boolean,
+): PathShareSelector {
+  const canvasLevel = levelLeavingOut(leavesOut, access);
+  const levelAt = (path: string) =>
+    sharedCollectionLevel(collections.active, path, access) ??
+    (outsideSharePaths(canvas, path) ? null : canvasLevel(path));
+  LEAVES_OUT_LISTS.add(levelAt);
+  return {
+    paths: [...canvas.paths, ...collections.active],
+    versionId: null,
+    access,
+    levelAt,
+    collections,
   };
 }
 
@@ -1257,6 +1290,103 @@ function resolvedThreadPath(
   return typeof path === "string" ? path : null;
 }
 
+/**
+ * How threads about a shared list's records resolve: by the record's place on
+ * main, never by a path another version gave it. The list's definition takes
+ * no comments, and neither does a thread bound to a bare path in the list,
+ * since another record may hold that path now.
+ */
+export function chatInCollections<Chat extends ShareFileChatResolver>(
+  selector: AnyShareSelector,
+  chat: Chat,
+): Chat {
+  const collections = "collections" in selector ? selector.collections : undefined;
+  if (!collections) return chat;
+  const inList = (path: unknown) =>
+    typeof path === "string" && sharedCollectionOf(collections.paths, path) !== null;
+  const isDefinition = (path: string | null) =>
+    path !== null && inList(path) && path.endsWith(`/${SHARED_COLLECTION_DEFINITION}`);
+  return {
+    ...chat,
+    threadFileBinding: (threadId) => {
+      const binding = chat.threadFileBinding(threadId);
+      return binding?.kind === "path" && inList(binding.path) ? null : binding;
+    },
+    objectCurrentPath: (objectId) => {
+      const latest = chat.objectCurrentPath(objectId);
+      const current = collections.currentPath(objectId);
+      if (!inList(latest) && !inList(current)) return latest;
+      return isDefinition(current) ? null : current;
+    },
+    objectIdAtPath: (path) => {
+      if (!inList(path)) return chat.objectIdAtPath(path);
+      return isDefinition(path) ? undefined : (collections.currentObject(path) ?? undefined);
+    },
+  };
+}
+
+// A file op that names a path in an included list. A canvas share follows its
+// records as they arrive, leave and return, so it needs more than the paths:
+// it serves an op's content only while that same file is still in reach, and
+// takes a file that left back by the name the recipient knew it by.
+// Undefined when the op names no such path, and the ordinary filter decides.
+function collectionMomentDecision(
+  files: ShareSelector & { collections: SharedCollections },
+  record: Record<string, unknown>,
+  referencedPaths: readonly string[],
+): ShareOpDecision | undefined {
+  const { collections } = files;
+  const inList = (path: string) => sharedCollectionOf(collections.paths, path) !== null;
+  if (!referencedPaths.some(inList)) return undefined;
+  const { objectId } = record;
+  if (
+    record.versionId !== MAIN_VERSION_ID ||
+    typeof objectId !== "string" ||
+    !hasValidShareMomentShape(record)
+  )
+    return { allowed: false };
+  const ordinary = { ...files, collections: undefined };
+  const visible = (path: string) => pathVisibleThroughShare(ordinary, path);
+  const active = (path: string) => sharedCollectionOf(collections.active, path) !== null;
+  const before = collectString(record.payloadBeforePath);
+  const after = record.operation === "delete" ? null : collectString(record.payloadAfterPath);
+  const knows =
+    before !== null &&
+    (inList(before)
+      ? collections.held(objectId, before) || (!active(before) && visible(before))
+      : visible(before));
+  if (after !== null && visible(after) && (!active(after) || collections.held(objectId, after))) {
+    const current = collections.currentPath(objectId);
+    if (current !== null && visible(current)) {
+      const served =
+        record.operation !== "rename" || knows
+          ? record
+          : {
+              operation: "write",
+              versionId: record.versionId,
+              path: after,
+              payloadAfterPath: after,
+              payloadAfterBlobSha256: record.payloadAfterBlobSha256,
+              payloadAfterContentKind: record.payloadAfterContentKind,
+            };
+      return filterOpForShare(ordinary, "moment.append", JSON.stringify(served));
+    }
+  }
+  if (!knows || record.operation === "write") return { allowed: false };
+  return {
+    allowed: true,
+    payload: {
+      operation: "delete",
+      versionId: MAIN_VERSION_ID,
+      metadata: { origin: "sync" },
+      payloadBeforeBlobSha256: null,
+      path: before,
+      payloadBeforePath: before,
+    },
+    blobSha256s: [],
+  };
+}
+
 // The FILE-chat branch of the fail-closed share filter, for a
 // path/version selector. A thread is visible through a file share when the
 // file it is about is visible through that file share — resolved from the
@@ -1278,6 +1408,7 @@ function filterFileChatOpForPathShare(
 ): ShareOpDecision {
   // No resolver wired = no way to resolve a thread to a file = nothing served.
   if (!chat) return { allowed: false };
+  chat = chatInCollections(selector, chat);
   // Comments are about the live files, so they travel through a file side that
   // names files on main and through no share of one version, with or without
   // paths: a version is a fixed copy of its files and the conversation is not
@@ -1684,6 +1815,14 @@ function shareReadDecision(
   if (opKind === "moment.append") {
     const record = asRecord(payload);
     if (!record) return { allowed: false };
+    if ("collections" in selector && selector.collections) {
+      const decision = collectionMomentDecision(
+        { ...selector, collections: selector.collections },
+        record,
+        referencedPaths,
+      );
+      if (decision) return decision;
+    }
     if (referencedPaths.some((path) => outsideSharePaths(selector, path))) {
       return { allowed: false };
     }
@@ -2167,7 +2306,10 @@ export function filterCollectionWriteForShare(
     files,
     raw,
     chat,
-    (folder) => coversCollectionFolder(files, folder),
+    // An included list takes new records, though its definition stays the owner's.
+    (folder) =>
+      coversCollectionFolder(files, folder) ||
+      ("collections" in files && files.collections?.active.includes(folder) === true),
     isWorkspaceSelector(selector) ? member! : null,
   );
 }

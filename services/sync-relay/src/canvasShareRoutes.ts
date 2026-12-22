@@ -31,10 +31,12 @@ import {
   roomAccessFor,
 } from "./storage/canvasShares";
 import type { StorageContext } from "./storage/context";
+import { parseSharedCollectionPaths } from "./storage/sharedCollections";
 
 // Share a canvas with one person by email (ADR 0023): its folder at View,
 // Comment or Edit, its Room to talk in, and the lists the owner includes, each
-// with the operations the owner chose. Level, end, Undo and leave use the share's
+// with the operations the owner chose for a Data Collection, or the share's own
+// level for a Document Collection. Level, end, Undo and leave use the share's
 // own routes, and storage moves the Room and lists with the canvas grant.
 
 export type CanvasShareRoute = { route: "canvas-shares-create"; workspaceId: string };
@@ -68,7 +70,7 @@ export function canvasShareActivity(
 }
 
 const MAX_LISTS = 64;
-const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists"];
+const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists", "collections"];
 const RECIPIENT = ["recipientUserId", "recipientEmail"];
 class RecipientFenced extends Error {}
 
@@ -119,6 +121,11 @@ export function createCanvasShareRoutes(
       );
     const roomSelector = { kind: "chat" as const, channelWireId: room.selector.channelWireId };
     const lists = parseLists(input.lists);
+    const collections = parseSharedCollectionPaths(input.collections);
+    if (lists.length + collections.length > MAX_LISTS)
+      throw badRequest(
+        `A canvas share includes at most ${MAX_LISTS} lists. This one names ${lists.length + collections.length}.`,
+      );
     if (lists.length && !datasetHost) throw notFound();
     // The owner already knows an account id, so naming one reveals nothing; an address stays hidden.
     const { email, resolved } =
@@ -153,6 +160,7 @@ export function createCanvasShareRoutes(
           canvas: namedShareRows(canvas, userId, email),
           room: namedShareRows(roomShare, userId, email),
           email,
+          collections,
         });
         if (created) return;
         if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();

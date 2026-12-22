@@ -53,6 +53,7 @@ export type ShareAction =
   | "withdraw-proposal";
 
 // A storage without the member check holds no workspace grant: it refuses them.
+// One without `sharedCollections` reaches no list a canvas share includes.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
   | "canvasListFolders"
@@ -62,7 +63,7 @@ type ShareAuthorizationStorage = Pick<
   | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "memberReach">> & {
+  Partial<Pick<SyncRelayStorage, "memberReach" | "sharedCollections">> & {
     readonly members?: Pick<WorkspaceMembers, "grantRole">;
   };
 
@@ -115,7 +116,7 @@ export function authorizeNamedLiveEditShareGrant(input: {
     principal: { kind: "user", userId: input.actorUserId },
   });
   if (!current) return { ok: false, reason: "not-authorized" };
-  const validated = validateCurrentShareGrant(input.storage, current);
+  const validated = validateCurrentShareGrant(input.storage, current, "live-edit");
   if (!validated.ok || !isLiveEditShareSelector(validated.effectiveSelector)) {
     return { ok: false, reason: "stale-selector" };
   }
@@ -255,19 +256,21 @@ export function authorizeShareGrantAction(
   return actionAllowed(validated, input.action) ? validated : { ok: false, reason: "denied" };
 }
 
-function validateShareGrant(
-  input: Omit<ShareGrantAuthorizationInput, "action">,
-): ShareAuthorizationResult {
+function validateShareGrant(input: ShareGrantAuthorizationInput): ShareAuthorizationResult {
   const current = readCurrentShareGrant(input.storage, input);
   return current
-    ? validateCurrentShareGrant(input.storage, current)
+    ? validateCurrentShareGrant(
+        input.storage,
+        current,
+        input.action === "live-edit" ? "live-edit" : "stream",
+      )
     : { ok: false, reason: "gauntlet" };
 }
 
 function validateCurrentShareGrant(
   storage: ShareGrantAuthorizationInput["storage"],
   current: SyncRelayShareWithGrantRow,
-  use: "received" | "stream" = "stream",
+  use: "received" | "stream" | "live-edit" = "stream",
 ): ShareAuthorizationResult {
   const { share, grant } = current;
   const storedSelector = parseStoredAnyShareSelectorJson(share.selectorJson);
@@ -286,7 +289,14 @@ function validateCurrentShareGrant(
     return { ok: false, reason: "gauntlet" };
   }
 
-  if (selectorTargetsBlockedChannel(storage, share.workspaceId, storedSelector, use)) {
+  if (
+    selectorTargetsBlockedChannel(
+      storage,
+      share.workspaceId,
+      storedSelector,
+      use === "received" ? "received" : "stream",
+    )
+  ) {
     return { ok: false, reason: "gauntlet" };
   }
   if (workspaceRole !== undefined) {
@@ -310,6 +320,11 @@ function validateCurrentShareGrant(
     () => storage.canvasListFolders(share.workspaceId),
     storedSelector,
     grant.access,
+    // The lists come with the canvas for the person the owner named, never for
+    // a link or a copy someone opened from one. They are not edited live.
+    use !== "live-edit" && grant.principalKind !== "link" && grant.parentGrantId === null
+      ? storage.sharedCollections?.(share.shareId)
+      : null,
   );
   if (!effectiveSelector) return { ok: false, reason: "gauntlet" };
 

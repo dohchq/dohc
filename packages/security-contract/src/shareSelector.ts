@@ -59,6 +59,38 @@ export function visibleSharePath(
   return selected ? normalized : null;
 }
 
+/** The file that makes a folder a Document Collection. */
+export const SHARED_COLLECTION_DEFINITION = "collection.yaml";
+
+/**
+ * The folder, of the Document Collections a canvas share includes, that holds
+ * `path` as something the share serves: its definition, or a Markdown record
+ * directly inside it. Everything else in the folder, such as automations,
+ * images and subfolders, stays with the owner.
+ */
+export function sharedCollectionOf(folders: readonly string[], path: string): string | null {
+  const slash = path.lastIndexOf("/");
+  if (slash <= 0) return null;
+  const folder = path.slice(0, slash);
+  const name = path.slice(slash + 1);
+  if (name !== SHARED_COLLECTION_DEFINITION && !/\.md$/iu.test(name)) return null;
+  return folders.includes(folder) ? folder : null;
+}
+
+/**
+ * What a canvas share at `access` allows on `path` through the Document
+ * Collections it includes, or null when they don't hold it. Records take the
+ * share's level. The definition is the owner's: everyone else only reads it.
+ */
+export function sharedCollectionLevel(
+  folders: readonly string[],
+  path: string,
+  access: ShareAccess,
+): ShareAccess | null {
+  if (sharedCollectionOf(folders, path) === null) return null;
+  return path.endsWith(`/${SHARED_COLLECTION_DEFINITION}`) ? "view" : access;
+}
+
 /** Whether a chat link's path names a file the scope covers, spelled exactly as the scope reads it. No scope covers nothing. */
 export function shareCoversLinkPath(
   selector: { paths: readonly string[]; versionId: string | null } | null,

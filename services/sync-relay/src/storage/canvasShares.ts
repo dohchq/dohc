@@ -5,13 +5,15 @@ import { relayError } from "../errors";
 import type { StorageContext } from "./context";
 import { assertRestoredPublicationLimit } from "./accountPlans";
 import { nextShareDiscussionRevision } from "./discussion";
+import { insertSharedCollections } from "./sharedCollections";
 import { createShareInTransaction, revokeShareInTransaction } from "./shares";
 import type { SqliteDb, SyncRelayShareGrantRow, SyncRelayShareRow } from "./types";
 
 // A canvas share (ADR 0023) is two shares for one person, linked here: a path
 // grant on the canvas folder and a chat grant on the canvas's Room. Its lists
-// are Collection operation grants keyed to the canvas grant, so they follow
-// that grant. Each step on the canvas share moves the Room grant with it, and
+// are Collection operation grants keyed to the canvas grant, or Document
+// Collections pinned to the canvas share (`sharedCollections.ts`), so they
+// follow that grant. Each step on the canvas share moves the Room grant with it, and
 // none starts from the Room grant alone. One person holds at most one live
 // canvas share of a canvas.
 
@@ -54,13 +56,15 @@ type Part = { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow };
 // `email` is the address the owner named, also when it found an account.
 export function createCanvasShareInTransaction(
   storage: StorageContext,
-  input: { canvas: Part; room: Part; email: string | null },
+  input: { canvas: Part; room: Part; email: string | null; collections: readonly string[] },
 ): boolean {
   if (!createShareInTransaction(storage, input.canvas)) return false;
   refuseSecondCanvasShare(storage, input.canvas.share.shareId, {
     userId: input.canvas.grant.principalUserId,
     email: input.email,
   });
+  // Before the Room's share, whose creation pauses webhooks into what is now shared.
+  insertSharedCollections(storage, input.canvas.share, input.collections);
   if (!createShareInTransaction(storage, input.room)) return false;
   // One arrival notice for the canvas share, not a second for its Room.
   storage.db
