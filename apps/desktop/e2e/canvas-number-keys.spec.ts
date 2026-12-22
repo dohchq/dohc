@@ -159,7 +159,8 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await opened(3);
     expect(await inGuest(VALUE)).toBe("w");
 
-    // From inside a visual.
+    // From inside a visual, once the live editor has taken over from the read-only copy.
+    await expect(sketch.getByTestId("markdown-editor")).toHaveAttribute("contenteditable", "true");
     await sketch.getByRole("button", { name: "Run preview", exact: true }).click();
     await expect
       .poll(() => inVisual("document.querySelector('input') !== null").catch(() => false))
