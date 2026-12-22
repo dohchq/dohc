@@ -1171,7 +1171,9 @@ fn secret_ciphertext_sha(
     Ok(hex_sha256(&ciphertext))
 }
 
-fn load_projection_secret_key(store: &EngineStore) -> Result<SecretDataKey, RuntimeError> {
+pub(super) fn load_projection_secret_key(
+    store: &EngineStore,
+) -> Result<SecretDataKey, RuntimeError> {
     load_key_file(super::store_folder(store.database_path()))
         .map_err(DomainError::from)?
         .ok_or_else(|| {
@@ -2383,23 +2385,36 @@ fn relay_has_head(
     active: &str,
     change: &dohc_engine_sync::MomentMaterializationChange,
 ) -> Result<bool, RuntimeError> {
-    let sql = match change.content_kind {
-        "secret" => {
-            "SELECT EXISTS(SELECT 1 FROM secret_files \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3)"
-        }
-        "binary" | "text" => {
-            "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN snapshots s \
-             ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
-             AND s.object_id = a.object_id \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3)"
-        }
+    let secret = match change.content_kind {
+        "secret" => true,
+        "binary" | "text" => false,
         _ => return Err(invalid_relay_kind()),
+    };
+    has_head(store, workspace_id, active, &change.path, secret)
+}
+
+/// Whether `version_id` has a head at exactly `path`.
+pub(super) fn has_head(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    secret: bool,
+) -> Result<bool, RuntimeError> {
+    let sql = if secret {
+        "SELECT EXISTS(SELECT 1 FROM secret_files \
+         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3)"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN snapshots s \
+         ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
+         AND s.object_id = a.object_id \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3)"
     };
     Ok(store.read_with(|connection| {
         connection
-            .query_row(sql, params![workspace_id, active, change.path], |row| {
-                row.get(0)
+            .prepare_cached(sql)
+            .and_then(|mut query| {
+                query.query_row(params![workspace_id, version_id, path], |row| row.get(0))
             })
             .map_err(StorageError::corrupt_public)
     })?)

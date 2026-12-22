@@ -34,7 +34,9 @@ use crate::{
     EngineEvents,
 };
 use dohc_engine_collab::LeaseRegistry;
-use dohc_engine_domain::COLLECTION_SCHEMA_FILENAME;
+use dohc_engine_domain::{
+    COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry, MAX_SECRET_FILE_BYTES,
+};
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
     FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
@@ -662,6 +664,12 @@ pub(crate) enum SwitchReconcileError {
     Unavailable,
     Degraded(Vec<String>),
     ApplyFailed,
+    /// The save failed, and this protected file is over the size History
+    /// takes in.
+    TooLarge {
+        path: String,
+        bytes: u64,
+    },
 }
 
 /// How often the driver polls the dirty flag. Cheap when converged (one
@@ -3203,10 +3211,18 @@ pub(crate) async fn reconcile_full_for_switch(
             .map_err(|_| SwitchReconcileError::Unavailable)?;
     let files = FilesActorCloseGuard::new(files);
     let handle = files.handle();
-    let run = handle
+    let mut run = handle
         .reconcile(token.clone())
         .await
         .map_err(|_| SwitchReconcileError::Unavailable);
+    if undo.is_none()
+        && let Ok(ReconcileRun::Completed(plan)) = &mut run
+        && !plan.degraded
+        && let Err(error) = claim_missed_edits(actor, workspace_id, plan).await
+    {
+        eprintln!("engine: missed edits could not be checked: {error}");
+        run = Err(SwitchReconcileError::ApplyFailed);
+    }
     let result = match run {
         Err(error) => Err(error),
         Ok(ReconcileRun::Cancelled) => Err(SwitchReconcileError::Cancelled),
@@ -3224,6 +3240,7 @@ pub(crate) async fn reconcile_full_for_switch(
         }
         Ok(run) => {
             let has_ops = matches!(&run, ReconcileRun::Completed(plan) if !plan.ops.is_empty());
+            let failure = oversized_secret(&run).unwrap_or(SwitchReconcileError::ApplyFailed);
             let context = ApplyRunContext {
                 root,
                 actor,
@@ -3257,7 +3274,7 @@ pub(crate) async fn reconcile_full_for_switch(
                 Err(_) => true,
             };
             if !applied || deferred {
-                Err(SwitchReconcileError::ApplyFailed)
+                Err(failure)
             } else {
                 Ok(manifest_changed)
             }
@@ -3265,6 +3282,70 @@ pub(crate) async fn reconcile_full_for_switch(
     };
     files.close().await;
     result
+}
+
+/// The first protected file in `run` that History cannot take in. Saving its
+/// text always fails, so a failed save names it.
+fn oversized_secret(run: &ReconcileRun) -> Option<SwitchReconcileError> {
+    let ReconcileRun::Completed(plan) = run else {
+        return None;
+    };
+    plan.ops.iter().find_map(|op| match op {
+        CaptureOp::Ingest { path, size, .. }
+            if *size > MAX_SECRET_FILE_BYTES as u64
+                && dohc_engine_files::policy::classify_engine_file_path(path)
+                    == dohc_engine_files::policy::PathClassification::Secret =>
+        {
+            Some(SwitchReconcileError::TooLarge {
+                path: path.clone(),
+                bytes: *size,
+            })
+        }
+        _ => None,
+    })
+}
+
+/// Record an edit capture missed in the version about to be left. The scan
+/// offers a file dohc wrote last as `Added`, which capture leaves alone. One
+/// with bytes the store lacks becomes `Changed`, so capture records it.
+async fn claim_missed_edits(
+    actor: &ActorHandle,
+    workspace_id: &str,
+    plan: &mut ReconcilePlan,
+) -> Result<(), RuntimeError> {
+    let added: Vec<CaptureManifestSeedEntry> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            CaptureOp::Ingest {
+                path,
+                size,
+                sha256,
+                reason: IngestReason::Added,
+                ..
+            } => Some(CaptureManifestSeedEntry {
+                path: path.clone(),
+                size: *size,
+                sha256: sha256.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    let version_id = actor.active_version_id(workspace_id.to_owned()).await?;
+    let missed = actor
+        .capture_missed_edits(workspace_id.to_owned(), version_id, added)
+        .await?;
+    for op in &mut plan.ops {
+        if let CaptureOp::Ingest { path, reason, .. } = op
+            && missed.contains(path)
+        {
+            *reason = IngestReason::Changed;
+        }
+    }
+    Ok(())
 }
 
 /// Cancellation-safe owner for a temporary [`FilesActor`].

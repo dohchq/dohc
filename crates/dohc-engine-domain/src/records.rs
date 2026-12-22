@@ -349,8 +349,9 @@ pub struct CaptureIngest {
     pub request_id: Option<String>,
     /// Whether this write may overwrite a head written by a different origin
     /// (an RPC write, a replication apply). Capture sets it only when it
-    /// observed the disk transition (`IngestReason::Changed`) — a genuine
-    /// user edit is authoritative for file content. On first sight of a path
+    /// observed the disk transition (`IngestReason::Changed`), or a version
+    /// change finds bytes the store lacks — a genuine user edit is
+    /// authoritative for file content. On first sight of a path
     /// (`Added`, e.g. after a fresh/reset manifest) capture cannot tell a
     /// user edit from stale disk bytes, so it must not claim a foreign head
     /// and silently revert that writer.

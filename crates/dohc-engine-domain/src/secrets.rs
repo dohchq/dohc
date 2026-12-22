@@ -167,8 +167,9 @@ pub struct CaptureSecret {
     pub now_ms: i64,
     /// Whether this write may overwrite a tip written by a different origin
     /// (API, replication). Capture sets it only when it observed the disk
-    /// transition; on first sight it must not silently revert another
-    /// writer whose plaintext may never have reached disk. Mirrors
+    /// transition, or when a version change finds text History lacks; on
+    /// first sight it must not silently revert another writer whose
+    /// plaintext may never have reached disk. Mirrors
     /// [`crate::CaptureIngest::claim_foreign_head`].
     pub claim_foreign_head: bool,
 }
@@ -725,9 +726,22 @@ impl<'a> SecretFileStore<'a> {
         path: &str,
         text: &[u8],
     ) -> Result<bool, DomainError> {
+        let sha256 = dohc_engine_storage::hex_sha256(text);
+        self.secret_sha256_recorded(workspace_id, path, text.len(), &sha256)
+    }
+
+    /// [`Self::secret_text_recorded`] for a caller that holds only the text's
+    /// length and SHA-256, as a scan of the folder does.
+    pub fn secret_sha256_recorded(
+        &self,
+        workspace_id: &str,
+        path: &str,
+        byte_length: usize,
+        sha256: &str,
+    ) -> Result<bool, DomainError> {
         validate_identifier(workspace_id, "workspace_id")?;
         let path = validate_secret_path(path)?;
-        if text.len() > aead::MAX_SECRET_FILE_BYTES {
+        if byte_length > aead::MAX_SECRET_FILE_BYTES {
             return Ok(false);
         }
         let key = self.key;
@@ -743,7 +757,7 @@ impl<'a> SecretFileStore<'a> {
                 ))
                 .map_err(DomainError::sql_corrupt)?;
             let mut rows = statement
-                .query(params![workspace_id, path, text.len() as i64])
+                .query(params![workspace_id, path, byte_length as i64])
                 .map_err(DomainError::sql_corrupt)?;
             while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
                 let iv: Option<String> = row.get(0).map_err(DomainError::sql_corrupt)?;
@@ -752,14 +766,14 @@ impl<'a> SecretFileStore<'a> {
                 let (Some(iv), Some(tag), Some(ciphertext)) = (iv, tag, ciphertext) else {
                     continue;
                 };
-                let Ok(sealed) = SealedSecret::from_base64(&iv, &tag, &ciphertext, text.len())
+                let Ok(sealed) = SealedSecret::from_base64(&iv, &tag, &ciphertext, byte_length)
                 else {
                     continue;
                 };
                 let Ok(plaintext) = aead::open(key, workspace_id, &path, &sealed) else {
                     continue;
                 };
-                if plaintext.as_bytes() == text {
+                if dohc_engine_storage::hex_sha256(plaintext.as_bytes()) == sha256 {
                     return Ok(true);
                 }
             }
