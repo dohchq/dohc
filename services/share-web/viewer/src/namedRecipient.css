@@ -15,6 +15,8 @@
 .named-recipient .named-refresh { margin: 20px 8px 0; }
 .named-files-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; }
 .named-sign-in [role="alert"], .named-file-list [role="alert"] { color: var(--viewer-danger); }
+.invitation-account { display: grid; justify-items: start; gap: 10px; margin-top: 20px; border-top: 1px solid var(--viewer-line); padding-top: 16px; }
+.invitation-account p { margin: 0; font-size: 13px; line-height: 1.5; }
 .named-recipient button:disabled { opacity: .55; cursor: default; }
 .named-recipient :is(button, input, a):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
 .named-recipient .named-document { padding: 32px clamp(24px, 5vw, 72px) 48px; }

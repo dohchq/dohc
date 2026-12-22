@@ -161,13 +161,13 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
           <p>This app link is unavailable. Open the link the owner shared with you.</p>
         </main>
       ) : !account ? (
-        <NamedSignIn title="Sign in to open this app" busy={busy} error={error} onSignIn={signIn}>
-          {error === CHECK_FAILED && (
-            <button className="handoff-button secondary" onClick={check}>
-              Try again
-            </button>
-          )}
-        </NamedSignIn>
+        <NamedSignIn
+          title="Sign in to open this app"
+          busy={busy}
+          error={error}
+          onSignIn={signIn}
+          onContinue={check}
+        />
       ) : (
         <main className="download-card" aria-label="Shared app">
           <h2>Open this app</h2>

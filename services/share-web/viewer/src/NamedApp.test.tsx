@@ -72,6 +72,61 @@ function account(
   });
 }
 
+it("keeps the invitation out of account links and rechecks without launching the app", async () => {
+  let signedIn = false;
+  const fetch = account(
+    () => signedIn,
+    (path) => {
+      throw Error(path);
+    },
+  );
+  vi.stubGlobal("fetch", fetch);
+  await render();
+  for (const path of ["/account/sign-in", "/account/forgot-password"]) {
+    const link = container.querySelector<HTMLAnchorElement>(`a[href="${path}"]`);
+    expect(link?.target).toBe("_blank");
+    expect(link?.relList.contains("noopener")).toBe(true);
+    expect(link?.relList.contains("noreferrer")).toBe(true);
+  }
+  await click("Continue");
+  expect(container.querySelector('[role="status"]')?.textContent).toContain("this browser");
+  signedIn = true;
+  await click("Continue");
+  expect(button("Open app")?.disabled).toBe(false);
+  expect(container.textContent).toContain("Trip planner");
+  expect(submitted).toHaveLength(0);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/account/session",
+    "/api/account/session",
+    "/api/account/session",
+    "/api/apps/summary",
+  ]);
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual(target);
+});
+
+it("keeps password recovery in a separate tab when account setup is required", async () => {
+  const response = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    account(
+      () => false,
+      () => response.promise,
+    ),
+  );
+  await render();
+  await fillSignIn();
+  await act(async () => button("Sign in")!.click());
+  expect(button("Continue")?.disabled).toBe(true);
+  await act(async () =>
+    response.resolve(jsonResponse({ ok: false, code: "EMAIL_NOT_VERIFIED" }, 403)),
+  );
+  await settle(ready);
+  const reset = container.querySelector<HTMLAnchorElement>('[role="alert"] a');
+  expect(reset?.getAttribute("href")).toBe("/account/forgot-password");
+  expect(reset?.target).toBe("_blank");
+  expect(reset?.relList.contains("noreferrer")).toBe(true);
+});
+
 it("signs in, launches with only the workspace and publication ids, and submits the handoff to the approved origin", async () => {
   let signedIn = false;
   const fetch = account(

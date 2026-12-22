@@ -146,6 +146,22 @@ async function opened() {
   await settle(() => text().includes("Second") && follows.some((follow) => !follow.signal.aborted));
 }
 
+it("opens the original channel only when the invitee continues after signing in elsewhere", async () => {
+  server({ signedIn: false });
+  await render("original-grant");
+  await settle(() => button("Sign in")?.disabled === false);
+  const fetch = server();
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  await click("Continue");
+  await opened();
+  expect(container.querySelector("h1")?.textContent).toBe("original-grant");
+  expect(posts).toEqual([]);
+});
+
 it("signs in with the shared form, reads the channel oldest first, and posts as the signed-in account", async () => {
   server({ signedIn: false, channelName: "Trip to Lisbon" });
   await render();

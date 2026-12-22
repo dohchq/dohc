@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Icon } from "./icons";
 import { AccountSetupRequiredError } from "./namedRecipient";
 
@@ -15,11 +15,12 @@ export function NamedSignIn(props: {
   busy: boolean;
   error: string | null;
   onSignIn(credentials: { email: string; password: string }): void;
-  children?: ReactNode;
+  onContinue(): void;
 }) {
   const emailId = useId();
   const passwordId = useId();
   const [showPassword, setShowPassword] = useState(false);
+  const [checked, setChecked] = useState(false);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -31,6 +32,7 @@ export function NamedSignIn(props: {
       passwordInput.value = "";
     }
     setShowPassword(false);
+    setChecked(false);
     props.onSignIn({ email, password });
   };
   return (
@@ -73,7 +75,9 @@ export function NamedSignIn(props: {
         </button>
       </form>
       <p className="named-sign-in-links">
-        <a href="/account/forgot-password">Forgot your password?</a>
+        <a href="/account/forgot-password" target="_blank" rel="noopener noreferrer">
+          Forgot your password?
+        </a>
       </p>
       {props.busy && <p role="status">Checking your account…</p>}
       {props.error && (
@@ -81,14 +85,41 @@ export function NamedSignIn(props: {
           {props.error === ACCOUNT_SETUP_HELP ? (
             <>
               {ACCOUNT_SETUP_REQUIRED} Use{" "}
-              <a href="/account/forgot-password">Forgot your password?</a> to get a link.
+              <a href="/account/forgot-password" target="_blank" rel="noopener noreferrer">
+                Forgot your password?
+              </a>{" "}
+              to get a link.
             </>
           ) : (
             props.error
           )}
         </p>
       )}
-      {props.children}
+      <div className="invitation-account">
+        <p>
+          Or{" "}
+          <a href="/account/sign-in" target="_blank" rel="noopener noreferrer">
+            open the account sign-in page
+          </a>{" "}
+          in a new tab. After signing in, return here and choose Continue.
+        </p>
+        <button
+          type="button"
+          className="handoff-button secondary"
+          disabled={props.busy}
+          onClick={() => {
+            setChecked(true);
+            props.onContinue();
+          }}
+        >
+          Continue
+        </button>
+        {checked && !props.busy && !props.error && (
+          <p role="status">
+            You’re still signed out in this browser. Finish signing in here, then try again.
+          </p>
+        )}
+      </div>
     </main>
   );
 }
