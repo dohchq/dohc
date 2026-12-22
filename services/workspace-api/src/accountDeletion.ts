@@ -11,6 +11,7 @@ import {
   type AccountDeletionPreview,
   type AccountDeletionScope,
 } from "@dohc/workspace-auth/accountDeletion";
+import { AccountChangeUnconfirmed } from "@dohc/workspace-auth/accountStore";
 
 export function createAccountDeletion(options: {
   pool: Pool;
@@ -157,6 +158,13 @@ export function createAccountDeletion(options: {
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK");
+        // The deletion may be recorded, so it can still run.
+        if (error instanceof AccountChangeUnconfirmed)
+          throw new APIError("SERVICE_UNAVAILABLE", {
+            code: "DELETION_UNCONFIRMED",
+            message:
+              "The server could not confirm the deletion. Your account may still be deleted. Sign in again later to check.",
+          });
         throw error;
       } finally {
         client.release();

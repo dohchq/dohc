@@ -529,11 +529,22 @@ test(
     const { db, api, serve, credentials, owner, removed, copy, revoke, waiting } =
       await synchronousAccounts(t);
     const leaving = await api((host) => signIn(host, credentials));
-    const interrupt = async (pending, pattern) => {
-      const answer = pending.then((response) => response.status);
-      const backend = await waiting(pattern);
-      await db.query("postgres", "select pg_cancel_backend($1)", [backend]);
-      return answer;
+    // The services must receive the warning even where the database hides warnings.
+    await db.admin("alter database current_accounts set client_min_messages = error");
+    const interrupt = async (send, pattern) => {
+      const start = Date.now();
+      const answer = send().then((response) => {
+        // The account pool gives up on a statement after five seconds, which is not this refusal.
+        assert.ok(Date.now() - start < 5000, "the answer came from a statement timeout");
+        return response;
+      });
+      const [response] = await Promise.all([
+        answer,
+        waiting(pattern).then((backend) =>
+          db.query("postgres", "select pg_cancel_backend($1)", [backend]),
+        ),
+      ]);
+      return response;
     };
     const post = (url, headers, data) =>
       fetch(url, {
@@ -544,19 +555,22 @@ test(
       });
     await copy.detach();
     await serve(async (host) => {
-      assert.equal(await interrupt(revoke(host), 'delete from "session"%'), 500);
+      const revoked = await interrupt(() => revoke(host), 'delete from "session"%');
+      assert.equal(revoked.status, 500);
     });
     await api(async (host) => {
       const auth = host + "/api/auth";
-      assert.equal(
-        await interrupt(post(auth + "/sign-out", leaving.headers, {}), 'delete from "session"%'),
-        503,
+      const signedOut = await interrupt(
+        () => post(auth + "/sign-out", leaving.headers, {}),
+        'delete from "session"%',
       );
+      assert.equal(signedOut.status, 503);
       const signedIn = await interrupt(
-        post(auth + "/sign-in/email", {}, credentials),
+        () => post(auth + "/sign-in/email", {}, credentials),
         '%into "session"%',
       );
-      assert.ok(signedIn >= 500, "sign-in answered " + signedIn);
+      assert.ok(signedIn.status >= 500, "sign-in answered " + signedIn.status);
+      assert.equal(signedIn.headers.get("set-cookie"), null);
     });
     // Each refusal is an unknown outcome: this database made the change and the copy did not.
     const ended = [removed.session, leaving.session];

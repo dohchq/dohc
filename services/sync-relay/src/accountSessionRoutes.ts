@@ -47,7 +47,7 @@ export function createAccountSessionRoutes(options: {
   feedWaits: Pick<AccountFeedWaits, "wakeAccount">;
   nowMs: () => number;
   sockets: Pick<OwnerLiveSockets, "stopSession">;
-  /** Runs once a session is revoked. */
+  /** Runs once a session is revoked, or may have been. */
   revoked?(userId: string, sessionId: string): void;
 }) {
   const { storage, sessions } = options;
@@ -79,6 +79,7 @@ export function createAccountSessionRoutes(options: {
           // Its live connections end too. They come back only if the session is still there.
           options.sockets.stopSession(caller.userId, route.sessionId);
           options.feedWaits.wakeAccount(caller.userId);
+          options.revoked?.(caller.userId, route.sessionId);
           throw error;
         });
       if (revokedExpiresAtMs === null) {

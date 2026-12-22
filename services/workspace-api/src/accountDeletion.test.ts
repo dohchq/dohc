@@ -8,6 +8,7 @@ import {
   accountDeletionPreviewKey,
   mintDeletionPreviewToken,
 } from "@dohc/workspace-auth/accountDeletion";
+import { AccountChangeUnconfirmed } from "@dohc/workspace-auth/accountStore";
 import { createAccountDeletion } from "./accountDeletion";
 const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const probe = new Client({ connectionString, connectionTimeoutMillis: 2000 });
@@ -23,6 +24,38 @@ try {
 const secret = "account-deletion-test-secret-at-least-thirty-two-bytes",
   baseURL = "http://localhost:1786",
   password = "account-deletion-password";
+it("says a deletion Postgres could not confirm may still happen", async () => {
+  const user = { id: "ana", email: "ana@dohc.test" };
+  const client = {
+    query: async (sql: string) => {
+      if (sql === "COMMIT") throw new AccountChangeUnconfirmed();
+      return { rows: sql.startsWith("SELECT email") ? [{ email: user.email }] : [] };
+    },
+    release: () => undefined,
+  };
+  const operations: string[] = [];
+  const deletion = createAccountDeletion({
+    pool: { connect: async () => client } as unknown as Pool,
+    secret,
+    serverOrigin: baseURL,
+    relayUrl: "http://relay.test",
+    fetch: async (_url, init) => {
+      operations.push((JSON.parse(String(init?.body)) as { operation: string }).operation);
+      return Response.json({
+        workspaceIds: [],
+        workspaceCount: 0,
+        ownedShareCount: 0,
+        heldGrantCount: 0,
+        storedBytes: 0,
+      });
+    },
+  });
+  const { previewToken } = await deletion.preview(user);
+  await expect(
+    deletion.delete(user, String(previewToken), async () => undefined),
+  ).rejects.toMatchObject({ statusCode: 503, body: { code: "DELETION_UNCONFIRMED" } });
+  expect(operations).not.toContain("purge");
+});
 describe.skipIf(!available)("account deletion against Postgres", () => {
   const schema = "account_deletion_" + randomUUID().replaceAll("-", "");
   let pool: Pool,

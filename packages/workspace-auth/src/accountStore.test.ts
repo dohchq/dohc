@@ -126,6 +126,16 @@ describe("a commit Postgres stopped replicating", () => {
     }
   });
 
+  it("asks for warnings before anything else, in case the database hides them", async () => {
+    const statements: string[] = [];
+    const pool = await postgres((sql) => {
+      statements.push(sql);
+      return null;
+    });
+    await pool.query("select 1");
+    expect(statements[0]).toBe("SET client_min_messages = warning");
+  });
+
   it("leaves other warnings alone", async () => {
     const pool = await postgres(() => ORDINARY);
     await expect(pool.query("delete from t where id = $1", [1])).resolves.toMatchObject({
