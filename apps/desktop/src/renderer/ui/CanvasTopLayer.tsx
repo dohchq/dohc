@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { PortalOverlays } from "../Overlay";
+import { MODAL_CLASS, PortalOverlays } from "../Overlay";
 import { onOverlayClose, onOverlayOpen } from "../overlayStack";
 
 /**
@@ -16,6 +16,17 @@ import { onOverlayClose, onOverlayOpen } from "../overlayStack";
  * the whole window.
  */
 export const CanvasVisible = createContext(true);
+
+/**
+ * Whether a dialog that `box` is not in is open. Every editor on a canvas asks
+ * at once, so this reads the browser's live list, which is searched once and
+ * never out of date. A diagram in a note can use any class, so the attribute
+ * decides what is a dialog.
+ */
+const underDialog = (box: Element): boolean =>
+  [...document.getElementsByClassName(MODAL_CLASS)].some(
+    (modal) => modal.hasAttribute("data-dohc-modal") && !modal.contains(box),
+  );
 
 /**
  * Holds popovers that place themselves with `position: fixed` in window
@@ -36,10 +47,7 @@ export function CanvasTopLayer(props: { children: ReactNode }) {
     const box = layer.current;
     if (!onCanvas || !box) return;
     const place = () => {
-      const cover =
-        !visible ||
-        box.closest("[hidden], [inert]") !== null ||
-        [...document.querySelectorAll("[data-dohc-modal]")].some((modal) => !modal.contains(box));
+      const cover = !visible || box.closest("[hidden], [inert]") !== null || underDialog(box);
       box.togglePopover?.(!cover);
       setCovered(cover);
     };
