@@ -20,13 +20,19 @@ export const EASE = {
 export const HOVER_INTENT_MS = 180;
 export const ACK_MS = 1500;
 
-export function animate(el: Element, keyframes: Keyframe[], token: keyof typeof MOTION) {
+export function animate(
+  el: Element,
+  keyframes: Keyframe[],
+  token: keyof typeof MOTION,
+  options?: Pick<KeyframeAnimationOptions, "composite" | "fill">,
+) {
   if (prefersReducedMotion() || typeof el.animate !== "function") return null;
   const exit = token === "exit";
   return el.animate(keyframes, {
     duration: MOTION[token],
     easing: exit ? EASE.exit : EASE.settle,
     fill: exit ? "forwards" : "none",
+    ...options,
   });
 }
 

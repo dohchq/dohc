@@ -19,10 +19,21 @@ import {
 } from "react";
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
+import { animate } from "../reducedMotion";
 import { PortalOverlays } from "../Overlay";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
-import { adjust, edges, fitCamera, viewport, world, zoomAt, type Edge } from "./stageGeometry";
+import {
+  adjust,
+  edges,
+  fitCamera,
+  snapTo,
+  viewport,
+  world,
+  zoomAt,
+  type Edge,
+  type Guide,
+} from "./stageGeometry";
 import type { Bounds, Camera, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
@@ -86,18 +97,36 @@ interface Gesture {
   placement?: Placement;
   edge?: Edge;
   tab?: HTMLElement;
+  // The pointer's last place, and whether the key that turns snapping off is held.
+  at: Point;
+  free?: boolean;
 }
+
+// Moving farther than this is a drag, not a click.
+const CLICK_PX = 4;
+const SNAP_PX = 8;
+const LIFT = 0.015;
 
 function client(event: { clientX: number; clientY: number }): Point {
   return { x: event.clientX, y: event.clientY };
 }
 
-function preview(g: Gesture, point: Point) {
+// Command turns snapping off on macOS, where Control and a click open a menu.
+function snapsFreely(event: { ctrlKey: boolean; metaKey: boolean }) {
+  return window.dohcDesktop?.platform === "darwin" ? event.metaKey : event.ctrlKey;
+}
+
+function preview(g: Gesture, point: Point, neighbors?: readonly Bounds[]) {
   const dx = point.x - g.start.x;
   const dy = point.y - g.start.y;
   const { camera: c, placement: p } = g;
   if (!p) return { camera: { ...c, x: c.x + dx, y: c.y + dy } };
-  return { id: p.id, bounds: adjust(p.bounds, g.edge, dx / c.zoom, dy / c.zoom) };
+  const x = dx / c.zoom;
+  const y = dy / c.zoom;
+  const next = neighbors
+    ? snapTo(p.bounds, g.edge, x, y, neighbors, SNAP_PX / c.zoom)
+    : { bounds: adjust(p.bounds, g.edge, x, y), guides: [] };
+  return { id: p.id, bounds: next.bounds, guides: next.guides };
 }
 
 // Wheel events less than this far apart are one gesture: one swipe, with its
@@ -189,6 +218,8 @@ function CanvasStageInner(props: Props) {
   const notifyCardDraft = useCallback(() => {
     for (const listener of draftCardListeners.current) listener();
   }, []);
+  const guideElements = useRef<Record<Guide["axis"], HTMLElement | null>>({ x: null, y: null });
+  const lifted = useRef<{ element: HTMLElement; motion: Animation } | null>(null);
   const lastHandle = useRef<string | null>(null);
   const cardElements = useRef(new Map<string, HTMLElement>());
   const [hand, setHand] = useState(false);
@@ -374,7 +405,66 @@ function CanvasStageInner(props: Props) {
     );
   }
 
+  // The widgets on screen, which a drag can line up with. A click, the modifier
+  // and a canvas tab leave the widget exactly where the pointer puts it.
+  function neighbors(g: Gesture, tab?: HTMLElement) {
+    if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return;
+    const { width, height } = rect();
+    const from = world(g.camera, { x: 0, y: 0 });
+    const to = world(g.camera, { x: width, y: height });
+    return placements
+      .filter(
+        ({ id, bounds: b }) =>
+          id !== g.placement!.id &&
+          b.x < to.x &&
+          b.y < to.y &&
+          b.x + b.width > from.x &&
+          b.y + b.height > from.y,
+      )
+      .map((p) => p.bounds);
+  }
+
+  function showGuides(camera: Camera, guides: readonly Guide[]) {
+    for (const axis of ["x", "y"] as const) {
+      const line = guideElements.current[axis];
+      if (!line) continue;
+      const guide = guides.find((item) => item.axis === axis);
+      line.hidden = !guide;
+      if (!guide) continue;
+      const at = Math.round(guide.at * camera.zoom + camera[axis]);
+      const from = guide.from * camera.zoom + camera[axis === "x" ? "y" : "x"];
+      const length = (guide.to - guide.from) * camera.zoom;
+      line.style.transform =
+        axis === "x"
+          ? `translate(${at}px, ${from}px) scaleY(${length})`
+          : `translate(${from}px, ${at}px) scaleX(${length})`;
+    }
+  }
+
+  // The scale adds to the inline translate, so every pointer move still writes
+  // only where the widget is. Dropping starts from the scale on screen.
+  function lift(element: HTMLElement | null) {
+    const before = lifted.current;
+    if (before?.element === element) return;
+    if (before) {
+      const progress = before.motion.effect?.getComputedTiming().progress ?? 0;
+      before.motion.cancel();
+      lifted.current = null;
+      scale(before.element, 1 + LIFT * progress, 1);
+    }
+    const motion = element && scale(element, 1, 1 + LIFT);
+    if (motion) lifted.current = { element, motion };
+  }
+  function scale(element: HTMLElement, from: number, to: number) {
+    const frames = [{ transform: `scale(${from})` }, { transform: `scale(${to})` }];
+    return animate(element, frames, "quick", {
+      composite: "add",
+      fill: to === 1 ? "none" : "forwards",
+    });
+  }
+
   function applyPreview(g: Gesture, point: Point) {
+    g.at = point;
     const tab = tabAt(g, point);
     if (g.tab !== tab) {
       g.tab?.removeAttribute("data-cv-reuse");
@@ -387,7 +477,7 @@ function CanvasStageInner(props: Props) {
         tab?.setAttribute("data-cv-reuse", "");
     }
     // A tab adds another placement. Show where the original will stay.
-    const next = preview(g, tab ? g.start : point);
+    const next = preview(g, tab ? g.start : point, neighbors(g, tab));
     if (next.camera) {
       draftCamera.current = next.camera;
       markMoving();
@@ -395,6 +485,8 @@ function CanvasStageInner(props: Props) {
     } else if (next.id && next.bounds) {
       draftCard.current = { id: next.id, bounds: next.bounds };
       applyCardStyle(next.id, next.bounds);
+      showGuides(g.camera, next.guides);
+      if (!g.edge && travel.current > CLICK_PX) lift(cardElements.current.get(next.id) ?? null);
       notifyCardDraft();
     }
   }
@@ -420,6 +512,8 @@ function CanvasStageInner(props: Props) {
     const g = gesture.current;
     if (!g) return;
     gesture.current = null;
+    showGuides(g.camera, []);
+    lift(null);
     g.tab?.removeAttribute("data-cv-reuse");
     if (g.pointerId !== undefined && g.handle?.hasPointerCapture?.(g.pointerId))
       g.handle.releasePointerCapture(g.pointerId);
@@ -445,7 +539,7 @@ function CanvasStageInner(props: Props) {
       props.onReuse?.(g.placement.id, tab);
       return;
     }
-    const next = preview(g, at);
+    const next = preview(g, at, neighbors(g));
     if (next.camera) {
       if (at.x !== g.start.x || at.y !== g.start.y) change(next.camera);
       else if (hadPanDraft) paint(live.current);
@@ -497,6 +591,7 @@ function CanvasStageInner(props: Props) {
     const handle = pan ? event.currentTarget : (grip ?? card!);
     begin({
       start: client(event),
+      at: client(event),
       camera: live.current,
       pointerId: event.pointerId,
       handle,
@@ -510,7 +605,12 @@ function CanvasStageInner(props: Props) {
   function track(event: PointerEvent<HTMLDivElement>) {
     const g = gesture.current;
     if (!g || (g.pointerId !== undefined && event.pointerId !== g.pointerId)) return;
-    if (event.type === "pointerup") finish(client(event));
+    const pt = client(event);
+    if (event.type === "pointerup" || event.type === "pointermove") {
+      g.free = snapsFreely(event);
+      travel.current = Math.max(travel.current, Math.hypot(pt.x - g.start.x, pt.y - g.start.y));
+    }
+    if (event.type === "pointerup") finish(pt);
     else if (event.type !== "pointermove") finish();
     else {
       if (g.viewId && !(event.buttons & 4)) return finish();
@@ -519,8 +619,6 @@ function CanvasStageInner(props: Props) {
         g.handle = event.currentTarget;
         g.pointerId = event.pointerId;
       }
-      const pt = client(event);
-      travel.current = Math.max(travel.current, Math.hypot(pt.x - g.start.x, pt.y - g.start.y));
       applyPreview(g, pt);
     }
   }
@@ -578,7 +676,7 @@ function CanvasStageInner(props: Props) {
       if (!g && phase === "zoom") zoomWheel(event.delta, event);
       if (!g && phase === "start") {
         stage.current?.focus({ preventScroll: true });
-        begin({ start: event, camera: live.current, viewId });
+        begin({ start: event, at: event, camera: live.current, viewId });
       }
       if (g?.viewId === viewId && phase === "move") applyPreview(g, event);
       if (g?.viewId === viewId && phase === "end") finish(event);
@@ -613,6 +711,11 @@ function CanvasStageInner(props: Props) {
   });
 
   const shortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const g = gesture.current;
+    if (g?.placement && g.free !== undefined && g.free !== snapsFreely(event)) {
+      g.free = !g.free;
+      applyPreview(g, g.at);
+    }
     if (event.type === "keyup") {
       if (event.code === "Space") setHand(false);
       return;
@@ -794,7 +897,7 @@ function CanvasStageInner(props: Props) {
         if (
           event.button !== 0 ||
           event.defaultPrevented ||
-          travel.current > 4 ||
+          travel.current > CLICK_PX ||
           !onPaper(event.target)
         )
           return;
@@ -920,7 +1023,8 @@ function CanvasStageInner(props: Props) {
                     }
                     onDoubleClick={() => {
                       // Without moving, a grip press starts no gesture, so travel is the last pan's.
-                      if (expanded || !props.onMove || travel.current <= 4) props.onExpand(p.id);
+                      if (expanded || !props.onMove || travel.current <= CLICK_PX)
+                        props.onExpand(p.id);
                     }}
                   >
                     <div className="cv-title" id={`cv-title-${p.id}`}>
@@ -956,6 +1060,19 @@ function CanvasStageInner(props: Props) {
           getDraft={getCardDraft}
         />
       )}
+      {props.onMove &&
+        (["x", "y"] as const).map((axis) => (
+          <div
+            key={axis}
+            ref={(el) => {
+              guideElements.current[axis] = el;
+            }}
+            className="cv-guide"
+            data-cv-guide={axis}
+            aria-hidden
+            hidden
+          />
+        ))}
       {drop && (
         <div className="cv-drop" style={{ left: drop.x, top: drop.y }}>
           <span
