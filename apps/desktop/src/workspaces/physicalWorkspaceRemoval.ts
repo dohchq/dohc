@@ -99,9 +99,11 @@ export function createWorkspaceForget<
     if (!workspace) throw new Error("This workspace is not open. Open it again.");
     // Its record needs the folder. Without one, a copy on a drive that comes
     // back would open as a workspace that knows nothing of the open share. The
-    // row's own `ended` can be out of date, so the server has to say it.
-    const view = workspace.shareView;
-    if (view && view.detached !== true) {
+    // row's own `ended` can be out of date, so the server has to say it, after
+    // the person answered: the share can open again while they decide.
+    const confirmEnded = async () => {
+      const view = dependencies.findWorkspace(workspaceId)?.shareView;
+      if (!view || view.detached === "moved") return;
       const standing =
         view.ended === true ? await dependencies.shareStanding(workspaceId, view) : "open";
       if (standing !== "removed")
@@ -110,21 +112,25 @@ export function createWorkspaceForget<
             ? "dohc can't find this copy's folder. Put it back or connect its drive, then try again."
             : "dohc can't find this copy's folder or confirm that its share ended. Connect its drive, or connect to its server with the account that opened it, then try again.",
         );
-    }
-    return dependencies.removePhysicalWorkspace({
-      workspaceId,
-      registeredRootPath: workspace.rootPath,
-      assertMissing: () => {
-        if (bindingOf(workspaceId))
-          throw new Error("This workspace changed while this ran. Try again.");
+    };
+    return dependencies.removePhysicalWorkspace(
+      {
+        workspaceId,
+        registeredRootPath: workspace.rootPath,
+        assertMissing: () => {
+          if (bindingOf(workspaceId))
+            throw new Error("This workspace changed while this ran. Try again.");
+        },
       },
-    });
+      undefined,
+      confirmEnded,
+    );
   }
 
   return async function forgetWorkspace(workspaceId: string): Promise<void> {
     // The person agreed to delete these when they moved or kept the copy. Only
     // this row still names them, so it stays until they are gone.
-    if (dependencies.findWorkspace(workspaceId)?.shareView?.detached)
+    if (dependencies.findWorkspace(workspaceId)?.shareView?.detached === "moved")
       await dependencies.removeSecrets(workspaceId);
     const binding = bindingOf(workspaceId);
     // A forgotten share view's folder opens as that share again. Its record
@@ -134,7 +140,7 @@ export function createWorkspaceForget<
     const rememberShareView = async () => {
       const shareView = dependencies.findWorkspace(workspaceId)?.shareView;
       // A copy that left keeps the record its action chose: none for kept files.
-      if (!shareView || shareView.detached) return;
+      if (!shareView || shareView.detached === "moved") return;
       await dependencies.forgottenShareViews.remember(
         { workspaceId, rootPath: binding!.canonicalRootPath },
         shareView,

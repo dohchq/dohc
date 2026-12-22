@@ -234,9 +234,10 @@ export interface ShareViewIdentity {
   grantedSelector: ShareViewSelector;
   editingNotReady?: true;
   ended?: boolean;
-  // The person moved this ended copy to the trash or kept its files. Its row
-  // stays only while what follows the move fails, and it never resumes.
-  detached?: true;
+  // The person moved this ended copy to the trash or kept its files, so it
+  // never resumes. "moving" is set before the files move, and dohc clears it
+  // when they didn't. "moved" stays only while the cleanup after them fails.
+  detached?: "moving" | "moved";
   // Opened from a share link, as the relay last said. Its holder builds no Personal apps
   // until the owner names them.
   fromLink?: boolean;

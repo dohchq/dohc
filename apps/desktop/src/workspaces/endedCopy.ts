@@ -218,7 +218,7 @@ export function createEndedCopies(dependencies: {
             step = "moving";
             // Marked first, so nothing that fails after the move leaves a row
             // the share could come back to.
-            await dependencies.setShareView(workspaceId, { ...view, detached: true });
+            await dependencies.setShareView(workspaceId, { ...view, detached: "moving" });
             try {
               await move({ workspaceId, rootPath }, nativeRoot, view);
             } catch (error) {
@@ -226,6 +226,7 @@ export function createEndedCopies(dependencies: {
               throw error;
             }
             step = "moved";
+            await dependencies.setShareView(workspaceId, { ...view, detached: "moved" });
             // While the row is there, Remove from list can try this again.
             await dependencies.removeSecrets(workspaceId);
           },
@@ -253,6 +254,21 @@ export function createEndedCopies(dependencies: {
   }
 
   return {
+    /** Undoes the mark of a move that dohc stopped before the files left. */
+    async restoreInterrupted(): Promise<void> {
+      for (const { workspaceId, rootPath } of dependencies.listWorkspaces()) {
+        const interrupted = () =>
+          dependencies.findWorkspace(workspaceId)?.shareView?.detached === "moving";
+        if (!interrupted()) continue;
+        await exclusive(workspaceId, async () => {
+          const whole = await dependencies
+            .folderIdentity({ workspaceId, rootPath })
+            .catch(() => null);
+          if (whole !== null && interrupted()) await reattach(workspaceId);
+        });
+      }
+    },
+
     /** Lets Remove from list wait its turn, so one copy never leaves twice at once. */
     async removeFromList(workspaceId: string, forget: () => Promise<void>): Promise<void> {
       const refused = await exclusive(workspaceId, forget);

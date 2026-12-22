@@ -153,7 +153,7 @@ export function reconcileRecipientShares(
   if (view) {
     if (shareViewMatches(view, credentials)) {
       spokenFor.add(view.shareId);
-      if (view.ended === true && view.detached !== true && active(view.shareId))
+      if (view.ended === true && !view.detached && active(view.shareId))
         nextView = withoutEnded(view);
     } else {
       heldElsewhere.add(view.shareId);
@@ -228,7 +228,7 @@ export function reconcileRecipientShares(
 export function recipientShareNeedsRecheck(entry: Readonly<RegistryEntry>): boolean {
   const view = shareView(entry);
   return (
-    (view?.ended === true && view.detached !== true) ||
+    (view?.ended === true && !view.detached) ||
     mounts(entry).some((mount) => mount.ended === true) ||
     channels(entry).some((channel) => channel.ended === true && channel.left !== true)
   );

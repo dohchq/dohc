@@ -241,7 +241,7 @@ describe("reconcileRecipientShares", () => {
         genericChatWritable: false,
         grantedSelector: selector,
         ended: true,
-        detached: true,
+        detached: "moved",
         relayUrl: credentials.relayUrl!,
       },
     });

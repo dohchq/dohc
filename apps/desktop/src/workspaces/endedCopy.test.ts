@@ -274,6 +274,20 @@ it("keeps the copy and drops its new record when the trash refuses it", async ()
   expect(await h.copies.trash(await h.token())).toMatchObject({ ok: true });
 });
 
+it("undoes the mark of a move that never happened, and only that one", async () => {
+  const h = harness({ shareView: { ...view, detached: "moving" } });
+  h.world.identity = null;
+  await h.copies.restoreInterrupted();
+  expect(h.world.rows[0]!.shareView).toMatchObject({ detached: "moving" });
+  h.world.identity = "folder-1";
+  await h.copies.restoreInterrupted();
+  expect(h.world.rows[0]!.shareView).toEqual(view);
+
+  const left = harness({ shareView: { ...view, detached: "moved" } });
+  await left.copies.restoreInterrupted();
+  expect(left.world.rows[0]!.shareView).toMatchObject({ detached: "moved" });
+});
+
 it("says the files moved when only the row or the secrets stayed", async () => {
   const h = harness();
   h.removeWorkspace.mockImplementationOnce(() => {
@@ -292,7 +306,7 @@ it("says the files moved when only the row or the secrets stayed", async () => {
     ok: true,
     warning: expect.stringContaining("secrets"),
   });
-  expect(other.world.rows[0]!.shareView).toMatchObject({ ended: true, detached: true });
+  expect(other.world.rows[0]!.shareView).toMatchObject({ ended: true, detached: "moved" });
   expect(other.removed).not.toHaveBeenCalled();
 });
 

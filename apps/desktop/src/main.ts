@@ -10343,6 +10343,11 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         powerMonitor.on("resume", () => activity.reconnectCloudSyncs("all"));
         powerMonitor.on("resume", finalizeOpenWorkSummaries);
         powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
+        void endedCopies
+          .restoreInterrupted()
+          .catch((error: unknown) =>
+            console.warn("[desktop] Could not check interrupted moves of ended copies:", error),
+          );
         for (const workspace of listWorkspaces()) {
           if (workspace.remote === undefined && workspace.shareView === undefined) continue;
           if (overlapsStateFolder(workspace.rootPath, stateDir())) continue;
