@@ -4,7 +4,14 @@ import { syncFailureWords } from "../../workspaces/syncFailureWords";
 
 type SyncFailure = NonNullable<SyncStatusResult["syncFailure"]>;
 
-type SyncFailureNotice = { title?: string; message: string; detail: string; toast: boolean };
+type SyncFailureNotice = {
+  title?: string;
+  message: string;
+  detail: string;
+  toast: boolean;
+  // Trying again can't make room, so the row opens the account's usage.
+  opensSettings?: boolean;
+};
 
 const COPY_FAILURE = "OutsideWriteCopyError: ";
 // Windows: the engine refuses to replace a file whose own permissions it
@@ -18,7 +25,7 @@ const PERMISSIONS_NOT_KEPT = /^Error: Could not update (.+) on disk: permissions
 export function syncFailureNotice(
   failure: SyncFailure,
   limitWords: string | null = null,
-): { title?: string; message: string } {
+): Pick<SyncFailureNotice, "title" | "message" | "opensSettings"> {
   if (failure.cause === "claim-refused") return { message: failure.detail };
   const unreadPermissions = PERMISSIONS_NOT_KEPT.exec(failure.detail)?.[1];
   if (unreadPermissions) {
@@ -38,6 +45,7 @@ export function syncFailureNotice(
     return {
       title: "Server limit reached",
       message: limitWords ? `${limitWords} ${words.message}` : words.message,
+      opensSettings: true,
     };
   return words.code === "conflict-wait-limit"
     ? { title: "dohc could not sync this workspace", message: words.message }
@@ -59,7 +67,10 @@ function failedPassKey(failure: SyncFailure, limitWords: string | null): string 
 // What one failure has already shown, per workspace. Module state, because
 // the shell remounts on every workspace switch and a dismissed failure must
 // not come back when the person returns.
-const shownFailures = new Map<string, { sinceMs: number; toasted: boolean; dismissed: boolean }>();
+const shownFailures = new Map<
+  string,
+  { sinceMs: number; toasted: boolean; dismissed: boolean; limit: boolean }
+>();
 
 export function forgetSyncFailureNoticesForTests(): void {
   shownFailures.clear();
@@ -136,8 +147,14 @@ export function useSyncFailureNotice(input: {
         if (shown?.sinceMs === next.sinceMs) {
           shown.toasted = true;
           shown.dismissed = false;
+          shown.limit ||= next.cause === "limit-reached";
         } else {
-          shownFailures.set(askedFor, { sinceMs: next.sinceMs, toasted: true, dismissed: false });
+          shownFailures.set(askedFor, {
+            sinceMs: next.sinceMs,
+            toasted: true,
+            dismissed: false,
+            limit: next.cause === "limit-reached",
+          });
         }
         file({ ...syncFailureNotice(next, words), detail: next.detail, toast: true }, key);
       },
@@ -190,8 +207,10 @@ export function useSyncFailureNotice(input: {
       }
     }
     let shown = shownFailures.get(workspaceId);
-    if (shown?.sinceMs !== current.sinceMs) {
-      shown = { sinceMs: current.sinceMs, toasted: false, dismissed: false };
+    // An outage that ends at a limit is news, even to someone who dismissed the outage.
+    const limit = current.cause === "limit-reached";
+    if (shown?.sinceMs !== current.sinceMs || (limit && !shown.limit)) {
+      shown = { sinceMs: current.sinceMs, toasted: false, dismissed: false, limit };
       shownFailures.set(workspaceId, shown);
     }
     if (shown.dismissed) return;

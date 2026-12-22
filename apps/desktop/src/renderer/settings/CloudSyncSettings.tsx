@@ -585,7 +585,10 @@ export function CloudSyncSettings(props: {
       {status.connected ? (
         <CloudUsageRow
           sessionKey={
-            status.sessionKey ? `${status.sessionKey}|${sync.workspaceSynced ? "1" : "0"}` : null
+            // Read again once this home is on the server, when the figures count it.
+            status.sessionKey
+              ? `${status.sessionKey}|${sync.workspaceSynced}|${!!props.cloud.syncStatus?.lastSyncedAtMs}`
+              : null
           }
         />
       ) : null}

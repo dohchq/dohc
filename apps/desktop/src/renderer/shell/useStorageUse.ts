@@ -3,6 +3,7 @@ import { HardDrive } from "lucide-react";
 import type { CloudAccountUsage, SyncStatusResult } from "../../ipc/bridgeContract";
 import { toldConditions } from "../../notices/conditions";
 import { bridge } from "../bridge";
+import { openLinkExternally } from "../linkActivation";
 import { formatStorage } from "../settings/CloudUsageRow";
 import type { StatusNotice } from "../workbench/NoticeCenter";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -14,13 +15,16 @@ export const STORAGE_READ_MS = 5 * 60_000;
 const NEARLY_FULL = 0.9;
 
 // The signed-in account's storage while this home syncs with it, or null when
-// nobody is signed in or the server doesn't say.
+// nobody is signed in, sync is paused or the server doesn't say. Read apart for
+// each session, so one account's figures never show under another.
 export function useStorageUse(
   workspaceId: string,
   status: SyncStatusResult | null,
+  sessionKey: string | null,
 ): CloudAccountUsage | null {
+  const key = `storage-use:${workspaceId}:${sessionKey ?? ""}`;
   const { value, retry } = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `storage-use:${workspaceId}`,
+    key,
     manual: true,
     load: async () => {
       const result = await bridge().readServerAccountUsage({});
@@ -29,22 +33,32 @@ export function useStorageUse(
   });
   const refused = status?.syncFailure?.cause === "limit-reached";
   const syncedAtMs = status?.lastSyncedAtMs ?? null;
-  const lastRead = useRef<{ workspaceId: string; refused: boolean; atMs: number } | null>(null);
+  const syncs =
+    sessionKey !== null &&
+    !status?.syncPause &&
+    (refused || ["synced", "syncing", "local-changes", "conflict"].includes(status?.state ?? ""));
+  const lastRead = useRef<{
+    key: string;
+    refused: boolean;
+    syncedAtMs: number | null;
+    atMs: number;
+  } | null>(null);
   useEffect(() => {
-    if (!refused && syncedAtMs === null) return;
+    if (!syncs || (!refused && syncedAtMs === null)) return;
+    const read = () => {
+      lastRead.current = { key, refused, syncedAtMs, atMs: Date.now() };
+      void retry();
+    };
     const last = lastRead.current;
-    if (
-      last?.workspaceId === workspaceId &&
-      last.refused === refused &&
-      Date.now() - last.atMs < STORAGE_READ_MS
-    )
-      return;
-    lastRead.current = { workspaceId, refused, atMs: Date.now() };
-    void retry();
-  }, [workspaceId, refused, syncedAtMs, retry]);
-  const connected =
-    refused || ["synced", "syncing", "local-changes", "conflict"].includes(status?.state ?? "");
-  return connected ? (value ?? null) : null;
+    if (last?.key !== key || last.refused !== refused) return read();
+    if (last.syncedAtMs === syncedAtMs) return;
+    // A sync soon after a read is read once the wait is over, not skipped.
+    const waitMs = last.atMs + STORAGE_READ_MS - Date.now();
+    if (waitMs <= 0) return read();
+    const timer = setTimeout(read, waitMs);
+    return () => clearTimeout(timer);
+  }, [key, syncs, refused, syncedAtMs, retry]);
+  return syncs ? (value ?? null) : null;
 }
 
 const used = (usage: CloudAccountUsage, limit: number) =>
@@ -91,10 +105,7 @@ function storageNotice(input: {
         ? [
             {
               label: "Manage plan",
-              onClick: () =>
-                void bridge()
-                  .openExternalUrl({ url: billingUrl })
-                  .catch(() => undefined),
+              onClick: () => void openLinkExternally(billingUrl),
             },
           ]
         : []),

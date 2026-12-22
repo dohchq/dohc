@@ -121,10 +121,40 @@ describe("useSyncFailureNotice", () => {
     };
     const words =
       "Sync is paused because this account or home reached a limit on the server. Your existing work stays readable and exportable.";
-    expect(syncFailureNotice(refused)).toEqual({ title: "Server limit reached", message: words });
+    expect(syncFailureNotice(refused)).toEqual({
+      title: "Server limit reached",
+      message: words,
+      opensSettings: true,
+    });
     expect(syncFailureNotice(refused, "Your account uses 5 GB of 5 GB of storage.")).toEqual({
       title: "Server limit reached",
       message: `Your account uses 5 GB of 5 GB of storage. ${words}`,
+      opensSettings: true,
     });
+  });
+
+  it("says a limit was reached once, even after the outage before it was dismissed", () => {
+    const view = renderNotice({ failure: unreachable(100, 1) });
+    const show = (failure: Failure) => view.rerender({ workspaceId: "ws-a", failure });
+    const dismiss = () =>
+      act(() => {
+        view.result.current.notice.noteDismissed();
+        view.result.current.errors.clearSyncFailure();
+      });
+    const refused = (attempts: number): Failure => ({
+      cause: "limit-reached",
+      detail: "RelayLimitReachedError: The server refused this at a limit.",
+      sinceMs: 100,
+      attempts,
+    });
+    dismiss();
+    show(unreachable(100, 2));
+    expect(view.rows()).toEqual([]);
+    show(refused(3));
+    expect(view.toasts()).toHaveLength(1);
+    expect(view.rows()[0]).toMatchObject({ target: { to: "sync-settings" } });
+    dismiss();
+    show(refused(4));
+    expect(view.rows()).toEqual([]);
   });
 });

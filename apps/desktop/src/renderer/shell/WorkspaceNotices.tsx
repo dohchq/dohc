@@ -127,6 +127,8 @@ export interface WorkspaceNoticesProps {
   userSettings: DesktopUserSettingsResult | null;
   // The workspace's newest sync status. Null until the first one arrives.
   syncStatus: SyncStatusResult | null;
+  // The signed-in server session. Null or absent while signed out or unread.
+  sessionKey?: string | null | undefined;
   // The workspace finished opening, so reads that need it can start.
   ready: boolean;
   // The sync status reads a live-editing step waits on before it runs again.
@@ -675,7 +677,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       ),
     [reportSyncFailure, openSyncSettings],
   );
-  const storageUse = useStorageUse(workspaceId, syncStatus);
+  const storageUse = useStorageUse(workspaceId, syncStatus, props.sessionKey ?? null);
   const { retry: retrySyncFailure, noteDismissed } = useSyncFailureNotice({
     workspaceId,
     limitWords: limitReachedWords(storageUse),

@@ -42,8 +42,8 @@ const synced = (lastSyncedAtMs: number, more: Partial<SyncStatusResult> = {}) =>
 
 function renderStorage(initial: SyncStatusResult | null) {
   return renderHook(
-    ({ status }: { status: SyncStatusResult | null }) => {
-      const usage = useStorageUse("ws-1", status);
+    ({ status, session = "a" }: { status: SyncStatusResult | null; session?: string | null }) => {
+      const usage = useStorageUse("ws-1", status, session);
       const rows = useWithStorageNotice(NONE, {
         workspaceId: "ws-1",
         usage,
@@ -67,6 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -130,6 +131,42 @@ describe("the storage warning", () => {
     });
     await waitFor(() => expect(view.result.current.usage?.storageBytes).toBe(10 * GB));
     expect(view.result.current.rows).toEqual([]);
+  });
+
+  it("reads a sync that lands soon after another once the wait is over", async () => {
+    vi.useFakeTimers();
+    answer(use(5 * GB));
+    const view = renderStorage(synced(1));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    answer(use(9.5 * GB));
+    view.rerender({ status: synced(2) });
+    await act(() => vi.advanceTimersByTimeAsync(STORAGE_READ_MS - 2000));
+    expect(view.result.current.rows).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(view.result.current.rows).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(3 * STORAGE_READ_MS));
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("says nothing while paused or signed out, or with another account's figures", async () => {
+    answer(use(10 * GB));
+    const view = renderStorage(synced(1));
+    await waitFor(() => expect(view.result.current.rows).toHaveLength(1));
+    const syncPause = { atMs: 2, author: { kind: "person", self: true } } as const;
+    view.rerender({ status: synced(1, { syncPause }) });
+    expect(view.result.current.rows).toEqual([]);
+    view.rerender({ status: synced(1), session: null });
+    expect(view.result.current.rows).toEqual([]);
+
+    const late = Promise.withResolvers<CloudAccountUsageResult>();
+    bridgeMock.readServerAccountUsage.mockReturnValueOnce(late.promise);
+    view.rerender({ status: synced(2), session: "b" });
+    expect(view.result.current.usage).toBeNull();
+    answer(use(1 * GB));
+    view.rerender({ status: synced(2), session: "c" });
+    await waitFor(() => expect(view.result.current.usage?.storageBytes).toBe(1 * GB));
+    await act(async () => late.resolve({ status: "available", usage: use(10 * GB) }));
+    expect(view.result.current.usage?.storageBytes).toBe(1 * GB);
   });
 
   it("names storage for a refusal only when storage is the likely limit", () => {

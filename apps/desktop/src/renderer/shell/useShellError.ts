@@ -777,7 +777,13 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   // interrupts; otherwise the row keeps whatever toast its predecessor had.
   const reportSyncFailure = useCallback(
     (
-      notice: { title?: string; message: string; detail: string; toast: boolean },
+      notice: {
+        title?: string;
+        message: string;
+        detail: string;
+        toast: boolean;
+        opensSettings?: boolean;
+      },
       retry: () => void,
       action?: ShellError["action"],
     ) =>
@@ -788,6 +794,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           details: [["Detail", notice.detail]],
           retry,
           ...(action ? { action } : {}),
+          ...(notice.opensSettings ? { target: { to: "sync-settings" } } : {}),
           kind: "cloud-sync",
         },
         notice.toast ? false : "quiet",

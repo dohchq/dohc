@@ -781,12 +781,27 @@ export function CanvasRuntimeHost(props: {
     ],
   );
 
+  const onCloudStatusUnavailable = useCallback((retry: () => void) => {
+    noticesRef.current?.reportFailure({
+      message: "dohc could not check your server connection.",
+      retry,
+    });
+  }, []);
+  const {
+    chatCollaboration,
+    cloudStatus,
+    cloudStatusUnreadable,
+    refreshCloudStatus,
+    readCloudStatusAgainIfBusy,
+  } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
+
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
     workspaces: props.workspaces,
     workspaceStopped,
     userSettings: props.settings,
     syncStatus,
+    sessionKey: cloudStatus?.connected ? cloudStatus.sessionKey : null,
     ready,
     statusReads: liveStatusReads,
     sentNotices: props.sentNotices,
@@ -814,22 +829,6 @@ export function CanvasRuntimeHost(props: {
   });
   noticesRef.current = notices;
 
-  const onCloudStatusUnavailable = useCallback(
-    (retry: () => void) => {
-      notices.reportFailure({
-        message: "dohc could not check your server connection.",
-        retry,
-      });
-    },
-    [notices.reportFailure],
-  );
-  const {
-    chatCollaboration,
-    cloudStatus,
-    cloudStatusUnreadable,
-    refreshCloudStatus,
-    readCloudStatusAgainIfBusy,
-  } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
   homeServer.current = cloudStatus?.workspaceServerUrl;
   useEffect(() => {
     const ref = refreshCloudStatusRef;
