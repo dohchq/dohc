@@ -106,8 +106,10 @@ export const isPhoneDocumentCollectionWriteOperation = (
   name === "editDocumentRecordFields" ||
   name === "captureInboxItem";
 
-export const PHONE_DOC_COLLECTION_PAGE = 50;
-export const PHONE_DOC_COLLECTION_MAX_SCAN = 200;
+/** How many records an answer holds unless the phone asks for another number. */
+const PHONE_DOC_COLLECTION_PAGE = 50;
+/** The most records one answer reads, and so the most the phone can ask for: a board or a calendar needs them all. */
+const PHONE_DOC_COLLECTION_MAX_SCAN = 200;
 const MAX_COLLECTIONS = 200;
 const MAX_FIELDS = 32;
 const MAX_LIVE_OVERLAY_BYTES = 2 * 1024 * 1024;
@@ -525,7 +527,7 @@ export function runPhoneDocumentCollectionRead(
     typeof limit !== "number" ||
     !Number.isSafeInteger(limit) ||
     limit < 1 ||
-    limit > PHONE_DOC_COLLECTION_PAGE ||
+    limit > PHONE_DOC_COLLECTION_MAX_SCAN ||
     (body.afterPath !== undefined &&
       (typeof body.afterPath !== "string" || Buffer.byteLength(body.afterPath, "utf8") > 1_024)) ||
     (body.search !== undefined && typeof body.search !== "string")
