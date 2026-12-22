@@ -1,7 +1,6 @@
 # dohc marketing site
 
-The dohc marketing site is plain HTML and CSS with a little TypeScript. It has no
-framework.
+The site uses plain HTML, CSS and a little TypeScript.
 
 The canvas on the home page is a small demo written for this site in `src/canvas`.
 It doesn't use the desktop app's code. The build renders the first canvas into the
