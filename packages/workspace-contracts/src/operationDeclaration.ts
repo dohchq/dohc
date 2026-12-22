@@ -134,17 +134,26 @@ export function byName<Declaration, Name extends string>(
   return named as Record<Name, Declaration>;
 }
 
+// Makes each value when it is first read. A CLI command reads few of a table's
+// schemas, and building them all took most of its time.
 export function mapNamed<Name extends string, Entry, Value>(
   named: Readonly<Record<Name, Entry>>,
   value: (entry: Entry, name: Name) => Value,
 ): Readonly<Record<Name, Value>> {
   const values: Partial<Record<Name, Value>> = {};
-  for (const name of Object.keys(named) as Name[]) values[name] = value(named[name], name);
+  for (const name of Object.keys(named) as Name[]) {
+    let made: { readonly value: Value } | undefined;
+    Object.defineProperty(values, name, {
+      enumerable: true,
+      get: () => (made ??= { value: value(named[name], name) }).value,
+    });
+  }
   return values as Record<Name, Value>;
 }
 
 // Joins two tables that must not share a name. A shared name fails the
-// typecheck where both are known, and fails at load where they are not.
+// typecheck where both are known, and fails at load where they are not. It
+// copies getters without reading them.
 export function distinct<A extends object, B extends object>(
   first: A,
   second: B & { readonly [Name in keyof A & keyof B]: never },
@@ -152,5 +161,11 @@ export function distinct<A extends object, B extends object>(
   for (const name of Object.keys(second)) {
     if (Object.hasOwn(first, name)) throw new Error(`${name} is declared twice.`);
   }
-  return { ...first, ...second };
+  return Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(first),
+      ...Object.getOwnPropertyDescriptors(second),
+    },
+  ) as A & B;
 }
