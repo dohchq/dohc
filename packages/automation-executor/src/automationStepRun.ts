@@ -92,7 +92,7 @@ export interface StepReads {
   effects(
     ordinal: number,
     planned: readonly PlannedEffect[],
-  ): StoredStep["effects"] | { problem: string };
+  ): Promise<StoredStep["effects"] | { problem: string }>;
 }
 
 /** How a run's steps read and write one kind of Collection. */
@@ -158,8 +158,8 @@ export interface StepRunInput {
   /** The claim's run: 1, plus one per Try again. */
   claimRun: number;
   engineClaimId?: string;
-  /** What a notice can say, for people who have the list only through its operations; else null. */
-  noticeList?: ReachNoticeList | null;
+  /** What a notice can say, as last read, for people who have the list only through its operations; else null. */
+  noticeList?: () => ReachNoticeList | null;
 }
 
 const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
@@ -535,7 +535,7 @@ async function walkSteps(
             codeRecords,
           });
           if ("problem" in planned) return { outcome: failed(planned.problem) };
-          const effects = reads.effects(ordinal, planned.step.effects);
+          const effects = await reads.effects(ordinal, planned.step.effects);
           if ("problem" in effects) return { outcome: failed(effects.problem) };
           return {
             step: {
@@ -587,7 +587,7 @@ async function walkSteps(
               automation,
               collection: input.collection,
               roster: input.roster,
-              noticeList: input.noticeList ?? null,
+              noticeList: input.noticeList?.() ?? null,
             },
             [unsent],
             ctx.chat,

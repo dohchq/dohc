@@ -348,7 +348,7 @@ export function createNoticeRoutes(
 
 type PostedNotice = Omit<
   PostNoticeInput,
-  "senderUserId" | "senderLabel" | "nowMs" | "recipientUserId"
+  "senderUserId" | "senderLabel" | "nowMs" | "recipientUserId" | "listShare"
 > &
   (
     | { recipientUserId: string; toWorkspaceOwner: false }

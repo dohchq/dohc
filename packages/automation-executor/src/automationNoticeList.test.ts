@@ -171,11 +171,12 @@ function verdict(
   people: OwnerRoster = roster(canvasShare()),
   serverSends = true,
 ) {
+  const { collection } = source;
   const inventory = automationInventory(
     automation,
-    stock.path,
+    collection.path,
     (path) =>
-      path === stock.path
+      path === collection.path
         ? source
         : ({
             ...source,
@@ -189,7 +190,7 @@ function verdict(
   expect(steps).toHaveLength(1);
   const [answer] = checkAutomationReach(people, {
     id: "a",
-    collection: stock,
+    collection,
     codeFiles: [],
     steps,
   });
@@ -201,6 +202,25 @@ describe("a notice to someone who has an included list through its operations", 
     expect(verdict(TELL, target([READ]))).toBe("sends");
     expect(verdict(TELL, target([READ]), undefined, false)).toBe(
       "ben@dohc.test cannot view Stock.",
+    );
+  });
+
+  it("sends about a list kept in the Library, outside the canvas folder", () => {
+    const kept = {
+      collection: { path: "Library/Stock", name: "Stock" },
+      approved: {
+        ...revision,
+        definition: {
+          ...definition,
+          schemaPath: "Library/Stock/schema.sql",
+          operationsPath: "Library/Stock/operations.js",
+        },
+      },
+    };
+    const people = { ...roster(canvasShare()), canvasListFolders: [] };
+    expect(verdict(TELL, target([READ], kept), people)).toBe("sends");
+    expect(verdict(TELL, target([READ_ITEM], kept), people)).toBe(
+      "ben@dohc.test cannot read Cost in Stock.",
     );
   });
 
@@ -378,6 +398,8 @@ describe("a run that notifies someone through an included list", () => {
       reads: 0,
       missingAt: 0,
       onText: () => {},
+      // What every formula answers.
+      value: "Ink",
     };
     const host: DatasetRunHost = {
       context: (input) => Object.freeze({ ...input }),
@@ -423,7 +445,7 @@ describe("a run that notifies someone through an included list", () => {
             runCode: refuse,
             evaluate: async (_id, _scope, formulas) => {
               live.onText();
-              return formulas.map(() => ({ ok: true as const, value: "Ink" }));
+              return formulas.map(() => ({ ok: true as const, value: live.value }));
             },
           },
           store,
@@ -486,15 +508,23 @@ describe("a run that notifies someone through an included list", () => {
     expect(sent).toMatchObject([{ notice: { recipientUserId: "u-ben" } }]);
   });
 
+  const early = {
+    kind: "failed",
+    error:
+      "ben@dohc.test sees only records in Stock, and this automation wrote this notice before they could read all of it.",
+    timedOut: false,
+  };
+
   it("stops a notice already written when access ends before it goes", async () => {
     const { sent, live, run } = await scene();
+    // Everything after the read that marks the text finds the grant gone.
     live.onText = () => {
-      live.operationIds = [];
+      live.missingAt = live.reads + 2;
     };
     expect(await run()).toEqual(waits);
     expect(sent).toEqual([]);
     // Still gone when the owner tries again; back once the owner includes the list again.
-    live.onText = () => {};
+    live.operationIds = [];
     expect(await run()).toEqual(waits);
     live.operationIds = [READ_ITEM];
     expect(await run()).toMatchObject({ error: "ben@dohc.test cannot read Cost in Stock." });
@@ -504,26 +534,50 @@ describe("a run that notifies someone through an included list", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("never sends text written while they could not read it, whatever they get later", async () => {
-    // The step reads the grants to mark its text, then checks them once more before it writes it.
-    const whole = await scene();
-    let marking = 0;
-    whole.live.onText = () => {
-      marking = whole.live.reads - 1;
-    };
-    expect(await whole.run()).toEqual({ kind: "done" });
-
+  it("never sends text written while access was being narrowed, whatever they get later", async () => {
     const { sent, live, run } = await scene();
-    live.missingAt = marking;
-    const early = {
-      kind: "failed",
-      error:
-        "ben@dohc.test sees only records in Stock, and this automation wrote this notice before they could read all of it.",
-      timedOut: false,
+    live.onText = () => {
+      live.operationIds = [READ_ITEM];
     };
+    // The owner reads what is missing first, not that the text came early.
+    expect(await run()).toMatchObject({ error: "ben@dohc.test cannot read Cost in Stock." });
+    live.operationIds = [READ];
     expect(await run()).toEqual(early);
-    // They read the list again now, and the saved text still waits.
     expect(await run()).toEqual(early);
     expect(sent).toEqual([]);
+  });
+
+  it("tells the owner what a person a formula picked cannot read", async () => {
+    const { sent, live, run } = await scene(
+      rule(`    when: { record-added: , table: Items }
+    do:
+      - notify: "{record.Item}"
+        to: ["=record.Item"]
+`),
+    );
+    live.value = "u-ben";
+    live.operationIds = [READ_ITEM];
+    expect(await run()).toMatchObject({ error: "ben@dohc.test cannot read Cost in Stock." });
+    // That text was written too early for them, and a later grant does not change it.
+    live.operationIds = [READ];
+    expect(await run()).toEqual(early);
+    expect(sent).toEqual([]);
+  });
+
+  it("sends to a person a formula picked once their operations read the list", async () => {
+    const { sent, live, run } = await scene(
+      rule(`    when: { record-added: , table: Items }
+    do:
+      - notify: "{record.Item}"
+        to: ["=record.Item"]
+`),
+    );
+    live.value = "u-ben";
+    // The grant arrives after the run began.
+    live.missingAt = 1;
+    expect(await run()).toEqual({ kind: "done" });
+    expect(sent).toMatchObject([
+      { notice: { recipientUserId: "u-ben" }, list: { datasetId: DATASET } },
+    ]);
   });
 });

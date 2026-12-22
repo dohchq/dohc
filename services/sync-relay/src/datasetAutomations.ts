@@ -9,8 +9,13 @@ import {
   type createDatasetHost,
   type DatasetAuthority,
 } from "@dohc/app-backend-runtime/dataset-host";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import type { DatasetDescription, DatasetDefinition } from "@dohc/security-contract/dataset";
+import type {
+  DatasetDefinition,
+  DatasetDescription,
+  DatasetRevision,
+} from "@dohc/security-contract/dataset";
 import type {
   CollectionAutomations,
   DatasetAutomationHost,
@@ -92,6 +97,8 @@ export function createDatasetAutomations(input: {
   storage: StorageContext;
   current(): void;
   authority: ReturnType<typeof createDatasetAutomationAuthority>;
+  /** Whether dohc wrote the revision's operations. */
+  generated(revision: DatasetRevision): boolean;
 }) {
   const { host, storage, current, authority } = input;
   storage.tx(() =>
@@ -214,12 +221,21 @@ export function createDatasetAutomations(input: {
      */
     noticeShare(workspaceId: string, userId: string, list: NoticeListRead): string | null {
       const scope = { workspaceId, datasetId: list.datasetId };
-      const approved = host.approvedArtifacts(owner(workspaceId), scope);
+      let approved: ReturnType<Host["approvedArtifacts"]>;
+      try {
+        approved = host.approvedArtifacts(owner(workspaceId), scope);
+      } catch (error) {
+        // The list or the workspace is gone.
+        if (
+          error instanceof DatasetHostError ||
+          error instanceof RelayError ||
+          (error instanceof JournalError && error.code === "conflict")
+        )
+          return null;
+        throw error;
+      }
       const { definition } = approved.revision;
-      if (
-        list.tables.length === 0 ||
-        !hasGeneratedDatasetOperations(approved.operationSource, definition)
-      )
+      if (list.tables.length === 0 || !approved.active || !input.generated(approved.revision))
         return null;
       for (const { share, grant } of storage.listSharesReceivedBy(userId)) {
         if (
@@ -235,7 +251,7 @@ export function createDatasetAutomations(input: {
             scope,
           ).operations;
         } catch (error) {
-          // No grant, an ended one, or an archived list.
+          // No grant, an ended one, or a list this grant keeps out of sight.
           if (error instanceof DatasetHostError || error instanceof RelayError) continue;
           throw error;
         }

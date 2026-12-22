@@ -187,7 +187,9 @@ export function automationInventory(
     }),
   );
   const noticeList =
-    serverSends && origin.kind === "dataset"
+    serverSends &&
+    origin.kind === "dataset" &&
+    stepsInOrder(automation).some(({ step }) => step.kind === "notify")
       ? automationNoticeList(automation, source, origin, datasets.get(source)!.steps, destinations)
       : null;
   if (origin.kind === "dataset")

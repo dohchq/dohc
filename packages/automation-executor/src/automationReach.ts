@@ -214,6 +214,8 @@ export interface ReachNoticeList {
   }>;
   /** What the automation does that the list's reads cannot answer for, or null. */
   beyond: string | null;
+  /** The notice was written before the person could read all of this. */
+  early?: true;
 }
 
 export interface ReachAutomation {
@@ -399,15 +401,29 @@ function listNoticeProblem(person: Person, list: ReachNoticeList, none: string):
         .flatMap(({ operationIds }) => operationIds),
     );
     if (held.size === 0) continue;
-    const missing = list.beyond ?? unreadIn(list, held);
-    if (missing === null) return null;
+    const unread = list.beyond === null ? unreadIn(list, held) : null;
+    const beyond =
+      list.beyond ??
+      (unread === null && list.early ? "wrote this notice before they could read all of it" : null);
+    if (unread === null && beyond === null) return null;
     if (problem === none)
       problem =
-        list.beyond === null
-          ? `${nameOf(person)} cannot read ${missing} in ${list.collection.name}.`
-          : `${nameOf(person)} sees only records in ${list.collection.name}, and this automation ${missing}.`;
+        beyond === null
+          ? `${nameOf(person)} cannot read ${unread} in ${list.collection.name}.`
+          : `${nameOf(person)} sees only records in ${list.collection.name}, and this automation ${beyond}.`;
   }
   return problem;
+}
+
+/** Whether a person's operations on the list, and not its folder, read everything its notice can say. */
+export function readsNoticeList(
+  roster: ReachRoster,
+  userId: string,
+  list: ReachNoticeList,
+): boolean {
+  if (roster.kind !== "owner") return false;
+  const person = peopleOf(roster).find((candidate) => candidate.userId === userId);
+  return person !== undefined && listNoticeProblem(person, list, "") === null;
 }
 
 /** The first thing in the list's tables that `held` does not read, or null. No table reads as nothing proved. */

@@ -17,7 +17,7 @@ import {
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { changedSincePressed } from "./automationButtons";
-import type { RunWrite, StoredRun } from "./automationRunStore";
+import type { RunWrite, StoredRun, StoredStep } from "./automationRunStore";
 import {
   datasetUndoDeletes,
   datasetCodeTable,
@@ -54,6 +54,7 @@ import {
   datasetFieldKey,
   personHoldsOperation,
   reachStepId,
+  readsNoticeList,
   type ReachNoticeList,
   type ReachStep,
   type ReachRoster,
@@ -215,7 +216,7 @@ export async function prepareRecordBackend(
       ctx: RunContext;
       state: StoredRun;
       resuming: boolean;
-      noticeList: ReachNoticeList | null;
+      noticeList: () => ReachNoticeList | null;
     }
 > {
   const { automation, collection, claim, signal, roster } = input;
@@ -895,6 +896,7 @@ export async function prepareRecordBackend(
   };
   // What a notice can say, with the list's grants as they are now. A field an
   // earlier attempt read that the list's rules no longer have is not covered.
+  let lastNoticeList = inventory.noticeList;
   const noticeListNow = async (): Promise<ReachNoticeList | null> => {
     const list = inventory.noticeList;
     if (list === null) return null;
@@ -909,11 +911,12 @@ export async function prepareRecordBackend(
       ),
     );
     const known = state.readableFields?.every((field) => shown.has(field)) ?? false;
-    return {
+    lastNoticeList = {
       ...list,
       grants,
       beyond: list.beyond ?? (known ? null : "read more than it does now"),
     };
+    return lastNoticeList;
   };
   const verifyTarget = async (path: string) => {
     const before = inventory.targets.get(path);
@@ -976,16 +979,22 @@ export async function prepareRecordBackend(
     },
     async step(work) {
       const stepRoster = await checkNow(true);
-      const writtenList = await noticeListNow();
-      // Whether the person's operations read everything in a notice this step writes.
-      const readsNotice = (effect: Extract<PlannedEffect, { kind: "notice" }>) =>
-        writtenList !== null &&
-        checkAutomationReach(stepRoster, {
-          id: automation.id,
-          collection,
-          codeFiles: codeFilesOf(automation, collection.path),
-          steps: [noticeReachStep({ ...effect, readInList: true }, writtenList)],
-        })[0]!.allowed;
+      const listBefore = await noticeListNow();
+      // Marks the notices whose person could read the list through its
+      // operations both before the step read it and once the text was written.
+      const markRead = async (effects: StoredStep["effects"]): Promise<StoredStep["effects"]> => {
+        if (listBefore === null || !effects.some((effect) => effect.kind === "notice"))
+          return effects;
+        const listAfter = (await noticeListNow())!;
+        const rosterAfter = (await deps.cachedRoster?.()) ?? roster;
+        return effects.map((effect) =>
+          effect.kind === "notice" &&
+          readsNoticeList(stepRoster, effect.notice.recipientUserId, listBefore) &&
+          readsNoticeList(rosterAfter, effect.notice.recipientUserId, listAfter)
+            ? { ...effect, readInList: true as const }
+            : effect,
+        );
+      };
       const priorCodeReach = new Map(codeReach);
       const priorReadable = recordReadable;
       let codeOperations = new Map<
@@ -1405,7 +1414,7 @@ export async function prepareRecordBackend(
               if (rows.length > MAX_FOUND_RECORDS) return { problem: findOverflowError(ordinal) };
               return rows.map((row) => remember(path, row, table));
             },
-            effects(ordinal, planned) {
+            async effects(ordinal, planned) {
               const convert = (planned: readonly PlannedEffect[], path: string) => {
                 const dataset = inventory.datasets.get(path);
                 if (dataset === undefined && codeOrdinals.has(ordinal)) return [...planned];
@@ -1459,12 +1468,13 @@ export async function prepareRecordBackend(
                   : effects.map((effect) =>
                       effect.kind === "dataset-edit" || effect.kind === "dataset-create"
                         ? { ...effect, collectionPath: path }
-                        : effect.kind === "notice" && readsNotice(effect)
-                          ? { ...effect, readInList: true as const }
-                          : effect,
+                        : effect,
                     );
               };
-              if (!codeOrdinals.has(ordinal)) return convert(planned, pathOf(ordinal));
+              if (!codeOrdinals.has(ordinal)) {
+                const converted = convert(planned, pathOf(ordinal));
+                return "problem" in converted ? converted : await markRead(converted);
+              }
               const effects: StoredRun["steps"][number]["effects"] = [];
               for (const effect of planned) {
                 const path =
@@ -2046,6 +2056,6 @@ export async function prepareRecordBackend(
     ctx,
     state,
     resuming: current !== null,
-    noticeList: inventory.noticeList,
+    noticeList: () => lastNoticeList,
   };
 }

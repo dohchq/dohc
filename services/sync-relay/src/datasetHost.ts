@@ -1960,6 +1960,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         storage,
         current,
         authority: automationAuthority,
+        generated: generatedRevision,
       }),
       observeAutomationClaims(wake: (workspaceId: string, failed: boolean) => void) {
         automationListeners.add(wake);

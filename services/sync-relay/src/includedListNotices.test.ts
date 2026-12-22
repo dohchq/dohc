@@ -117,8 +117,12 @@ const WHOLE: NoticeListRead = {
   tables: [{ tableId: TABLE, fields: [KEY, ITEM, COST, WHO].map((fieldId) => ({ fieldId })) }],
 };
 
-async function setup(byHand = false) {
-  const rules = byHand ? plain : definition;
+async function setup(byHand = false, folder = `${CANVAS}/Stock`) {
+  const rules = {
+    ...(byHand ? plain : definition),
+    schemaPath: `${folder}/schema.sql`,
+    operationsPath: `${folder}/operations.js`,
+  };
   const operationSource = generateDatasetOperations(rules) + (byHand ? "\n" : "");
   const storage = (await testStorage()) as StorageContext;
   const directory = await tempRoot("included-list-notices");
@@ -141,7 +145,7 @@ async function setup(byHand = false) {
   await putBlob(h, OWNER, WS, marker);
   await appendLog(h, OWNER, WS, [
     logOp(room.opKind, room.payload),
-    moment(`${CANVAS}/Stock/dataset.json`, marker, { objectId: "object-stock" }),
+    moment(`${folder}/dataset.json`, marker, { objectId: "object-stock" }),
   ]);
   const revision = describeDatasetRevision({
     definition: rules,
@@ -180,11 +184,11 @@ async function setup(byHand = false) {
           ]
         : [],
     })) as { shareId: string; grantId: string };
-  const grant = (grantId: string, operationIds: string[]) =>
+  const grant = (grantId: string, operationIds: string[], discover = true) =>
     host.setDataGrant(ownerAuth, {
       ...scope,
       grantId,
-      grant: { revision: 1, revisionSha256: revision.revisionSha256, operationIds, discover: true },
+      grant: { revision: 1, revisionSha256: revision.revisionSha256, operationIds, discover },
     });
   const reads = (userId = BEN, list = WHOLE) => host.automations.noticeShare(WS, userId, list);
   let sent = 0;
@@ -204,7 +208,7 @@ async function setup(byHand = false) {
         title: "Tell Ben",
         body: "Ink came in",
         target: {
-          path: `${CANVAS}/Stock`,
+          path: folder,
           record: "a",
           automation: `collection:${DATASET}#tell`,
           run: "run-1",
@@ -239,6 +243,18 @@ describe("an automation's notice about an included list", () => {
         target: { automation: `collection:${DATASET}#tell`, run: "run-1" },
       }),
     ]);
+  });
+
+  it("reaches Ben about a list kept in the Library, outside the canvas folder", async () => {
+    const f = await setup(false, "Library/Stock");
+    const { shareId, grantId } = await f.share([READ]);
+    await expect(f.send(null)).rejects.toEqual(refused);
+    await f.send();
+    expect(f.received()).toMatchObject([
+      { workspaceId: null, recipientShareId: shareId, target: { run: "run-1" } },
+    ]);
+    f.grant(grantId, [READ_ITEM]);
+    await expect(f.send()).rejects.toEqual(refused);
   });
 
   it.each([
@@ -311,6 +327,20 @@ describe("an automation's notice about an included list", () => {
     expect(f.reads("cara")).toBeNull();
     await expect(f.send(WHOLE, "cara")).rejects.toEqual(refused);
     expect(f.received("cara")).toEqual([]);
+  });
+
+  it("refuses a list that stopped here, one that is gone, and one the grant hides", async () => {
+    const f = await setup();
+    const { grantId } = await f.share([READ]);
+    const gone = { ...WHOLE, datasetId: id(99) };
+    expect(f.reads(BEN, gone)).toBeNull();
+    await expect(f.send(gone)).rejects.toEqual(refused);
+    f.grant(grantId, [READ], false);
+    expect(f.reads()).toBeNull();
+    f.grant(grantId, [READ]);
+    expect(f.reads()).not.toBeNull();
+    f.storage.db.prepare("UPDATE dohc_dataset_journals SET active=0").run();
+    await expect(f.send()).rejects.toEqual(refused);
   });
 
   it("refuses while the list is archived", async () => {

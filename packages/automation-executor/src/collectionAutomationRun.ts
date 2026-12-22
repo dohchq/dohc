@@ -513,9 +513,7 @@ export function noticeReachStep(
     ...(list === null
       ? {}
       : {
-          list: effect.readInList
-            ? list
-            : { ...list, beyond: "wrote this notice before they could read all of it" },
+          list: effect.readInList ? list : { ...list, early: true as const },
         }),
   };
 }
