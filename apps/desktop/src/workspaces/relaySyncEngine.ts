@@ -649,6 +649,15 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // retry pull-only.
     bootstrapPullPending = false;
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
+    // Before anything reads the open conflicts, so nobody is asked about two
+    // changes to different widgets. The next pass uploads the result.
+    if (pullResult.conflictsOpened > 0 || conflictCount > 0) {
+      try {
+        if ((await options.capture.combineCanvasLayouts()) > 0) pushHasMore = true;
+      } catch (error) {
+        console.error(`[desktop] combining canvas layouts failed for ${options.rootDir}:`, error);
+      }
+    }
     const applied = pullResult.applied > 0 || pullResult.refetched;
     if (options.afterSuccessfulPull) {
       try {

@@ -151,6 +151,7 @@ import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { createFile } from "./workspaceFiles";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 import { type ActiveAgentRun } from "../agents/activeAgentRun";
+import { combineLayouts } from "@dohc/workspace-contracts/canvas";
 import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
@@ -712,6 +713,9 @@ export interface WorkspaceEngineCapture {
     pair?: { sourceVersionId: string; targetVersionId: string },
   ): Promise<WorkspaceVersionConflictPage>;
   countOpenConflicts(): Promise<number>;
+  // Combines canvas layouts that two computers or people changed apart, and
+  // answers how many. A widget both changed stays open for the person.
+  combineCanvasLayouts(): Promise<number>;
   // Open conflicts a merge left, per version they came from, read from at most
   // `pageLimit` pages without any conflict's text. `more` says the list ran on.
   countOpenMergeConflicts(
@@ -7925,6 +7929,64 @@ export function createWorkspaceEngineCapture(
 
     async deleteRetainedCopies(copies) {
       return await (await engineStore()).deleteRetainedCopies(copies);
+    },
+
+    combineCanvasLayouts() {
+      return enqueueResult("combine canvas layouts", async () => {
+        const engine = await engineStore();
+        const isLayout = ({ path, metadata }: VersionedTextConflictRecord) =>
+          metadata.origin === "sync" && isCanvasLayoutPath(path);
+        const layouts: VersionedTextConflictRecord[] = [];
+        let afterConflictId: string | undefined;
+        do {
+          const input = {
+            workspaceId,
+            status: "open" as const,
+            ...(afterConflictId !== undefined ? { afterConflictId } : {}),
+          };
+          const page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
+          if (page.conflicts.some(isLayout))
+            layouts.push(...(await engine.listTextConflicts(input)).conflicts.filter(isLayout));
+          afterConflictId = page.nextAfterConflictId ?? undefined;
+        } while (afterConflictId !== undefined);
+        if (layouts.length === 0) return 0;
+        await engine.flushCapture?.();
+        let combined = 0;
+        for (const { id, base, current, incoming } of layouts) {
+          if (
+            base.text === undefined ||
+            current.text === undefined ||
+            incoming.text === undefined ||
+            incoming.path !== current.path
+          )
+            continue;
+          let text: string;
+          try {
+            text = combineLayouts(base.text, current.text, incoming.text);
+          } catch {
+            // Both changed one widget, so the person chooses.
+            continue;
+          }
+          try {
+            const result = await engine.resolveTextConflict({
+              workspaceId,
+              conflictId: id,
+              resolution: { kind: "apply-merged", text },
+              metadata: {
+                origin: "api",
+                summary: "Combined canvas changes made apart",
+                correlationId: `conflict-${id}`,
+              },
+            });
+            combined += 1;
+            if (!result.placed) throw new Error("The combined layout is not in the folder.");
+          } catch (error) {
+            onError(`combine canvas layout ${current.path}`, error);
+          }
+        }
+        await engine.reconcileCapture?.();
+        return combined;
+      });
     },
 
     resolveConflict(conflictId, resolution, pair) {

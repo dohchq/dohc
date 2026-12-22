@@ -78,6 +78,7 @@ function capture(): WorkspaceEngineCapture {
     mergeVersionIntoMain: vi.fn(),
     listOpenConflicts: vi.fn(),
     countOpenConflicts: vi.fn(async () => 0),
+    combineCanvasLayouts: vi.fn(async () => 0),
     resolveConflict: vi.fn(),
     listMoments: vi.fn(),
     readMoment: vi.fn(),
@@ -196,6 +197,38 @@ afterEach(() => {
 });
 
 describe("relaySyncEngine", () => {
+  it("combines canvas layouts before the pull's other work and uploads the result", async () => {
+    const events: string[] = [];
+    const local = capture();
+    vi.mocked(local.combineCanvasLayouts).mockImplementation(async () => {
+      events.push("combine");
+      return 1;
+    });
+    pushMock.mockImplementation(async () => {
+      events.push("push");
+      return {
+        pushed: 0,
+        hasMore: false,
+        originsPushed: [],
+        ownerAdmissionPending: [],
+        sharingDeclined: [],
+      };
+    });
+    pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, conflictsOpened: 1 }));
+    const sync = engine({
+      capture: local,
+      afterSuccessfulPull: async () => void events.push("after pull"),
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() =>
+      expect(events).toEqual(["push", "combine", "after pull", "push", "after pull"]),
+    );
+    // A pass with no conflict to look at does not list them.
+    expect(local.combineCanvasLayouts).toHaveBeenCalledTimes(1);
+    sync.stop();
+  });
+
   it("opens documents and writes while a push waits on the relay, and pulls between drain passes", async () => {
     const events: string[] = [];
     const fake = serialCaptureFake();

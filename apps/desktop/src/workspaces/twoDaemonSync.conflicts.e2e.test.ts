@@ -8,6 +8,7 @@ import * as Y from "yjs";
 
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
 
+import { Layout, marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
 
 import { createTestScratch } from "./testTemp";
@@ -19,6 +20,8 @@ import {
   pushUntilDrained,
   openLiveDaemonCapture,
   openJoinedDaemonCapture,
+  writeAndCapture,
+  pullCaptured,
   openIndependentPlaintextLineage,
   OpenEditor,
   openEditor,
@@ -185,6 +188,126 @@ it.skipIf(engine.missing)(
     } finally {
       await Promise.allSettled(editors.map((editor) => editor.session.close()));
       await Promise.allSettled([daemonB?.close(), daemonA?.close()]);
+      await relay.stop();
+    }
+  },
+  90_000,
+);
+
+it.skipIf(engine.missing)(
+  "combines a canvas two computers rearranged apart, and leaves one widget moved twice to the person",
+  async () => {
+    const workspaceId = "two-daemon-canvas-layout";
+    const token = `test:${workspaceId}`;
+    const card = (reference: string, x: number) => ({
+      id: crypto.randomUUID(),
+      reference,
+      z: 1,
+      bounds: { x, y: 0, width: 400, height: 300 },
+    });
+    const [left, right, third] = [
+      card("L".repeat(43), 0),
+      card("R".repeat(43), 500),
+      card("T".repeat(43), 1000),
+    ];
+    const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
+    const path = marker(canvas.id);
+    const moved = (from: string, id: string, y: number) => {
+      const layout = Layout.parse(JSON.parse(from));
+      return print({
+        ...layout,
+        cards: layout.cards.map((c) => (c.id === id ? { ...c, bounds: { ...c.bounds, y } } : c)),
+      });
+    };
+    const rootA = await createTestScratch("dohc-canvas-layout-a-");
+    const rootB = await createTestScratch("dohc-canvas-layout-b-");
+    const relayRoot = await createTestScratch("dohc-canvas-layout-relay-");
+    const relay = await spawnSyncRelay({
+      dbPath: join(relayRoot, "relay", "relay.sqlite"),
+      compiledMain: compiledRelayMain,
+    });
+    let a: LiveDaemonCapture | null = null;
+    let b: LiveDaemonCapture | null = null;
+    const saved = (root: string) => readFile(join(root, path), "utf8");
+    const ys = async (root: string) =>
+      Layout.parse(JSON.parse(await saved(root))).cards.map((c) => c.bounds.y);
+    try {
+      a = await openLiveDaemonCapture({
+        workspaceId,
+        rootPath: rootA,
+        relay: { baseUrl: relay.baseUrl, token },
+      });
+      await a.relay.claim();
+      const start = print(canvas);
+      await writeAndCapture(a, rootA, path, start);
+      await pushUntilDrained(a.relay);
+      b = await openJoinedDaemonCapture({
+        workspaceId,
+        rootPath: rootB,
+        relay: { baseUrl: relay.baseUrl, token },
+      });
+      await pullCaptured(b.relay, b.capture);
+      expect(await saved(rootB)).toBe(start);
+
+      // Each computer moves another widget before it hears from the other, and
+      // each opens the conflict before either combines it.
+      await writeAndCapture(a, rootA, path, moved(start, left.id, 10));
+      await writeAndCapture(b, rootB, path, moved(start, right.id, 20));
+      await pushUntilDrained(a.relay);
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      await pullCaptured(b.relay, b.capture);
+      expect(await a.capture.countOpenConflicts()).toBe(1);
+      expect(await b.capture.countOpenConflicts()).toBe(1);
+      expect(await ys(rootA)).toEqual([10, 0, 0]);
+
+      expect(await a.capture.combineCanvasLayouts()).toBe(1);
+      expect(await b.capture.combineCanvasLayouts()).toBe(1);
+      expect(await ys(rootA)).toEqual([10, 20, 0]);
+      expect(await saved(rootB)).toBe(await saved(rootA));
+      await pushUntilDrained(a.relay);
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      await pullCaptured(b.relay, b.capture);
+      expect(await a.capture.countOpenConflicts(), "A after combining").toBe(0);
+      expect(await b.capture.countOpenConflicts(), "B after combining").toBe(0);
+      expect(await ys(rootA)).toEqual([10, 20, 0]);
+      expect(await saved(rootB)).toBe(await saved(rootA));
+
+      // Later moves still travel both ways.
+      await writeAndCapture(b, rootB, path, moved(await saved(rootB), third.id, 30));
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      expect(await ys(rootA)).toEqual([10, 20, 30]);
+      await writeAndCapture(a, rootA, path, moved(await saved(rootA), third.id, 31));
+      await pushUntilDrained(a.relay);
+      await pullCaptured(b.relay, b.capture);
+      expect(await ys(rootB)).toEqual([10, 20, 31]);
+
+      // Only B heard A's change, so B combines alone and A takes the result.
+      const shared = await saved(rootA);
+      await writeAndCapture(a, rootA, path, moved(shared, left.id, 40));
+      await writeAndCapture(b, rootB, path, moved(shared, right.id, 50));
+      await pushUntilDrained(a.relay);
+      await pullCaptured(b.relay, b.capture);
+      expect(await b.capture.combineCanvasLayouts()).toBe(1);
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      await a.capture.combineCanvasLayouts();
+      expect(await a.capture.countOpenConflicts(), "A after B combined").toBe(0);
+      expect(await ys(rootA)).toEqual([40, 50, 31]);
+      expect(await saved(rootB)).toBe(await saved(rootA));
+
+      const last = await saved(rootA);
+      await writeAndCapture(a, rootA, path, moved(last, left.id, 60));
+      await writeAndCapture(b, rootB, path, moved(last, left.id, 70));
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      expect(await a.capture.combineCanvasLayouts()).toBe(0);
+      expect(await a.capture.countOpenConflicts()).toBe(1);
+      expect(await ys(rootA)).toEqual([60, 50, 31]);
+    } finally {
+      await Promise.allSettled([b?.close(), a?.close()]);
       await relay.stop();
     }
   },

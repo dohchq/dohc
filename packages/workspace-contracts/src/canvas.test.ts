@@ -4,7 +4,9 @@ import {
   CreateCanvas,
   starterTitle,
   arrangeCanvas,
+  combineLayouts,
   LayoutConflict,
+  print,
   isBrowserCard,
   isKnownCard,
   isWorkCard,
@@ -205,4 +207,27 @@ it("restores the Room and matches desktop's duplicate rule for work and web page
       changes: [{ before: { ...work, id: table.id }, to: null }],
     }).success,
   ).toBe(false);
+});
+
+it("combines two layouts into the same text from either side, and leaves a shared widget to the person", () => {
+  const base = Layout.parse(layout([room, work, newer]));
+  const change = (id: string, x: number, title = base.title) =>
+    print({
+      ...base,
+      title,
+      cards: base.cards.map((c) => (c.id === id ? { ...c, bounds: { ...c.bounds, x } } : c)),
+    });
+  const mine = change(work.id, 40, "Winter shop");
+  const theirs = change(room.id, 900);
+  const combined = combineLayouts(print(base), mine, theirs);
+  expect(combineLayouts(print(base), theirs, mine)).toBe(combined);
+  const result = Layout.parse(JSON.parse(combined));
+  expect(result.title).toBe("Winter shop");
+  expect(result.cards.map((c) => [c.id, c.bounds.x])).toEqual([
+    [room.id, 900],
+    [work.id, 40],
+    [newer.id, 0],
+  ]);
+  expect(() => combineLayouts(print(base), mine, change(work.id, 41))).toThrow(LayoutConflict);
+  expect(() => combineLayouts(print(base), mine, "{")).toThrow();
 });
