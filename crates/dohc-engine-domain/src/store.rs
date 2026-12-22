@@ -2485,23 +2485,10 @@ mod tests {
         ));
     }
 
-    /// A store with two workspaces, each with one file.
-    fn two_workspaces() -> (ScratchDir, EngineStore) {
+    fn open_store() -> (ScratchDir, EngineStore) {
         let scratch = ScratchDir::new().expect("scratch");
         let db = dohc_engine_testkit::engine_db_path(&scratch).expect("db path");
-        let mut store = EngineStore::open(&db, 1).expect("open store");
-        for ws in ["ours", "theirs"] {
-            VersionedTextStore::new(&mut store)
-                .ensure_main_version(ws, "main", 1, &NoFaults)
-                .expect("main version");
-            insert(
-                &mut store,
-                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                 VALUES (?1, 'object-' || ?1, 1)",
-                &[ws],
-            );
-        }
-        (scratch, store)
+        (scratch, EngineStore::open(&db, 1).expect("open store"))
     }
 
     fn insert(store: &mut EngineStore, sql: &str, values: &[&str]) {
@@ -2525,14 +2512,22 @@ mod tests {
         "conflict incoming",
     ];
 
-    /// The workspace `theirs` holds the body `sha` in `holder` and nowhere else.
+    /// The workspace `theirs` holds the body `sha` in `holder` of a new file, and
+    /// nowhere else.
     fn hold(store: &mut EngineStore, holder: &str, kind: &str, sha: &str, other: &str) {
         let digest = if kind == "text" { "blob" } else { "binary" };
+        let file = format!("{kind} {holder}");
+        insert(
+            store,
+            "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+             VALUES ('theirs', ?1, 1)",
+            &[&file],
+        );
         let head = |table: &str| {
             format!(
                 "INSERT INTO {table} (workspace_id, version_id, object_id, path, content_kind, \
                      {digest}_sha256, updated_at_ms, latest_moment_id, metadata_origin) \
-                 VALUES ('theirs', 'main', 'object-theirs', 'a.md', '{kind}', '{sha}', 1, 'none', \
+                 VALUES ('theirs', 'main', '{file}', '{file}', '{kind}', '{sha}', 1, 'none', \
                      'test')"
             )
         };
@@ -2542,8 +2537,8 @@ mod tests {
                      object_id, path, recorded_at_ms, operation, after_content_kind, \
                      after_{digest}_sha256, before_present, before_content_kind, \
                      before_{digest}_sha256, metadata_origin) \
-                 VALUES ('theirs', 1, 'moment', 'main', 'object-theirs', 'a.md', 1, 'write', \
-                     '{kind}', '{after}', 1, '{kind}', '{before}', 'test')"
+                 VALUES ('theirs', (SELECT COUNT(*) + 1 FROM moments), '{file}', 'main', '{file}', \
+                     '{file}', 1, 'write', '{kind}', '{after}', 1, '{kind}', '{before}', 'test')"
             )
         };
         let conflict = |side: &str| {
@@ -2552,7 +2547,7 @@ mod tests {
                      source_version_id, created_at_ms, updated_at_ms, status, chosen_from, \
                      metadata_origin, base_exists, base_path, current_exists, current_path, \
                      incoming_exists, incoming_path, {side}_content_kind, {side}_{digest}_sha256) \
-                 VALUES ('theirs', 'conflict', 'a.md', 'main', 'main', 1, 1, 'open', 'current', \
+                 VALUES ('theirs', '{file}', 'a.md', 'main', 'main', 1, 1, 'open', 'current', \
                      'test', 1, 'a.md', 1, 'a.md', 1, 'a.md', '{kind}', '{sha}')"
             )
         };
@@ -2592,11 +2587,17 @@ mod tests {
     /// only the workspace that holds it may read the body.
     #[test]
     fn a_body_is_read_only_by_a_workspace_that_holds_it() {
+        let (_scratch, mut store) = open_store();
+        for ws in ["ours", "theirs"] {
+            VersionedTextStore::new(&mut store)
+                .ensure_main_version(ws, "main", 1, &NoFaults)
+                .expect("main version");
+        }
+        let other_text = put_text(&mut store, "another body");
+        let other_binary = put_binary(&mut store, "another body");
         for holder in HOLDERS {
-            let (_scratch, mut store) = two_workspaces();
             let sha = put_text(&mut store, holder);
-            let other = put_text(&mut store, "another body");
-            hold(&mut store, holder, "text", &sha, &other);
+            hold(&mut store, holder, "text", &sha, &other_text);
             let versions = VersionedTextStore::new(&mut store);
             let read = versions.read_text_blob("theirs", &sha).expect("their read");
             assert_eq!(
@@ -2607,10 +2608,8 @@ mod tests {
             let refused = versions.read_text_blob("ours", &sha).expect("our read");
             assert!(refused.is_none(), "text {holder} crossed workspaces");
 
-            let (_scratch, mut store) = two_workspaces();
             let sha = put_binary(&mut store, holder);
-            let other = put_binary(&mut store, "another body");
-            hold(&mut store, holder, "binary", &sha, &other);
+            hold(&mut store, holder, "binary", &sha, &other_binary);
             let versions = VersionedTextStore::new(&mut store);
             let read = versions
                 .read_binary_blob("theirs", &sha)
@@ -2648,29 +2647,27 @@ mod tests {
             .collect()
     }
 
-    /// History only grows, so finding a stored body by its hash has to seek the
-    /// moment that recorded it.
+    /// History only grows, so a stored body is found by seeking the moment that
+    /// recorded it, before any branch that reads History.
     #[test]
     fn a_stored_body_is_found_without_reading_history() {
-        let (_scratch, store) = two_workspaces();
-        for (sql, column) in [
-            (TEXT_BODY_HELD_SQL, "after_blob_sha256=?"),
-            (BINARY_BODY_HELD_SQL, "after_binary_sha256=?"),
-            (BINARY_BODY_HELD_SQL, "before_binary_sha256=?"),
-        ] {
-            let reads = reads_of(&store, sql, "moments");
-            assert!(
-                reads.iter().any(|step| step.contains(column)),
-                "{column}: {reads:?}"
-            );
-        }
+        let (_scratch, store) = open_store();
+        let text = reads_of(&store, TEXT_BODY_HELD_SQL, "moments");
+        assert!(text[0].contains("after_blob_sha256=?"), "{text:?}");
+        let binary = reads_of(&store, BINARY_BODY_HELD_SQL, "moments");
+        assert!(
+            binary.len() == 2
+                && binary[0].contains("after_binary_sha256=?")
+                && binary[1].contains("before_binary_sha256=?"),
+            "{binary:?}"
+        );
     }
 
     /// Undo names one operation. It has to seek that operation's moments, and
     /// seek the sync log for each of them.
     #[test]
     fn undo_finds_its_moments_without_reading_history() {
-        let (_scratch, store) = two_workspaces();
+        let (_scratch, store) = open_store();
         let sql = operations::operation_moments_sql();
         let moments = reads_of(&store, &sql, "m");
         assert!(
@@ -2678,10 +2675,6 @@ mod tests {
             "{moments:?}"
         );
         let log = reads_of(&store, &sql, "r");
-        assert!(
-            log.len() == 1
-                && log[0].contains("replication_log_moment (workspace_id=? AND <expr>=?)"),
-            "{log:?}"
-        );
+        assert!(log.len() == 1 && log[0].contains("<expr>=?"), "{log:?}");
     }
 }

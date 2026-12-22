@@ -3895,8 +3895,10 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sets_user_version: None,
     },
     // Deleting a blob checks every table that can name it, and reading a body
-    // by its hash looks for the moment that recorded it. These tables grow with
-    // each edit or save, so both read all of History without an index.
+    // by its hash looks for the moment that recorded it. Without an index both
+    // read whole tables, most of which grow with each edit or save. The jobs
+    // index holds the path too: SQLite also picks it for lookups of one file's
+    // jobs, and many files can hold the same bytes.
     Migration {
         ordinal: 123,
         id: "v2-history-reference-indexes",
@@ -3917,7 +3919,7 @@ CREATE INDEX snapshots_binary
 CREATE INDEX fork_base_snapshots_binary
     ON fork_base_snapshots(binary_sha256) WHERE binary_sha256 IS NOT NULL;
 CREATE INDEX materialization_jobs_content
-    ON materialization_jobs(content_sha256);
+    ON materialization_jobs(content_sha256, target_path);
 CREATE INDEX owner_ydoc_outbox_entries_update
     ON owner_ydoc_outbox_entries(update_blob_digest) WHERE update_blob_digest IS NOT NULL;
 CREATE INDEX live_device_update_applications_update
@@ -6296,7 +6298,7 @@ mod tests {
             ),
             (
                 "v2-history-reference-indexes",
-                "52f463dcf8ec50e2dc8d98f766c1938e0fb40a102517d4d7d470acccbf251615",
+                "154d4ea32d0a64587804c36832661a88070ba3e6dd3f250550ba46d178c96adb",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
@@ -7859,15 +7861,15 @@ mod tests {
 
     /// Releasing a sent live edit deletes its bytes on the engine's one
     /// writer. The foreign keys and triggers that keep bytes still in use look
-    /// in every table that can name them, so the tables that grow with each
-    /// edit or save need an index for that look.
+    /// in every table that can name them, so the large ones need an index for
+    /// that look.
     #[test]
-    fn deleting_a_binary_blob_scans_no_table_that_grows_with_edits() {
+    fn deleting_a_binary_blob_scans_no_large_table() {
         let dir = tempdir();
         let mut conn = open_bare(&dir.join("engine.db"));
         let ctx = MigrationContext::current(1_000);
         run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-        // Without this, SQLite leaves triggers and foreign keys out of a plan.
+        // Without this, SQLite leaves triggers out of a plan.
         conn.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRIGGER_EQP,
             true,
@@ -7901,6 +7903,34 @@ mod tests {
                 "{table}: {reads:?}"
             );
         }
+    }
+
+    /// Many files can hold the same bytes, such as empty notes. Capture looks
+    /// up one file's jobs by its path and bytes, for each file at startup, so
+    /// the lookup never reads the jobs of every file with those bytes.
+    #[test]
+    fn a_files_jobs_are_found_by_its_path_when_many_files_hold_the_same_bytes() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1_000);
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM materialization_jobs \
+                 WHERE status='pending' AND (workspace_id=?1 OR workspace_id='') \
+                   AND target_path=?2 AND content_sha256=?3",
+            )
+            .unwrap()
+            .query_map(["ws", "a.md", "hash"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .filter(|step| step.starts_with("SEARCH ") || step.starts_with("SCAN "))
+                .all(|step| step.contains("target_path=?")),
+            "{plan:?}"
+        );
     }
 
     #[test]
