@@ -355,7 +355,7 @@ Search visible workspace file paths and text contents. Hidden dohc internals, .g
 - `maxResults`: `integer`
 - `maxFileBytes`: `integer`
 
-Returns `{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[] }`.
+Returns `{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[], skippedCount }`. `skipped` lists the first 100 skipped paths. `skippedCount` counts them all.
 
 ### `dohc_write_file`
 

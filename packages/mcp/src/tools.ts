@@ -114,6 +114,7 @@ import {
   type RealTarget,
 } from "@dohc/workspace-core/realPath";
 import { createHash, randomUUID } from "node:crypto";
+import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { lstat, mkdir, open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
@@ -285,6 +286,10 @@ const DEFAULT_SEARCH_MAX_RESULTS = 100;
 const HARD_SEARCH_MAX_RESULTS = 1000;
 const DEFAULT_SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SEARCH_PREVIEW_CHARS = 200;
+// Files a search opens ahead of the one it is scanning. Their contents wait in
+// memory for their turn, so this times maxFileBytes is the most a search holds.
+const SEARCH_READ_AHEAD = 16;
+const SEARCH_MAX_SKIPPED = 100;
 
 async function isWithinRealRoot(root: string, absolute: string): Promise<boolean> {
   return (await realRelativeInRoot(root, absolute)).ok;
@@ -977,18 +982,16 @@ export async function readWorkspaceFile(
   }
 }
 
-function isSearchableText(mediaType: string, path: string, bytes: Buffer): boolean {
-  if (
+function isBinaryType(path: string): boolean {
+  const mediaType = mediaTypeForPath(path) ?? "";
+  return (
     mediaType.startsWith("image/") ||
     mediaType.startsWith("audio/") ||
     mediaType.startsWith("video/") ||
     mediaType === "application/pdf" ||
     mediaType === "application/vnd.sqlite3" ||
     isDatabaseSidecar(path)
-  ) {
-    return false;
-  }
-  return !bytes.includes(0);
+  );
 }
 
 function pathMatchesQuery(
@@ -1041,6 +1044,15 @@ function previewLine(line: string, matchIndex: number): string {
   return `${start > 0 ? "..." : ""}${line.slice(start, end)}${end < line.length ? "..." : ""}`;
 }
 
+// What a search found at one path, before it looks for the query.
+interface SearchEntry {
+  readonly path: string;
+  // A file whose name may match. False for a folder and a protected file.
+  readonly named: boolean;
+  readonly bytes?: Buffer;
+  readonly skip?: string;
+}
+
 export async function searchWorkspaceFiles(
   ctx: ToolContext,
   args: {
@@ -1062,6 +1074,7 @@ export async function searchWorkspaceFiles(
       matchCount: number;
       limitHit: boolean;
       skipped: Array<{ path: string; reason: string }>;
+      skippedCount: number;
     }
   | { ok: false; reason: string }
 > {
@@ -1093,6 +1106,7 @@ export async function searchWorkspaceFiles(
   );
   const matches: WorkspaceSearchMatch[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
+  let skippedCount = 0;
   let limitHit = false;
 
   function pushMatch(match: WorkspaceSearchMatch): boolean {
@@ -1108,48 +1122,97 @@ export async function searchWorkspaceFiles(
     return true;
   }
 
-  // `size` is the file's own, from its lstat. A path search reads nothing of
-  // the file and passes none.
-  async function searchFile(
-    absolute: string,
-    relativePath: string,
-    size: number | null,
-  ): Promise<boolean> {
-    // Secret floor: never search protected files — neither their
-    // contents nor a path hit that would carry a preview. The skip is
-    // reported honestly instead of silently vanishing.
-    if (isSecretWorkspacePath(relativePath)) {
-      skipped.push({
-        path: relativePath,
-        reason: "protected file (secret contents are never searched)",
-      });
-      return true;
-    }
-    const mediaType = mediaTypeForPath(relativePath) ?? "application/octet-stream";
-
-    if (mode !== "content" && pathMatchesQuery(relativePath, args.query, caseSensitive, regex)) {
-      if (!pushMatch({ type: "path", path: relativePath, mediaType, preview: relativePath })) {
-        return false;
-      }
-    }
-
-    if (mode === "path" || size === null) return true;
-    if (size > maxFileBytes) {
-      skipped.push({ path: relativePath, reason: `file exceeds maxFileBytes (${size})` });
-      return true;
-    }
-
-    let bytes: Buffer;
+  // Reads one file for the search. It never rejects: a read ahead can fail
+  // before anything waits for it.
+  async function readEntry(absolute: string, path: string): Promise<SearchEntry> {
     try {
-      bytes = await readFile(absolute);
+      // Secret floor: never search protected files — neither their
+      // contents nor a path hit that would carry a preview. The skip is
+      // reported honestly instead of silently vanishing.
+      if (isSecretWorkspacePath(path)) {
+        return {
+          path,
+          named: false,
+          skip: "protected file (secret contents are never searched)",
+        };
+      }
+      // A path search reads only a file's name.
+      if (mode === "path") return { path, named: true };
+      const info = await lstat(absolute).catch(() => null);
+      if (!info) return { path, named: false, skip: "path not found" };
+      if (info.isSymbolicLink()) return { path, named: false };
+      if (!info.isFile()) return { path, named: false, skip: "not a file or directory" };
+      if (info.size > maxFileBytes) {
+        return { path, named: true, skip: `file exceeds maxFileBytes (${info.size})` };
+      }
+      const binary = { path, named: true, skip: "binary or unsupported text encoding" };
+      if (isBinaryType(path)) return binary;
+      const bytes = await readFile(absolute);
+      return bytes.includes(0) ? binary : { path, named: true, bytes };
     } catch (error) {
-      skipped.push({ path: relativePath, reason: failureReason(error, "read failed") });
-      return true;
+      return { path, named: true, skip: failureReason(error, "read failed") };
     }
-    if (!isSearchableText(mediaType, relativePath, bytes)) {
-      skipped.push({ path: relativePath, reason: "binary or unsupported text encoding" });
-      return true;
+  }
+
+  // Yields every entry in search order, each to be read when the search has room.
+  async function* walk(absolute: string, path: string): AsyncGenerator<() => Promise<SearchEntry>> {
+    const skip = (reason: string) => async () => ({
+      path: path || ".",
+      named: false,
+      skip: reason,
+    });
+    const info = await lstat(absolute).catch(() => null);
+    if (!info) {
+      yield skip("path not found");
+      return;
     }
+    if (info.isSymbolicLink()) return;
+    if (info.isFile()) {
+      yield () => readEntry(absolute, path);
+      return;
+    }
+    if (!info.isDirectory()) {
+      yield skip("not a file or directory");
+      return;
+    }
+
+    let dirents: Dirent[];
+    try {
+      dirents = await readdir(absolute, { withFileTypes: true });
+    } catch (error) {
+      yield skip(failureReason(error, "directory read failed"));
+      return;
+    }
+    // A folder takes a place in the read-ahead too, so a search that has its
+    // results never walks far through folders that hold no files.
+    yield async () => ({ path, named: false });
+    for (const dirent of dirents) {
+      const rel = path ? `${path}/${dirent.name}` : dirent.name;
+      if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
+      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
+      const child = join(absolute, dirent.name);
+      // An entry whose type the file system leaves out is checked by its own walk.
+      if (dirent.isFile()) yield () => readEntry(child, rel);
+      else yield* walk(child, rel);
+    }
+  }
+
+  // Adds an entry's matches. False once the search has all it may return.
+  function searchEntry({ path, named, bytes, skip }: SearchEntry): boolean {
+    const mediaType = mediaTypeForPath(path) ?? "application/octet-stream";
+    if (
+      named &&
+      mode !== "content" &&
+      pathMatchesQuery(path, args.query, caseSensitive, regex) &&
+      !pushMatch({ type: "path", path, mediaType, preview: path })
+    ) {
+      return false;
+    }
+    if (skip !== undefined) {
+      skippedCount += 1;
+      if (skipped.length < SEARCH_MAX_SKIPPED) skipped.push({ path, reason: skip });
+    }
+    if (!bytes) return true;
 
     const lines = bytes.toString("utf8").split(/\r?\n/);
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -1161,7 +1224,7 @@ export async function searchWorkspaceFiles(
         if (
           !pushMatch({
             type: "content",
-            path: relativePath,
+            path,
             mediaType,
             line: lineIndex + 1,
             column: matchIndex + 1,
@@ -1175,45 +1238,25 @@ export async function searchWorkspaceFiles(
     return true;
   }
 
-  async function walk(absolute: string, prefix: string): Promise<boolean> {
-    const info = await lstat(absolute).catch(() => null);
-    if (!info) {
-      skipped.push({ path: prefix || ".", reason: "path not found" });
-      return true;
-    }
-    if (info.isSymbolicLink()) return true;
-    if (info.isFile()) return searchFile(absolute, prefix, info.size);
-    if (!info.isDirectory()) {
-      skipped.push({ path: prefix || ".", reason: "not a file or directory" });
-      return true;
-    }
-
-    const dirents = await readdir(absolute, { withFileTypes: true }).catch((error: unknown) => {
-      skipped.push({ path: prefix || ".", reason: failureReason(error, "directory read failed") });
-      return null;
-    });
-    if (!dirents) return true;
-    for (const dirent of dirents) {
-      const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
-      if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
-      if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
-      const child = join(absolute, dirent.name);
-      // A path search reads only a file's name, and its directory entry says
-      // it is a regular file. Every other entry, and one whose type the file
-      // system leaves out, is checked itself.
-      const more =
-        mode === "path" && dirent.isFile()
-          ? await searchFile(child, rel, null)
-          : await walk(child, rel);
-      if (!more) return false;
-    }
-    return true;
-  }
-
+  // Entries are read together but searched one by one in walk order, so the
+  // results match a search that reads one file at a time.
+  const ahead: Promise<SearchEntry>[] = [];
   try {
-    await walk(root.absolute, root.normalized);
+    const entries = walk(root.absolute, root.normalized);
+    let walking = true;
+    for (;;) {
+      while (walking && ahead.length < SEARCH_READ_AHEAD) {
+        const next = await entries.next();
+        if (next.done) walking = false;
+        else ahead.push(next.value());
+      }
+      const entry = await ahead.shift();
+      if (!entry || !searchEntry(entry)) break;
+    }
   } catch (error) {
     return { ok: false as const, reason: failureReason(error, "search failed") };
+  } finally {
+    await Promise.all(ahead);
   }
 
   return {
@@ -1225,6 +1268,7 @@ export async function searchWorkspaceFiles(
     matchCount: matches.length,
     limitHit,
     skipped,
+    skippedCount,
   };
 }
 
