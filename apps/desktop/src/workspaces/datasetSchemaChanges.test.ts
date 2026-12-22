@@ -681,18 +681,34 @@ it("previews one list again and again, and approves only the latest preview", as
   expect(changed.revision.definition.name).toBe("Guests 9");
 });
 
-it("keeps a review when preparing the next one stops before the host is asked", async () => {
+it("keeps a review while the host has not replaced it", async () => {
   const f = await fixture();
   const review = await f.prepare({ kind: "renameCollection", name: "Guests" });
-  const prepareFromFiles = () =>
-    f.handler("owner", {
-      action: "prepareMigration",
-      workspaceId: "w",
-      datasetId: id(1),
-      datasetPath: "people/dataset.json",
-      migrationPath: "people/missing.sql",
-    });
-  await expect(prepareFromFiles()).rejects.toThrow();
+  const prepareFiles = (datasetPath: string) =>
+    f.handler("owner", { action: "prepareMigration", workspaceId: "w", datasetPath });
+  // The host refuses rules that do not compile before it drops the earlier review.
+  const rules = f.files.get("people/operations.js")!;
+  f.files.set("people/operations.js", "globalThis.operations = {");
+  await expect(prepareFiles("people/dataset.json")).rejects.toThrow(/syntax error/);
+  f.files.set("people/operations.js", rules);
+  // A review of another list leaves this one alone.
+  const places: DatasetDefinition = {
+    ...structuredClone(definition),
+    datasetId: id(31),
+    name: "Places",
+    schemaPath: "places/schema.sql",
+    operationsPath: "places/operations.js",
+  };
+  for (const [path, source] of Object.entries(generateDatasetSources(places).files))
+    f.files.set(path, source);
+  const first = await f.host.prepare({ descriptorPath: "places/dataset.json", adapter: f.adapter });
+  await f.host.approve({
+    preparationId: first.preparationId,
+    revisionSha256: first.revision.revisionSha256,
+  });
+  await expect(prepareFiles("places/dataset.json")).resolves.toMatchObject({
+    kind: "migration-prepared",
+  });
   const changed = await approve(f, review);
   expect(changed.revision.definition.name).toBe("Guests");
 });
