@@ -183,7 +183,10 @@ describe("dohc_search_files", () => {
 
   it("reads the start of a binary file its name doesn't give away, and no more", async () => {
     for (const name of ["clip.mp4", "photo.heic"])
-      await writeFile(join(ctx.root, name), Buffer.concat([Buffer.alloc(8), Buffer.alloc(1e6, "x")]));
+      await writeFile(
+        join(ctx.root, name),
+        Buffer.concat([Buffer.alloc(8), Buffer.alloc(1e6, "x")]),
+      );
     await writeFile(join(ctx.root, "late.txt"), `needle ${"x".repeat(20_000)}\0`);
     await writeFile(join(ctx.root, "long.txt"), `${"x".repeat(20_000)} needle`);
 

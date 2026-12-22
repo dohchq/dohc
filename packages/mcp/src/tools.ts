@@ -1005,7 +1005,7 @@ async function readSearchText(absolute: string, size: number): Promise<Buffer | 
     const bytes = Buffer.allocUnsafe(size);
     let filled = 0;
     while (filled < size) {
-      const end = filled === 0 ? Math.min(size, SEARCH_PROBE_BYTES) : size;
+      const end = filled < SEARCH_PROBE_BYTES ? Math.min(size, SEARCH_PROBE_BYTES) : size;
       const { bytesRead } = await file.read(bytes, filled, end - filled);
       if (bytesRead === 0) break;
       if (bytes.subarray(filled, filled + bytesRead).includes(0)) return null;
