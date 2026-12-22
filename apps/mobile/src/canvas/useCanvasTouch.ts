@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import {
   usePanGesture,
   usePinchGesture,
@@ -29,6 +29,12 @@ import {
 } from "./arrangement";
 
 const TAP_SLOP = 4;
+// Screen points a second. A quick release carries a card a few points past its place and back, never away.
+const RELEASE_SPEED = 400;
+// Reanimated's default, per millisecond.
+const DECELERATION = 0.998;
+// A glide slower than this looks still, so a touch on it is a tap.
+const SEEN_SPEED = 30;
 
 type Box = Point & Size & { id: string };
 
@@ -57,11 +63,12 @@ type Listeners = {
   tapped(id: string | undefined): void;
   /** A finger took the camera. */
   looked(): void;
-  lifted(id: string): void;
-  /** The card left the finger for `at`. `apply` is false when the drag was given up and it goes back. */
-  dropped(id: string, at: Point, apply: boolean): void;
-  /** The card came to rest. */
-  settled(id: string): void;
+  /** A finger picked the card up. Each time is its own `turn`, so word of an earlier one never ends a later one. */
+  lifted(id: string, turn: number): void;
+  /** The card left the finger for `at`. `apply` is false when the drag was given up. */
+  dropped(id: string, at: Point, apply: boolean, turn: number): void;
+  /** The card came to rest at `at`. */
+  settled(id: string, at: Point, turn: number): void;
 };
 
 /** Moves the canvas and its cards on the UI thread. React hears only when a card lifts, drops and settles. */
@@ -99,9 +106,14 @@ export function useCanvasTouch({
 
   const touched = useSharedValue<Point>({ x: 0, y: 0 });
   const carrying = useSharedValue(false);
+  const turn = useSharedValue(0);
+  // How much of the pan's translation has moved something.
+  const seen = useSharedValue<Point>({ x: 0, y: 0 });
   // Two fingers have been down since the first: the touch no longer lifts, taps or throws.
   const pinched = useSharedValue(false);
-  const gliding = useSharedValue(false);
+  // The axes still gliding, and how fast and when the glide began.
+  const gliding = useSharedValue(0);
+  const flung = useSharedValue({ speed: 0, at: 0 });
   const caught = useSharedValue(false);
   const home = useSharedValue<Point>({ x: 0, y: 0 });
   // Where the finger alone would have the card, before any alignment draws it.
@@ -114,20 +126,20 @@ export function useCanvasTouch({
   const latest = useLatest(listeners);
   const tapped = (card: string | undefined) => latest.current.tapped(card);
   const looked = () => latest.current.looked();
-  const lifted = (card: string) => {
+  const lifted = (card: string, on: number) => {
     haptics.lifted();
-    latest.current.lifted(card);
+    latest.current.lifted(card, on);
   };
-  const dropped = (card: string, at: Point, apply: boolean) =>
-    latest.current.dropped(card, at, apply);
-  const settled = (card: string) => latest.current.settled(card);
+  const dropped = (card: string, at: Point, apply: boolean, on: number) =>
+    latest.current.dropped(card, at, apply, on);
+  const settled = (card: string, at: Point, on: number) => latest.current.settled(card, at, on);
   const tick = () => haptics.tick();
 
   const stop = () => {
     "worklet";
     cancelAnimation(x);
     cancelAnimation(y);
-    gliding.value = false;
+    gliding.value = 0;
   };
   const look = (to: Camera) => {
     "worklet";
@@ -138,6 +150,7 @@ export function useCanvasTouch({
   };
   const zoomBy = (by: number, focus: Point) => {
     "worklet";
+    if (!zoom.value) return;
     look(magnify({ x: x.value, y: y.value, zoom: zoom.value }, by, focus));
   };
   const centerOn = (box: Point & Size) => {
@@ -187,18 +200,18 @@ export function useCanvasTouch({
     line.value = next;
     return changed && next !== null;
   };
-  const pickUp = (box: Box, already: Point) => {
+  const pickUp = (box: Box) => {
     "worklet";
     const at = shown(box);
     // Caught on its way down, it still belongs where it was going.
     if (id.value !== box.id) home.value = { x: box.x, y: box.y };
     id.value = box.id;
+    turn.value += 1;
     atX.value = at.x;
     atY.value = at.y;
     gapX.value = 0;
     gapY.value = 0;
-    const finger = { x: at.x + already.x / zoom.value, y: at.y + already.y / zoom.value };
-    raw.value = finger;
+    raw.value = at;
     // Only what is on the screen draws the card, so it never stops at a line nobody can see.
     const left = -x.value / zoom.value;
     const top = -y.value / zoom.value;
@@ -220,39 +233,62 @@ export function useCanvasTouch({
       box.height,
       others.map((o) => ({ start: o.y, size: o.height })),
     );
-    // A card that starts on a line is on it already, without a tick.
-    lineX.value = null;
-    lineY.value = null;
-    follow(atX, gapX, lineX, at.x, linesX.value);
-    follow(atY, gapY, lineY, at.y, linesY.value);
-    const metX = follow(atX, gapX, lineX, finger.x, linesX.value);
-    const metY = follow(atY, gapY, lineY, finger.y, linesY.value);
-    if (metX || metY) scheduleOnRN(tick);
+    // A card already on a line holds it, without a tick.
+    lineX.value = linesX.value.includes(at.x) ? at.x : null;
+    lineY.value = linesY.value.includes(at.y) ? at.y : null;
     lift.value = withSpring(1, SETTLE);
     carrying.value = true;
-    scheduleOnRN(lifted, box.id);
+    scheduleOnRN(lifted, box.id, turn.value);
   };
-  const settle = (to: Point, velocity: Point, apply: boolean) => {
+  const land = (to: Point, velocity: Point) => {
     "worklet";
     const card = id.value;
-    carrying.value = false;
+    const on = turn.value;
     home.value = to;
-    scheduleOnRN(dropped, card, to, apply);
     const done = (finished?: boolean) => {
       "worklet";
-      if (finished && atX.value === to.x && atY.value === to.y) scheduleOnRN(settled, card);
+      if (finished && atX.value === to.x && atY.value === to.y && lift.value === 0)
+        scheduleOnRN(settled, card, to, on);
+    };
+    const speed = (v: number) => {
+      "worklet";
+      return Math.max(-RELEASE_SPEED, Math.min(RELEASE_SPEED, v)) / zoom.value;
     };
     atX.value += gapX.value;
     atY.value += gapY.value;
     gapX.value = 0;
     gapY.value = 0;
-    atX.value = withSpring(to.x, { ...FLING, velocity: velocity.x }, done);
-    atY.value = withSpring(to.y, { ...FLING, velocity: velocity.y }, done);
-    lift.value = withSpring(0, SETTLE);
+    atX.value = withSpring(to.x, { ...FLING, velocity: speed(velocity.x) }, done);
+    atY.value = withSpring(to.y, { ...FLING, velocity: speed(velocity.y) }, done);
+    lift.value = withSpring(0, SETTLE, done);
+  };
+  const drop = (to: Point, velocity: Point, apply: boolean) => {
+    "worklet";
+    carrying.value = false;
+    scheduleOnRN(dropped, id.value, to, apply, turn.value);
+    land(to, velocity);
   };
   const giveUp = () => {
     "worklet";
-    settle(home.value, { x: 0, y: 0 }, false);
+    drop(home.value, { x: 0, y: 0 }, false);
+  };
+  // Moves the card or the canvas by what the finger has travelled since the last event. Android moves it once more as
+  // the finger lifts.
+  const travel = (event: { translationX: number; translationY: number }) => {
+    "worklet";
+    const dx = event.translationX - seen.value.x;
+    const dy = event.translationY - seen.value.y;
+    seen.value = { x: event.translationX, y: event.translationY };
+    if (!carrying.value) {
+      x.value += dx;
+      y.value += dy;
+      return;
+    }
+    const finger = { x: raw.value.x + dx / zoom.value, y: raw.value.y + dy / zoom.value };
+    raw.value = finger;
+    const metX = follow(atX, gapX, lineX, finger.x, linesX.value);
+    const metY = follow(atY, gapY, lineY, finger.y, linesY.value);
+    if (metX || metY) scheduleOnRN(tick);
   };
   const glide = (velocityX: number, velocityY: number) => {
     "worklet";
@@ -261,15 +297,15 @@ export function useCanvasTouch({
     const down = { start: area.y, size: area.height };
     const rangeX = glideRange(x.value, frame.width, across, zoom.value);
     const rangeY = glideRange(y.value, frame.height, down, zoom.value);
-    const sideways = Math.abs(velocityX) > Math.abs(velocityY);
-    // The faster axis runs longest.
     const done = () => {
       "worklet";
-      gliding.value = false;
+      gliding.value -= 1;
     };
-    gliding.value = true;
-    x.value = withDecay({ velocity: velocityX, clamp: rangeX }, sideways ? done : undefined);
-    y.value = withDecay({ velocity: velocityY, clamp: rangeY }, sideways ? undefined : done);
+    gliding.value = 2;
+    flung.value = { speed: Math.max(Math.abs(velocityX), Math.abs(velocityY)), at: Date.now() };
+    const deceleration = DECELERATION;
+    x.value = withDecay({ velocity: velocityX, deceleration, clamp: rangeX }, done);
+    y.value = withDecay({ velocity: velocityY, deceleration, clamp: rangeY }, done);
   };
 
   const pan = usePanGesture({
@@ -277,54 +313,39 @@ export function useCanvasTouch({
     minDistance: TAP_SLOP,
     averageTouches: true,
     onBegin: (event) => {
-      caught.value = gliding.value;
+      const { speed, at } = flung.value;
+      caught.value = gliding.value > 0 && speed * DECELERATION ** (Date.now() - at) > SEEN_SPEED;
       stop();
-      pinched.value = false;
+      pinched.value = event.numberOfPointers > 1;
       touched.value = { x: event.x, y: event.y };
     },
+    onTouchesDown: (event) => {
+      if (event.numberOfTouches < 2) return;
+      pinched.value = true;
+      if (carrying.value) giveUp();
+    },
     onActivate: (event) => {
-      if (event.numberOfPointers > 1) pinched.value = true;
-      const box = movable && !pinched.value ? cardAt(touched.value) : undefined;
-      // The finger travelled this far before the pan took over, which starts counting from there.
-      const already = pinched.value
-        ? { x: 0, y: 0 }
+      // The pan starts counting only now. One finger has moved since it touched down.
+      seen.value = pinched.value
+        ? { x: event.translationX, y: event.translationY }
         : {
-            x: event.x - touched.value.x - event.translationX,
-            y: event.y - touched.value.y - event.translationY,
+            x: event.translationX - (event.x - touched.value.x),
+            y: event.translationY - (event.y - touched.value.y),
           };
-      if (box) pickUp(box, already);
-      else {
-        x.value += already.x;
-        y.value += already.y;
-      }
+      const box = movable && !pinched.value ? cardAt(touched.value) : undefined;
+      if (box) pickUp(box);
+      travel(event);
       scheduleOnRN(looked);
     },
-    onUpdate: (event) => {
-      if (event.numberOfPointers > 1) {
-        pinched.value = true;
-        if (carrying.value) giveUp();
-      }
-      if (!carrying.value) {
-        x.value += event.changeX;
-        y.value += event.changeY;
-        return;
-      }
-      const finger = {
-        x: raw.value.x + event.changeX / zoom.value,
-        y: raw.value.y + event.changeY / zoom.value,
-      };
-      raw.value = finger;
-      const metX = follow(atX, gapX, lineX, finger.x, linesX.value);
-      const metY = follow(atY, gapY, lineY, finger.y, linesY.value);
-      if (metX || metY) scheduleOnRN(tick);
-    },
+    onUpdate: travel,
     onDeactivate: (event) => {
+      if (!event.canceled) travel(event);
       if (carrying.value) {
         if (event.canceled) giveUp();
         else
-          settle(
+          drop(
             { x: resting(atX.value), y: resting(atY.value) },
-            { x: event.velocityX / zoom.value, y: event.velocityY / zoom.value },
+            { x: event.velocityX, y: event.velocityY },
             true,
           );
       } else if (!event.canceled && !pinched.value && !reduced)
@@ -333,12 +354,7 @@ export function useCanvasTouch({
   });
   const pinch = usePinchGesture({
     enabled,
-    onActivate: () => {
-      pinched.value = true;
-      stop();
-      if (carrying.value) giveUp();
-      scheduleOnRN(looked);
-    },
+    onActivate: () => scheduleOnRN(looked),
     onUpdate: (event) => {
       // With one finger left the middle jumps to it. A trackpad reports none.
       if (event.numberOfPointers === 1) return;
@@ -365,17 +381,20 @@ export function useCanvasTouch({
     centerOn: (box: Point & Size) => scheduleOnUI(centerOn, box),
     /** Where the camera is now. Waits for the UI thread, so not while drawing a frame. */
     where: (): Camera => ({ x: x.value, y: y.value, zoom: zoom.value }),
-    /** Sends a card just dropped back to `to`. */
-    putBack: (card: string, to: Point) =>
+    /** Sends the card dropped on `on` to `to` instead. */
+    putBack: (on: number, to: Point) =>
       scheduleOnUI(() => {
         "worklet";
-        if (id.value === card && !carrying.value) settle(to, { x: 0, y: 0 }, false);
+        if (turn.value === on && !carrying.value) land(to, { x: 0, y: 0 });
       }),
-    /** Shows every card at its own place again. */
-    release: () =>
-      scheduleOnUI(() => {
-        "worklet";
-        if (!carrying.value) id.value = "";
-      }),
+    /** Shows the card carried on `on` at its own place again. */
+    release: useCallback(
+      (on: number) =>
+        scheduleOnUI(() => {
+          "worklet";
+          if (turn.value === on && !carrying.value) id.value = "";
+        }),
+      [turn, carrying, id],
+    ),
   };
 }

@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords as words } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath, marker, type CanvasStroke } from "@dohc/workspace-contracts/canvas";
 import { randomUUID } from "expo-crypto";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -59,10 +59,23 @@ export default function Arrange(props: Props) {
   const { report, clear } = useFailureReport();
   const original = useMemo(() => shownCards(layout), [layout]);
   const [history, setHistory] = useState<Cards[]>([original]);
+  // The history as it is now. An edit can arrive before the last one draws.
+  const edits = useRef(history);
+  const latest = () => edits.current.at(-1)!;
+  function record(next: Cards[]) {
+    edits.current = next;
+    setHistory(next);
+  }
   const cards = history.at(-1)!;
-  // The card off the canvas: under a finger while `to` is null, then settling at `to`.
-  const [carried, carry] = useState<{ id: string; to: arrangement.Point | null } | null>(null);
-  const holding = carried?.to === null;
+  // The card off the canvas, `held` under a finger and then settling. `over` once it shows at its own place again.
+  const [carried, carry] = useState<{
+    id: string;
+    turn: number;
+    held: boolean;
+    over: boolean;
+  } | null>(null);
+  const holding = !!carried?.held;
+  const letGo = () => carry((c) => c && { ...c, over: true });
   const [selection, select] = useState<string>();
   const selected = cards.find((c) => c.id === selection);
   const info = (c: DraftCard) =>
@@ -138,13 +151,13 @@ export default function Arrange(props: Props) {
     };
   }, [clear, notice]);
   function commit(next: Cards) {
-    if (delta.length >= 256 && arrangement.changes(original, next).length > 256) {
+    if (arrangement.changes(original, next).length > 256) {
       report(notice, words.limit, undefined);
       return false;
     }
     pending.current = null;
     clear(notice);
-    setHistory((h) => [...h.slice(-49), next]);
+    record([...edits.current.slice(-49), next]);
     return true;
   }
   async function leave(reload = false) {
@@ -195,7 +208,7 @@ export default function Arrange(props: Props) {
         if (now) {
           ({ cards: sent, left } = now);
           requestId = pending.current = randomUUID();
-          setHistory((h) => [...h.slice(-49), now.cards]);
+          record([...edits.current.slice(-49), now.cards]);
           // The left-off Apps were the only moves: nothing is left to save.
           if (!arrangement.changes(original, sent).length && !arrangement.additions(sent).length) {
             for (const name of left)
@@ -259,34 +272,33 @@ export default function Arrange(props: Props) {
     looked: () => {
       showsAll.current = false;
     },
-    lifted: (card) => {
+    lifted: (card, turn) => {
       select(card);
-      carry({ id: card, to: null });
+      carry({ id: card, turn, held: true, over: false });
     },
-    dropped: (card, to, apply) => {
-      const from = cards.find((c) => c.id === card)?.bounds;
-      const moves = apply && !!from && (from.x !== to.x || from.y !== to.y);
-      if (moves && (stale || busy.current || !commit(arrangement.putAt(cards, card, to)))) {
-        carry({ id: card, to: from });
-        touch.putBack(card, { x: from.x, y: from.y });
-        return;
-      }
-      carry({ id: card, to });
-      if (moves) haptics.landed();
+    dropped: (card, to, apply, turn) => {
+      carry({ id: card, turn, held: false, over: false });
+      const from = latest().find((c) => c.id === card)?.bounds;
+      if (!from || (from.x === to.x && from.y === to.y)) return;
+      if (apply && !stale && !busy.current && commit(arrangement.putAt(latest(), card, to)))
+        haptics.landed();
+      else touch.putBack(turn, { x: from.x, y: from.y });
     },
-    settled: (card) => carry((c) => (c?.id === card && c.to ? null : c)),
+    settled: (card, at, turn) => {
+      const place = latest().find((c) => c.id === card)?.bounds;
+      // A refused card has yet to go back.
+      if (place && (place.x !== at.x || place.y !== at.y)) return;
+      carry((c) => (c?.turn === turn ? { ...c, over: true } : c));
+    },
   });
   const { camera, carry: carriedAt } = touch;
-  // Undo, an arrow or Remove can move the card on before it settles.
-  const carriedNow = carried && cards.find((c) => c.id === carried.id)?.bounds;
-  const { to } = carried ?? {};
-  const inHand = carriedNow && (!to || (to.x === carriedNow.x && to.y === carriedNow.y));
-  const carriedId = inHand ? carried!.id : undefined;
   const { release, look: lookAt } = touch;
-  const letGo = useLatest(release);
-  useLayoutEffect(() => {
-    if (!carriedId) letGo.current();
-  }, [carriedId, letGo]);
+  const carriedId = carried?.over ? undefined : carried?.id;
+  const over = carried?.over ? carried.turn : 0;
+  // After the cards' own effects, which hand their new places to the UI thread.
+  useEffect(() => {
+    if (over) release(over);
+  }, [over, release]);
   const carriedInk = useMemo(() => {
     if (!carriedId || scene?.kind !== "sketch" || !marks.length) return null;
     const ends = ({ bind }: (typeof marks)[number]) => [bind?.start?.id, bind?.end?.id];
@@ -414,7 +426,8 @@ export default function Arrange(props: Props) {
     if (!selected) return;
     showsAll.current = false;
     touch.stop();
-    commit(arrangement.shifted(cards, selected.id, x * 16, y * 16));
+    letGo();
+    commit(arrangement.shifted(latest(), selected.id, x * 16, y * 16));
   };
   const bar = { backgroundColor: theme.raised, borderColor: theme.line };
   const pick = async () => {
@@ -439,10 +452,10 @@ export default function Arrange(props: Props) {
           placed={arrangement.placedKeys(cards, sources.target)}
           close={() => showLibrary(false)}
           add={(choice) => {
-            const card = arrangement.place(cards, choice, randomUUID());
-            commit([...cards, card]);
+            const card = arrangement.place(latest(), choice, randomUUID());
+            commit([...latest(), card]);
             select(card.id);
-            fitAll();
+            showsAll.current = true;
             showLibrary(false);
           }}
         />
@@ -555,7 +568,10 @@ export default function Arrange(props: Props) {
             clear(notice);
             pending.current = null;
             if (drawingDraft) setStrokes((s) => s.slice(0, -1));
-            else setHistory((h) => h.slice(0, -1));
+            else if (edits.current.length > 1) {
+              letGo();
+              record(edits.current.slice(0, -1));
+            }
           },
           retryDrawing || (!drawingDraft && (pen || history.length < 2)),
         )}
@@ -586,7 +602,10 @@ export default function Arrange(props: Props) {
             {action(Icons.ArrowUp, words.up, () => nudge(0, -1))}
             {action(Icons.ArrowDown, words.down, () => nudge(0, 1))}
             {action(Icons.ArrowRight, words.right, () => nudge(1, 0))}
-            {action(Icons.Trash2, words.remove, () => commit(cards.filter((c) => c !== selected)))}
+            {action(Icons.Trash2, words.remove, () => {
+              letGo();
+              commit(latest().filter((c) => c.id !== selected.id));
+            })}
           </>
         ) : null}
       </View>
