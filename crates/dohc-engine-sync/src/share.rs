@@ -488,9 +488,9 @@ pub(crate) fn tracked_path_within_grant(path: &str, granted: &ShareGrant) -> boo
 ///
 /// A grant with no paths is a VERSION share, and `path_within_grant` reads an
 /// empty path list as "every tracked path", which would reach files the share
-/// never named. What follows the files themselves asks this first: a file's
-/// comments (`file_chat_within_grant`) and a proposed change. The relay's
-/// twin is `namesFiles` (`services/sync-relay/src/shareFilter.ts`).
+/// never named. A file's comments (through `file_chat_within_grant`), a
+/// proposed change and a direct write each ask this. The relay's twin is
+/// `namesFiles` (`services/sync-relay/src/shareFilter.ts`).
 pub(crate) fn selected_path_within_grant(path: &str, granted: &ShareGrant) -> bool {
     let selects = match &granted.scope {
         ShareScope::Paths(paths) => !paths.is_empty(),
@@ -499,8 +499,8 @@ pub(crate) fn selected_path_within_grant(path: &str, granted: &ShareGrant) -> bo
     selects && tracked_path_within_grant(path, granted)
 }
 
-/// Whether the comments on the file at `path` travel through this grant: one
-/// of files on main that selects the path. Comments are about the live files,
+/// Whether the comments on the file at `path` travel through this grant: a
+/// share of main that selects the path. Comments are about the live files,
 /// so a share of one version, with or without paths, carries none of them.
 /// The relay's twin is `takesFileComments`
 /// (`services/sync-relay/src/shareFilter.ts`).
