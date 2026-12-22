@@ -648,6 +648,23 @@ describe("registered cloud handlers", () => {
     },
   );
 
+  it.each(["the window changes workspaces", "another account signs in"])(
+    "claims nothing when %s while the folder's history is read",
+    async (change) => {
+      const h = await harness();
+      h.syncHistory.mockImplementationOnce(async () => {
+        if (change.startsWith("the window")) h.reopenRenderer();
+        else h.cache.set({ ...credentials, userId: "other" });
+        return "never-synced";
+      });
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "Sync setup stopped",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.setRemote).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["synced", "unknown"] as const)(
     "asks first for a folder removed and added again whose history is %s",
     async (history) => {

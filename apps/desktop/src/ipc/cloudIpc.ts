@@ -417,10 +417,10 @@ export function registerCloudIpcHandlers<
                   probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
                 { signal: operation.signal },
               );
-              operation.assertCurrent();
-              await assertExpectedSession();
-              operation.assertCurrent();
             }
+            operation.assertCurrent();
+            await assertExpectedSession();
+            operation.assertCurrent();
             await daemonRelay.claim();
             operation.assertCurrent();
           }
