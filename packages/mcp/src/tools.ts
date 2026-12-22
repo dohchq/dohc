@@ -1002,11 +1002,15 @@ function isBinaryType(path: string): boolean {
 async function readSearchText(absolute: string, size: number): Promise<Buffer | null> {
   const file = await open(absolute, "r");
   try {
-    const bytes = Buffer.allocUnsafe(size);
+    let bytes = Buffer.allocUnsafe(Math.min(size, SEARCH_PROBE_BYTES));
     let filled = 0;
     while (filled < size) {
-      const end = filled < SEARCH_PROBE_BYTES ? Math.min(size, SEARCH_PROBE_BYTES) : size;
-      const { bytesRead } = await file.read(bytes, filled, end - filled);
+      if (filled === bytes.length) {
+        const whole = Buffer.allocUnsafe(size);
+        bytes.copy(whole);
+        bytes = whole;
+      }
+      const { bytesRead } = await file.read(bytes, filled, bytes.length - filled);
       if (bytesRead === 0) break;
       if (bytes.subarray(filled, filled + bytesRead).includes(0)) return null;
       filled += bytesRead;
