@@ -168,8 +168,8 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     expect(await seen()).toBeGreaterThan(3);
     await kept();
     await button("Undo").click();
+    await expect.poll(() => Promise.all(guests.map(placed))).toEqual(before);
     await still();
-    expect(await Promise.all(guests.map(placed))).toEqual(before);
     await kept();
     for (const widget of guests) {
       await widget.locator(".cv-grip").dblclick();

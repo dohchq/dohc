@@ -553,8 +553,11 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
         // A full-size Room keeps space for its content.
         await start("Room").click();
         await fillWindowWithRoom();
-        const head = (await room.locator(".cv-head").boundingBox())!;
-        expect((await room.boundingBox())!.height - head.height).toBeGreaterThan(50);
+        const content = async () => {
+          const head = (await room.locator(".cv-head").boundingBox())!;
+          return (await room.boundingBox())!.height - head.height;
+        };
+        await expect.poll(content).toBeGreaterThan(50);
         await page.getByRole("button", { name: "Back to canvas" }).click({ trial: true });
         await removeRoom();
         await dismissNotice();
