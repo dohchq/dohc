@@ -32,11 +32,18 @@ it.each(["view", "comment", "edit"] as const)(
       const paths = [page, "Private.md", folder + "/Missing.md", folder + "/.env"];
       const references = paths.map((_path, i) => String.fromCharCode(65 + i).repeat(43));
       const bounds = { x: 0, y: 0, width: 540, height: 560 };
+      // The owner's saved search and filters stay with the owner.
+      const view = {
+        kind: "table",
+        search: "supplier owes",
+        filters: [{ fieldId: randomUUID(), value: "overdue" }],
+      };
       const cards = ["room", ...references].map((reference, z) => ({
         id: randomUUID(),
         reference,
         bounds,
         z,
+        ...(reference === "room" ? {} : { view }),
       }));
       await mkdir(join(rootPath, folder));
       await writeFile(
@@ -73,6 +80,12 @@ it.each(["view", "comment", "edit"] as const)(
       const result = await readReceivedCanvas(session, [...references, "X".repeat(43)]);
       expect(result.grant).toEqual({ grantId: pin.grantId, generation: pin.generation, access });
       expect(result.canvas.references).toEqual([references[0]]);
+      expect(result.canvas).toEqual({
+        title: "Market",
+        folder,
+        references: [references[0]],
+        widgets: [{ id: cards[1]!.id, bounds, reference: references[0] }],
+      });
       expect(result.links.map((link) => link.open)).toEqual([
         { to: "file", path: page },
         null,
@@ -135,6 +148,9 @@ it.each(["view", "comment", "edit"] as const)(
       };
       session.describeList.mockResolvedValue(list);
       const selected = await readReceivedCanvas(lists, references.slice(0, 2));
+      expect(selected.canvas.widgets).toEqual(
+        [1, 2].map((i) => ({ id: cards[i]!.id, bounds, reference: references[i - 1] })),
+      );
       expect(session.describeList).toHaveBeenCalledTimes(1);
       expect(selected.lists.get(datasetId)).toEqual({
         ...list,

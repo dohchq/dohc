@@ -233,6 +233,18 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "update restart": [],
   "automation apply": ["Tasks", "finish", "claim-1", "rec-1", "Note"],
   "links work": ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
+  "canvas update": [
+    "00000000-0000-4000-8000-000000000000",
+    "--revision",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "--bounds",
+    '{"x":0,"y":0,"width":748,"height":470}',
+  ],
+  "canvas remove": [
+    "00000000-0000-4000-8000-000000000000",
+    "--revision",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+  ],
   // JSON verb parsers declare their socket dispatch after validating these request fields.
   ...Object.fromEntries(
     Object.entries(CLI_COMMANDS).flatMap(([group, command]) =>

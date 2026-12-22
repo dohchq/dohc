@@ -707,6 +707,42 @@ it("links and resolves a record without turning a text id into a number", () => 
     reference: dashed,
     canvas: canvasFolder,
   });
+  const widgetId = "22222222-2222-4222-8222-222222222222";
+  const revision = "a".repeat(64);
+  const view = { kind: "calendar", field: "33333333-3333-4333-8333-333333333333" };
+  const bounds = { x: -20, y: 0, width: 400, height: 300 };
+  const setup = ["--view", JSON.stringify(view), "--bounds", JSON.stringify(bounds)];
+  expect(parseCliArguments(["canvas", "place", ref, ...setup], {})).toMatchObject({
+    verb: "canvasPlace",
+    reference: ref,
+    view,
+    bounds,
+  });
+  const widget = [widgetId, "--revision", revision, "--canvas", canvasFolder];
+  expect(parseCliArguments(["canvas", "update", ...widget, ...setup], {})).toMatchObject({
+    verb: "canvasUpdate",
+    canvas: canvasFolder,
+    widgetId,
+    revision,
+    view,
+    bounds,
+  });
+  expect(parseCliArguments(["canvas", "remove", ...widget], {})).toMatchObject({
+    verb: "canvasRemove",
+    canvas: canvasFolder,
+    widgetId,
+    revision,
+  });
+  for (const args of [
+    ["update", ...widget],
+    ["update", widgetId, ...setup],
+    ["update", ...widget, "--view", "board"],
+    ["update", ...widget, "--bounds", '{"x":0}'],
+    ["remove", widgetId],
+    ["remove", ...widget, "other"],
+    ["place", ref, "--view", '{"kind":"gallery"}'],
+  ])
+    expect(() => parseCliArguments(["canvas", ...args], {}), args.join(" ")).toThrow();
   expect(() => parseCliArguments(["canvas", "list", "other"], {})).toThrow();
   expect(() => parseCliArguments(["canvas", "show", "--canvas", "not-a-canvas"], {})).toThrow();
   expect(() => parseCliArguments(["canvas", "place", ref, "--canvas", "bad"], {})).toThrow();

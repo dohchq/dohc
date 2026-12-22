@@ -92,6 +92,10 @@ export const SOCKET_SAMPLES: {
   ],
   drawingCreate: [{ path: "plan.excalidraw" }],
   drawingEdit: [{ path: "plan.excalidraw" }],
+  canvasUpdate: [
+    { widgetId: ID(2), revision: HEX64, bounds: { x: 0, y: 0, width: 400, height: 300 } },
+  ],
+  canvasRemove: [{ widgetId: ID(2), revision: HEX64 }],
   inboxAdd: [{}],
   inboxArchive: [{ item: "Incoming/a.md" }],
   inboxMove: [{ item: "Incoming/a.md", targetFolder: "people" }],

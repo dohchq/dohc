@@ -1,0 +1,101 @@
+import {
+  CanvasRemoveInput,
+  CanvasRemoveResult,
+  CanvasUpdateInput,
+  CanvasUpdateResult,
+} from "./canvas";
+import type { SocketAdmission, WriteFamily } from "./writeDeclaration";
+
+const OWNER_ONLY = {
+  receivedShare: "owner",
+  readOnlyWorkspace: "refuse-file",
+  run: "never-a-run",
+  paths: "none",
+} as const satisfies SocketAdmission;
+const REASON =
+  "Only the owning home can change a canvas layout. Shared profiles omit it; the socket refuses received shares and read-only workspaces, and the handler checks the canvas, run and widget revision each time.";
+const UNDO =
+  "For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.";
+const REVISION = {
+  name: "--revision",
+  value: "revision",
+  text: "The revision canvas show gave for this widget.",
+} as const;
+const CANVAS = {
+  name: "--canvas",
+  value: "folder",
+  text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
+} as const;
+const EXAMPLE = [
+  "00000000-0000-4000-8000-000000000000",
+  "--revision",
+  "0000000000000000000000000000000000000000000000000000000000000000",
+] as const;
+
+export const CANVAS_WRITE_DECLARATIONS = {
+  canvasUpdate: {
+    access: "write",
+    capabilityId: "canvas.widget.update",
+    ipc: { none: "The window changes widgets through the canvas it has open." },
+    socket: {
+      verb: "canvasUpdate",
+      input: CanvasUpdateInput,
+      result: CanvasUpdateResult,
+      admission: OWNER_ONLY,
+    },
+    cli: {
+      command: ["canvas", "update"],
+      summary: "Change a widget's view or bounds.",
+      operands: "<widget-id>",
+      flags: [
+        REVISION,
+        { name: "--view", value: "json", text: "Show a list in this view." },
+        { name: "--bounds", value: "json", text: "Move and size it to { x, y, width, height }." },
+        CANVAS,
+      ],
+      notes: [
+        "Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again.",
+        UNDO,
+      ],
+      example: [...EXAMPLE, "--bounds", '{"x":0,"y":0,"width":748,"height":470}'],
+    },
+    mcp: {
+      tool: "dohc_update_widget",
+      levels: ["owner"],
+      hints: "change",
+      group: "files-and-links",
+      reason: REASON,
+      description: `Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. ${UNDO}`,
+    },
+  },
+  canvasRemove: {
+    access: "write",
+    capabilityId: "canvas.widget.remove",
+    ipc: { none: "The window removes widgets through the canvas it has open." },
+    socket: {
+      verb: "canvasRemove",
+      input: CanvasRemoveInput,
+      result: CanvasRemoveResult,
+      admission: OWNER_ONLY,
+    },
+    cli: {
+      command: ["canvas", "remove"],
+      summary: "Remove a widget and keep its page, app or list.",
+      operands: "<widget-id>",
+      flags: [REVISION, CANVAS],
+      notes: [
+        "Keeps the source and everyone's access. Refuses to remove an open app. Prints the reference, view and bounds canvas place needs to put it back.",
+        UNDO,
+      ],
+      example: EXAMPLE,
+    },
+    mcp: {
+      tool: "dohc_remove_widget",
+      levels: ["owner"],
+      hints: "change",
+      group: "files-and-links",
+      reason: REASON,
+      description: `Remove a page, app or list widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, view and bounds dohc_place_widget needs to put it back. ${UNDO}`,
+    },
+  },
+} as const satisfies WriteFamily;

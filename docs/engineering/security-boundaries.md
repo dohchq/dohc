@@ -105,7 +105,10 @@ reads. A membership or a folder under `shared-with-me` cannot use this route.
 The agent sees only widget references that resolve to available files inside
 the share or lists with a current read operation for that table. Lists open
 by ID. The agent gets no private app paths, browser addresses, or Room
-conversations from these operations. Only the original home can place widgets.
+conversations from these operations. It also gets no saved views, revisions,
+or Room and web-page bounds, so the owner's saved searches and filters are
+never shown to a recipient. Only the owning home can place, change or remove
+widgets.
 Ending access stops further canvas reads. It cannot recall copies already delivered.
 
 ## Asking a personal agent about a canvas

@@ -2849,6 +2849,17 @@ describe("CLI socket server", () => {
     await expect(
       invokeAny("canvasPlace", { ...reader, reference: "A".repeat(43) }),
     ).rejects.toThrow(/read-only/);
+    const widget = {
+      ...reader,
+      widgetId: "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71",
+      revision: "a".repeat(64),
+    };
+    context.writeFiles = vi.fn();
+    await expect(invokeAny("canvasUpdate", { ...widget, view: { kind: "table" } })).rejects.toThrow(
+      /read-only/,
+    );
+    await expect(invokeAny("canvasRemove", widget)).rejects.toThrow(/read-only/);
+    expect(context.writeFiles).not.toHaveBeenCalled();
     context.receivedCanvas = async () => {
       throw new Error("Access ended.");
     };
@@ -2925,6 +2936,335 @@ describe("CLI socket server", () => {
     await expect(invokeAny("documentRead", page)).rejects.toThrow(/ended/);
     await expect(invokeAny("documentEdit", change)).rejects.toThrow(/ended/);
     expect(edit).toHaveBeenCalledOnce();
+  });
+
+  describe("setting up widgets", () => {
+    const id = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    const folder = "canvas-" + id;
+    const path = folder + "/canvas.dohc.json";
+    const stock = "L".repeat(43);
+    const page = "P".repeat(43);
+    const app = "A".repeat(43);
+    const datasetId = "0a1b2c3d-0000-4000-8000-000000000001";
+    const tableId = "0a1b2c3d-0000-4000-8000-000000000002";
+    const [name, due, tags, secret, key] = [3, 4, 5, 6, 7].map(
+      (n) => `0a1b2c3d-0000-4000-8000-00000000000${n}`,
+    ) as [string, string, string, string, string];
+    const bounds = (x: number) => ({ x, y: 0, width: 400, height: 300 });
+    const cardId = (n: number) => `6f1d1f43-9a4e-4d3c-9f8e-00000000000${n}`;
+    const list = {
+      id: cardId(1),
+      reference: stock,
+      z: 1,
+      bounds: bounds(0),
+      view: { kind: "table", search: "lamp" },
+    };
+    const note = { id: cardId(2), reference: page, z: 2, bounds: bounds(500) };
+    const running = { id: cardId(3), reference: app, z: 3, bounds: bounds(1000) };
+    const room = { id: cardId(4), reference: "room", z: 4, bounds: bounds(1500) };
+    const browser = {
+      id: cardId(5),
+      reference: "browser",
+      z: 5,
+      bounds: bounds(2000),
+      browser: { url: "https://example.com/private" },
+    };
+    const newer = { id: cardId(6), reference: "from-a-newer-dohc", z: 6, bounds: bounds(2500) };
+    const layout = {
+      version: 1,
+      id,
+      roomId: "room-1",
+      title: "Shop",
+      channelName: "Shop",
+      cards: [list, note, running, room, browser, newer],
+    };
+    let target: string;
+    let writes: number;
+    // What a person saves between this agent's read and its write.
+    let between: (() => Promise<void>) | undefined;
+    const owner = () => ({ cwd: workspaceRoot, actor: "agent" as const, canvas: folder });
+    const saved = async () => JSON.parse(await readFile(target, "utf8")) as typeof layout;
+    const revisionOf = async (widgetId: string) =>
+      (await invokeAny("canvasRead", owner())).widgets.find((w) => w.id === widgetId)!.revision!;
+
+    beforeEach(async () => {
+      callerRunSecret = undefined;
+      agentRunSlot = null;
+      writes = 0;
+      between = undefined;
+      target = join(workspaceRoot, path);
+      await mkdir(join(workspaceRoot, folder));
+      await writeFile(target, JSON.stringify(layout));
+      context.canvasLink = async (reference) =>
+        reference === page
+          ? { reference, kind: "file", label: "Plan", open: { to: "file", path: "Plan.md" } }
+          : reference === app
+            ? { reference, kind: "app", label: "Form", open: { to: "app", path: "Form" } }
+            : {
+                reference,
+                kind: "collection",
+                label: "Stock",
+                open: { to: "data", datasetId, tableId, datasetPath: "Stock/dataset.json" },
+              };
+      const field = (fieldId: string, type: string, more = {}) => ({
+        fieldId,
+        name: type,
+        type,
+        required: false,
+        unique: false,
+        ...more,
+      });
+      context.dataset = async () =>
+        ({
+          kind: "description",
+          dataset: {
+            datasetId,
+            tables: [
+              {
+                tableId,
+                name: "Stock",
+                fields: [
+                  field(name, "text"),
+                  field(due, "date"),
+                  field(tags, "multi-select", { options: ["new"] }),
+                  field(secret, "text"),
+                  field(key, "text", { generated: "record-id" }),
+                ],
+              },
+            ],
+            operations: [
+              { tableId, kind: "read", readOnly: true, fieldIds: [name, due, tags, key] },
+            ],
+          },
+        }) as unknown as DatasetResult;
+      context.writeFiles = async ([file], _origin, _requestId, guard) => {
+        writes += 1;
+        const edit = between;
+        between = undefined;
+        await edit?.();
+        guard?.check(file!.path);
+        const currentSha256 = createHash("sha256")
+          .update(await readFile(target))
+          .digest("hex");
+        if (file!.expectedSha256 !== currentSha256)
+          return { ok: false, reason: "changed", currentSha256, written: [] };
+        await writeFile(target, Buffer.from(file!.contentBase64, "base64"));
+        return { ok: true, written: [path] };
+      };
+    });
+
+    it("reads each widget's view and revision, and where the Room and web pages are", async () => {
+      const read = await invokeAny("canvasRead", owner());
+      const revision = expect.stringMatching(/^[a-f\d]{64}$/);
+      expect(read.widgets).toEqual([
+        { id: list.id, reference: stock, bounds: list.bounds, view: list.view, revision },
+        { id: note.id, reference: page, bounds: note.bounds, revision },
+        { id: running.id, reference: app, bounds: running.bounds, revision },
+      ]);
+      expect(read.occupied).toEqual([
+        { kind: "room", bounds: room.bounds },
+        { kind: "browser", bounds: browser.bounds },
+      ]);
+      expect(JSON.stringify(read)).not.toContain("example.com");
+    });
+
+    it("changes only what it is given and answers with the next revision", async () => {
+      const revision = await revisionOf(list.id);
+      const moved = await invokeAny("canvasUpdate", {
+        ...owner(),
+        widgetId: list.id,
+        revision,
+        bounds: bounds(-900),
+      });
+      expect(moved).toMatchObject({ view: list.view, bounds: bounds(-900) });
+      const view = { kind: "calendar" as const, field: due };
+      const shown = await invokeAny("canvasUpdate", {
+        ...owner(),
+        widgetId: list.id,
+        revision: moved.revision,
+        view,
+      });
+      expect(shown).toMatchObject({ view, bounds: bounds(-900) });
+      expect(shown.revision).toBe(await revisionOf(list.id));
+      expect((await saved()).cards).toEqual([
+        { ...list, view, bounds: bounds(-900) },
+        ...layout.cards.slice(1),
+      ]);
+    });
+
+    it("refuses a stale revision and leaves the layout alone", async () => {
+      const revision = await revisionOf(list.id);
+      const edited = { ...layout, cards: [{ ...list, bounds: bounds(-900) }, note] };
+      await writeFile(target, JSON.stringify(edited));
+      const widget = { ...owner(), widgetId: list.id, revision };
+      await expect(
+        invokeAny("canvasUpdate", { ...widget, view: { kind: "table" } }),
+      ).rejects.toThrow(/Read the canvas again/);
+      await expect(invokeAny("canvasRemove", widget)).rejects.toThrow(/Read the canvas again/);
+      expect(writes).toBe(0);
+      expect(await saved()).toEqual(edited);
+    });
+
+    it("never writes over a person's edit of the same widget made between read and write", async () => {
+      for (const change of [
+        { ...list, bounds: bounds(-900) },
+        { ...list, view: { kind: "table", search: "chair" } },
+        undefined,
+      ]) {
+        for (const verb of ["canvasUpdate", "canvasRemove"] as const) {
+          await writeFile(target, JSON.stringify(layout));
+          const widget = { ...owner(), widgetId: list.id, revision: await revisionOf(list.id) };
+          const edited = { ...layout, cards: [...(change ? [change] : []), note] };
+          between = () => writeFile(target, JSON.stringify(edited));
+          await expect(
+            verb === "canvasUpdate"
+              ? invokeAny(verb, { ...widget, bounds: bounds(9000) })
+              : invokeAny(verb, widget),
+          ).rejects.toThrow(/Read the canvas again/);
+          expect(await saved()).toEqual(edited);
+        }
+      }
+    });
+
+    it("keeps a person's edit of another widget made between read and write", async () => {
+      const revision = await revisionOf(list.id);
+      const movedNote = { ...note, bounds: bounds(-900) };
+      between = () => writeFile(target, JSON.stringify({ ...layout, cards: [list, movedNote] }));
+      await invokeAny("canvasRemove", { ...owner(), widgetId: list.id, revision });
+      expect(writes).toBe(2);
+      expect((await saved()).cards).toEqual([movedNote]);
+    });
+
+    it("refuses a widget of another canvas, the Room, web pages and cards it does not know", async () => {
+      const otherId = "22222222-2222-4222-8222-222222222222";
+      const other = `canvas-${otherId}`;
+      await mkdir(join(workspaceRoot, other));
+      await writeFile(
+        join(workspaceRoot, other, "canvas.dohc.json"),
+        JSON.stringify({ ...layout, id: otherId, roomId: null, cards: [] }),
+      );
+      const refused = async (canvas: string, widgetId: string, revision: string, words: RegExp) => {
+        const widget = { ...owner(), canvas, widgetId, revision };
+        await expect(
+          invokeAny("canvasUpdate", { ...widget, bounds: bounds(9000) }),
+        ).rejects.toThrow(words);
+        await expect(invokeAny("canvasRemove", widget)).rejects.toThrow(words);
+      };
+      await refused(other, list.id, await revisionOf(list.id), /Read the canvas again/);
+      for (const card of [room, browser, newer])
+        await refused(folder, card.id, "a".repeat(64), /Only a page, app or list/);
+      expect(writes).toBe(0);
+      expect(await saved()).toEqual(layout);
+    });
+
+    it("refuses a view the window would not offer, on update and place", async () => {
+      const revision = await revisionOf(list.id);
+      for (const view of [
+        { kind: "calendar" as const },
+        { kind: "calendar" as const, field: name },
+        { kind: "board" as const },
+        { kind: "board" as const, field: tags },
+        { kind: "board" as const, field: secret },
+        { kind: "board" as const, field: key },
+        { kind: "table" as const, field: name },
+        { kind: "table" as const, sort: { fieldId: secret, direction: "asc" as const } },
+        { kind: "table" as const, filters: [{ fieldId: datasetId, value: "x" }] },
+        { kind: "table" as const, filters: [{ fieldId: tags, value: ["old"] }] },
+      ]) {
+        await expect(
+          invokeAny("canvasUpdate", { ...owner(), widgetId: list.id, revision, view }),
+          JSON.stringify(view),
+        ).rejects.toThrow(/Choose|can't show|doesn't use field|needs a date field/);
+        await expect(
+          invokeAny("canvasPlace", { ...owner(), reference: stock, view }),
+          JSON.stringify(view),
+        ).rejects.toThrow(/Choose|can't show|doesn't use field|needs a date field/);
+      }
+      const view = { kind: "table" as const };
+      await expect(
+        invokeAny("canvasUpdate", {
+          ...owner(),
+          widgetId: note.id,
+          revision: await revisionOf(note.id),
+          view,
+        }),
+      ).rejects.toThrow(/Only a list widget has a view/);
+      await expect(invokeAny("canvasPlace", { ...owner(), reference: page, view })).rejects.toThrow(
+        /Only a list widget has a view/,
+      );
+      expect(writes).toBe(0);
+    });
+
+    it("places a second view of one list where asked, once", async () => {
+      const place = { ...owner(), reference: stock };
+      await expect(invokeAny("canvasPlace", place)).resolves.toMatchObject({
+        status: "already-present",
+        widgetId: list.id,
+        bounds: list.bounds,
+        revision: await revisionOf(list.id),
+      });
+      const board = { ...place, view: { kind: "board" as const, field: name } };
+      const placed = await invokeAny("canvasPlace", { ...board, bounds: bounds(-900) });
+      expect(placed).toMatchObject({ status: "placed", bounds: bounds(-900) });
+      expect(placed.revision).toBe(await revisionOf(placed.widgetId));
+      await expect(invokeAny("canvasPlace", { ...board, bounds: bounds(9000) })).resolves.toEqual({
+        ...placed,
+        status: "already-present",
+      });
+      expect((await saved()).cards.at(-1)).toEqual({
+        id: placed.widgetId,
+        reference: stock,
+        z: 7,
+        bounds: bounds(-900),
+        view: board.view,
+      });
+    });
+
+    it("removes a widget and answers with what puts it back", async () => {
+      const removed = await invokeAny("canvasRemove", {
+        ...owner(),
+        widgetId: list.id,
+        revision: await revisionOf(list.id),
+      });
+      expect(removed).toEqual({
+        title: "Shop",
+        widgetId: list.id,
+        reference: stock,
+        view: list.view,
+        bounds: list.bounds,
+      });
+      expect((await saved()).cards).toEqual(layout.cards.slice(1));
+      const { reference, view, bounds: at } = removed;
+      await invokeAny("canvasPlace", { ...owner(), reference, view, bounds: at });
+      expect((await saved()).cards.at(-1)).toMatchObject({ reference, view, bounds: at });
+    });
+
+    it("removes an app only while it is known to be closed", async () => {
+      const remove = async () =>
+        invokeAny("canvasRemove", {
+          ...owner(),
+          widgetId: running.id,
+          revision: await revisionOf(running.id),
+        });
+      await expect(remove()).rejects.toThrow(/Close the app/);
+      serverOptions.appOpen = () => true;
+      await expect(remove()).rejects.toThrow(/Close the app/);
+      expect(writes).toBe(0);
+      // It opens after the first check.
+      let open = false;
+      serverOptions.appOpen = (workspaceId, widgetId) => {
+        expect([workspaceId, widgetId]).toEqual([WORKSPACE_ID, running.id]);
+        return open;
+      };
+      between = async () => {
+        open = true;
+      };
+      await expect(remove()).rejects.toThrow(/Close the app/);
+      expect(await saved()).toEqual(layout);
+      open = false;
+      await expect(remove()).resolves.toMatchObject({ reference: app });
+      expect((await saved()).cards).toEqual(layout.cards.filter((card) => card !== running));
+    });
   });
 
   it("uses the authenticated Room for both canvas doors and preserves a concurrent layout edit", async () => {
@@ -3018,11 +3358,13 @@ describe("CLI socket server", () => {
     await expect(requestDeclaredTool(mcp, "dohc_list_canvases", {})).resolves.toEqual({
       canvases: [{ folder, title: "Requests", widgetCount: 0 }],
     });
+    const occupied = [{ kind: "browser", bounds: browser.bounds }];
     await expect(invokeAny("canvasRead", reader)).resolves.toEqual({
       title: "Requests",
       folder,
       references: [],
       widgets: [],
+      occupied,
     });
     // Room run stays bound to its own Room canvas and refuses cross-canvas or chained calls.
     holdRun("run-1");
@@ -3034,6 +3376,16 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasRead", { ...reader, canvas: otherCanvas })).rejects.toThrow(
       /own canvas/,
     );
+    for (const verb of ["canvasUpdate", "canvasRemove"] as const)
+      await expect(
+        invokeAny(verb, {
+          ...reader,
+          canvas: otherCanvas,
+          widgetId: browser.id,
+          revision: "a".repeat(64),
+          ...(verb === "canvasUpdate" ? { bounds: browser.bounds } : {}),
+        }),
+      ).rejects.toThrow(/own canvas/);
     // Room run cannot bypass Room scope by spoofing --agent-id.
     await expect(invokeAny("canvasRead", { ...reader, agentId: "terminal" })).rejects.toThrow(
       /own canvas/,
@@ -3065,6 +3417,7 @@ describe("CLI socket server", () => {
       folder,
       references: [],
       widgets: [],
+      occupied,
     });
     await rm(join(workspaceRoot, drawing), { recursive: true });
     await expect(
@@ -3100,10 +3453,18 @@ describe("CLI socket server", () => {
       title: "Renamed",
       folder,
       references: [reference],
-      widgets: [{ id: card.id, bounds: card.bounds, reference }],
+      widgets: [
+        {
+          id: card.id,
+          bounds: card.bounds,
+          reference,
+          revision: expect.stringMatching(/^[a-f\d]{64}$/),
+        },
+      ],
+      occupied,
       drawing,
     });
-    expect(placed).toMatchObject({ widgetId: card.id });
+    expect(placed).toMatchObject({ widgetId: card.id, bounds: card.bounds });
     expect(card.bounds).toMatchObject({ x: 0, y: 584 });
     const room = { ...card, id: "5d0c3e44-1c11-4a56-9d43-1d2f0e8a7b10", reference: "room" };
     await writeFile(target, JSON.stringify({ ...saved, cards: [browser, room, card] }));
@@ -3396,6 +3757,14 @@ describe("CLI socket server", () => {
     );
     await expect(
       invokeAny("canvasPlace", { ...reader, reference, canvas: secondFolder }),
+    ).rejects.toThrow(/agent run ended/);
+    await expect(
+      invokeAny("canvasRemove", {
+        ...reader,
+        canvas: secondFolder,
+        widgetId: browser.id,
+        revision: "a".repeat(64),
+      }),
     ).rejects.toThrow(/agent run ended/);
     callerRunSecret = undefined;
 

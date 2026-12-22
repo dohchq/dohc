@@ -559,6 +559,19 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   expect(f.owner.send).not.toHaveBeenCalled();
 });
 
+it("says a canvas widget's app is open until its view closes", async () => {
+  const f = fixture();
+  expect(f.manager.placementOpen("w", "card-1")).toBe(false);
+  const opening = f.open("one", "card-1");
+  await vi.waitFor(() => expect(f.manager.placementOpen("w", "card-1")).toBe(true));
+  await opening;
+  expect(f.manager.placementOpen("w", "card-1")).toBe(true);
+  expect(f.manager.placementOpen("w", "card-2")).toBe(false);
+  expect(f.manager.placementOpen("other", "card-1")).toBe(false);
+  await f.manager.closeWorkspace("w");
+  expect(f.manager.placementOpen("w", "card-1")).toBe(false);
+});
+
 it("offers no Collection open to an app that is not on a canvas", async () => {
   const f = fixture();
   await f.open("side");

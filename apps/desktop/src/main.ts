@@ -8698,6 +8698,7 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
   };
 }
 const cliOptions = (doors: AgentDoors): CliOptions => ({
+  appOpen: (workspaceId, widgetId) => appViews?.placementOpen(workspaceId, widgetId),
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
   receivedFiles: receivedFilesForAgent,
   saveReceivedFile: async (operation, file) => {

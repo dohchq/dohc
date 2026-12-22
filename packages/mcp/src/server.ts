@@ -13,7 +13,7 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { CanvasFolder, WidgetBounds, WidgetView } from "@dohc/workspace-contracts/canvas";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
@@ -1345,8 +1345,13 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_place_widget",
     {
       description:
-        "Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas. External agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for the Markdown file or the app or list folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.",
-      inputSchema: { reference: WorkReference, canvas: CanvasFolder.optional() },
+        "Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For a list, view sets a table, board or calendar: a calendar needs a date field and a board needs a field to group by, in field. With view, the same list can have one widget per kind and field. Pass bounds in canvas coordinates to set place and size. Repeating a placement returns the existing widget as is, with its bounds and revision. Placement grants no access. Put the returned link in your reply.",
+      inputSchema: {
+        reference: WorkReference,
+        canvas: CanvasFolder.optional(),
+        view: WidgetView.optional(),
+        bounds: WidgetBounds.optional(),
+      },
       annotations: { ...ADD, idempotentHint: true },
     },
     async (args) => text(await placeWidget(ctx, args)),
