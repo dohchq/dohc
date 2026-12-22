@@ -926,6 +926,8 @@ export interface CliServerOptions {
   anyAgentRun(): boolean;
   // Whether a Room run or an automation-chained run is active in any workspace.
   anyRoomOrAutomationRun(): boolean;
+  // Whether your agent is answering a private question on this computer.
+  anyPrivateQuestion(): boolean;
   // Whether a Room's run is active in any workspace on this computer.
   anyRoomRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.

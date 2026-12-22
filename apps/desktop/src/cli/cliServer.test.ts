@@ -313,6 +313,8 @@ describe("CLI socket server", () => {
   // Whether main reports a Room run or an automation in another workspace.
   // The fixture workspace's own slot counts too, as main counts it.
   let anyRoomOrAutomationRun: boolean;
+  // Whether main reports that your agent is answering a private question.
+  let anyPrivateQuestion: boolean;
   // This computer's agents: Nova and Codex, which dohc starts, and Terminal,
   // which you run.
   let agentSettings: Pick<DesktopUserSettings, "agents">;
@@ -564,6 +566,7 @@ describe("CLI socket server", () => {
     runHome = WORKSPACE_ID;
     anyAgentRun = false;
     anyRoomOrAutomationRun = false;
+    anyPrivateQuestion = false;
     const { launch: _launch, ...terminal } = testAgent({ name: "Terminal" });
     agentSettings = {
       agents: {
@@ -630,6 +633,7 @@ describe("CLI socket server", () => {
       anyAgentRun: () => anyAgentRun,
       anyRoomOrAutomationRun: () =>
         anyRoomOrAutomationRun || !!agentRunSlot?.run.room || (agentRunSlot?.run.depth ?? 0) > 0,
+      anyPrivateQuestion: () => anyPrivateQuestion,
       anyRoomRun: () => !!agentRunSlot?.run.room,
       agentRunWorkspace: (runId) =>
         agentRunSlot?.run.dispatch === "run" && runId === agentRunSlot.run.agentRunId
@@ -6901,6 +6905,30 @@ describe("CLI socket server", () => {
         for (const caller of [{}, { actor: "human" }])
           for (const run of verbs(caller)) await expect(run()).rejects.toThrow(unproven);
         expectNoRelayCall();
+      });
+
+      it("refuses a caller it can't prove while your agent answers a private question, and says so", async () => {
+        anyPrivateQuestion = true;
+        for (const caller of [{}, { actor: "human" }])
+          for (const run of verbs(caller))
+            await expect(run()).rejects.toThrow(
+              "While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.",
+            );
+        // A Room run or an automation is named first.
+        anyRoomOrAutomationRun = true;
+        for (const run of verbs({})) await expect(run()).rejects.toThrow(unproven);
+        expectNoRelayCall();
+      });
+
+      it("lets this home's own run and an agent you run share during a private question", async () => {
+        anyPrivateQuestion = true;
+        for (const run of verbs({ agentId: "terminal" })) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
+        vi.clearAllMocks();
+        holdRun("own-run");
+        callerRunSecret = RUN_SECRET;
+        for (const run of verbs({})) await expect(run()).resolves.toBeTruthy();
+        expectEachShared();
       });
 
       it("refuses a caller it can't prove when the run ends while the home opens", async () => {

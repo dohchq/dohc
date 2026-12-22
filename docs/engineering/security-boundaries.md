@@ -1355,8 +1355,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   CLI and MCP. Creating, renaming, pausing, resuming, rotating, and deleting a webhook are
   owner-only commands, so the socket refuses a Room's agent and an automation in any home. An
   automation's run can't move the host. An agent you run proves who it is with its own secret from
-  Settings › Agents, and while a Room run or an automation works on this computer, a caller of an
-  owner-only command must prove it is neither. The
+  Settings › Agents, and while a Room run or an automation works on this computer, or your agent
+  answers a private question, a caller of an owner-only command must prove it is none of them. The
   MCP tools are owner-level only, and the socket refuses a received share. The desktop handler then
   refuses a shared view and a workspace the caller doesn't own. The relay checks stay the same:
   these doors use the desktop owner session.

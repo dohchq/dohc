@@ -32,6 +32,7 @@ function options(serverAccount?: CliServerOptions["serverAccount"]) {
     agentRunSlot: () => null,
     anyAgentRun: () => false,
     anyRoomOrAutomationRun: () => false,
+    anyPrivateQuestion: () => false,
     anyRoomRun: () => false,
     agentRunWorkspace: () => undefined,
     agentRunBySecret: () => null,

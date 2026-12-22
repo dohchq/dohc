@@ -8588,8 +8588,7 @@ const activeRuns = () =>
         (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
       ),
     );
-const anyRoomOrAutomationRun = () =>
-  privateAsks.active() || activeRuns().some((run) => isRoomOrAutomationRun(run));
+const anyRoomOrAutomationRun = () => activeRuns().some((run) => isRoomOrAutomationRun(run));
 const anyRoomRun = () => activeRuns().some((run) => !!run?.room);
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
@@ -8744,6 +8743,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     ),
   anyAgentRun,
   anyRoomOrAutomationRun,
+  anyPrivateQuestion: () => privateAsks.active(),
   anyRoomRun,
   privateAsk: privateAsks.caller,
   agentSetup: {
