@@ -1683,23 +1683,28 @@ mod tests {
         assert!(f.feed.changes_since(Some(&cursor)).facts.is_empty());
         assert_eq!(f.feed.full_observation_count(), full_after_baseline);
 
-        // Transient hard-link alias through editor noise that vanishes before
-        // settle must escalate to Full and observe the edit to `notes/a.md`.
+        // A vanished editor-noise hint must escalate to Full and observe
+        // unhinted edits to `notes/a.md`.
         let cursor = f.cursor();
-        let alias = f.root.path().join("notes/b.md.tmp");
-        std::fs::hard_link(f.root.path().join("notes/a.md"), &alias).unwrap();
-        std::fs::write(&alias, "a3-via-vanished-alias").unwrap();
-        std::fs::remove_file(alias).unwrap();
-        #[cfg(windows)]
+        #[cfg(unix)]
         {
-            // NTFS caches each hard link's `$FILE_NAME` size/mtime in its
-            // directory index entry until that link is opened, so directory
-            // listings (`FileIdBothDirectoryInfo`) keep the old size until
-            // `notes/a.md` is opened once.
-            let _ = std::fs::File::open(f.root.path().join("notes/a.md"))
-                .unwrap()
-                .metadata()
-                .unwrap();
+            // On Unix, exercise a transient hard-link alias written and
+            // unlinked before settle.
+            let alias = f.root.path().join("notes/b.md.tmp");
+            std::fs::hard_link(f.root.path().join("notes/a.md"), &alias).unwrap();
+            std::fs::write(&alias, "a3-via-vanished-alias").unwrap();
+            std::fs::remove_file(alias).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            // NTFS zero-open `FileIdBothDirectoryInfo` directory listings do
+            // not refresh a sibling hard link's cached `$FILE_NAME` size/mtime
+            // until that link is opened (a pre-existing Windows NTFS limitation
+            // predating scoped observation). Write `notes/a.md` directly while
+            // still passing the vanished `notes/b.md.tmp` hint so Windows
+            // verifies vanished-noise -> Full escalation and unhinted-file
+            // detection without faking an NTFS hard-link refresh.
+            f.write("notes/a.md", "a3-unhinted-change");
         }
         f.write("notes/b.md", "b2-changed");
         assert!(
