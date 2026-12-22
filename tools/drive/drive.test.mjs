@@ -508,6 +508,10 @@ test("drive.env.example holds Drive's public settings and no credentials, and it
     example = parseEnv(text);
   for (const name of secretNames) assert.equal(example[name], undefined, name);
   assert.equal(example.DOHC_SIGN_UP_EMAILS, "<approved-addresses>");
+  for (const provider of ["GOOGLE", "GITHUB"]) {
+    assert.match(text, new RegExp(`^# DOHC_AUTH_${provider}_CLIENT_ID=<`, "m"));
+    assert.equal(example[`DOHC_AUTH_${provider}_CLIENT_ID`], undefined);
+  }
   assert.deepEqual(
     {
       origin: example.DOHC_PUBLIC_ORIGIN,

@@ -252,6 +252,9 @@ Leave all five empty to keep alerts off.
 3. **Operator:** Add the credentials to `/etc/dohc/drive.env` on the server only. Never put them in the repository, a ticket, or a chat:
    - `POSTGRES_PASSWORD`: the Neon role's password, in single quotes.
    - `DOHC_SMTP_USER` and `DOHC_SMTP_PASSWORD`: the Postmark server token, in both settings.
+   - `DOHC_AUTH_GOOGLE_CLIENT_SECRET` and `DOHC_AUTH_GITHUB_CLIENT_SECRET`: only for the providers you turn on.
+     Create an OAuth client with each provider, with the redirect address `https://drive.dohc.computer/api/auth/callback/google` or `https://drive.dohc.computer/api/auth/callback/github`.
+     Set its client ID in the same file. See [Offer Google, GitHub, and emailed sign-in links](../how-to/self-host.md#offer-google-github-and-emailed-sign-in-links).
    - `DOHC_SNAPSHOT_S3_ACCESS_KEY_ID` and `DOHC_SNAPSHOT_S3_SECRET_ACCESS_KEY`: the R2 token for the snapshot bucket.
    - `DOHC_SNAPSHOT_ALERT_EMAIL`: the operator address for snapshot failures.
    - `DOHC_SNAPSHOT_HEARTBEAT_URL`: the snapshot check's Healthchecks.io ping URL.
