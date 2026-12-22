@@ -1268,13 +1268,11 @@ function filterFileChatOpForPathShare(
 ): ShareOpDecision {
   // No resolver wired = no way to resolve a thread to a file = nothing served.
   if (!chat) return { allowed: false };
-  // Chat follows PATHS, or the whole workspace. Any other selector with no
-  // paths is a VERSION share: it grants one frozen version's files, and
-  // `pathVisibleThroughShare` reads its empty path list as "every tracked
-  // path" — which for chat would serve the live discussion about every file on
-  // main, including files created long after the version and never in it. A
-  // version share is a snapshot; the conversation is not in it.
-  if (!namesFiles(selector)) return { allowed: false };
+  // Comments are about the live files, so they travel through a file side that
+  // names files on main and through no share of one version, with or without
+  // paths: a version is a fixed copy of its files and the conversation is not
+  // in it. Reading follows the same rule as writing.
+  if (!takesFileComments(selector)) return { allowed: false };
   const record = asRecord(payload);
   if (!record) return { allowed: false };
   const threadId = collectString(record.threadId);
