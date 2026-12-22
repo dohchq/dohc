@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import {
-  canvasWidget,
   cleanupDesktopWorkspace,
   createCanvasList,
   createTempWorkspace,
@@ -31,7 +30,8 @@ Doors open at nine. Bring change and the blue tablecloth.
 `;
 const COUNTER = `<!doctype html><title>Counter</title>
 <style>body{font:20px system-ui;display:grid;place-items:center;height:100vh;margin:0}</style>
-<button onclick="this.textContent = +this.textContent + 1">0</button>`;
+<button>0</button>
+<script>document.querySelector("button").onclick = (event) => { event.target.textContent = +event.target.textContent + 1; };</script>`;
 
 async function blankCanvas(page: Page) {
   await page.getByRole("button", { name: "New canvas", exact: true }).click();
@@ -108,8 +108,8 @@ test("widget lineup", async () => {
     await shoot(page, "07-calendar");
 
     await blankCanvas(page);
-    await placeCanvasFile(page, "Plan.md");
-    await expect(canvasWidget(page, "Plan").getByText("Doors open at nine")).toBeVisible();
+    const plan = await placeCanvasFile(page, "Plan.md");
+    await expect(plan.getByTestId("markdown-editor")).toContainText("Doors open at nine");
     await shoot(page, "08-note");
 
     await blankCanvas(page);
@@ -118,8 +118,9 @@ test("widget lineup", async () => {
     await shoot(page, "09-file");
 
     await blankCanvas(page);
-    await placeCanvasApp(page, "Counter");
+    const app = await placeCanvasApp(page, "Counter");
     await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
+    await expect(app.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
     await shoot(page, "10-app");
 
     await blankCanvas(page);
