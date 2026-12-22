@@ -314,17 +314,17 @@ impl RecoveryFormat {
         }
     }
 
-    /// Split a recovered file name into its stem, number and extension. An
-    /// extension has one dot, at its start, so marker text elsewhere in the
-    /// name is not taken for the marker.
+    /// The ways to split a recovered file name into its stem, number and
+    /// extension. An extension has one dot, at its start. A name can read more
+    /// than one way when the original file's name already held the marker.
     fn split_name<'a>(
         self,
         name: &'a str,
         losing_claim_id: &str,
         projection_sha256: &str,
-    ) -> Option<(&'a str, u64, &'a str)> {
+    ) -> Vec<(&'a str, u64, &'a str)> {
         let marker = self.marker(losing_claim_id, projection_sha256);
-        name.match_indices(&marker).find_map(|(start, _)| {
+        let split = |(start, _): (usize, &str)| {
             let (number, extension) = name[start + marker.len()..].split_once(')')?;
             let ordinal = if number.is_empty() {
                 1
@@ -340,7 +340,8 @@ impl RecoveryFormat {
                 ordinal,
                 extension,
             ))
-        })
+        };
+        name.match_indices(&marker).filter_map(split).collect()
     }
 }
 
@@ -453,9 +454,8 @@ impl<'a> RecoveredNameParts<'a> {
             .rsplit_once('/')
             .map_or(("", recovered_path), |(parent, name)| (parent, name));
         RecoveryFormat::ALL.into_iter().find_map(|format| {
-            let (stem, _, extension) =
-                format.split_name(name, losing_claim_id, projection_sha256)?;
-            Some(Self {
+            let names = format.split_name(name, losing_claim_id, projection_sha256);
+            names.first().map(|&(stem, _, extension)| Self {
                 parent,
                 stem,
                 extension,
@@ -566,16 +566,19 @@ fn is_recovered_path_candidate(
     recovered_path: &str,
 ) -> Result<bool, SyncError> {
     let name = recovered_path.rsplit('/').next().unwrap_or(recovered_path);
-    let Some((_, ordinal, _)) = format.split_name(name, losing_claim_id, projection_sha256) else {
-        return Ok(false);
-    };
-    Ok(recovered_path_candidate(
-        format,
-        original_path,
-        losing_claim_id,
-        projection_sha256,
-        ordinal,
-    )? == recovered_path)
+    for (_, ordinal, _) in format.split_name(name, losing_claim_id, projection_sha256) {
+        if recovered_path_candidate(
+            format,
+            original_path,
+            losing_claim_id,
+            projection_sha256,
+            ordinal,
+        )? == recovered_path
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn identity_available(
@@ -1306,8 +1309,9 @@ pub(crate) fn recover_inactive_projection_in_tx(
 /// Select the recovery jobs that must reach disk before their paths are
 /// announced. A pending job is returned unchanged, including after a committed
 /// repair lost its response. A conflicted absent-preimage write moves only
-/// after capture makes the disk occupant authoritative in the database. A
-/// later user rename or delete returns nothing and never rebuilds the sibling.
+/// after capture makes the disk occupant authoritative in the database, even
+/// if that occupant is gone by then. A copy the person renamed or deleted
+/// returns nothing and is never rebuilt.
 /// A local recovery of unsettled text has no decision row. Its collided copy
 /// moves the same way, keyed by the copy's own moment, and its pending copy
 /// is announced the same way.
@@ -1379,12 +1383,34 @@ pub fn repair_conflicted_ydoc_recoveries(
     Ok(repaired)
 }
 
-/// Refused writes of locally recovered text whose copy is still the object at
-/// its path, displaced by a head capture recorded over the recovery moment: a
-/// file another program created at the chosen name. A copy that was renamed
-/// or deleted, replaced through the API, or whose occupant capture has not
-/// recorded yet, is left alone. An occupant edited since capture recorded it
-/// still moves the copy.
+/// Whether capture recorded another program's file directly over a copy that
+/// was never on disk. The copy still needs a place, even after that file was
+/// edited, renamed or deleted. A copy the person renamed, replaced or deleted
+/// has no such record.
+fn captured_over(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    moment_id: &str,
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM moments AS moment
+           JOIN moments AS occupant
+             ON occupant.workspace_id=moment.workspace_id
+            AND occupant.version_id=moment.version_id
+            AND occupant.object_id=moment.object_id
+            AND occupant.path=moment.path
+            AND occupant.before_latest_moment_id=moment.moment_id
+            AND occupant.operation='write'
+            AND occupant.metadata_origin=?3
+          WHERE moment.workspace_id=?1 AND moment.moment_id=?2)",
+        params![workspace_id, moment_id, CAPTURE_ORIGIN],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
+/// Refused writes of locally recovered text whose place another program's
+/// file took, see [`captured_over`].
 fn collided_local_recoveries(
     store: &EngineStore,
     workspace_id: &str,
@@ -1397,34 +1423,25 @@ fn collided_local_recoveries(
                    JOIN moments AS moment
                      ON moment.workspace_id=?1
                     AND moment.moment_id=substr(job.job_id, length('sync-mat_')+1)
-                   JOIN snapshots AS snapshot
-                     ON snapshot.workspace_id=moment.workspace_id
-                    AND snapshot.version_id=moment.version_id
-                    AND snapshot.object_id=moment.object_id
-                    AND snapshot.path=moment.path
-                    AND snapshot.latest_moment_id<>moment.moment_id
                   WHERE job.workspace_id=?1
                     AND job.status='conflict'
                     AND job.operation='write'
                     AND job.job_id GLOB 'sync-mat_ydoc-recovery-moment-*'
                     AND moment.metadata_correlation_id GLOB 'ydoc-local-recovery:*'
-                    AND EXISTS(SELECT 1 FROM moments AS occupant
-                                WHERE occupant.workspace_id=moment.workspace_id
-                                  AND occupant.version_id=moment.version_id
-                                  AND occupant.object_id=moment.object_id
-                                  AND occupant.path=moment.path
-                                  AND occupant.before_latest_moment_id=moment.moment_id
-                                  AND occupant.metadata_origin=?2)
                   ORDER BY job.target_generation",
             )
             .map_err(SyncError::corrupt)?;
         let rows = statement
-            .query_map(params![workspace_id, CAPTURE_ORIGIN], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_map([workspace_id], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(SyncError::corrupt)?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(SyncError::corrupt)
+        let mut collided = Vec::new();
+        for row in rows {
+            let (job_id, moment_id): (String, String) = row.map_err(SyncError::corrupt)?;
+            if captured_over(conn, workspace_id, &moment_id)? {
+                collided.push((job_id, moment_id));
+            }
+        }
+        Ok(collided)
     })
 }
 
@@ -1513,31 +1530,7 @@ fn relocate_collided_local_recovery_in_tx(
             "local Y.Doc recovery correlation is malformed",
         ));
     };
-    let collided: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshots AS snapshot
-               JOIN moments AS occupant
-                 ON occupant.workspace_id=snapshot.workspace_id
-                AND occupant.version_id=snapshot.version_id
-                AND occupant.object_id=snapshot.object_id
-                AND occupant.path=snapshot.path
-                AND occupant.before_latest_moment_id=?5
-                AND occupant.metadata_origin=?6
-              WHERE snapshot.workspace_id=?1 AND snapshot.version_id=?2
-                AND snapshot.object_id=?3 AND snapshot.path=?4
-                AND snapshot.latest_moment_id<>?5)",
-            params![
-                workspace_id,
-                version_id,
-                object_id,
-                path,
-                moment_id,
-                CAPTURE_ORIGIN
-            ],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if !collided {
+    if !captured_over(tx, workspace_id, moment_id)? {
         return Ok(());
     }
     let projection_sha256 = dohc_engine_storage::hex_sha256(markdown.as_bytes());
@@ -1742,6 +1735,8 @@ fn relocate_conflicted_recovery_in_tx(
                 reason: "recovery disk occupant has not been captured",
             });
         }
+        None if job_status == "conflict"
+            && captured_over(tx, workspace_id, &decision.recovery_moment_id)? => {}
         None => return Ok(None),
         Some(_) if job_status == "pending" => return Ok(None),
         Some(_) if job_status == "conflict" => {}
