@@ -141,7 +141,8 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     expect(await inGuest(VALUE)).toBe("w");
 
     // From inside a visual.
-    await sketch.locator("iframe").click();
+    await sketch.getByRole("button", { name: "Run preview", exact: true }).click();
+    await sketch.getByTestId("visual-frame").click();
     await inVisual("document.querySelector('input').focus()");
     await page.keyboard.type("ink");
     await expect.poll(() => inVisual(VALUE)).toBe("ink");
