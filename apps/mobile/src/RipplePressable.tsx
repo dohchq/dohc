@@ -19,7 +19,8 @@ export function RipplePressable({
     >
       <Pressable
         {...props}
-        style={(state) => [typeof style === "function" ? style(state) : style, { flexGrow: 1 }]}
+        // It fills its clip unless its own style sets flexGrow (a flex shorthand does not override it).
+        style={(state) => [{ flexGrow: 1 }, typeof style === "function" ? style(state) : style]}
       />
     </View>
   );

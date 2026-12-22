@@ -53,6 +53,9 @@ export function ActionPill({
 const styles = StyleSheet.create({
   clip: { flexShrink: 1 },
   pill: {
+    // Its own height, not the clip's: in a column that has room to spare, as on an empty Home, a pill that grew would
+    // fill it, sharing the height with the pills beside it.
+    flexGrow: 0,
     flexShrink: 1,
     overflow: "hidden",
     minHeight: 32,

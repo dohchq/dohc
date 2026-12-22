@@ -9,6 +9,7 @@ import { memoryStore, serveSessionEnd, testServer, deferred, type Answer } from 
 import {
   cacheScope,
   createReadCache,
+  BUSY_RETRIES,
   createWorkspaceData,
   views,
   type ReadCache,
@@ -198,8 +199,9 @@ function open(
   cache: ReadCache,
   workspaceId = "ws-a",
   signIn = signInTo(server),
+  sleep?: () => Promise<void>,
 ) {
-  const data = createWorkspaceData({ signIn, workspaceId, cache });
+  const data = createWorkspaceData({ signIn, workspaceId, cache, ...(sleep ? { sleep } : {}) });
   data.resume();
   return data;
 }
@@ -908,6 +910,8 @@ describe("persistent feed watermark and batched stale writes", () => {
       workspaceId: "ws-a",
       role: "member",
       cache: second.cache,
+      // A busy read tries again at once (BUSY_RETRIES), so the failure lands here without real waits.
+      sleep: async () => {},
     });
     data.resume();
     await vi.waitFor(() =>
@@ -1160,7 +1164,7 @@ describe("persistent feed watermark and batched stale writes", () => {
         },
       };
 
-      const data = open(server, wrappedCache);
+      const data = open(server, wrappedCache, "ws-a", signInTo(server), async () => {});
       await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
       const close = data.subscribe(views.page("a.md"), () => {});
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
@@ -1232,12 +1236,12 @@ describe("persistent feed watermark and batched stale writes", () => {
         },
       };
 
-      const data = open(server, wrappedCache);
+      const data = open(server, wrappedCache, "ws-a", signInTo(server), async () => {});
       await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
       data.subscribe(views.page("a.md"), () => {});
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
       await vi.waitFor(() => expect(data.state(views.page("a.md")).failures).toBe(1));
-      expect(docCalls).toBe(1);
+      expect(docCalls).toBe(1 + BUSY_RETRIES);
       expect(data.state(views.page("a.md")).value).toBeNull();
       expect(second.cache.get(scope, "page:a.md")).toBeUndefined();
 
@@ -1253,7 +1257,7 @@ describe("persistent feed watermark and batched stale writes", () => {
           failures: 1,
         }),
       );
-      expect(docCalls).toBe(1);
+      expect(docCalls).toBe(1 + BUSY_RETRIES);
       data.stop();
     }
   });
