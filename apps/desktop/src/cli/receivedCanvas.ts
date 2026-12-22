@@ -205,6 +205,8 @@ export async function readReceivedCanvas(
   await check();
   return {
     lists,
+    // What the share covers: the canvas folder and the lists it includes.
+    selector,
     grant: { grantId: pin.grantId, generation: pin.generation, access: selector.access },
     canvas: {
       title,

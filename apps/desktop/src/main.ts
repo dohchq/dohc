@@ -886,7 +886,7 @@ import {
   RelayUnauthorizedError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
-import { type ShareAccess } from "@dohc/security-contract/share-selector";
+import { type ShareAccess, visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
   fetchShareViewInfo,
   fetchShareViewAccess,
@@ -8710,17 +8710,17 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
 async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
-  const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
+  const { selector, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
   const { files } = await createShareViewFilesForOperation(operation).list(
     { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-    { under: canvas.folder, projectedOnly: true, includeIcons: false },
+    { projectedOnly: true, includeIcons: false },
   );
   assertCurrent();
   operation.assertCurrent();
   return {
     assertCurrent,
     access: grant.access,
-    paths: files.map((file) => file.path).filter((path) => path.startsWith(canvas.folder + "/")),
+    paths: files.map((file) => file.path).filter((path) => visibleSharePath(selector, path) === path),
   };
 }
 const cliOptions = (doors: AgentDoors): CliOptions => ({

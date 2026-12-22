@@ -3,11 +3,14 @@ import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
+import { resolveEngineBinary } from "../src/testing/engineBinary";
 import { editCell } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
+import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   canvasWidget,
@@ -28,7 +31,8 @@ type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 const OWNER = "e2e-files-list-owner";
 const RECIPIENT = "e2e-files-list-recipient";
 const WS = "files-list-owner";
-const record = (status: string, body: string) => `---\nStatus: ${status}\n---\n\n${body}\n`;
+const record = (title: string, status: string, body: string) =>
+  `---\nTitle: ${title}\nStatus: ${status}\n---\n\n${body}\n`;
 
 // The owner includes a list whose records are files. The sheet says which
 // records go along before anything is sent. The recipient reads and changes
@@ -38,26 +42,42 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
   test.setTimeout(300_000);
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
+  let proxy: Awaited<ReturnType<typeof startServerProxy>> | undefined;
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
   try {
+    // Live editing, as a self-hosted server runs it.
+    const ca = await mintLocalhostCa(ownerTemp.baseDir);
+    proxy = await startServerProxy(ca);
+    const env = {
+      NODE_EXTRA_CA_CERTS: ca.caPath,
+      DOHC_ENGINE_TEST_RELAY_CA_MODE: "1",
+      DOHC_ENGINE_TEST_RELAY_CA_FILE: ca.caPath,
+      DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
+    };
     // A relay serves the widgets' references to a share only with a link key.
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
+      editLinks: {
+        engineExecutable: resolveEngineBinary(),
+        publicOrigin: proxy.origin,
+        trustEnv: env,
+      },
       linkBoundary: {
         linkKey: randomBytes(32).toString("base64url"),
         relayExchangeKey: randomBytes(32).toString("base64url"),
-        publicViewerOrigin: "http://127.0.0.1:4199",
+        publicViewerOrigin: proxy.origin,
       },
     });
+    proxy.routeRelayTo(relay.baseUrl);
     await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
     await seedWorkspaceManifest(ownerTemp, WS);
     await seedWorkspaceRegistry(ownerTemp, [
       {
         workspaceId: WS,
         rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+        remote: { serverUrl: proxy.origin, ownerUserId: OWNER },
       },
     ]);
     for (const [temp, user] of [
@@ -65,13 +85,13 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
       [recipientTemp, RECIPIENT],
     ] as const)
       await seedCloudCredentials(temp, {
-        serverUrl: relay.baseUrl,
-        relayUrl: relay.baseUrl,
+        serverUrl: proxy.origin,
+        relayUrl: proxy.origin,
         email: `${user}@dohc.test`,
         userId: user,
         token: `test:${user}`,
       });
-    owner = await launchDesktopApp({ workspace: ownerTemp });
+    owner = await launchDesktopApp({ workspace: ownerTemp, env });
     const desk = owner.page;
     await openWorkspaceFromFirstRun(desk, ownerTemp);
     const title = await createCanvas(desk);
@@ -83,10 +103,10 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     await writeWorkspaceFiles(ownerTemp, [
       {
         path: "Tasks/collection.yaml",
-        contents: "name: Tasks\nfields:\n  Status: {type: text}\n",
+        contents: "name: Tasks\nfields:\n  Title: {type: text}\n  Status: {type: text}\n",
       },
-      { path: "Tasks/Book van.md", contents: record("Open", "Ask about Friday.") },
-      { path: "Tasks/Print signs.md", contents: record("Waiting", "Two sizes.") },
+      { path: "Tasks/Book van.md", contents: record("Book van", "Open", "Ask about Friday.") },
+      { path: "Tasks/Print signs.md", contents: record("Print signs", "Waiting", "Two sizes.") },
       ...Object.entries(priv).map(([path, contents]) => ({ path, contents })),
     ]);
     await waitForWorkspaceFile(desk, WS, "Tasks/Print signs.md");
@@ -137,7 +157,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     const blob = (contents: string) =>
       ask(`blobs/${createHash("sha256").update(contents).digest("hex")}`).then((r) => r.status);
 
-    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    recipient = await launchDesktopApp({ workspace: recipientTemp, env });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(shareCode);
@@ -161,7 +181,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
       .poll(() => ownerFile("Tasks/Print signs.md"), { timeout: 60_000 })
       .toContain("Status: Printed");
 
-    // The recipient's own agent reads the same records, and nothing beside them.
+    // The recipient's own agent reads and edits the same records, and nothing beside them.
     await waitForCliEndpoint(recipientTemp.homeDir);
     const config = await page.evaluate(async () => {
       const api = (window as unknown as ApiWindow).dohcDesktop;
@@ -175,6 +195,23 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
         agent.callTool({ name: "dohc_read_document", arguments: { path } });
       expect(JSON.stringify(await read("Tasks/Book van.md"))).toContain("Ask about Friday.");
       expect((await read("Tasks/Old/Archive.md")).isError).toBe(true);
+      const files = JSON.stringify(await agent.callTool({ name: "dohc_list_files", arguments: {} }));
+      expect(files).toContain("Tasks/Print signs.md");
+      for (const path of Object.keys(priv)) expect(files).not.toContain(path);
+      const edit = (path: string, find: string, requestId: string) =>
+        agent.callTool({
+          name: "dohc_edit_document",
+          arguments: { path, find, replacement: "Ask about Saturday", requestId },
+        });
+      const edited = await edit("Tasks/Book van.md", "Ask about Friday", "van");
+      expect(edited.structuredContent, JSON.stringify(edited.content)).toMatchObject({
+        ok: true,
+        changed: true,
+      });
+      expect((await edit("Tasks/Old/Archive.md", "Archived quote", "old")).isError).toBe(true);
+      await expect
+        .poll(() => ownerFile("Tasks/Book van.md"), { timeout: 60_000 })
+        .toContain("Ask about Saturday.");
     } finally {
       await agent.close();
     }
@@ -188,7 +225,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
 
     // A record that leaves the list leaves the recipient, and its new name isn't told.
     const van = await ownerFile("Tasks/Book van.md");
-    expect(await blob(van)).toBe(200);
+    await expect.poll(() => blob(van), { timeout: 60_000 }).toBe(200);
     await mkdir(join(ownerTemp.rootPath, "Private"), { recursive: true });
     await rename(
       join(ownerTemp.rootPath, "Tasks/Book van.md"),
@@ -229,6 +266,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
       .getByTestId("canvas-sync-sheet")
       .screenshot({ path: test.info().outputPath("ended-files-list.png") });
   } finally {
+    await proxy?.close();
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
     await cleanupDesktopWorkspace(owner, ownerTemp);
