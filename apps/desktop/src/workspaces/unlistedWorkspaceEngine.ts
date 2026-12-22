@@ -1,10 +1,40 @@
-import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { setTimeout as delay } from "node:timers/promises";
+import { isWorkspaceUpdatingRefusal, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import type { UnlistedWorkspaceEngine } from "./copyWorkspace";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type { LocalDatasetHost } from "./localDatasetHost";
 import { missingAsNull } from "./folderReference";
 import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
+
+const INDEX_LIMIT_MS = 15 * 60_000;
+const DEGRADED_LIMIT_MS = 60_000;
+
+/** Waits until the engine has recorded every file in the folder. A large one takes minutes. */
+export async function indexFolder(
+  adapter: Pick<VersionedLiveAdapter, "reconcileCapture" | "flushCapture">,
+  signal?: AbortSignal,
+): Promise<void> {
+  const deadline = performance.now() + INDEX_LIMIT_MS;
+  let degradedSince: number | null = null;
+  let scanned = false;
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      const pass = await (scanned ? adapter.flushCapture() : adapter.reconcileCapture());
+      scanned = true;
+      if (pass.settled) return;
+      if (!pass.degraded) degradedSince = null;
+      else degradedSince ??= performance.now();
+    } catch (error) {
+      if (!isWorkspaceUpdatingRefusal(error)) throw error;
+    }
+    const now = performance.now();
+    if (now > deadline || (degradedSince !== null && now - degradedSince > DEGRADED_LIMIT_MS))
+      throw new Error("dohc could not finish reading the new folder.");
+    await delay(250, undefined, signal ? { signal } : {});
+  }
+}
 
 /** Opens a workspace dohc doesn't list yet. Close it before listing it, so the
  * listed workspace opens with its own attachment. */
@@ -26,11 +56,7 @@ export function openUnlistedWorkspaceEngine(
       work(new VersionedLiveAdapter(binding.client, binding.workspace, { workspaceId })),
     );
   return {
-    index: () =>
-      run(async (adapter) => {
-        await adapter.reconcileCapture();
-        await adapter.flushCapture();
-      }),
+    index: (signal) => run((adapter) => indexFolder(adapter, signal)),
     createRoom: async ({ name, folderPath }) => {
       const channel = await chats.createChannel({
         workspaceId,

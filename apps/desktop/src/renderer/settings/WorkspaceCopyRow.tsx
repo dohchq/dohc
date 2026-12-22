@@ -315,7 +315,7 @@ function Collections(props: { coming: CopiedCollection[]; left: CollectionLeft[]
           {collection.unsent > 0
             ? ` ${counted(collection.unsent, "unsent change")} ${collection.unsent === 1 ? "stays" : "stay"} here.`
             : null}
-          {collection.mayHaveFiles ? " Files attached to its records stay here." : null}
+          {collection.mayHaveFiles ? " Any files attached to its records stay here." : null}
         </p>
       ))}
       {left.map((collection, index) => (

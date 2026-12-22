@@ -86,7 +86,7 @@ it("says what comes along and what stays, copies, then opens the new workspace",
 
   const collections = () => screen.getByTestId("copy-workspace-collections").textContent;
   expect(collections()).toMatch(/Orders: records saved Today, /u);
-  expect(collections()).toContain("2 unsent changes stay here. Files attached to its records");
+  expect(collections()).toContain("2 unsent changes stay here. Any files attached to its records");
   expect(collections()).toContain("Old list stays here: it is archived.");
 
   const copying = deferred<WorkspaceCopyResult>();

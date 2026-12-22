@@ -26,7 +26,7 @@ import type { CreatedWorkspace, FreshWorkspaceFolder } from "./createWorkspaceFo
 /** The new workspace's engine, open before dohc lists the workspace. */
 export interface UnlistedWorkspaceEngine {
   /** Records every file in the folder now. */
-  index(): Promise<void>;
+  index(signal?: AbortSignal): Promise<void>;
   /** Keeps a Collection in the new workspace, with these records. */
   startCollection(input: CollectionStart & { signal?: AbortSignal }): Promise<void>;
   createRoom(input: { name: string; folderPath: string }): Promise<string>;
@@ -198,7 +198,7 @@ export async function copyWorkspace(
       }));
       report.files = came.size;
       const collections = new Set(started.map((collection) => collection.datasetId));
-      await engine.index();
+      await engine.index(signal);
       for (const path of source.canvases) {
         signal?.throwIfAborted();
         const layout = readLayout(await readFile(join(rootPath, path), "utf8"));
@@ -229,7 +229,7 @@ export async function copyWorkspace(
         await put(path, print({ ...layout, roomId, cards }));
         report.canvases += 1;
       }
-      await engine.index();
+      await engine.index(signal);
     } finally {
       await engine.close();
     }
