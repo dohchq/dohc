@@ -933,7 +933,8 @@ describe("guest memory", () => {
         for (let i = 0; i < 400000; i++) sum = (sum + i) | 0;
         globalThis.operations = { run() { return sum; } };
       `;
-      const nowSpy = vi.spyOn(performance, "now");
+      // Counts the guest's deadline checks, not time. The clock stands still, so a busy machine cannot reach the deadline.
+      const nowSpy = vi.spyOn(performance, "now").mockReturnValue(0);
       try {
         nowSpy.mockClear();
         const oneShot = (await evaluate(db, request("", { source: heavySource }))).resultJson;
