@@ -1723,6 +1723,9 @@ const SYNC_STATUS_BASE_FIELDS = {
     "update-required",
   ]),
   pendingChangeCount: z.number().int().nonnegative(),
+  // Changes the server took so far while a backlog uploads. Omitted once
+  // nothing is left to send.
+  uploadedChangeCount: z.number().int().positive().optional(),
   lastSyncedAtMs: z.number().nullable(),
   // How many files conflict, not just that
   // one does. Fed from the sync-engine snapshot in workspaceActivity —
@@ -9884,6 +9887,14 @@ export const CloudSessionChangedEvent = z
   .catch({ sessionKey: null, phase: "changing", settled: false });
 export type CloudSessionChangedEvent = z.infer<typeof CloudSessionChangedEvent>;
 
+// How many files a home's first download has written so far, sent after each
+// page. The join screen names it.
+export const HomeDownloadProgressEvent = z.object({
+  workspaceId: WORKSPACE_ID,
+  files: z.number().int().nonnegative(),
+});
+export type HomeDownloadProgressEvent = z.infer<typeof HomeDownloadProgressEvent>;
+
 // Main's pushes to windows. Each is a poke unless its payload says otherwise:
 // the subscriber reads again, guarded by its own workspace.
 export const windowEvents = {
@@ -9908,6 +9919,12 @@ export const windowEvents = {
   sharedViewPullProgress: {
     channel: "desktop:shared-view-pull-progress",
     payload: SharedViewPullProgressEvent,
+    audience: "every-window",
+  },
+  // Every window hears it: the joined home is not open anywhere yet.
+  homeDownloadProgress: {
+    channel: "desktop:home-download-progress",
+    payload: HomeDownloadProgressEvent,
     audience: "every-window",
   },
   // Which computer runs a workspace's schedules changed, as when a handover

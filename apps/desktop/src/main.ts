@@ -3656,6 +3656,8 @@ function engineForWorkspace(
     attachmentId: workspace.attachmentId,
     relay,
   });
+  // The files a home's first download has written, until that pull finishes.
+  let downloaded = engineOptions.joinBootstrap ? new Set<string>() : null;
   const refreshShareLabels = () =>
     scheduleShareLabelRefresh(workspace.workspaceId, () => {
       let groups: Promise<Map<string, string>> | undefined;
@@ -3724,10 +3726,20 @@ function engineForWorkspace(
       // executor: a pull need not leave a watcher batch.
       pull: async (runBatch) => {
         try {
-          return await daemonRelay.pull((apply) =>
+          const pulled = await daemonRelay.pull((apply) =>
             runBatch((materializePage) =>
               apply(async (changed) => {
                 await materializePage(changed);
+                if (downloaded) {
+                  for (const { path, operation } of changed) {
+                    if (operation === "delete") downloaded.delete(path);
+                    else downloaded.add(path);
+                  }
+                  windowEmit.homeDownloadProgress({
+                    workspaceId: workspace.workspaceId,
+                    files: downloaded.size,
+                  });
+                }
                 await withWorkspaceAttachmentAsync(workspace, (lease) =>
                   workspaceActivity.handlePulledPaths(
                     lease.state.activity,
@@ -3742,6 +3754,8 @@ function engineForWorkspace(
               }),
             ),
           );
+          downloaded = null;
+          return pulled;
         } finally {
           withWorkspaceAttachment(workspace, (lease) =>
             workspaceActivity.pullFinished(lease.state.activity),

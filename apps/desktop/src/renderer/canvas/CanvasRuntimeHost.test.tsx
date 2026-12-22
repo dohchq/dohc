@@ -2034,6 +2034,23 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
+  it("names a home's upload and counts what was sent, without announcing the count", async () => {
+    setupBridge({
+      getSyncStatus: async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        state: "syncing",
+        uploadedChangeCount: 1500,
+      }),
+    });
+    renderHost();
+    const mark = await screen.findByTestId("sync-status");
+    const count = await within(mark).findByTestId("sync-upload-count");
+    expect(count.textContent).toBe("1,500 changes sent");
+    expect(count.getAttribute("aria-hidden")).toBe("true");
+    expect(within(mark).getByText("Uploading…").className).not.toBe("sr-only");
+    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+  });
+
   it("retries from the offline mark without treating the previous sync as current", async () => {
     const retryCloudSync = vi.fn(async () => SYNCED);
     setupBridge({
@@ -2052,6 +2069,8 @@ describe("CanvasRuntimeHost", () => {
       reason: "person",
     });
     expect(mark.title).toMatch(/last file sync/i);
+    expect(mark.title).toContain("Your work is saved on this computer");
+    expect(mark.querySelector('[data-dot="attention"]')).toBeNull();
     expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
   });
 

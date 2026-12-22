@@ -127,6 +127,9 @@ export interface CloudSyncSnapshot {
   syncing: boolean;
   lastSyncedAtMs: number | null;
   pendingChangeCount: number;
+  // How many changes the server took from a backlog that is still uploading.
+  // Absent once nothing is left to send. No total: the push doesn't say.
+  uploadedChangeCount?: number;
   conflictCount: number;
   authExpired: boolean;
   // Sync stopped because the relay does not serve this build's relay API
@@ -186,6 +189,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let claimRefusal: RelayClaimRefusedError | null = null;
   let lastSyncedAtMs: number | null = null;
   let pendingChangeCount = 0;
+  let uploadedChangeCount = 0;
   let conflictCount = 0;
   let bootstrapPullPending = options.joinBootstrap === true;
   let updateRequired: RelayApiUpdate | null = null;
@@ -378,7 +382,15 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
-    return held ? { ...result, hasMore: false } : result;
+    const hasMore = result.hasMore && !held;
+    uploadedChangeCount = hasMore ? uploadedChangeCount + result.pushed : 0;
+    return { ...result, hasMore };
+  }
+
+  // A fresh origin sends its changes again, so their count starts over.
+  async function recoverOrigin() {
+    await operations.recoverOrigin();
+    uploadedChangeCount = 0;
   }
 
   // Shares the ordinary pass chain; this pass only pushes, so it stays off the
@@ -630,7 +642,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         // origin diverged from the relay's authoritative record. Re-baseline
         // onto a fresh origin — preserving local-only work as conflicts where
         // it clashes, never dropping it — then push under the fresh origin.
-        await operations.recoverOrigin();
+        await recoverOrigin();
         rebased = true;
         await push();
       }
@@ -651,7 +663,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       // A pull can find that this machine's local origin disagrees with its
       // own relay echo. Re-baseline that origin, preserve its local suffix,
       // and retry the pass instead of backing off against the same page.
-      await operations.recoverOrigin();
+      await recoverOrigin();
       rebased = true;
       if (!bootstrapPass) {
         await push();
@@ -756,6 +768,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   function visibleState(): string {
     return JSON.stringify([
       pendingChangeCount,
+      uploadedChangeCount,
       conflictCount,
       sharingDeclined,
       ownerAdmissionPending,
@@ -967,6 +980,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         claimingIdentity,
         lastSyncedAtMs,
         pendingChangeCount,
+        ...(uploadedChangeCount > 0 ? { uploadedChangeCount } : {}),
         conflictCount,
         authExpired,
         ...(updateRequired ? { updateRequired } : {}),

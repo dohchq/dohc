@@ -311,6 +311,7 @@ export function createWorkspaceActivity(
       ...(syncPause ? { syncPause } : {}),
       conflictCount,
       ...(snap?.claimingIdentity ? { claimingIdentity: true } : {}),
+      ...(snap?.uploadedChangeCount ? { uploadedChangeCount: snap.uploadedChangeCount } : {}),
       ...(snap?.updateRequired ? { updateRequired: snap.updateRequired } : {}),
       ...(snap?.authExpired ? { signInExpired: true } : {}),
       historyRecordingUnavailable: w?.historyRecordingUnavailable ?? false,

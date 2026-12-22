@@ -10,6 +10,7 @@
     "desktop:answer-agent-thread-question",
     "desktop:ask-privately",
     "desktop:copy-workspace",
+    "desktop:home-download-progress",
     "desktop:prepare-private-ask",
     "desktop:preview-workspace-copy",
     "desktop:stop-private-ask",

@@ -15,6 +15,7 @@ const bridgeMock = {
   openExternalUrl: vi.fn(),
   listCloudSyncedHomes: vi.fn(),
   onCloudSessionChanged: vi.fn(),
+  onHomeDownloadProgress: vi.fn(),
 };
 
 vi.mock("./bridge", () => ({
@@ -71,6 +72,31 @@ async function fillJoinForm(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("JoinSyncedWorkspace", () => {
+  it("counts the files a first download has brought, for the home it is joining", async () => {
+    const user = userEvent.setup();
+    let progress!: (event: { workspaceId: string; files: number }) => void;
+    const stop = vi.fn();
+    bridgeMock.onHomeDownloadProgress.mockImplementation((listener: typeof progress) => {
+      progress = listener;
+      return stop;
+    });
+    const joined = deferred<{ workspace: typeof JOINED }>();
+    bridgeMock.cloudJoinWorkspace.mockReturnValue(joined.promise);
+    const ready = vi.fn();
+    render(<JoinSyncedWorkspace onWorkspaceReady={ready} onBack={vi.fn()} />);
+    await fillJoinForm(user);
+    await user.click(screen.getByTestId("join-workspace-start"));
+    expect(await screen.findByText("Your home opens when all of it is here.")).toBeTruthy();
+    expect(screen.queryByTestId("join-progress")).toBeNull();
+    act(() => progress({ workspaceId: "ws-other", files: 9 }));
+    expect(screen.queryByTestId("join-progress")).toBeNull();
+    act(() => progress({ workspaceId: "ws-joined", files: 1200 }));
+    expect(screen.getByTestId("join-progress").textContent).toBe("Downloaded 1,200 files so far.");
+    await act(async () => joined.resolve({ workspace: JOINED }));
+    await waitFor(() => expect(ready).toHaveBeenCalled());
+    expect(stop).toHaveBeenCalled();
+  });
+
   it("offers Drive and a server address on a fresh computer", async () => {
     const user = userEvent.setup();
     bridgeMock.cloudStatus.mockResolvedValue({ connected: false });

@@ -104,6 +104,28 @@ afterEach(() => {
 });
 
 describe("CloudSyncSettings", () => {
+  it("says how far this home's files are, and that nothing is lost while offline", () => {
+    const status = { ...stopped("ws-1").status, syncPause: undefined };
+    const line = (syncStatus: CloudSettings["syncStatus"]) => {
+      cleanup();
+      render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { syncStatus })} />);
+      return screen.queryByTestId("cloud-sync-progress")?.textContent ?? null;
+    };
+    expect(line({ ...status, state: "syncing", uploadedChangeCount: 1500 })).toBe(
+      "Uploading… 1,500 changes sent so far.",
+    );
+    expect(line({ ...status, state: "synced", lastSyncedAtMs: PAUSED_AT })).toMatch(
+      /^Files synced as of /,
+    );
+    const failed = { ...status, state: "sync-failed" as const };
+    const failure = { detail: "", sinceMs: 1, attempts: 1 };
+    expect(line({ ...failed, syncFailure: { ...failure, cause: "server-unreachable" } })).toContain(
+      "Your work is saved on this computer",
+    );
+    // Any other failure has its own Notice, so this line claims nothing.
+    expect(line({ ...failed, syncFailure: { ...failure, cause: "unknown" } })).toBeNull();
+  });
+
   // Main refuses to enroll a shared view, so the page offers no switch that
   // could only fail. The session is the installation's, so the account stays.
   it("shows the account but no sync switch in a shared view", () => {
