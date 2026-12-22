@@ -586,8 +586,7 @@ export function createWorkspaceReplicationRoutes(
     const more = hasMore();
     // A computer that gets new rows, or whose read waited, comes back for more.
     // One the relay had no room for stops counting once its time is up.
-    if (listener && (parked || more) && !request.signal.aborted)
-      ownerListeners?.refresh(listener);
+    if (listener && (parked || more) && !request.signal.aborted) ownerListeners?.refresh(listener);
     return jsonResponse({
       ok: true,
       ops: [],
