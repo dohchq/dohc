@@ -63,7 +63,7 @@ function blockedWords(group: Files<"blocked">, dohc: string) {
     case "held-change":
       return {
         why: `${names} changed outside dohc and History does not have ${one ? "that change" : "those changes"}`,
-        fix: `Run dohc document keep-outside-change to keep ${one ? "it" : "each"} as a copy`,
+        fix: `Run dohc document keep-outside-change <path> to keep ${one ? "it" : "each"} as a copy`,
       };
     case "just-saved":
       return { why: `${names} ${one ? "was" : "were"} just saved` };

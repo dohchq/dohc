@@ -363,6 +363,9 @@ pub(super) fn unwritten_files(
             holds = match &state {
                 ProjectionTargetState::Absent => LeftHolding::Nothing,
                 ProjectionTargetState::UntrackedContent if is_folder(root_dir, path) => {
+                    if job.operation == MaterializationOperation::Delete {
+                        continue; // The version has no file there.
+                    }
                     LeftHolding::Nothing
                 }
                 ProjectionTargetState::Unreadable => LeftHolding::OldText,
@@ -403,19 +406,20 @@ pub(super) fn waiting_write_blocks(
         let secret = is_secret_job(&job.job_id);
         let block = probe.as_ref().and_then(|probe| {
             let state = probe.probe(path, target_kind(secret));
+            // Asked first, because Windows says it may not open a folder.
+            if state == ProjectionTargetState::UntrackedContent
+                && let Some(block) = unsaveable_block(probe, path, secret)
+            {
+                return Some(block);
+            }
             let change = PlannedChange {
                 path,
                 operation: job.operation,
                 exists: state != ProjectionTargetState::Absent,
             };
             // Its write has just retried.
-            match probe.blocked_changes(&[change], &NoBackoff).pop() {
-                Some((_, block)) => Some(change_block(block)),
-                None if state == ProjectionTargetState::UntrackedContent => {
-                    unsaveable_block(probe, path, secret)
-                }
-                None => None,
-            }
+            let blocked = probe.blocked_changes(&[change], &NoBackoff).pop();
+            blocked.map(|(_, block)| change_block(block))
         });
         files.push(BlockedFile {
             path: path.clone(),

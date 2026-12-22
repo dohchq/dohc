@@ -41,7 +41,7 @@ describe("versionFilesWords", () => {
       "dohc didn't switch to Main because it can't save held.md in History. It is a link, a folder or not text. You're still on Draft. Move it out of the folder, then switch again.",
     );
     expect(blocked({ reason: "held-change" })).toBe(
-      "dohc didn't switch to Main because held.md changed outside dohc and History does not have that change. You're still on Draft. Run dohc document keep-outside-change to keep it as a copy, then switch again.",
+      "dohc didn't switch to Main because held.md changed outside dohc and History does not have that change. You're still on Draft. Run dohc document keep-outside-change <path> to keep it as a copy, then switch again.",
     );
     expect(blocked({ reason: "unwritten" })).toBe(
       "dohc didn't switch to Main because it couldn't write held.md. You're still on Draft. Check the disk and the folder's access, then switch again.",

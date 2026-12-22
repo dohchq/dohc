@@ -4,7 +4,8 @@ use dohc_engine_runtime::{
     ActiveVersionSwitch, BlockedFile, CancellationToken, LeftHolding, NoFaults, RuntimeError,
     SecretWriteDisk, SwitchBlock, UnwrittenFile, VersionSwitch, WorkspaceSupervisor,
 };
-use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
+use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
+use dohc_engine_storage::{EngineStore, FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_testkit::{EngineDbScan, ScratchDir, engine_db_path};
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -446,6 +447,41 @@ async fn a_folder_that_fills_during_the_switch_leaves_its_file_missing() {
     assert!(came_in.is_file(), "the new file stays");
     std::fs::remove_file(&came_in).expect("move it out");
     fixture.assert_finishes().await;
+}
+
+/// A person decides about the file in the folder, so dohc does not call the
+/// write that waits for it missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_a_file_dohc_holds_keeps_the_write_waiting() {
+    let mut fixture = folder_to_file("ws-folder-holds").await;
+    fixture.close();
+    let mut store = EngineStore::open(&fixture.database, 5).expect("store");
+    let hold = CaptureFileHold {
+        workspace_id: fixture.workspace_id.clone(),
+        source_version_id: "main".into(),
+        object_id: "switch-object-ws-folder-holds-plans/trip.md".into(),
+        path: "plans/trip.md".into(),
+        observed_sha256: "f".repeat(64),
+        observed_size: 1,
+        reason: capture_file_holds::NOT_REPRESENTABLE.into(),
+        observed_at_ms: 5,
+        attempt_count: 1,
+        retry_requested: false,
+    };
+    store
+        .write_with(&NoFaults, |tx| capture_file_holds::record_in(tx, &hold))
+        .expect("hold");
+    drop(store);
+    fixture.actor = fixture
+        .supervisor
+        .open(&fixture.database, 5)
+        .expect("reopen")
+        .actor;
+    let switched = fixture.switch(Arc::new(NoFaults)).await;
+    assert!(switched.complete().is_some(), "the write only waits");
+    assert!(fixture.plans().join("trip.md").is_file(), "the file stays");
+    fixture.close();
+    assert_eq!(pending_switch_jobs(&fixture.database, "plans"), 1);
 }
 
 /// As a terminal keeps the folder it is in.

@@ -977,7 +977,7 @@ Returns `{ ok: true, version: { id, name } } | { ok: false, reason }`.
 
 ### `dohc_switch_version`
 
-Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, then checks every file it has to change. When a file stops that, nothing switches, and the reason names the file when dohc can tell which one. If a file could not be replaced after the switch, the reason says so. Switch to the same version again to finish. Owner workspace only.
+Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, then checks every file it has to change. When a file stops that, nothing switches, and the reason names the file when dohc can tell which one. If a file could not be replaced after the switch, the reason says so. Switch to the same version again to finish just those files. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 

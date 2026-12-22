@@ -370,6 +370,24 @@ async fn a_file_saved_during_the_switch_is_named_every_time() {
     home.close();
 }
 
+/// The version has no file there, so nothing is missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_in_a_deleted_files_place_is_no_missing_file() {
+    let home = Fixture::new();
+    let gone = home.file("gone.md");
+    let replaces = AsItWrites {
+        path: "both.md",
+        then: move || {
+            std::fs::remove_file(&gone).unwrap();
+            std::fs::create_dir(&gone).unwrap();
+        },
+    };
+    assert_eq!(left(home.switch_with(Arc::new(replaces)).await), vec![]);
+    assert_eq!(left(home.switch().await), vec![]);
+    assert!(home.file("gone.md").is_dir(), "the folder stays");
+    home.close();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_it_cannot_change_refuses_the_switch() {
     let home = Fixture::new();
@@ -450,6 +468,15 @@ async fn a_waiting_protected_write_does_not_blame_its_file() {
     let waits = [BlockedFile {
         path: ".env".into(),
         block: SwitchBlock::Unwritten,
+    }];
+    assert_eq!(home.waiting().await, waits);
+
+    // A folder in its place is.
+    std::fs::remove_file(home.file(".env")).unwrap();
+    std::fs::create_dir(home.file(".env")).unwrap();
+    let waits = [BlockedFile {
+        path: ".env".into(),
+        block: SwitchBlock::Unsaveable,
     }];
     assert_eq!(home.waiting().await, waits);
     home.close();
