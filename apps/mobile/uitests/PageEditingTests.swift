@@ -102,20 +102,25 @@ final class PageEditingTests: XCTestCase {
     quote.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.25)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
     app.typeText("Before the emoji. ")
-    // The double tap goes on the typed text once it sits above the keyboard, not where the tap was, under the keyboard.
+    // The taps go on the typed text once it sits above the keyboard, not where the tap was, under the keyboard.
     let typed = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Before the emoji.")).firstMatch
     XCTAssertTrue(typed.waitForExistence(timeout: 15), "The typed text should reach the page")
     let keyboard = app.keyboards.firstMatch
     let above = NSPredicate { _, _ in typed.frame.maxY <= keyboard.frame.minY }
     XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: above, object: nil)], timeout: 15), .completed,
                    "The typed line should sit above the keyboard")
-    // Double-tap inside “Before” to open the text menu. A quarter of the way across the quote lands on a space.
-    typed.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).doubleTap()
+    // One tap puts the caret in “Before”, and a second on the caret opens the text menu. The simulator's double tap
+    // sometimes leaves only a caret and no menu. The keys show capitals only while the caret starts a sentence.
+    let word = typed.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25))
+    XCTAssertTrue(app.keys["Q"].waitForExistence(timeout: 15), "The caret should sit after the typed sentence")
+    word.tap()
+    XCTAssertTrue(app.keys["q"].waitForExistence(timeout: 15), "A tap should move the caret into the typed word")
+    word.tap()
     let paste = app.menuItems["Paste"]
     let offered = paste.waitForExistence(timeout: 15)
     // The result bundle's screenshots stay on the runner, so the log says what showed instead.
     if !offered { print("NO PASTE:\n\(app.debugDescription)") }
-    XCTAssertTrue(offered, "Selecting a word should offer Paste")
+    XCTAssertTrue(offered, "A tap on the caret should offer Paste")
     paste.tap()
     let pasted = page.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", emoji)).firstMatch
     XCTAssertTrue(pasted.waitForExistence(timeout: 15), "The pasted emoji should reach the page whole")
