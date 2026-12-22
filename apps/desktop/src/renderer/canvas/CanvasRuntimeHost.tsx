@@ -56,6 +56,7 @@ import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack"
 import { closeTopMenu } from "../ui/useDismiss";
 import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
+import { shareLevel } from "../OpenSharedView";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -82,6 +83,7 @@ import { workspaceName } from "../Titlebar";
 import { TitlebarUpdateButton, type DesktopUpdate } from "../UpdateButton";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
+import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { RowOpen } from "../workbench/NoticeCenter";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
@@ -108,18 +110,6 @@ import {
 } from "./lazyModals";
 import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
-
-function isHistoryPaused(syncStatus: SyncStatusResult | null | undefined): boolean {
-  return syncStatus?.historyCaptureFailed === true && !syncStatus.engineStoreRefused;
-}
-
-function shareLevel(share: RelayShareReceivedRow | null): "view" | "comment" | "edit" | null {
-  if (share === null || share.damaged) return null;
-  if (share.access === "view" || share.access === "comment" || share.access === "edit") {
-    return share.access;
-  }
-  return null;
-}
 
 const SHARE_RELAY_POLL_MS = 60_000;
 const SYNC_ACTIVE_POLL_MS = 3_000;
