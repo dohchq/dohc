@@ -23,6 +23,39 @@ try {
 const secret = "account-deletion-test-secret-at-least-thirty-two-bytes",
   baseURL = "http://localhost:1786",
   password = "account-deletion-password";
+it("says a deletion may still happen when its commit has no clear answer", async () => {
+  const user = { id: "ana", email: "ana@dohc.test" };
+  const client = {
+    query: async (sql: string) => {
+      // As when the commit outlasts the client's limit: it can still land, and nothing sent after it answers.
+      if (sql === "COMMIT" || sql === "ROLLBACK") throw new Error("Query read timeout");
+      return { rows: sql.startsWith("SELECT email") ? [{ email: user.email }] : [] };
+    },
+    release: () => undefined,
+  };
+  const operations: string[] = [];
+  const deletion = createAccountDeletion({
+    pool: { connect: async () => client } as unknown as Pool,
+    secret,
+    serverOrigin: baseURL,
+    relayUrl: "http://relay.test",
+    fetch: async (_url, init) => {
+      operations.push((JSON.parse(String(init?.body)) as { operation: string }).operation);
+      return Response.json({
+        workspaceIds: [],
+        workspaceCount: 0,
+        ownedShareCount: 0,
+        heldGrantCount: 0,
+        storedBytes: 0,
+      });
+    },
+  });
+  const { previewToken } = await deletion.preview(user);
+  await expect(
+    deletion.delete(user, String(previewToken), async () => undefined),
+  ).rejects.toMatchObject({ statusCode: 503, body: { code: "DELETION_UNCONFIRMED" } });
+  expect(operations).not.toContain("purge");
+});
 describe.skipIf(!available)("account deletion against Postgres", () => {
   const schema = "account_deletion_" + randomUUID().replaceAll("-", "");
   let pool: Pool,

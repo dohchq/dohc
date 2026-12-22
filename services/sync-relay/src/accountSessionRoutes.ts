@@ -47,7 +47,7 @@ export function createAccountSessionRoutes(options: {
   feedWaits: Pick<AccountFeedWaits, "wakeAccount">;
   nowMs: () => number;
   sockets: Pick<OwnerLiveSockets, "stopSession">;
-  /** Runs once a session is revoked. */
+  /** Runs once a session is revoked, or may have been. */
   revoked?(userId: string, sessionId: string): void;
 }) {
   const { storage, sessions } = options;
@@ -69,11 +69,19 @@ export function createAccountSessionRoutes(options: {
       storage.fencePushSession({ ...fence, expiresAtMs: options.nowMs() + REVOKE_FENCE_MS });
       // The store deletes the row only while the caller's own session is current. Revoking that session signs it out.
       // If this throws, the delete may still have landed, so the fence stays until its own expiry.
-      const revokedExpiresAtMs = await sessions.revoke({
-        userId: caller.userId,
-        callerSessionId: caller.sessionId,
-        sessionId: route.sessionId,
-      });
+      const revokedExpiresAtMs = await sessions
+        .revoke({
+          userId: caller.userId,
+          callerSessionId: caller.sessionId,
+          sessionId: route.sessionId,
+        })
+        .catch((error: unknown) => {
+          // Its live connections end too. They come back only if the session is still there.
+          options.sockets.stopSession(caller.userId, route.sessionId);
+          options.feedWaits.wakeAccount(caller.userId);
+          options.revoked?.(caller.userId, route.sessionId);
+          throw error;
+        });
       if (revokedExpiresAtMs === null) {
         storage.settlePushSessionFence({ ...fence, revokedExpiresAtMs });
         throw notFound();
