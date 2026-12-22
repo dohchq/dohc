@@ -961,7 +961,11 @@ import {
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
-import { fetchRelayKeyEnvelope, probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
+import {
+  assertServerKeepsWorkspace,
+  fetchRelayKeyEnvelope,
+  probeRelayWorkspace,
+} from "./workspaces/relayWorkspaceProbe";
 import {
   relayOpenConfiguration,
   type EngineRelayWorkspaceClient,
@@ -3588,7 +3592,13 @@ function engineForWorkspace(
     rootDir: workspace.rootPath,
     relay,
     operations: {
-      claim: () => daemonRelay.claim(),
+      // Turning sync on already claimed this workspace.
+      claim: async () => {
+        await assertServerKeepsWorkspace(() =>
+          probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay }),
+        );
+        await daemonRelay.claim();
+      },
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.

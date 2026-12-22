@@ -30,6 +30,7 @@ import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
+import { RelayWorkspaceUnavailableError } from "@dohc/workspace-contracts/relay";
 import { wrapWorkspaceDataKey } from "@dohc/security-contract/secret-key-envelope";
 import { randomBytes } from "node:crypto";
 
@@ -624,6 +625,38 @@ describe("registered cloud handlers", () => {
     expect(h.enable).not.toHaveBeenCalled();
   });
 
+  it.each(["remote", "pausedRemote"] as const)(
+    "does not start again on a server that lost a workspace with a saved %s",
+    async (binding) => {
+      const h = await harness();
+      h.workspace[binding] = {
+        serverUrl: credentials.serverUrl,
+        ownerUserId: credentials.userId,
+      };
+      const before = { ...h.workspace };
+      h.probe.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "Sync stopped. The server no longer has this workspace for your account. Your work is still on this computer.",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.sendUp).not.toHaveBeenCalled();
+      expect(h.enable).not.toHaveBeenCalled();
+      expect(h.workspace).toEqual(before);
+    },
+  );
+
+  it("resumes a workspace its server still has, and claims a new one without asking first", async () => {
+    const h = await harness();
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.claim).toHaveBeenCalledOnce();
+    h.workspace.pausedRemote = h.workspace.remote!;
+    delete h.workspace.remote;
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.probe).toHaveBeenCalledOnce();
+    expect(h.claim).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects received views and an existing remote owned by another account before claiming", async () => {
     const h = await harness();
     h.workspace.shareView = {
@@ -697,7 +730,15 @@ describe("registered cloud handlers", () => {
       workspaceId: "existing",
       passphrase: "relink passphrase",
     });
-    expect(h.steps).toEqual(["claim", "enroll", "collections", "remote", "enable", "unlocked"]);
+    expect(h.steps).toEqual([
+      "probe",
+      "claim",
+      "enroll",
+      "collections",
+      "remote",
+      "enable",
+      "unlocked",
+    ]);
   });
 
   it("rejects a choice from a different account on the same server before reading it", async () => {

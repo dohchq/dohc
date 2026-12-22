@@ -2,6 +2,7 @@ import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import type { WorkspaceId } from "@dohc/workspace-contracts/engine";
 import {
   decodeRelayWorkspaceBootstrap,
+  RelayClaimRefusedError,
   RelayConflictError,
   RelayKeyEnvelopeMissingError,
   RelayWorkspaceUnavailableError,
@@ -28,6 +29,23 @@ export async function probeRelayWorkspace(input: {
     label: "Relay request",
   });
   return decodeRelayWorkspaceBootstrap((await response.json()) as unknown);
+}
+
+/**
+ * Before claiming a workspace that synced before. A claim creates one the
+ * server doesn't have, which would start an empty copy: this computer sends
+ * only the changes made on it, and work from other devices stays missing while
+ * sync looks finished.
+ */
+export async function assertServerKeepsWorkspace(probe: () => Promise<unknown>): Promise<void> {
+  try {
+    await probe();
+  } catch (error) {
+    if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
+    throw new RelayClaimRefusedError(
+      "Sync stopped. The server no longer has this workspace for your account. Your work is still on this computer.",
+    );
+  }
 }
 
 /** Reads a workspace's wrapped key envelope before join creates local files; null only on `key_envelope_not_found`. */

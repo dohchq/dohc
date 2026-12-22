@@ -49,7 +49,11 @@ import type { createReceivedShareEngineAccess } from "../workspaces/receivedShar
 import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
-import type { fetchRelayKeyEnvelope, probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
+import {
+  assertServerKeepsWorkspace,
+  type fetchRelayKeyEnvelope,
+  type probeRelayWorkspace,
+} from "../workspaces/relayWorkspaceProbe";
 import type {
   readWorkspaceSecretState,
   readWorkspaceDataKeyForEnrollment,
@@ -398,6 +402,18 @@ export function registerCloudIpcHandlers<
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();
+            if (workspace.remote ?? workspace.pausedRemote) {
+              await assertServerKeepsWorkspace(() =>
+                probeRelayWorkspace({
+                  workspaceId: workspace.workspaceId,
+                  relay,
+                  signal: operation.signal,
+                }),
+              );
+              operation.assertCurrent();
+              await assertExpectedSession();
+              operation.assertCurrent();
+            }
             await daemonRelay.claim();
             operation.assertCurrent();
           }
