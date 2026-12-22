@@ -246,7 +246,7 @@ pub(super) fn switch_blocks(
         .map(|projection| (projection, projection.is_secret()))
         .filter(|(projection, secret)| {
             let path = &projection.spec.target_path;
-            !holds.blocks(path) && !(*secret && names_env_template(path))
+            !(holds.blocks(path) || *secret && names_env_template(path))
         })
         .collect();
     let changes: Vec<PlannedChange<'_>> = unreadable
