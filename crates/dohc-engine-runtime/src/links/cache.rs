@@ -4,9 +4,12 @@ use rusqlite::{Connection, params};
 use std::sync::{Arc, Mutex};
 
 type Key = (String, String, i64, i64);
+/// What one open home's lookups may hold together, across its versions. A path
+/// costs its own length and 32 bytes, so this fits about 200,000 files.
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct Cache {
-    entries: Vec<(Key, Arc<Resolver>, usize)>,
+    entries: Vec<(Key, Arc<Resolver>)>,
     closed: bool,
 }
 impl Cache {
@@ -27,23 +30,19 @@ impl Prepared {
         if let Some(resolver) = self.resolver {
             return resolver;
         }
-        let bytes = self
-            .paths
-            .iter()
-            .map(|p| p.capacity() * 12 + 512)
-            .sum::<usize>();
         let resolver = Arc::new(Resolver::new(self.paths));
+        let bytes = resolver.bytes();
         let mut cache = self.cache.lock().unwrap();
-        if !cache.closed && bytes <= 16 * 1024 * 1024 {
+        if !cache.closed && bytes <= MAX_BYTES {
             cache
                 .entries
-                .retain(|(key, _, _)| key.0 != self.key.0 || key.1 != self.key.1);
+                .retain(|(key, _)| key.0 != self.key.0 || key.1 != self.key.1);
             while cache.entries.len() >= 4
-                || cache.entries.iter().map(|e| e.2).sum::<usize>() + bytes > 16 * 1024 * 1024
+                || cache.entries.iter().map(|e| e.1.bytes()).sum::<usize>() + bytes > MAX_BYTES
             {
                 cache.entries.remove(0);
             }
-            cache.entries.push((self.key, resolver.clone(), bytes));
+            cache.entries.push((self.key, resolver.clone()));
         }
         resolver
     }
@@ -139,5 +138,27 @@ mod tests {
         c.execute_batch("DELETE FROM path_aliases WHERE path='x.md';")
             .unwrap();
         assert_eq!(get(&c, &cache, "main").resolve("s.md", "x"), None);
+    }
+    #[test]
+    fn a_large_home_keeps_its_lookup_until_a_path_changes() {
+        let c = conn();
+        c.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<49999)
+             INSERT INTO path_aliases SELECT 'ws','main',printf('Projects/folder-%d/reference/note-%d.md',i/24,i),'o'||i FROM n;",
+        )
+        .unwrap();
+        let cache = Arc::default();
+        let first = get(&c, &cache, "main");
+        assert_eq!(
+            first.resolve("s.md", "note-49999"),
+            Some("Projects/folder-2083/reference/note-49999.md")
+        );
+        assert!(Arc::ptr_eq(&first, &get(&c, &cache, "main")));
+        c.execute_batch("INSERT INTO path_aliases VALUES('ws','main','new.md','new');")
+            .unwrap();
+        assert_eq!(
+            get(&c, &cache, "main").resolve("s.md", "new"),
+            Some("new.md")
+        );
     }
 }

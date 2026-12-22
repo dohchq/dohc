@@ -1,21 +1,50 @@
-use std::collections::{HashMap, HashSet};
+use std::{collections::hash_map::RandomState, hash::BuildHasher};
 
 /// The desktop graph's wikilink precedence, over the active version's aliases.
+/// Each path is stored once. The indexes hold only its number, sorted by the
+/// hash of the key it answers to, so a large home's lookup stays small.
 pub(crate) struct Resolver {
-    exact: HashSet<String>,
-    folded: HashMap<String, Option<String>>,
-    stems: HashMap<String, Option<String>>,
-    extensionless: HashMap<String, Option<String>>,
+    text: String,
+    ends: Vec<usize>,
+    hasher: RandomState,
+    folded: Vec<Slot>,
+    stems: Vec<Slot>,
+    extensionless: Vec<Slot>,
 }
 
-fn unique(map: &mut HashMap<String, Option<String>>, key: String, path: &str) {
-    map.entry(key)
-        .and_modify(|value| {
-            if value.as_deref() != Some(path) {
-                *value = None;
-            }
-        })
-        .or_insert_with(|| Some(path.to_owned()));
+/// A key's hash and the number of a path with that key.
+type Slot = (u32, u32);
+
+enum Match<'a> {
+    Missing,
+    Ambiguous,
+    One(&'a str),
+}
+
+impl<'a> Match<'a> {
+    fn one(self) -> Option<&'a str> {
+        match self {
+            Match::One(path) => Some(path),
+            Match::Missing | Match::Ambiguous => None,
+        }
+    }
+}
+
+fn folded_key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+fn extensionless_key(path: &str) -> String {
+    without_extension(path).to_lowercase()
+}
+
+fn stem_key(path: &str) -> String {
+    let bare = without_extension(path);
+    bare.rsplit('/').next().unwrap_or(bare).to_lowercase()
+}
+
+fn hash(hasher: &RandomState, key: &str) -> u32 {
+    hasher.hash_one(key) as u32
 }
 
 pub(crate) fn without_extension(path: &str) -> &str {
@@ -164,23 +193,74 @@ impl Resolver {
 
     pub(crate) fn new(paths: impl IntoIterator<Item = String>) -> Self {
         let mut index = Self {
-            exact: HashSet::new(),
-            folded: HashMap::new(),
-            stems: HashMap::new(),
-            extensionless: HashMap::new(),
+            text: String::new(),
+            ends: Vec::new(),
+            hasher: RandomState::new(),
+            folded: Vec::new(),
+            stems: Vec::new(),
+            extensionless: Vec::new(),
         };
         for path in paths {
-            unique(&mut index.folded, path.to_lowercase(), &path);
-            let bare = without_extension(&path);
-            unique(&mut index.extensionless, bare.to_lowercase(), &path);
-            unique(
-                &mut index.stems,
-                bare.rsplit('/').next().unwrap_or(bare).to_lowercase(),
-                &path,
-            );
-            index.exact.insert(path);
+            let number = u32::try_from(index.ends.len()).expect("fewer than 2^32 paths");
+            index
+                .folded
+                .push((hash(&index.hasher, &folded_key(&path)), number));
+            index
+                .stems
+                .push((hash(&index.hasher, &stem_key(&path)), number));
+            index
+                .extensionless
+                .push((hash(&index.hasher, &extensionless_key(&path)), number));
+            index.text.push_str(&path);
+            index.ends.push(index.text.len());
+        }
+        index.text.shrink_to_fit();
+        index.ends.shrink_to_fit();
+        for slots in [
+            &mut index.folded,
+            &mut index.stems,
+            &mut index.extensionless,
+        ] {
+            slots.sort_unstable();
+            slots.shrink_to_fit();
         }
         index
+    }
+
+    /// The heap this lookup holds.
+    pub(super) fn bytes(&self) -> usize {
+        self.text.capacity()
+            + self.ends.capacity() * size_of::<usize>()
+            + (self.folded.capacity() + self.stems.capacity() + self.extensionless.capacity())
+                * size_of::<Slot>()
+    }
+
+    fn path(&self, number: u32) -> &str {
+        let number = number as usize;
+        let start = number.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.text[start..self.ends[number]]
+    }
+
+    /// The slots sharing `key`'s hash. Callers compare the real keys.
+    fn slots<'s>(&self, slots: &'s [Slot], key: &str) -> &'s [Slot] {
+        let hash = hash(&self.hasher, key);
+        let slots = &slots[slots.partition_point(|slot| slot.0 < hash)..];
+        &slots[..slots.partition_point(|slot| slot.0 == hash)]
+    }
+
+    fn unique(&self, slots: &[Slot], key_of: fn(&str) -> String, key: &str) -> Match<'_> {
+        let mut found = Match::Missing;
+        for &(_, number) in self.slots(slots, key) {
+            let path = self.path(number);
+            if key_of(path) != key {
+                continue;
+            }
+            match found {
+                Match::One(first) if first != path => return Match::Ambiguous,
+                _ => found = Match::One(path),
+            }
+        }
+        found
     }
 
     fn lookup(&self, candidate: &str) -> Option<&str> {
@@ -191,11 +271,13 @@ impl Resolver {
         if candidate.ends_with('/') {
             path.push('/');
         }
-        self.exact.get(&path).map(String::as_str).or_else(|| {
-            self.folded
-                .get(&path.to_lowercase())
-                .and_then(|value| value.as_deref())
-        })
+        let key = folded_key(&path);
+        // An exact path has the same folded key, so it is among these slots.
+        self.slots(&self.folded, &key)
+            .iter()
+            .map(|slot| self.path(slot.1))
+            .find(|known| *known == path)
+            .or_else(|| self.unique(&self.folded, folded_key, &key).one())
     }
 
     fn family(&self, candidate: &str) -> Option<&str> {
@@ -209,9 +291,12 @@ impl Resolver {
                 }
             }
         }
-        self.extensionless
-            .get(&candidate.to_lowercase())
-            .and_then(|value| value.as_deref())
+        self.unique(
+            &self.extensionless,
+            extensionless_key,
+            &candidate.to_lowercase(),
+        )
+        .one()
     }
 
     pub(crate) fn resolve_markdown(&self, source: &str, raw: &str) -> Option<&str> {
@@ -252,8 +337,9 @@ impl Resolver {
             if let Some(path) = self.family(&relative) {
                 return Some(path);
             }
-            if let Some(stem) = self.stems.get(&target.to_lowercase()) {
-                return stem.as_deref();
+            match self.unique(&self.stems, stem_key, &target.to_lowercase()) {
+                Match::Missing => {}
+                found => return found.one(),
             }
             markdown_extension(&target)
                 .then(|| self.family(&target))
