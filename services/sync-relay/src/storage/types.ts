@@ -751,6 +751,7 @@ export type CommittedLiveUpdateResult =
   | { readonly kind: "retry"; readonly reason: "host-unavailable" };
 
 export interface SyncRelayStorage {
+  isLayoutRevision(workspaceId: string, objectId: string, sha256: string): boolean;
   movedLayout(
     workspaceId: string,
     versionId: string,

@@ -50,8 +50,8 @@ type Store = Pick<
 >;
 
 // Remember the correspondence only, never a second copy of the file or a
-// permission. Every download must still authorize a source revision. Discover
-// old layouts on first delivery, avoiding a full history scan at startup.
+// permission. Every download must still authorize a source revision. Startup
+// indexes revision metadata once. Project the file contents on first delivery.
 export function projectLayouts(storage: Store, workspaceId: string, owner = false) {
   const pending = new Map<string, { sha256: string; byteLength: number }>();
   function project(path: string, original: string, versionId: string, relaySeq?: number) {

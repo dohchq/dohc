@@ -266,13 +266,13 @@ async function changeSearch(h: SyncRelayHandler) {
 }
 
 describe("recipient canvas layouts", () => {
-  it.each(["before", "after"])(
-    "keeps a layout renamed %s saving a version private",
+  it.each(["before saving", "after saving", "before resaving"])(
+    "keeps a layout private when renamed %s a version",
     async (timing) => {
       const { h, storage } = await seedCanvas();
       const versionId = "version-1";
       const backup = CANVAS + "/backup.json";
-      const before = timing === "before";
+      const before = timing !== "after saving";
       const objectId = before ? "object-layout" : "fork-layout";
       const rename = () =>
         moment(backup, original, {
@@ -300,6 +300,20 @@ describe("recipient canvas layouts", () => {
           ],
         });
       await appendLog(h, OWNER, WORKSPACE, before ? [rename(), fork()] : [fork(), rename()]);
+      if (timing === "before resaving") {
+        await appendLog(h, OWNER, WORKSPACE, [
+          moment(backup, original, {
+            operation: "delete",
+            versionId,
+            objectId,
+            beforePath: backup,
+            beforeContent: original,
+            afterPath: null,
+            afterContent: null,
+          }),
+          fork(),
+        ]);
+      }
       const id = await createShare(h, OWNER, WORKSPACE, {
         recipientUserId: RECIPIENT,
         paths: [CANVAS],

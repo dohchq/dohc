@@ -835,7 +835,7 @@ function serverDocuments(
       )
         throw new PageTooLarge();
       if (file?.contentKind !== "text" || typeof file.text !== "string") throw missing;
-      if (member && version && storage.movedLayout(workspaceId, version.id, path, file.blobSha256))
+      if (member && storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
         throw missing;
       onObjectId?.(file.objectId);
       if (isLossyMarkdown(file.text)) return { path, markdown: file.text };
@@ -901,9 +901,8 @@ function serverFiles(
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
       const text =
         member &&
-        version &&
         (isCanvasLayoutPath(path) ||
-          storage.movedLayout(workspaceId, version.id, path, file.blobSha256))
+          storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
           ? sharedLayout(Buffer.from(file.text)).toString("utf8")
           : file.text;
       return { kind: "text", text };

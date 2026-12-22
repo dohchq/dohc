@@ -454,6 +454,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   ) {
     return workReferenceStorage.prepareWorkReferenceRegistration(this, input);
   }
+  // A replica may return a revision that has since moved or changed on the relay.
+  isLayoutRevision(workspaceId: string, objectId: string, sha256: string) {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM sync_relay_layout_revisions WHERE workspace_id=? AND blob_sha256=? AND object_id=?",
+      )
+      .get(workspaceId, sha256, objectId);
+  }
   // A rename keeps the object and content. A separate file containing the
   // same bytes has a different object, so it stays independently shareable.
   movedLayout(
@@ -470,26 +478,20 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       SELECT coalesce(?, (SELECT state_relay_seq FROM sync_relay_current_files
         WHERE workspace_id=? AND version_id=? AND path=? AND blob_sha256=?))
     )
-    SELECT 1 FROM sync_relay_layout_revisions
-      WHERE workspace_id=? AND blob_sha256=? AND object_id IN (
-        SELECT json_extract(payload_json, '$.objectId') FROM sync_relay_log
-          WHERE relay_seq=(SELECT seq FROM revision) AND op_kind='moment.append'
-        UNION ALL
-        SELECT object_id FROM sync_relay_work_reference_snapshot_objects
-          WHERE workspace_id=? AND version_id=? AND path=? AND relay_seq=(SELECT seq FROM revision)
-      ) LIMIT 1`)
-      .get(
-        relaySeq ?? null,
-        workspaceId,
-        versionId,
-        path,
-        sha256,
-        workspaceId,
-        sha256,
-        workspaceId,
-        versionId,
-        path,
-      );
+    SELECT 1 FROM sync_relay_layout_revisions r
+    WHERE r.workspace_id=? AND r.blob_sha256=? AND EXISTS (
+      SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=(SELECT seq FROM revision)
+        AND l.workspace_id=r.workspace_id AND (
+          (l.op_kind='moment.append' AND json_extract(l.payload_json, '$.objectId')=r.object_id)
+          OR (l.op_kind='version.create' AND EXISTS (
+            SELECT 1 FROM json_each(l.payload_json, '$.forkSnapshots') file
+            WHERE file.type='object' AND json_extract(file.value, '$.path')=?
+              AND json_extract(file.value, '$.blobSha256')=r.blob_sha256
+              AND json_extract(file.value, '$.objectId')=r.object_id
+          ))
+        )
+    ) LIMIT 1`)
+      .get(relaySeq ?? null, workspaceId, versionId, path, sha256, workspaceId, sha256, path);
   }
   sharedLayoutHash(workspaceId: string, original: string) {
     const row = this.db

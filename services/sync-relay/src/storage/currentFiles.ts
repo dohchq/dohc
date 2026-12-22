@@ -586,10 +586,9 @@ export function currentFileBlobByteLengthQuery(
 // The log rows that produced `sha256` for objects still in the share, newest
 // first: per object, its latest moment with this content above the epoch floor
 // at a selected path, kept only when the object's latest moment in the version
-// is the current file at a selected path. The scan reads at most
-// LINK_REVISION_SCAN_LIMIT moments with this content, so a link request's work
-// does not grow with how often the content recurs. Membership is checked
-// before the result is capped.
+// is the current file at a selected path. The scan keeps at most
+// LINK_REVISION_SCAN_LIMIT moments with this content and source kind. It can
+// pass other kinds on the way. Check membership before capping the result.
 export function listLinkRevisionLogRows(
   storage: StorageContext,
   input: {
