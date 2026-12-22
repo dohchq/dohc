@@ -786,6 +786,14 @@ impl StoreCaptureSink {
             .ok_or(ESCAPES_ROOT)
     }
 
+    /// Capture's bytes for `path` are in History, so dohc's own bytes showing up
+    /// there from now on are a change to record: an undo, or a write that
+    /// finished after capture read the file. Call this after the commit, so it
+    /// covers a write that finished just before it.
+    fn recorded(&self, path: &str) {
+        self.self_writes.clear_path(&self.workspace_id, path);
+    }
+
     // The blocking actor calls below carry no timeout. The capture driver runs
     // this sink on its own thread and cancels between operations, not inside
     // one.
@@ -822,6 +830,7 @@ impl StoreCaptureSink {
         });
         match result {
             Ok(result) => {
+                self.recorded(path);
                 if result.pending_placement {
                     self.pending_placement_paths
                         .borrow_mut()
@@ -895,6 +904,7 @@ impl StoreCaptureSink {
         });
         match result {
             Ok(result) => {
+                self.recorded(path);
                 if result.pending_placement {
                     self.pending_placement_paths
                         .borrow_mut()
@@ -1680,6 +1690,7 @@ impl StoreCaptureSink {
                 for (result, (path, size, sha256)) in results.into_iter().zip(identities) {
                     outcomes.push(match result {
                         Ok(result) => {
+                            self.recorded(&path);
                             if result.pending_placement {
                                 self.pending_placement_paths.borrow_mut().push(
                                     CapturePlacementPath {
