@@ -7,7 +7,7 @@ const DIRECT_MCP_SESSION_IDLE_MS = 30 * 60 * 1_000;
 export const LINK_SESSION_RENEWAL_GRACE_MS = 7 * 24 * 60 * 60 * 1_000;
 
 interface LinkSession {
-  grantId: string;
+  readonly grantId: string;
   capabilityToken: string;
   expiresAtMs: number;
 }
@@ -27,7 +27,7 @@ export interface ShareWebSession extends LinkSession {
 export interface DirectMcpSession extends LinkSession {
   id: string;
   secretHash: string;
-  clientIpHash: string;
+  readonly clientIpHash: string;
   discriminator: string;
   profileSecret: string;
   lastUsedAtMs: number;
@@ -100,9 +100,9 @@ class TimeMinHeap {
   }
 }
 
-/** Session keys by one field of their sessions. Each group is oldest first and holds at most `max`. */
+/** Session keys by one field of their sessions, oldest first. `HeldSessions.set` keeps each to `max`. */
 class KeyGroups<S> {
-  readonly groups = new Map<string, Set<string>>();
+  readonly keysByName = new Map<string, Set<string>>();
 
   constructor(
     readonly nameOf: (session: S) => string,
@@ -112,16 +112,16 @@ class KeyGroups<S> {
   /** Adds the key as its group's newest, or moves it there. */
   add(key: string, session: S): void {
     const name = this.nameOf(session);
-    let keys = this.groups.get(name);
-    if (!keys) this.groups.set(name, (keys = new Set()));
+    let keys = this.keysByName.get(name);
+    if (!keys) this.keysByName.set(name, (keys = new Set()));
     keys.delete(key);
     keys.add(key);
   }
 
   remove(key: string, session: S): void {
     const name = this.nameOf(session);
-    const keys = this.groups.get(name);
-    if (keys?.delete(key) && keys.size === 0) this.groups.delete(name);
+    const keys = this.keysByName.get(name);
+    if (keys?.delete(key) && keys.size === 0) this.keysByName.delete(name);
   }
 }
 
@@ -159,15 +159,16 @@ class HeldSessions<S extends LinkSession> {
     this.deadlines = idle ? [this.expiry, idle] : [this.expiry];
   }
 
-  /** The only call that removes other sessions: lapsed ones first, then the oldest over a cap. */
+  /**
+   * Makes room first: removes lapsed sessions, then the oldest in a full address or Grant, then the
+   * oldest in the largest Grant.
+   */
   set(key: string, session: S, nowMs: number): void {
     this.prune(nowMs);
     this.remove(key);
-    for (const { groups, nameOf, max } of this.groups) {
-      const name = nameOf(session);
-      for (let keys = groups.get(name); keys && keys.size >= max; keys = groups.get(name)) {
-        this.remove(keys.values().next().value!);
-      }
+    for (const { keysByName, nameOf, max } of this.groups) {
+      const keys = keysByName.get(nameOf(session));
+      while (keys && keys.size >= max) this.remove(keys.values().next().value!);
     }
     while (this.sessions.size >= this.max) this.remove(this.oldestOfLargestGrant());
     this.sessions.set(key, { session, order: ++this.nextOrder });
@@ -225,7 +226,7 @@ class HeldSessions<S extends LinkSession> {
 
   deleteGrants(grantIds: readonly string[]): void {
     for (const grantId of grantIds) {
-      for (const key of this.byGrant.groups.get(grantId) ?? []) this.remove(key);
+      for (const key of this.byGrant.keysByName.get(grantId) ?? []) this.remove(key);
     }
     this.compact();
   }
@@ -264,7 +265,7 @@ class HeldSessions<S extends LinkSession> {
 
   /** From the Grant with the most sessions. Between equals, the Grant whose oldest is older. */
   private oldestOfLargestGrant(): string {
-    const grants = this.byGrant.groups;
+    const grants = this.byGrant.keysByName;
     // Fast path when every Grant holds a single session: the oldest session of all.
     if (grants.size === this.sessions.size) return this.sessions.keys().next().value!;
     let largest = 0;
@@ -344,7 +345,7 @@ function hashesMatch(left: string, right: string): boolean {
   return a.byteLength === b.byteLength && timingSafeEqual(a, b);
 }
 
-/** Agents that connected with a share link. Only the link's secret reads a session by its id. */
+/** Agents that connected with a share link, by session id. */
 export class DirectMcpSessionStore {
   private readonly held = new HeldSessions<DirectMcpSession>(
     DEFAULT_MAX_SESSIONS,

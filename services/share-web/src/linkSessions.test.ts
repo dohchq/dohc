@@ -46,7 +46,7 @@ describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
       discriminator: `disc-${id}`,
       grantId,
       capabilityToken: `cap-${id}`,
-      // Keep hard expiry well past the 30-minute idle timeout so pruning relies on idleHeap.
+      // Keep hard expiry well past the 30-minute idle timeout so pruning relies on the idle deadline.
       expiresAtMs: nowMs + 2 * 60 * 60 * 1_000,
       profileSecret: `prof-${id}`,
       lastUsedAtMs: nowMs,
@@ -68,7 +68,7 @@ describe("ShareWebSessionStore and DirectMcpSessionStore", () => {
     expect(store.get("s3", "hash-s3", idleCutoff)).not.toBeNull();
 
     // Clock step-back between set() calls: rb2 has an older lastUsedAtMs behind rb1,
-    // and idleHeap must eagerly prune rb2 at rbCutoff while preserving rb1.
+    // and set() must eagerly prune rb2 at rbCutoff while preserving rb1.
     const rollbackStore = new DirectMcpSessionStore();
     rollbackStore.set(make("rb1", "g1", "ip1", 2_000), 2_000);
     rollbackStore.set(make("rb2", "g1", "ip1", 1_500), 1_500);
@@ -131,9 +131,9 @@ describe("browser sessions", () => {
     const store = new ShareWebSessionStore(2);
     store.set("token", browser("b1", "g1"), NOW);
     store.set("token", browser("b2", "g1"), NOW);
-    store.set("token", browser("b1", "g2"), NOW);
-    expect(store.get("b1", "token", NOW)?.grantId).toBe("g2");
-    expect(store.get("b2", "token", NOW)).not.toBeNull();
+    store.set("token", browser("b2", "g2"), NOW);
+    expect(store.get("b2", "token", NOW)?.grantId).toBe("g2");
+    expect(store.get("b1", "token", NOW)).not.toBeNull();
   });
 
   it("keeps a session through the last millisecond of its grace, and both reads remove it after", () => {
@@ -235,7 +235,7 @@ describe("agent sessions", () => {
     expect(holds(store, "a1")).toBe(false);
   });
 
-  it("lapses one millisecond past its idle time or its grace, and only a read removes it", () => {
+  it("lapses one millisecond past its idle time or its grace, and checking it does not remove it", () => {
     const grace = LINK_SESSION_RENEWAL_GRACE_MS;
     for (const [expiresAtMs, last] of [
       [NOW + grace, NOW + IDLE_MS],
@@ -251,6 +251,18 @@ describe("agent sessions", () => {
       expect(store.get("a1", "hash-a1", last + 1)).toBeNull();
       expect(holds(store, "a1", last)).toBe(false);
     }
+  });
+
+  it("still prunes on time after enough reads to rebuild its deadlines", () => {
+    const store = new DirectMcpSessionStore();
+    store.set(agent("busy", "g1", "ip1"), NOW);
+    store.set(agent("quiet", "g1", "ip1"), NOW + 1);
+    for (let n = 1; n <= 300; n++) store.get("busy", "hash-busy", NOW + n);
+    const at = NOW + IDLE_MS + 300;
+    store.set(agent("new", "g2", "ip2"), at);
+    // Asked at an earlier time, so only the pruning can have removed it.
+    expect(holds(store, "quiet", NOW)).toBe(false);
+    expect(holds(store, "busy", at)).toBe(true);
   });
 
   it("renews the stored session itself without counting as a use", () => {
