@@ -1004,6 +1004,12 @@ describe("a shared view refresh that stops partway", () => {
           captured: captured.captured,
         });
       });
+    // Reads the disk and pulls nothing. The fake relay would apply a page again
+    // after a stop, over what the recipient has done since.
+    const capture = (preserved: { preservedPaths?: readonly string[] | null } = {}) =>
+      withShareViewRefreshLifecycleLock(rootDir, () =>
+        captureStandaloneShareViewRefresh({ ...input, ...preserved }),
+      );
     const file = (path: string) => join(rootDir, path);
     const disk = (path: string) => readFile(file(path), "utf8");
     const stored = async (path: string) =>
@@ -1018,7 +1024,7 @@ describe("a shared view refresh that stops partway", () => {
     relay.addWrite(ONE, "one-B");
     relay.addWrite(TWO, "two-B");
     relay.addWrite(TWO, "two-C");
-    return { rootDir, relay, store, refresh, file, disk, stored, debt, record };
+    return { rootDir, relay, store, refresh, capture, file, disk, stored, debt, record };
   }
   type StoppedShare = Awaited<ReturnType<typeof stoppedShare>>;
 
@@ -1104,6 +1110,40 @@ describe("a shared view refresh that stops partway", () => {
     await refreshKeepingTwo(share);
     expect(await share.disk(TWO)).toBe("two-C");
   });
+
+  it("keeps the owner's revert of a file it wrote, then could not read", async () => {
+    const share = await stoppedShare();
+    let rewrites = 0;
+    beforeWriteFile = async (written) => {
+      if (!written.includes(".dohc-write-") || (rewrites += 1) !== 2) return;
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    };
+    expect(await share.refresh()).toMatchObject({ ok: false });
+    expect(await share.disk(ONE)).toBe("one-B");
+
+    unreadablePath = share.file(ONE);
+    share.relay.addWrite(ONE, "one-A");
+    await share.refresh();
+    unreadablePath = null;
+    expect(await share.disk(ONE)).toBe("one-B");
+
+    await refreshKeepingTwo(share);
+    expect(await share.stored(ONE)).toBe("one-A");
+    expect(await share.disk(ONE)).toBe("one-A");
+  });
+
+  // "two-B" is the owner's too, but it never reached this disk.
+  it.each(["my edit", "two-B"])(
+    "keeps an edit to %j when only the marker is left",
+    async (edit) => {
+      const share = await stoppedShare();
+      await stopBeforeRecording(share);
+      await writeFile(share.file(TWO), edit);
+
+      await refreshKeepingTwo(share);
+      await expectHeld(share, TWO, edit);
+    },
+  );
 
   it("keeps both an edit made after it stopped and the owner's newer write", async () => {
     const share = await stoppedShare();
@@ -1196,6 +1236,18 @@ describe("a shared view refresh that stops partway", () => {
     expect(await share.disk(ONE)).toBe("one-B");
   });
 
+  it("sends nothing when it stops while setting a damaged pending record aside", async () => {
+    const share = await stoppedShare();
+    await stopBeforeRecording(share);
+    await unlink(share.record(MARKER));
+    await writeFile(share.record(PENDING), "{", { mode: 0o600 });
+    failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
+    expect(await share.refresh()).toMatchObject({ ok: false });
+
+    await refreshKeepingTwo(share);
+    await expectHeld(share, TWO, "two-A");
+  });
+
   it("keeps the owner's newer writes while it rebuilds a damaged list of kept files", async () => {
     const share = await stoppedShare();
     await stopBeforeRecording(share);
@@ -1221,6 +1273,48 @@ describe("a shared view refresh that stops partway", () => {
     expect(await share.stored(TWO)).toBe("two-C");
     expect(await share.disk(TWO)).toBe(left);
   });
+
+  it("saves an edit to a file the owner deleted when access narrows", async () => {
+    const share = await stoppedShare();
+    share.relay.addDelete(TWO);
+    failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
+    await share.refresh();
+    await writeFile(share.file(TWO), "my edit");
+
+    await share.capture({ preservedPaths: null });
+    expect(await share.stored(TWO)).toBe("my edit");
+    expect(await share.disk(TWO)).toBe("my edit");
+  });
+
+  // The owner's delete landed before the refresh stopped, so the path still
+  // has debt when the recipient reuses it.
+  it.each([
+    ["create", "the owner's old text", "three-B"],
+    ["create", "new text", "my edit"],
+    ["move", "the owner's old text", "three-B"],
+    ["move", "new text", "my edit"],
+  ] as const)(
+    "sends an edit after an in-app %s over a deleted file: %s",
+    async (kind, _name, edit) => {
+      const share = await stoppedShare();
+      share.relay.addWrite("docs/4.md", "four");
+      share.relay.addDelete(THREE);
+      failFirstRewrite();
+      await share.refresh();
+      await expect(share.disk(THREE)).rejects.toMatchObject({ code: "ENOENT" });
+      await applyOwnedShareViewChange(
+        { workspaceId: WORKSPACE, rootPath: share.rootDir, shareViewStore: () => share.store },
+        kind === "create"
+          ? { kind, path: THREE, initialText: "made in the app" }
+          : { kind, fromPath: "docs/4.md", toPath: THREE },
+      );
+      await writeFile(share.file(THREE), edit);
+
+      await share.capture();
+      expect(await share.stored(THREE)).toBe(edit);
+      expect((await share.debt()).collisionPaths).toEqual(new Set());
+    },
+  );
 
   it("sends an edit to a file made in the app after it stopped", async () => {
     const share = await stoppedShare();

@@ -156,7 +156,7 @@ async function materializeWithPendingRecord(
   const paths = changed.map((change) => change.path);
   await input.projection.markPending(input.rootPath, paths);
   await input.projection.materialize(input.rootPath, input.workspaceId, changed, store);
-  await input.projection.clearPending(input.rootPath, paths);
+  await input.projection.settlePending(input.rootPath, paths);
 }
 
 // Marks the paths pending, then asks again whether the change may commit,
@@ -193,7 +193,7 @@ async function markMutateMaterializeAndClear(
     await input.projection.materialize(input.rootPath, input.workspaceId, changed, store);
   }
   if (paths.length > 0) {
-    await input.projection.clearPending(input.rootPath, paths);
+    await input.projection.settlePending(input.rootPath, paths);
   }
 }
 
@@ -746,7 +746,7 @@ async function applyShareViewFileImport(
     // What landed is materialized even when a later source fails, so the
     // projection never lags the store.
     await input.projection.materialize(input.rootPath, input.workspaceId, changed, store);
-    await input.projection.clearPending(
+    await input.projection.settlePending(
       input.rootPath,
       changed.map((change) => change.path),
     );
