@@ -202,6 +202,63 @@ describe("CollectionHistoryPanel", () => {
     await waitFor(() => expect(titles()).toEqual(expected));
   });
 
+  it("shows History while an earlier entry's rules are still being read", async () => {
+    const older = "c".repeat(64);
+    const rules = deferred<DatasetHistoryRevision>();
+    const onLoadRevision = vi.fn(() => rules.promise);
+    const onLoad = vi.fn(async () => ({
+      datasetId,
+      headRevision: 2,
+      entries: [
+        entry(2),
+        { ...entry(1), operation: "records.create", approvedRevisionHash: older },
+      ],
+      nextBeforeRevision: null,
+    }));
+    const panel = (refreshVersion: number) => (
+      <CollectionHistoryPanel
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Orders"
+        onLoad={onLoad}
+        onLoadRevision={onLoadRevision}
+        onError={vi.fn()}
+        onClose={vi.fn()}
+        opened={1}
+        focus
+        refreshVersion={refreshVersion}
+        rules={{ revisionSha256: reversal.revisionSha256, operations: [] }}
+      />
+    );
+    const view = render(panel(0));
+    expect(await screen.findByText("#1")).toBeTruthy();
+    expect(screen.queryByText("Loading history…")).toBeNull();
+    expect(screen.queryByText("records.create")).toBeNull();
+    // A refresh while the rules are being read does not ask for them twice.
+    view.rerender(panel(1));
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("Loading history…")).toBeNull());
+    expect(onLoadRevision).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      rules.resolve({
+        revision: {
+          revisionSha256: older,
+          definition: {
+            operations: [
+              {
+                name: "records.create",
+                kind: "create",
+                tableId: datasetId,
+                operationId: datasetId,
+              },
+            ],
+          },
+        },
+      } as unknown as DatasetHistoryRevision),
+    );
+    expect(screen.getByText("Added a record")).toBeTruthy();
+  });
+
   it.each([false, true])(
     "invalidates an old revision's pending undo without replaying it (in flight: %s)",
     async (inFlight) => {
