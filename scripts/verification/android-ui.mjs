@@ -221,7 +221,12 @@ function devtools(url, calls) {
       reject(new Error("could not connect"));
     });
     socket.addEventListener("message", ({ data }) => {
-      const answer = JSON.parse(String(data));
+      let answer;
+      try {
+        answer = JSON.parse(String(data));
+      } catch {
+        return;
+      }
       if (answer.id !== results.length + 1) return;
       results.push(
         calls[results.length].read?.(answer) ??
@@ -233,8 +238,9 @@ function devtools(url, calls) {
 }
 
 // Runs calls in each of the app's web views, through the debugging socket WebView opens for every app on a userdebug
-// or eng system image, as the emulator's is. One line per web view, or why it could not.
-async function inWebViews(calls) {
+// or eng system image, as the emulator's is. One line per web view, or why it could not. With pageOnly, it skips the
+// hidden editor the app keeps warm, so a nudge reaches only the page in front.
+async function inWebViews(calls, pageOnly = false) {
   const pid = ask(`pidof ${app} || true`).split(/\s+/u)[0];
   const socket =
     pid &&
@@ -248,6 +254,12 @@ async function inWebViews(calls) {
     });
     const lines = [];
     for (const target of (await listed.json()).filter((found) => found.type === "page")) {
+      const warm = pageOnly
+        ? await devtools(target.webSocketDebuggerUrl, [
+            evaluate("window.__dohcWarm === true"),
+          ]).catch(() => ["false"])
+        : [];
+      if (warm[0] === "true") continue;
       const results = await devtools(target.webSocketDebuggerUrl, calls).catch((error) => [
         `failed: ${reason(error)}`,
       ]);
@@ -317,11 +329,13 @@ async function recordPage(tag) {
     settle();
     lines.push(`${at()}: ${line}`);
   };
-  const inPage = async (what, calls) => {
-    for (const line of await inWebViews(calls)) note(`${what}: ${line}`);
+  const inPage = async (what, calls, pageOnly = false) => {
+    for (const line of await inWebViews(calls, pageOnly)) note(`${what}: ${line}`);
   };
 
-  await inPage("web view", [evaluate(pageProbe)]);
+  // A read first, so words that show at once aren't put down to the debugger connecting.
+  readOnce("");
+  if (!shownAfter) await inPage("web view", [evaluate(pageProbe)]);
   // Watch for 90 s more, reading as fast as uiautomator allows.
   while (Date.now() - started < 90_000 && !shownAfter) {
     if (!alive()) {
@@ -333,12 +347,11 @@ async function recordPage(tag) {
   }
   if (!shownAfter && alive()) {
     await inPage("web view", [evaluate(pageProbe)]);
-    const [, width, height] = shell("wm size")
-      .match(/(\d+)x(\d+)/u)
-      .map(Number);
+    const [, width, height] = (ask("wm size").match(/(\d+)x(\d+)/u) ?? [0, 320, 640]).map(Number);
+    // In turn, each after the ones before, so a change after one is after all of them so far.
     const nudges = [
       [
-        "a scroll down and back",
+        "a scroll down and back, as a reader's scroll",
         async () => {
           shell(`input swipe ${width / 2} ${height * 0.65} ${width / 2} ${height * 0.45} 300`);
           await sleep(1_000);
@@ -346,31 +359,39 @@ async function recordPage(tag) {
         },
       ],
       [
-        "focus on the editor",
+        "DOM focus on the editor, as a tap gives it (TalkBack moves its own focus instead)",
         () =>
-          inPage("focus", [
-            evaluate(
-              `(() => { const editor = document.getElementById("editor"); editor?.focus(); return String(document.activeElement === editor); })()`,
-            ),
-          ]),
+          inPage(
+            "focus",
+            [
+              evaluate(
+                `(() => { const editor = document.getElementById("editor"); editor?.focus(); return String(document.activeElement === editor); })()`,
+              ),
+            ],
+            true,
+          ),
       ],
       [
-        "a read of the page's own accessibility tree",
+        "a read of Chromium's own tree for the page, which no reader does, to see whether that tree has the words",
         () =>
-          inPage("the page's tree", [
-            { method: "Accessibility.enable" },
-            {
-              method: "Accessibility.getFullAXTree",
-              read: ({ result }) => {
-                const nodes = result?.nodes ?? [];
-                const named = nodes.some((node) =>
-                  String(node.name?.value ?? "").includes(packingItem),
-                );
-                return `${nodes.length} nodes, ${nodes.filter((node) => !node.ignored).length} not ignored, item ${named ? "named" : "missing"}`;
+          inPage(
+            "the page's tree",
+            [
+              { method: "Accessibility.enable" },
+              {
+                method: "Accessibility.getFullAXTree",
+                read: ({ result }) => {
+                  const nodes = result?.nodes ?? [];
+                  const named = nodes.some((node) =>
+                    String(node.name?.value ?? "").includes(packingItem),
+                  );
+                  return `${nodes.length} nodes, ${nodes.filter((node) => !node.ignored).length} not ignored, item ${named ? "named" : "missing"}`;
+                },
               },
-            },
-            { method: "Accessibility.disable" },
-          ]),
+              { method: "Accessibility.disable" },
+            ],
+            true,
+          ),
       ],
     ];
     for (const [name, nudge] of nudges) {
@@ -385,17 +406,23 @@ async function recordPage(tag) {
   }
   settle();
   if (!shownAfter && last) writeFileSync(`${out}/${tag}-last-ui.xml`, last);
-  writeFileSync(
-    `${out}/${tag}-last.png`,
-    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
-  );
   writeFileSync(`${out}/${tag}-watch.txt`, `${lines.join("\n")}\n`);
   console.log(`  ${tag}-watch.txt:${lines.map((line) => `\n    ${line}`).join("")}`);
+  try {
+    writeFileSync(
+      `${out}/${tag}-last.png`,
+      execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+    );
+  } catch {
+    // The record above is what matters.
+  }
   return shownAfter
     ? `the item showed ${shownAfter.trim()} after the check gave up`
     : `the item still had not shown ${at().trim()} after the check gave up`;
 }
 
+// Whether the canvas step opened the page and never saw its words, so the check records it.
+let pageUnopened = false;
 async function backToCanvas(mode) {
   const page = 'content-desc="packing-list"';
   const missing = await waitFor(page);
@@ -404,7 +431,8 @@ async function backToCanvas(mode) {
   const unopened = await waitFor(packingItem);
   if (unopened) {
     if (lastScreen) writeFileSync(`${out}/canvas-page-${mode}-ui.xml`, lastScreen);
-    return [unopened, await recordPage(`canvas-page-${mode}`)].filter(Boolean).join("; ");
+    pageUnopened = true;
+    return unopened;
   }
   // Back can background the activity while its process stays alive.
   shell("input keyevent KEYCODE_BACK");
@@ -444,11 +472,11 @@ adb("install", "-r", apk);
 // Chromium can also turn the tree off again after taps and key presses. Either leaves a page's web view without the
 // words the check looks for. An emulator that is not a user build reads WebView flags from this file at app start,
 // so force the tree on for the whole run.
-console.log(deviceFacts());
 shell(
   "echo '_ --force-renderer-accessibility=basic --disable-features=AutoDisableAccessibility --webview-verbose-logging'" +
     " > /data/local/tmp/webview-command-line",
 );
+console.log(deviceFacts());
 const uid = shell(`pm list packages -U ${app}`).match(/uid:(\d+)/u)[1];
 let failed = 0;
 let since = now();
@@ -466,8 +494,6 @@ for (const mode of ["light", "dark"]) {
         execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
       );
     shot();
-    const recorded =
-      name === "page" && missing ? await recordPage(`page-${mode}`).catch(reason) : "";
     const back = name === "canvas" && !missing ? await backToCanvas(mode).catch(String) : "";
     const jumped =
       name === "chat" && !missing
@@ -477,13 +503,18 @@ for (const mode of ["light", "dark"]) {
     const read = now();
     const logged = problems(since, uid);
     const running = alive();
+    // After this screen's errors are read, as the record's minutes of reads could push them out of the log. What the
+    // app logs during the record counts for the next screen.
+    const page = name === "page" ? missing && "page" : pageUnopened && "canvas-page";
+    pageUnopened = false;
+    const recorded = page && running ? await recordPage(`${page}-${mode}`).catch(reason) : "";
     const verdict = [
       missing,
-      recorded,
       back,
       jumped,
       missing || running ? "" : "the app stopped",
       ...logged,
+      recorded,
     ].filter(Boolean);
     since = read;
     console.log(
@@ -515,9 +546,8 @@ async function wikilink() {
   const [, left, top, right, bottom] = [...ui.matchAll(link)]
     .map((found) => found.map(Number))
     .sort((a, b) => (a[3] - a[1]) * (a[4] - a[2]) - (b[3] - b[1]) * (b[4] - b[2]))[0];
-  // Near the text's start, as a paragraph's node can be wider than its words: 24 px on the check's 160 dpi screen.
-  const density = Number(shell("wm density").match(/(\d+)\s*$/u)?.[1] ?? 160);
-  const x = Math.min(left + Math.round((24 * density) / 160), (left + right) / 2);
+  // Near the text's start, as a paragraph's node can be wider than its words.
+  const x = Math.min(left + 24, (left + right) / 2);
   const y = (top + bottom) / 2;
   console.log(`  tapping ${x},${y} in [${left},${top}][${right},${bottom}]`);
   shell(`input tap ${x} ${y}`);
