@@ -12,7 +12,7 @@ import {
 } from "./conversationWrites";
 import type { AnswerPlace } from "@dohc/workspace-contracts/conversation";
 import { answerWrite } from "./decisionAnswers";
-import { maySend, type OutboxScope } from "./outboxMessages";
+import { keptSince, maySend, type OutboxScope } from "./outboxMessages";
 import { nextReaction, reactionWait } from "./reactions";
 import type { LocalMark, Message } from "./types";
 
@@ -46,13 +46,9 @@ export function useJustSent(outbox: WriteOutbox | null): JustSent {
     let before = outbox.state();
     return outbox.subscribe(() => {
       const now = outbox.state();
-      if (before.status === "ready" && now.records !== before.records) {
-        const known = new Set(before.records.map((record) => record.operationId));
-        for (const { operationId, messageId, withheld } of now.records) {
-          if (messageId === null || withheld || known.has(operationId)) continue;
-          sent.add(messageId);
-          setTimeout(() => sent.delete(messageId), JUST_SENT_MS);
-        }
+      for (const messageId of keptSince(before, now)) {
+        sent.add(messageId);
+        setTimeout(() => sent.delete(messageId), JUST_SENT_MS);
       }
       before = now;
     });

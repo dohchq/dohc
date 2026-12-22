@@ -136,9 +136,13 @@ export const MessageRow = memo(function MessageRow({
   }, [rises, justSent, message.id]);
   const row = (
     <View style={[styles.row, { paddingTop }]}>
-      <Pressable style={styles.gutter} onLongPress={pick} disabled={!pick} accessible={false}>
-        {continued ? null : <Avatar author={message.author} size={36} />}
-      </Pressable>
+      <View style={styles.gutter}>
+        {continued ? null : (
+          <Pressable onLongPress={pick} disabled={!pick} accessible={false}>
+            <Avatar author={message.author} size={36} />
+          </Pressable>
+        )}
+      </View>
       <View style={styles.main}>
         {continued ? null : (
           <Pressable style={styles.byline} onLongPress={pick} disabled={!pick} accessible={false}>
@@ -980,22 +984,12 @@ function AgentTarget({
   author: Author;
   top: number;
   name: Box | null;
-  onLongPress?(): void;
+  onLongPress(): void;
 }) {
   return sampleBuild ? (
-    <SampleAgentTarget
-      author={author}
-      top={top}
-      name={name}
-      {...(onLongPress ? { onLongPress } : {})}
-    />
+    <SampleAgentTarget author={author} top={top} name={name} onLongPress={onLongPress} />
   ) : (
-    <ServerAgentTarget
-      author={author}
-      top={top}
-      name={name}
-      {...(onLongPress ? { onLongPress } : {})}
-    />
+    <ServerAgentTarget author={author} top={top} name={name} onLongPress={onLongPress} />
   );
 }
 
@@ -1008,7 +1002,7 @@ function SampleAgentTarget({
   author: Author;
   top: number;
   name: Box | null;
-  onLongPress?(): void;
+  onLongPress(): void;
 }) {
   const router = useRouter();
   return (
@@ -1017,7 +1011,7 @@ function SampleAgentTarget({
       top={top}
       name={name}
       onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
-      {...(onLongPress ? { onLongPress } : {})}
+      onLongPress={onLongPress}
     />
   );
 }
@@ -1031,7 +1025,7 @@ function ServerAgentTarget({
   author: Author;
   top: number;
   name: Box | null;
-  onLongPress?(): void;
+  onLongPress(): void;
 }) {
   const router = useRouter();
   const { data } = useAccountStores();
@@ -1047,7 +1041,7 @@ function ServerAgentTarget({
           params: { card: rememberAgentCard(author, data.instance) },
         });
       }}
-      {...(onLongPress ? { onLongPress } : {})}
+      onLongPress={onLongPress}
     />
   );
 }
@@ -1063,7 +1057,7 @@ function AgentTargetButton({
   top: number;
   name: Box | null;
   onPress(): void;
-  onLongPress?(): void;
+  onLongPress(): void;
 }) {
   // The byline starts after the 36 pt mark and the row's 10 pt gap.
   const nameLeft = name ? 46 + name.x : 36;

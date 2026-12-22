@@ -1,12 +1,13 @@
 import { SymbolView } from "expo-symbols";
-import { createContext, useContext, useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { Platform, StyleSheet, View } from "react-native";
 import {
   GestureDetector,
   GestureStateManager,
   useManualGesture,
   usePanGesture,
   type PanGesture,
+  type PanGestureConfig,
 } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
@@ -22,11 +23,14 @@ import { Reply } from "../icons";
 import { FLING } from "../motion";
 import { SWIPE_ARMS_AT, swipeArmed } from "../notices/swipeBeat";
 import { useTheme } from "../theme";
+import { useLatest } from "../useLatest";
 
-/** A finger that rests this long before it moves is selecting words or holding a control, so what it does is no swipe. */
-const HOLD_MS = 400;
-/** How far a resting finger may drift. */
-const REST = 4;
+/** How far left the finger goes before the row follows. A long press allows less drift, so it's never both. */
+const SWIPES_AT = 14;
+/** A finger that hasn't gone that far by now is holding a control or selecting words. Android selects at 400 ms. */
+const HOLD_MS = 350;
+/** Android selects words with a drag from a second tap this soon after the first. */
+const SECOND_TAP_MS = Platform.OS === "android" ? 300 : 0;
 /** How much of the finger's travel the row follows once the swipe is armed. */
 const PAST_ARMED = 0.25;
 
@@ -59,46 +63,64 @@ export function SwipeToReply({
   // Where the row would be with the finger back where the swipe began, so one grabbed as it springs back doesn't jump.
   const from = useSharedValue(0);
   const armed = useSharedValue<-1 | 0 | 1>(0);
-  // Where and when the finger came down, or null once it has moved, however slowly it swipes from there.
-  const resting = useSharedValue<{ x: number; at: number } | null>(null);
+  // When the finger last came down without swiping, or 0 after a swipe.
+  const downAt = useSharedValue(0);
+  // The finger has moved the row. A drag that `KeepsDrags` held back begins and ends as it lifts, moving nothing.
+  const moved = useSharedValue(false);
   // Most rows are never swiped, so the mark mounts with a row's first swipe.
   const [swiped, setSwiped] = useState(false);
-  const pan = usePanGesture({
-    enabled,
-    maxPointers: 1,
-    activeOffsetX: -14,
-    failOffsetX: 8,
-    failOffsetY: [-10, 10],
-    onTouchesDown: (event) => {
-      const touch = event.allTouches[0];
-      resting.value = touch ? { x: touch.absoluteX, at: Date.now() } : null;
-    },
-    onTouchesMove: (event) => {
-      const down = resting.value;
-      const touch = event.allTouches[0];
-      if (!down || !touch) return;
-      if (Date.now() - down.at > HOLD_MS) GestureStateManager.fail(event.handlerTag);
-      else if (Math.abs(touch.absoluteX - down.x) > REST) resting.value = null;
-    },
-    onActivate: (event) => {
-      cancelAnimation(x);
-      from.value = x.value - event.translationX;
-      scheduleOnRN(setSwiped, true);
-    },
-    onUpdate: (event) => {
-      x.value = pulled(from.value + event.translationX);
-      const next = swipeArmed(armed.value, x.value);
-      if (next !== 0 && next !== armed.value) scheduleOnRN(tick);
-      armed.value = next;
-    },
-    onDeactivate: (event) => {
-      armed.value = 0;
-      // A drag that `KeepsDrags` held back can still end here, never having moved the row.
-      if (x.value === 0) return;
-      if (!event.canceled && x.value <= -SWIPE_ARMS_AT) scheduleOnRN(onReply);
-      x.value = withSpring(0, { ...FLING, velocity: event.velocityX });
-    },
-  });
+  const latest = useLatest(onReply);
+  // The same while the row draws again, so its native handler isn't set up again.
+  const config = useMemo<PanGestureConfig>(() => {
+    const reply = () => latest.current();
+    return {
+      enabled,
+      maxPointers: 1,
+      activeOffsetX: -SWIPES_AT,
+      failOffsetX: 8,
+      failOffsetY: [-10, 10],
+      onTouchesDown: () => {
+        "worklet";
+        const now = Date.now();
+        // A second tap counts as held from the start.
+        downAt.value = now - downAt.value < SECOND_TAP_MS ? 1 : now;
+      },
+      onTouchesMove: (event) => {
+        "worklet";
+        if (downAt.value !== 0 && Date.now() - downAt.value > HOLD_MS)
+          GestureStateManager.fail(event.handlerTag);
+      },
+      onActivate: () => {
+        "worklet";
+        downAt.value = 0;
+        moved.value = false;
+      },
+      onUpdate: (event) => {
+        "worklet";
+        if (!moved.value) {
+          moved.value = true;
+          cancelAnimation(x);
+          from.value = x.value - event.translationX;
+          scheduleOnRN(setSwiped, true);
+        }
+        x.value = pulled(from.value + event.translationX);
+        const next = swipeArmed(armed.value, x.value);
+        if (next !== 0 && next !== armed.value) scheduleOnRN(tick);
+        armed.value = next;
+      },
+      onDeactivate: (event) => {
+        "worklet";
+        if (!moved.value) return;
+        moved.value = false;
+        armed.value = 0;
+        // Where the finger lifted: Android reports a last move only here.
+        const end = pulled(from.value + event.translationX);
+        if (!event.canceled && end <= -SWIPE_ARMS_AT) scheduleOnRN(reply);
+        x.value = withSpring(0, { ...FLING, velocity: event.velocityX });
+      },
+    };
+  }, [enabled, latest, x, from, armed, downAt, moved]);
+  const pan = usePanGesture(config);
   // Only its handler's tag is read, which never changes, so what's inside doesn't draw again with the row.
   const [swipe] = useState(pan);
   const row = useAnimatedStyle(() => ({ transform: [{ translateX: reduced ? 0 : x.value }] }));
