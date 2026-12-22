@@ -153,7 +153,7 @@ function conflictState(path: string, value: JsonValue | undefined): ConflictReco
     binaryByteLength: null,
     binaryObjectId: null,
     binaryLatestMomentId: null,
-    metadataSummary: null,
+    metadataSummary: snapshot.metadataSummary ?? null,
     metadataCorrelationId: null,
   };
 }
@@ -218,7 +218,13 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
   async openSyncConflict(
     id: string,
     path: string,
-    sides: { base: string; incoming: string; baseOrigin?: string; baseBytes?: number },
+    sides: {
+      base: string;
+      incoming: string;
+      baseOrigin?: string;
+      baseSummary?: string;
+      baseBytes?: number;
+    },
   ): Promise<void> {
     const live = await super.sendRequest({
       id: this.internalRequestId--,
@@ -248,6 +254,7 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
       metadata: { origin: "sync", summary: null, correlationId: null },
       base: side(sides.base, `${id}-base`, {
         metadataOrigin: sides.baseOrigin ?? "capture",
+        metadataSummary: sides.baseSummary ?? null,
         ...(sides.baseBytes === undefined ? {} : { text: null, byteLength: sides.baseBytes }),
       }),
       current,
@@ -820,10 +827,12 @@ describe("combineCanvasLayouts", () => {
       return { path: marker(layout.id), at };
     };
     const [apart, three, review] = [canvas("Apart"), canvas("Three"), canvas("Review")];
+    const served = canvas("Served");
     await write(root, "notes.md", "notes\n");
     await write(root, apart.path, apart.at(10, 0, 0));
     await write(root, three.path, three.at(10, 0, 0));
     await write(root, review.path, review.at(10, 0, 30));
+    await write(root, served.path, served.at(10, 0, 0));
     engine.start();
     await engine.flush();
 
@@ -853,8 +862,17 @@ describe("combineCanvasLayouts", () => {
       baseOrigin: "sync",
     });
 
-    expect(await engine.combineCanvasLayouts()).toBe(1);
+    // Both changed a save the server made.
+    await loopback.openSyncConflict("conflict-f", served.path, {
+      base: served.at(0, 0, 0),
+      incoming: served.at(0, 20, 0),
+      baseOrigin: "sync",
+      baseSummary: "Moved widgets",
+    });
+
+    expect(await engine.combineCanvasLayouts()).toBe(2);
     expect(await readText(root, apart.path)).toBe(apart.at(10, 20, 0));
+    expect(await readText(root, served.path)).toBe(served.at(10, 20, 0));
     expect(await readText(root, three.path)).toBe(three.at(10, 0, 0));
     expect(await readText(root, review.path)).toBe(review.at(10, 0, 30));
     expect(await engine.countOpenConflicts()).toBe(4);

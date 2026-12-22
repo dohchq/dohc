@@ -7939,7 +7939,8 @@ export function createWorkspaceEngineCapture(
           isCanvasLayoutPath(path) &&
           // The engine opens this kind when another computer's resolution differs from this one's
           // file. Its base is that computer's copy, so a change missing here would look undone here.
-          base.metadata?.origin !== "sync";
+          // A save the server made is "sync" too, but says what it did.
+          !(base.metadata?.origin === "sync" && !base.metadata.summary);
         const layouts: VersionedTextConflictRecord[] = [];
         let afterConflictId: string | undefined;
         do {
