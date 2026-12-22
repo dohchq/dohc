@@ -113,6 +113,11 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
             ...storedGroupLevels(raw, pinned, level),
           }
         : {}),
+      // Pinned to any version id, as the relay reads the pin for comments. It
+      // only takes something away, so it stands on a marker damaged otherwise.
+      ...(typeof recordedShareSelector(raw.grantedSelector)?.versionId === "string"
+        ? { savedVersion: true as const }
+        : {}),
       ...(!damaged && level !== "edit" && raw.editingNotReady === true
         ? { editingNotReady: true as const }
         : {}),

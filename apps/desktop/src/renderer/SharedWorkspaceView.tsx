@@ -113,6 +113,14 @@ const NOOP = () => undefined;
 const OPENS_HERE: ReadonlySet<NoticeTarget["to"]> = new Set(["file", "collection", "folder"]);
 const NO_FOLDERS: string[] = [];
 
+// A saved version carries none of its files' comments, so its file shows alone.
+function FileWithCommentsUnlessSaved(
+  props: Parameters<typeof FileWithComments>[0] & { savedVersion: boolean },
+) {
+  const { savedVersion, ...file } = props;
+  return savedVersion ? file.children : <FileWithComments {...file} />;
+}
+
 export function SharedWorkspaceView(props: SharedWorkspaceViewProps) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
@@ -913,6 +921,10 @@ function View(props: SharedWorkspaceViewProps) {
     checkShareAccess,
   });
 
+  // A share of one saved version holds its files as they were saved and none
+  // of their comments. Edit keeps its own words beside Send changes.
+  const savedVersion = view.savedVersion === true;
+  const savedReadOnly = savedVersion && access !== "edit";
   const status = ended
     ? membership
       ? "Your membership ended. This copy stays on this computer."
@@ -929,7 +941,7 @@ function View(props: SharedWorkspaceViewProps) {
               : ""
             : writable
               ? `Shared view from ${granter}. ${DELIVERY}`
-              : access === "comment"
+              : access === "comment" && !savedVersion
                 ? `Shared view from ${granter}. You can comment. Ask ${view.granterEmail ?? "the owner"} for changes.`
                 : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
   const skipLines = skipped ? shareSkipNoticeLines(skipped, view.granterEmail) : [];
@@ -964,7 +976,7 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {access && !damaged ? (
                 <span className="rounded bg-panel-2 px-1.5 py-0.5 text-ink">
-                  {LEVEL_WORDS[access]}
+                  {savedReadOnly ? "Saved version" : LEVEL_WORDS[access]}
                 </span>
               ) : null}
               <span id="share-delivery" className="min-w-40 flex-1">
@@ -1248,10 +1260,11 @@ function View(props: SharedWorkspaceViewProps) {
                       )}
                     </>
                   ) : (
-                    // The file's comments, as on the owner's canvas. Main and the
-                    // relay decide who may write them.
-                    <FileWithComments
+                    // The file's comments, as on the owner's canvas, except in a
+                    // saved version. Main and the relay decide who may write them.
+                    <FileWithCommentsUnlessSaved
                       key={`${workspaceId}:${selected}`}
+                      savedVersion={savedVersion}
                       workspaceId={workspaceId}
                       path={selected}
                       report={report}
@@ -1270,7 +1283,7 @@ function View(props: SharedWorkspaceViewProps) {
                         onButtonError={report}
                         onButtonNotice={showSuccessNotice}
                       />
-                    </FileWithComments>
+                    </FileWithCommentsUnlessSaved>
                   )}
                 </section>
               </div>

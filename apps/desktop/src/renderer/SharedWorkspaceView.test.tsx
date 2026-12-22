@@ -278,6 +278,47 @@ it("opens a View share read-only, refuses Collection writes and creates nothing"
     expect(called(name)).toEqual([]);
 });
 
+// A saved version is a fixed copy of its files and carries none of their comments.
+it("shows a saved version's files without comments, and names it in the banner", async () => {
+  fake("listFileComments").mockResolvedValue({
+    fileObjectId: null,
+    canComment: false,
+    comments: [],
+  });
+  render(show(withShare({ access: "comment" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  expect(await screen.findByTestId("file-comments-toggle")).toBeTruthy();
+  expect(called("listFileComments").length).toBeGreaterThan(0);
+  expect(screen.getByTestId("shared-view-banner").textContent).toContain("You can comment.");
+
+  for (const access of ["view", "comment", "edit"] as const) {
+    cleanup();
+    fake("listFileComments").mockClear();
+    render(show(withShare({ access, savedVersion: true })));
+    fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+    expect(inspector().dataset.path).toBe("Notes.md");
+    expect(screen.queryByTestId("file-comments-toggle")).toBeNull();
+    expect(called("listFileComments")).toEqual([]);
+    const banner = screen.getByTestId("shared-view-banner");
+    expect(banner.dataset.access).toBe(access);
+    if (access === "edit") {
+      // Edit keeps its words beside Send changes.
+      expect(within(banner).getByText("Edit")).toBeTruthy();
+      expect(within(banner).queryByText("Saved version")).toBeNull();
+      expect(banner.textContent).toContain(
+        "Shared view from Grace (granter@dohc.test). Pages and lists send automatically.",
+      );
+      continue;
+    }
+    expect(within(banner).getByText("Saved version")).toBeTruthy();
+    expect(within(banner).queryByText(access === "view" ? "View" : "Comment")).toBeNull();
+    expect(banner.textContent).toContain(
+      "Shared view from Grace (granter@dohc.test), read-only. Ask granter@dohc.test for changes.",
+    );
+    expect(banner.textContent).not.toContain("You can comment");
+  }
+});
+
 it("lets an Edit share write and takes writes back as the share narrows, ends or breaks", async () => {
   const view = render(show(withShare({ access: "edit" })));
   fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));

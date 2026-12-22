@@ -63,6 +63,36 @@ describe("workspace summary projection", () => {
     ).toBeUndefined();
   });
 
+  // A pin to any version id is a saved version, as the relay reads it for comments.
+  it("marks a share of one saved version, and only one", () => {
+    for (const versionId of ["v1", "main"]) {
+      expect(
+        workspaceSummaryFor(entry({ shareView: shareView({ ...goodSelector, versionId }) }))
+          .shareView,
+      ).toMatchObject({ savedVersion: true, access: "view" });
+      expect(
+        workspaceSummaryFor(
+          entry({ shareView: shareView({ paths: [], versionId, access: "view" }) }),
+        ).shareView?.savedVersion,
+      ).toBe(true);
+    }
+    const whole = { paths: [], versionId: null, access: "view", wholeWorkspace: true };
+    // An unreadable pin claims nothing.
+    for (const selector of [goodSelector, whole, { ...goodSelector, versionId: "" }])
+      expect(
+        workspaceSummaryFor(entry({ shareView: shareView(selector) })).shareView?.savedVersion,
+      ).toBeUndefined();
+    // A readable version pin on a marker damaged otherwise still takes comments away.
+    const lostIdentity = {
+      ...shareView({ ...goodSelector, versionId: "v1" }),
+      recipientUserId: undefined,
+    };
+    expect(workspaceSummaryFor(entry({ shareView: lostIdentity })).shareView).toMatchObject({
+      damaged: true,
+      savedVersion: true,
+    });
+  });
+
   // Chats offers posting in a Group only where the write gate takes it.
   it("carries a membership's Group levels, and none to post with from a reach it can't read", () => {
     const whole = { paths: [], versionId: null, access: "comment", wholeWorkspace: true };
