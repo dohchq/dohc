@@ -1263,6 +1263,9 @@ fn a_return_interrupted_at_its_unparking_finishes_once_after_a_restart() {
         feed.unshare("doc-b");
         sync_parking(&client, &mut store);
         let parked_heads = "SELECT COUNT(*) FROM hosted_parked_snapshots";
+        let searchable =
+            "SELECT COUNT(*) FROM engine_search_files_fts WHERE object_id='doc-b' AND path='a.md'";
+        assert_eq!(count(&store, searchable), 0, "a parked document");
         let journal = coordinates(&store);
         feed.share("doc-b", "a.md");
         assert_eq!(
@@ -1298,6 +1301,7 @@ fn a_return_interrupted_at_its_unparking_finishes_once_after_a_restart() {
         assert_eq!(content(&store).0, heads(&[("doc-b", "hosted b")]));
         assert_eq!(coordinates(&store), journal, "{unparked}");
         assert_eq!(count(&store, parked_heads), 0);
+        assert_eq!(count(&store, searchable), 1, "{unparked}");
     }
 }
 

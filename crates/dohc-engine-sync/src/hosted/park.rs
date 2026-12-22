@@ -741,7 +741,7 @@ const PARK: [&str; 9] = [
      WHERE workspace_id=?1 AND object_id=?2",
     "DELETE FROM path_aliases WHERE workspace_id=?1 AND object_id=?2",
     "DELETE FROM snapshots WHERE workspace_id=?1 AND object_id=?2",
-    "DELETE FROM engine_search_files_fts WHERE workspace_id=?1 AND object_id=?2",
+    crate::file_search::DELETE_DOCUMENT_SEARCH_ROWS,
     "DELETE FROM capture_file_holds WHERE workspace_id=?1 AND object_id=?2",
     "DELETE FROM share_direct_write_marks WHERE workspace_id=?1 AND object_id=?2",
     "UPDATE hosted_documents SET state='parked',held_reason=NULL,held_path=NULL,held_by=NULL, \
