@@ -95,6 +95,63 @@ describe("restoring", () => {
 });
 
 describe("signing in", () => {
+  it("finishes the account read after a drop without spending the device code again", async () => {
+    const { server, tokens, account } = setup(null);
+    await account.restore();
+    serveSignIn(server);
+    server.on("GET", "/api/auth/get-session", "offline", {
+      status: 200,
+      body: { user: { id: "u-1", email: SAVED.email } },
+    });
+    const reconnecting = vi.fn();
+    const code = vi.fn();
+    expect(await account.signIn(server.origin, code, reconnecting)).toBe("signed-in");
+    expect(tokens.current()?.userId).toBe("u-1");
+    expect(code).toHaveBeenCalledOnce();
+    expect(reconnecting.mock.calls).toEqual([[true], [false]]);
+    expect(server.paths().filter((path) => path.endsWith("/token"))).toHaveLength(1);
+  });
+
+  it("cancels a reconnect without polling again or saving a session", async () => {
+    const { server, tokens, account } = setup(null);
+    await account.restore();
+    serveSignIn(server);
+    server.on("POST", "/api/auth/device/token", "offline", {
+      status: 200,
+      body: { access_token: "unused" },
+    });
+    const cancelled = await account.signIn(server.origin, vi.fn(), () => account.cancelSignIn());
+    expect(cancelled).toBe("cancelled");
+    expect(server.calls).toHaveLength(2);
+    expect(tokens.current()).toBeNull();
+  });
+
+  it.each([
+    [SAVED.origin, "u-1", "home-b"],
+    [SAVED.origin, "u-2", undefined],
+    ["https://another.example.org", "u-1", undefined],
+  ] as const)(
+    "resumes only the same owner on the same server (%s, %s)",
+    async (origin, userId, expected) => {
+      const server = testServer();
+      const next = testServer(origin);
+      const account = createAccount({
+        store: memoryStore(SAVED).store,
+        fetch: (url, init) => (url.endsWith("/workspaces") ? server : next).fetch(url, init),
+        sleep: async () => {},
+        currentOwnerHome: () => "home-b",
+      });
+      await account.restore();
+      server.on("GET", "/sync/account/workspaces", { status: 401 });
+      await expect(listWorkspaces(signedIn(account).client)).rejects.toMatchObject({
+        problem: "signed-out",
+      });
+      serveSignIn(next, { status: 200, body: { user: { id: userId, email: SAVED.email } } });
+      await account.signIn(origin, vi.fn());
+      expect(signedIn(account).resumeHome).toBe(expected);
+    },
+  );
+
   it("saves the token with its server and account, then signs in", async () => {
     const { server, tokens, account } = setup(null);
     await account.restore();

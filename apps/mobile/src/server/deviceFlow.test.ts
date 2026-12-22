@@ -103,6 +103,41 @@ describe("polling for the token", () => {
     expect(run.waits).toEqual([3000, 8000, 13000, 13000]);
   });
 
+  it("keeps one approval through a network drop and a busy server, respecting slow_down", async () => {
+    const server = testServer();
+    server.on(
+      "POST",
+      "/api/auth/device/token",
+      { status: 400, body: { error: "slow_down" } },
+      "offline",
+      { status: 502 },
+      pending,
+      { status: 200, body: { access_token: "ok" } },
+    );
+    const run = runtime(server);
+    const reconnecting = vi.fn();
+    expect(await waitForDeviceToken(server.origin, start, { ...run, reconnecting })).toEqual({
+      kind: "token",
+      token: "ok",
+    });
+    expect(run.waits).toEqual([3000, 8000, 16000, 30000, 8000]);
+    expect(reconnecting.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("never polls past expiry or retries an approval the server no longer has", async () => {
+    const server = testServer();
+    server.on("POST", "/api/auth/device/token", "offline");
+    const run = runtime(server);
+    expect(await waitForDeviceToken(server.origin, { ...start, expiresAtMs: 5000 }, run)).toEqual({
+      kind: "expired",
+    });
+    expect(server.calls).toHaveLength(1);
+    expect(run.clock.now).toBe(5000);
+    const lost = poll("offline", { status: 400, body: { error: "invalid_grant" } });
+    expect(await lost.outcome).toEqual({ kind: "expired" });
+    expect(lost.server.calls).toHaveLength(2);
+  });
+
   it("stops when the person denies the code", async () => {
     expect(await poll(pending, { status: 400, body: { error: "access_denied" } }).outcome).toEqual({
       kind: "denied",

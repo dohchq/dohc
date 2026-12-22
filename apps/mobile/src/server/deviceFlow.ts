@@ -31,6 +31,38 @@ interface Runtime {
   readonly now: () => number;
   /** Waits, and rejects as cancelled once `signal` aborts. */
   readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly reconnecting?: (active: boolean) => void;
+}
+
+/** Keep the current approval through a brief outage. Never start a new device code here. */
+export async function retryConnection<T>(
+  runtime: Runtime,
+  expiresAtMs: number,
+  intervalMs: number,
+  request: () => Promise<T>,
+): Promise<T> {
+  let delay = intervalMs;
+  for (let retry = 0; ; retry++) {
+    if (runtime.signal.aborted) throw new ServerError("cancelled");
+    try {
+      const answer = await request();
+      if (retry && !runtime.signal.aborted) runtime.reconnecting?.(false);
+      return answer;
+    } catch (error) {
+      if (runtime.signal.aborted) throw new ServerError("cancelled");
+      if (
+        !(error instanceof ServerError) ||
+        (error.problem !== "offline" && error.problem !== "server-busy") ||
+        retry === 3 ||
+        runtime.now() >= expiresAtMs
+      )
+        throw error;
+      if (!retry) runtime.reconnecting?.(true);
+      delay = Math.max(intervalMs, Math.min(30_000, delay * 2));
+      await runtime.sleep(Math.min(delay, expiresAtMs - runtime.now()), runtime.signal);
+      if (runtime.now() >= expiresAtMs) throw error;
+    }
+  }
 }
 
 const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -84,14 +116,31 @@ export async function waitForDeviceToken(
 ): Promise<DeviceOutcome> {
   let intervalMs = start.intervalMs;
   for (;;) {
-    await runtime.sleep(intervalMs, runtime.signal);
+    await runtime.sleep(Math.min(intervalMs, start.expiresAtMs - runtime.now()), runtime.signal);
     if (runtime.now() >= start.expiresAtMs) return { kind: "expired" };
-    const { status, body } = await exchange(runtime.fetch, `${origin}/api/auth/device/token`, {
-      method: "POST",
-      body: { grant_type: GRANT_TYPE, device_code: start.deviceCode, client_id: DEVICE_CLIENT_ID },
-      signal: runtime.signal,
-      keepAnswer: true,
+    const answer = await retryConnection(runtime, start.expiresAtMs, intervalMs, async () => {
+      const response = await exchange(runtime.fetch, `${origin}/api/auth/device/token`, {
+        method: "POST",
+        body: {
+          grant_type: GRANT_TYPE,
+          device_code: start.deviceCode,
+          client_id: DEVICE_CLIENT_ID,
+        },
+        signal: runtime.signal,
+        keepAnswer: true,
+      });
+      if (
+        statusProblem(response.status) === "server-busy" &&
+        !(isFields(response.body) && response.body.error === "slow_down")
+      )
+        throw new ServerError("server-busy", response.status);
+      return response;
+    }).catch((error: unknown) => {
+      if (!runtime.signal.aborted && runtime.now() >= start.expiresAtMs) return null;
+      throw error;
     });
+    if (!answer) return { kind: "expired" };
+    const { status, body } = answer;
     if (status === 200) {
       if (
         !isFields(body) ||

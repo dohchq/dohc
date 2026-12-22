@@ -32,6 +32,7 @@ import { OfflineBand } from "../notices/OfflineBand";
 import { SetToastDock } from "../notices/Toast";
 import { sampleBuild } from "../sampleBuild";
 import { canWriteFiles } from "../server/fileWrites";
+import { serverName } from "../server/origin";
 import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { markLaunch } from "../startup";
@@ -147,7 +148,16 @@ function Overview() {
   const theme = useTheme();
   const router = useRouter();
   const { home, openRoom } = useCanvasSession();
-  const { data, currentWorkspaceId, workspaces, choosingWorkspace } = useAccount();
+  const { data, currentWorkspaceId, workspaces, choosingWorkspace, reloadWorkspaces } =
+    useAccount();
+  // No home of the person's own to open yet: the empty screen reads the account's list again.
+  const waitingForHome =
+    !sampleBuild &&
+    workspaces.status === "ready" &&
+    (currentWorkspaceId === null ||
+      (data?.joined &&
+        workspaces.workspaces.some((w) => w.role === "owner") &&
+        !workspaces.workspaces.some((w) => w.role === "owner" && w.canOpen && w.showOnPhone)));
   const signIn = useSignIn();
   const active =
     workspaces.status === "ready"
@@ -397,7 +407,11 @@ function Overview() {
           <HoldScreen />
         ) : !canvas ? (
           <View style={styles.empty}>
-            {currentWorkspaceId === null ? (
+            {waitingForHome && workspaces.problem ? (
+              <Text style={[styles.message, { color: theme.danger }]} accessibilityRole="alert">
+                {accountWords.problem(workspaces.problem, serverName(signIn.origin))}
+              </Text>
+            ) : currentWorkspaceId === null ? (
               <NoWorkspace />
             ) : (
               <Text style={[styles.message, { color: theme.muted }]}>
@@ -416,7 +430,10 @@ function Overview() {
               <ActionPill label={workspaceWords.allWork} onPress={allWork} />
             ) : null}
             <ActionPill label={words.chats} onPress={() => router.push("/chats")} />
-            {!sampleBuild && !data ? (
+            {waitingForHome ? (
+              <ActionPill label={noticesWords.tryAgain} onPress={reloadWorkspaces} />
+            ) : null}
+            {!sampleBuild && (!data || waitingForHome) ? (
               <ActionPill label={accountWords.settings} onPress={() => router.push("/settings")} />
             ) : null}
           </View>
