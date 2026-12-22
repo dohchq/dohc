@@ -81,6 +81,9 @@ it("gives a canvas its own address only where the browser and the relay are one 
   expect(at("https://drive.example.test/", "https://drive.example.test")).toBe(
     "https://drive.example.test/s/canvas/share-0",
   );
+  expect(at("https://drive.example.test", "HTTPS://Drive.example.test:443/")).toBe(
+    "https://drive.example.test/s/canvas/share-0",
+  );
   expect(at("https://relay.example.test", "https://share.example.test")).toBeNull();
   expect(at("https://drive.example.test")).toBeNull();
   expect(at(undefined, "https://drive.example.test")).toBeNull();

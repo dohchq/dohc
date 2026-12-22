@@ -463,8 +463,15 @@ export function registerSharedViewsIpcHandlers<
   //
   // A copy is listed before its first pull ends, so pressing an invitation
   // again waits for this account's open in progress, however it started.
-  const opening = new Map<string, ReturnType<typeof openShareAsView>>();
-  async function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
+  const opens = new Set<{
+    key: string;
+    reopen: boolean;
+    done: ReturnType<typeof openShareAsView>;
+  }>();
+  async function openSharedView(
+    input: OpenSharedViewPayload,
+    context?: { event: Event },
+  ): ReturnType<typeof openShareAsView> {
     const parsed = parseShareCode(input.shareCode);
     if (!parsed) {
       throw new Error("That doesn't look like a share code. Copy it again and retry.");
@@ -480,19 +487,31 @@ export function registerSharedViewsIpcHandlers<
       );
     }
     const key = JSON.stringify([parsed.shareId, parsed.relayUrl, credentials.userId]);
-    const running = input.reopen ? opening.get(key) : undefined;
-    if (running) return await running;
-    const started = openShareAsView(
-      input,
-      parsed.shareId,
-      { ...credentials, relayUrl: credentials.relayUrl },
-      context,
-    );
-    opening.set(key, started);
+    const running = input.reopen ? [...opens].find((open) => open.key === key) : undefined;
+    if (running) {
+      try {
+        return await running.done;
+      } catch (error) {
+        if (running.reopen) throw error;
+      }
+      // It failed over a code or a folder this person never saw here.
+      return await openSharedView(input, context);
+    }
+    const open = {
+      key,
+      reopen: input.reopen === true,
+      done: openShareAsView(
+        input,
+        parsed.shareId,
+        { ...credentials, relayUrl: credentials.relayUrl },
+        context,
+      ),
+    };
+    opens.add(open);
     try {
-      return await started;
+      return await open.done;
     } finally {
-      if (opening.get(key) === started) opening.delete(key);
+      opens.delete(open);
     }
   }
 
@@ -613,7 +632,11 @@ export function registerSharedViewsIpcHandlers<
       throw error;
     });
     if (existingEntries.length > 0) {
-      throw new Error("Choose an empty folder. The shared files will be placed inside it.");
+      throw new Error(
+        input.reopen
+          ? "dohc could not open the share. Try again."
+          : "Choose an empty folder. The shared files will be placed inside it.",
+      );
     }
     if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, context?.event))) {
       throw cloudSyncFolderCancelledError();
