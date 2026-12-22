@@ -347,9 +347,10 @@ process.on("exit", () => console.error("schemas built: " + built));`,
         "utf8",
       ),
     );
+    const byName = (tools) => tools.sort((a, b) => (a.name < b.name ? -1 : 1));
     assert.deepEqual(
-      result.tools.sort((a, b) => a.name.localeCompare(b.name)),
-      pinned.flatMap(({ levels, ...tool }) => (levels.includes("owner") ? [tool] : [])),
+      byName(result.tools),
+      byName(pinned.flatMap(({ levels, ...tool }) => (levels.includes("owner") ? [tool] : []))),
     );
   } finally {
     server.close();
