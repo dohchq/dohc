@@ -26,6 +26,36 @@ const LeftOut = z
   .strict();
 export type WorkspaceCopyLeftOut = z.infer<typeof LeftOut>;
 
+const COLLECTION_NAME = z.string().min(1).max(4096);
+export const CopiedCollection = z
+  .object({
+    name: COLLECTION_NAME,
+    /** When this computer last brought its records up to date. */
+    savedAtMs: z.number().int().nonnegative(),
+    /** Changes made offline that the server never had. They stay behind. */
+    unsent: z.number().int().nonnegative(),
+    /** Files attached to its records may exist, and don't come along. */
+    mayHaveFiles: z.boolean(),
+  })
+  .strict();
+export type CopiedCollection = z.infer<typeof CopiedCollection>;
+
+export const CollectionLeft = z
+  .object({
+    name: COLLECTION_NAME,
+    reason: z.enum([
+      "signed-out",
+      "no-copy",
+      "archived",
+      "not-moved",
+      "rules",
+      "duplicate",
+      "failed",
+    ]),
+  })
+  .strict();
+export type CollectionLeft = z.infer<typeof CollectionLeft>;
+
 export const WorkspaceCopyPreview = z
   .object({
     /** An unused folder. Null when the person must choose one. */
@@ -33,6 +63,8 @@ export const WorkspaceCopyPreview = z
     files: z.number().int().nonnegative(),
     canvases: z.number().int().nonnegative(),
     automations: z.number().int().nonnegative(),
+    collections: z.array(CopiedCollection),
+    collectionsLeft: z.array(CollectionLeft),
     leftOut: LeftOut,
   })
   .strict();
@@ -44,6 +76,8 @@ export const WorkspaceCopyResult = z
     rootPath: FOLDER,
     files: z.number().int().nonnegative(),
     canvases: z.number().int().nonnegative(),
+    collections: z.array(CopiedCollection),
+    collectionsLeft: z.array(CollectionLeft),
     automationsOff: CopyNames,
     automationsLeft: CopyNames,
     canvasesLeft: CopyNames,

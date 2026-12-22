@@ -4,7 +4,9 @@ import { Layout, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { copyWorkspace, type WorkspaceCopyHost } from "./copyWorkspace";
+import type { CollectionStart, KeptCollection } from "./copyWorkspaceCollections";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
+import { collectionFiles } from "../testing/collectionFiles";
 import { createTestScratch } from "./testTemp";
 
 const reference = (letter: string) => letter.repeat(43);
@@ -35,6 +37,7 @@ function host(answers: Record<string, WorkReferenceResolution> = {}) {
     });
   const engine = {
     index: step("index", async () => undefined),
+    startCollection: step("start", async (_input: CollectionStart) => undefined),
     createRoom: step("room", async () => "new-room"),
     makeReference: step("make", async () => reference("z") as string | null),
     close: step("close", async () => undefined),
@@ -54,6 +57,10 @@ function host(answers: Record<string, WorkReferenceResolution> = {}) {
       };
       return { workspace, fresh: { folder: "id" } };
     }),
+    collections: {
+      notMoved: async () => new Set<string>(),
+      kept: vi.fn(async (_id: string): Promise<KeptCollection | "signed-out" | null> => null),
+    },
     resolveReference: vi.fn(
       async (ref: string): Promise<WorkReferenceResolution> =>
         answers[ref] ?? { status: "unknown" },
@@ -154,6 +161,66 @@ describe("copyWorkspace", () => {
     const report = await copy(value);
     expect(report).toMatchObject({ canvases: 0, canvasesLeft: [broken] });
     expect(engine.createRoom).not.toHaveBeenCalled();
+  });
+
+  it("starts each Collection it can, keeps its widgets, and takes back the files of one that fails", async () => {
+    const orders = collectionFiles("Orders", 1);
+    const stock = collectionFiles("Stock", 2);
+    for (const { files } of [orders, stock])
+      for (const [path, text] of Object.entries(files)) await put(from, path, text);
+    await put(from, "Stock/readme.md", "Counted on Mondays.\n");
+    const layout = {
+      ...newCanvas("Plan", CANVAS),
+      cards: [card(1, reference("a")), card(2, reference("b"))],
+    };
+    await put(from, layoutPath, JSON.stringify(Layout.parse(layout)));
+    const target = (datasetId: string) =>
+      found("", {
+        path: undefined,
+        state: "unchecked",
+        target: { kind: "transactionalCollection", datasetId, tableId: "t" },
+      });
+    const { value, engine, order } = host({
+      [reference("a")]: target(orders.revision.datasetId),
+      [reference("b")]: target(stock.revision.datasetId),
+    });
+    value.collections.kept.mockImplementation(async (datasetId) => ({
+      revision: [orders, stock].find((one) => one.revision.datasetId === datasetId)!.revision,
+      savedAtMs: 5,
+      archived: false,
+      unsent: 0,
+      records: async () => new Uint8Array([1]),
+    }));
+    engine.startCollection.mockImplementation(async ({ revision }) => {
+      if (revision.datasetId === stock.revision.datasetId) throw new Error("Too large.");
+      return undefined;
+    });
+
+    const report = await copy(value);
+
+    expect(report.collections).toEqual([
+      { name: "Orders", savedAtMs: 5, unsent: 0, mayHaveFiles: false },
+    ]);
+    expect(report.collectionsLeft).toEqual([{ name: "Stock", reason: "failed" }]);
+    expect(report).toMatchObject({ files: 5, widgetsLeft: 1 });
+    expect(await readFile(join(to, "Stock/readme.md"), "utf8")).toContain("Mondays");
+    await expect(lstat(join(to, "Stock/dataset.json"))).rejects.toThrow();
+    expect(await readFile(join(to, "Orders/dataset.json"), "utf8")).toContain("Orders");
+    // Records are in place before anything reads the folder as a Collection.
+    expect(order.indexOf("start")).toBeLessThan(order.indexOf("index"));
+  });
+
+  it("never writes the files of a Collection that stays behind", async () => {
+    const { files } = collectionFiles("Orders", 1);
+    for (const [path, text] of Object.entries(files)) await put(from, path, text);
+    const { value, engine } = host();
+    const report = await copy(value);
+    expect(report).toMatchObject({
+      files: 1,
+      collectionsLeft: [{ name: "Orders", reason: "no-copy" }],
+    });
+    await expect(lstat(join(to, "Orders"))).rejects.toThrow();
+    expect(engine.startCollection).not.toHaveBeenCalled();
   });
 
   it("never writes an automation that is switched on", async () => {

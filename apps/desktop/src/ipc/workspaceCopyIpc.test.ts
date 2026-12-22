@@ -12,6 +12,7 @@ import { workspaceCopyOperations } from "./workspaceCopyOperations";
 
 const engine = vi.hoisted(() => ({
   index: vi.fn(async () => undefined),
+  startCollection: vi.fn(async () => undefined),
   createRoom: vi.fn(async () => "room"),
   makeReference: vi.fn(async () => null),
   close: vi.fn(async () => undefined),
@@ -79,6 +80,8 @@ beforeEach(async () => {
     activeVersion: async () => version,
     holdNotes,
     resolveReference: async () => null,
+    collections: () => ({ notMoved: async () => new Set(), kept: async () => null }),
+    openCollectionStore: vi.fn(),
     workspaceRoots: () => roots,
     defaultRoot: () => join(scratch, "home"),
     roots: {

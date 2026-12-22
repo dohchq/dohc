@@ -11,6 +11,7 @@ import {
   WorkspaceCopyStoppedError,
   type CopySource,
 } from "../workspaces/copyWorkspaceFiles";
+import { planCollections, type CollectionSource } from "../workspaces/copyWorkspaceCollections";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
@@ -37,6 +38,8 @@ export interface WorkspaceCopyIpcDependencies<Event> {
     workspace: RegistryEntry,
     reference: string,
   ): Promise<WorkReferenceResolution | null>;
+  collections(workspace: RegistryEntry, signal: AbortSignal): CollectionSource;
+  openCollectionStore: Parameters<typeof openUnlistedWorkspaceEngine>[2];
   workspaceRoots(): readonly string[];
   defaultRoot(): string;
   roots: { approveRoot(rootPath: string): void; usableRoot(rootPath: string): string };
@@ -124,11 +127,24 @@ export function registerWorkspaceCopyIpc<
         leave: new Set(),
         signal: operation.signal,
       });
+      const plan = await planCollections(
+        rootPath,
+        source.files.map((file) => file.path),
+        dependencies.collections(operation.workspace, operation.signal),
+        operation.signal,
+      );
       return {
         destination: await suggestedFolder(rootPath),
-        files: source.files.length,
+        files: source.files.filter((file) => !plan.leave.has(file.path)).length,
         canvases: source.canvases.length,
         automations: source.automations.length,
+        collections: plan.coming.map(({ name, savedAtMs, unsent, mayHaveFiles }) => ({
+          name,
+          savedAtMs,
+          unsent,
+          mayHaveFiles,
+        })),
+        collectionsLeft: plan.left,
         leftOut: leftOutNames(source.leftOut),
       };
     },
@@ -145,12 +161,17 @@ export function registerWorkspaceCopyIpc<
             holdNotes: () => dependencies.holdNotes(workspace),
             workspaceRoots,
             createFolder: dependencies.createFolder,
+            collections: dependencies.collections(workspace, operation.signal),
             resolveReference: async (reference) =>
               (await dependencies.resolveReference(workspace, reference)) ?? { status: "unknown" },
             open: async (created) => {
               const sessions = dependencies.engineSessions();
               if (!sessions) throw new Error("dohc could not open the copy. Restart dohc.");
-              return openUnlistedWorkspaceEngine(sessions, created);
+              return openUnlistedWorkspaceEngine(
+                sessions,
+                created,
+                dependencies.openCollectionStore,
+              );
             },
             register: dependencies.register,
           },
@@ -162,6 +183,8 @@ export function registerWorkspaceCopyIpc<
         rootPath: report.workspace.rootPath,
         files: report.files,
         canvases: report.canvases,
+        collections: report.collections,
+        collectionsLeft: report.collectionsLeft,
         automationsOff: named(report.automationsOff),
         automationsLeft: named(report.automationsLeft),
         canvasesLeft: named(report.canvasesLeft),

@@ -1883,10 +1883,19 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (!operation) denied();
       return { authority: permitted.authority, revision: permitted.revision, operation };
     },
-    async activate(context: Context, raw: ActivateDatasetInput): Promise<DatasetRevision> {
+    /**
+     * `records`, from another copy of this Collection at the same approved rules,
+     * start it here with those records in place of none. Its journal still begins
+     * here, so that copy's History, retries and files don't come along.
+     */
+    async activate(
+      context: Context,
+      raw: ActivateDatasetInput,
+      records?: Uint8Array,
+    ): Promise<DatasetRevision> {
       const approved = verifyDatasetArtifacts(raw),
         key = scope({ workspaceId: raw.workspaceId, datasetId: approved.datasetId });
-      if (approved.revision !== 1)
+      if (!records && approved.revision !== 1)
         throw new Error(
           "A new Collection's rules must be revision 1. Change existing rules with a Collection change.",
         );
@@ -1906,6 +1915,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
         )
         .get(key.workspaceId, key.datasetId);
+      if (existing && records)
+        throw new DatasetHostError("conflict", "This workspace already has this Collection.");
       if (existing) {
         const current = parseDatasetRevision(JSON.parse(String(existing.revision_json)));
         if (current.revisionSha256 !== approved.revisionSha256)
@@ -1925,15 +1936,17 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         return current;
       }
       const compiledSource = await compile(source, approved.definition.operationsPath);
-      const checkpoint = await initializeAppDatabase(
-        {
-          schemaSql,
-          tables: approved.definition.tables.map((table) => table.sqlName),
-          signal,
-          journaled: true,
-        },
-        options.runtime,
-      );
+      const checkpoint =
+        records ??
+        (await initializeAppDatabase(
+          {
+            schemaSql,
+            tables: approved.definition.tables.map((table) => table.sqlName),
+            signal,
+            journaled: true,
+          },
+          options.runtime,
+        ));
       authorize();
       journal.initialize({
         scope: key,

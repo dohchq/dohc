@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isWorkCard, Layout, print, type Card } from "@dohc/workspace-contracts/canvas";
 import type {
@@ -14,12 +14,21 @@ import {
   WorkspaceCopyStoppedError,
   type CopySource,
 } from "./copyWorkspaceFiles";
+import {
+  planCollections,
+  type CollectionComing,
+  type CollectionLeft,
+  type CollectionSource,
+  type CollectionStart,
+} from "./copyWorkspaceCollections";
 import type { CreatedWorkspace, FreshWorkspaceFolder } from "./createWorkspaceFolder";
 
 /** The new workspace's engine, open before dohc lists the workspace. */
 export interface UnlistedWorkspaceEngine {
   /** Records every file in the folder now. */
   index(): Promise<void>;
+  /** Keeps a Collection in the new workspace, with these records. */
+  startCollection(input: CollectionStart & { signal?: AbortSignal }): Promise<void>;
   createRoom(input: { name: string; folderPath: string }): Promise<string>;
   /** Null when the new workspace doesn't have the target. */
   makeReference(target: WorkTargetInput): Promise<string | null>;
@@ -36,6 +45,8 @@ export interface WorkspaceCopyHost {
   createFolder(
     rootPath: string,
   ): Promise<{ workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null }>;
+  /** The old workspace's Collections, read only from this computer. */
+  collections: CollectionSource;
   resolveReference(reference: string): Promise<WorkReferenceResolution>;
   open(workspace: CreatedWorkspace): Promise<UnlistedWorkspaceEngine>;
   /** Lists the finished workspace. */
@@ -46,6 +57,8 @@ export interface WorkspaceCopyReport {
   workspace: CreatedWorkspace;
   files: number;
   canvases: number;
+  collections: Omit<CollectionComing, "start" | "files" | "datasetId">[];
+  collectionsLeft: CollectionLeft[];
   /** Automation files that came along, all switched off. */
   automationsOff: string[];
   automationsLeft: string[];
@@ -67,9 +80,14 @@ function readLayout(text: string): Layout | null {
 function targetInCopy(
   found: WorkReferenceResolution,
   copied: ReadonlySet<string>,
+  collections: ReadonlySet<string>,
 ): WorkTargetInput | null {
-  if (found.status !== "found" || found.state !== "live") return null;
+  if (found.status !== "found") return null;
   const { target, path } = found;
+  // The engine doesn't check these. A Collection keeps its id and its records keep theirs.
+  if (target.kind === "transactionalCollection" || target.kind === "transactionalRecord")
+    return collections.has(target.datasetId) ? target : null;
+  if (found.state !== "live") return null;
   if (path === undefined || !copied.has(path)) return null;
   switch (target.kind) {
     case "file":
@@ -94,7 +112,7 @@ export async function copyWorkspace(
   input: { rootPath: string; destination: string; signal?: AbortSignal; onFile?: () => void },
 ): Promise<WorkspaceCopyReport> {
   const { rootPath, signal } = input;
-  const leave: ReadonlySet<string> = new Set();
+  const leave = new Set<string>();
   await host.assertCopyable();
   await assertSeparateDestination(input.destination, host.workspaceRoots());
   // Finds an unreadable folder or policy before any note is closed.
@@ -113,6 +131,14 @@ export async function copyWorkspace(
     // The folder's real place is known only now.
     await assertSeparateDestination(to, host.workspaceRoots());
     const source = await readCopySource(rootPath, { leave, signal });
+    const plan = await planCollections(
+      rootPath,
+      source.files.map((file) => file.path),
+      host.collections,
+      signal,
+    );
+    for (const path of plan.leave) leave.add(path);
+    source.files = source.files.filter((file) => !leave.has(file.path));
     const copied = await copySourceFiles(rootPath, to, source, {
       leave,
       signal,
@@ -124,8 +150,10 @@ export async function copyWorkspace(
     };
     const report: WorkspaceCopyReport = {
       workspace,
-      files: source.files.length,
+      files: 0,
       canvases: 0,
+      collections: [],
+      collectionsLeft: plan.left,
       automationsOff: [],
       automationsLeft: [],
       canvasesLeft: [],
@@ -142,8 +170,35 @@ export async function copyWorkspace(
     }
     const engine = await host.open(workspace);
     try {
-      await engine.index();
       const came = new Set(source.files.map((file) => file.path));
+      const started: CollectionComing[] = [];
+      const failed: CollectionComing[] = [];
+      for (const collection of plan.coming) {
+        try {
+          const start = await collection.start(signal);
+          await engine.startCollection({ ...start, ...(signal ? { signal } : {}) });
+          started.push(collection);
+        } catch {
+          signal?.throwIfAborted();
+          failed.push(collection);
+        }
+      }
+      // Without its records, a Collection's files would look like the Collection.
+      const used = new Set(started.flatMap((collection) => collection.files));
+      for (const { name, files } of failed) {
+        report.collectionsLeft.push({ name, reason: "failed" });
+        for (const path of files)
+          if (!used.has(path) && came.delete(path)) await rm(join(to, path));
+      }
+      report.collections = started.map(({ name, savedAtMs, unsent, mayHaveFiles }) => ({
+        name,
+        savedAtMs,
+        unsent,
+        mayHaveFiles,
+      }));
+      report.files = came.size;
+      const collections = new Set(started.map((collection) => collection.datasetId));
+      await engine.index();
       for (const path of source.canvases) {
         signal?.throwIfAborted();
         const layout = readLayout(await readFile(join(rootPath, path), "utf8"));
@@ -158,7 +213,11 @@ export async function copyWorkspace(
             cards.push(card);
             continue;
           }
-          const target = targetInCopy(await host.resolveReference(card.reference), came);
+          const target = targetInCopy(
+            await host.resolveReference(card.reference),
+            came,
+            collections,
+          );
           const reference = target && (await engine.makeReference(target));
           if (reference) cards.push({ ...card, reference } as Card);
           else report.widgetsLeft += 1;

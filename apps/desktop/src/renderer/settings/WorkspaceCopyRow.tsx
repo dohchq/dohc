@@ -2,6 +2,8 @@ import { useId, useRef, useState } from "react";
 import { CopyPlus, TriangleAlert } from "lucide-react";
 import { isCloudSyncFolderCancelled } from "../../ipc/errorWords";
 import type {
+  CollectionLeft,
+  CopiedCollection,
   CopyNames,
   WorkspaceCopyLeftOut,
   WorkspaceCopyResult,
@@ -9,6 +11,7 @@ import type {
 import { NOT_ON_SERVER } from "../../workspaces/syncFailureWords";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
+import { formatDayClock } from "../time";
 import { Overlay } from "../Overlay";
 import {
   ConfirmActions,
@@ -36,6 +39,16 @@ const LEFT_OUT: [keyof WorkspaceCopyLeftOut, (count: number) => string][] = [
   ["folderRules", (count) => counted(count, "folder access rule")],
   ["other", (count) => `${counted(count, "item")} dohc can't keep in History`],
 ];
+
+const COLLECTION_LEFT: Record<CollectionLeft["reason"], string> = {
+  "signed-out": "sign in to your server to copy its records",
+  "no-copy": "this computer has no copy of its records",
+  archived: "it is archived",
+  "not-moved": "its records never finished moving to the server",
+  rules: "its files don't match its saved records",
+  duplicate: "more than one dataset.json names it",
+  failed: "dohc couldn't copy its records",
+};
 
 /** The owner's way on when the server doesn't have this workspace. */
 export function WorkspaceCopyRow(props: {
@@ -158,13 +171,15 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
               title="Your work is in a new workspace"
             >
               <p className="m-0">
-                {counted(done.files, "file")} and {counted(done.canvases, "canvas", "canvases")}{" "}
-                came along. Open it, then turn sync on in its sync settings.
+                {counted(done.files, "file")}, {counted(done.canvases, "canvas", "canvases")} and{" "}
+                {counted(done.collections.length, "Collection")} came along. Open it, then turn sync
+                on in its sync settings.
               </p>
               <p className="m-0">This workspace is unchanged and keeps its History and chats.</p>
             </ConfirmationHead>
             <div className="flex flex-col gap-2 text-[13px] text-muted">
               <PathLine path={done.rootPath} />
+              <Collections coming={done.collections} left={done.collectionsLeft} />
               <Names label="Automations switched off" value={done.automationsOff} />
               <Names label="Automation files dohc couldn't read" value={done.automationsLeft} />
               <Names label="Canvases dohc couldn't read" value={done.canvasesLeft} />
@@ -185,8 +200,8 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
               title={`Copy ${props.home} to a new workspace?`}
             >
               <p className="m-0">
-                dohc saves your open notes, then copies your current files, notes and canvases.
-                History and chats stay in this workspace.
+                dohc saves your open notes, then copies your current files, notes, canvases and
+                Collections. History and chats stay in this workspace.
               </p>
               <p className="m-0">
                 The new workspace is only on this computer until you turn sync on. Set up sharing,
@@ -209,10 +224,12 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
                   </SecondaryButton>
                 </div>
                 <p className="m-0">
-                  {counted(preview.files, "file")} and{" "}
-                  {counted(preview.canvases, "canvas", "canvases")} come along.
+                  {counted(preview.files, "file")},{" "}
+                  {counted(preview.canvases, "canvas", "canvases")} and{" "}
+                  {counted(preview.collections.length, "Collection")} come along.
                   {preview.automations > 0 ? " Automations come along switched off." : null}
                 </p>
+                <Collections coming={preview.collections} left={preview.collectionsLeft} />
                 <LeftOut value={preview.leftOut} />
               </div>
             ) : refused ? null : (
@@ -280,6 +297,33 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
         </ConfirmActions>
       </ConfirmationCard>
     </Overlay>
+  );
+}
+
+/** Always open: records that stay behind or are old matter before the copy. */
+function Collections(props: { coming: CopiedCollection[]; left: CollectionLeft[] }) {
+  const { coming, left } = props;
+  if (coming.length + left.length === 0) return null;
+  return (
+    <div
+      data-testid="copy-workspace-collections"
+      className="flex max-h-40 flex-col gap-1 overflow-y-auto"
+    >
+      {coming.map((collection, index) => (
+        <p key={index} className="m-0">
+          {collection.name}: records saved {formatDayClock(collection.savedAtMs)}.
+          {collection.unsent > 0
+            ? ` ${counted(collection.unsent, "unsent change")} ${collection.unsent === 1 ? "stays" : "stay"} here.`
+            : null}
+          {collection.mayHaveFiles ? " Files attached to its records stay here." : null}
+        </p>
+      ))}
+      {left.map((collection, index) => (
+        <p key={index} className="m-0 text-danger">
+          {collection.name} stays here: {COLLECTION_LEFT[collection.reason]}.
+        </p>
+      ))}
+    </div>
   );
 }
 

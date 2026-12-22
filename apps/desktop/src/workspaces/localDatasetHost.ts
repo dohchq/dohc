@@ -1490,6 +1490,30 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       held(): void {
         assertCurrent();
       },
+      /** Starts a Collection this workspace doesn't have from another copy's records. */
+      startWithRecords(input: {
+        revision: DatasetRevision;
+        schemaSql: string;
+        operationSource: string;
+        records: Uint8Array;
+        signal?: AbortSignal;
+      }): Promise<DatasetRevision> {
+        const { records, ...artifacts } = input;
+        return tracked(async () =>
+          changed(
+            await host.activate(
+              owner,
+              {
+                workspaceId,
+                ...artifacts,
+                capacityBytes: options.capacityBytes,
+                signal: signal(input.signal),
+              },
+              records,
+            ),
+          ),
+        );
+      },
       preflightCreate(input: {
         revision: DatasetRevision;
         schemaSql: string;

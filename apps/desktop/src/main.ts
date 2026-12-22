@@ -8058,6 +8058,20 @@ function finalizeOpenWorkSummaries() {
 }
 app.on("browser-window-focus", finalizeOpenWorkSummaries);
 
+const localDatasetRuntimes = () => ({
+  runtime: {
+    launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
+    entryPath: join(datasetRuntimePath(), "child.mjs"),
+  },
+  persistentRuntime: {
+    launch: createDesktopAppRuntimeLauncher(utilityProcess, false),
+    entryPath: join(datasetRuntimePath(), "persistent-child.mjs"),
+  },
+  compile: async (source: string, path: string, signal: AbortSignal) => {
+    installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
+    return (await installedDatasetCompiler)(source, path, signal);
+  },
+});
 const localDatasetHostFor = async (
   workspace: { workspaceId: string; rootPath: string },
   signal: AbortSignal,
@@ -8072,8 +8086,7 @@ const localDatasetHostFor = async (
     const slot = operation.state.datasetHost;
     let pending = slot.pending;
     if (!pending) {
-      const runtimePath = datasetRuntimePath(),
-        attachment = {
+      const attachment = {
           workspaceId: workspace.workspaceId,
           attachmentId: operation.workspace.attachmentId,
         },
@@ -8104,18 +8117,7 @@ const localDatasetHostFor = async (
         },
         trashItem: (path) => shell.trashItem(path),
         external: localAppExternalFor(workspace.workspaceId),
-        runtime: {
-          launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
-          entryPath: join(runtimePath, "child.mjs"),
-        },
-        persistentRuntime: {
-          launch: createDesktopAppRuntimeLauncher(utilityProcess, false),
-          entryPath: join(runtimePath, "persistent-child.mjs"),
-        },
-        compile: async (source, path, signal) => {
-          installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
-          return (await installedDatasetCompiler)(source, path, signal);
-        },
+        ...localDatasetRuntimes(),
         // Only this attachment's run. A host left from an earlier attachment
         // refuses the invocation rather than write as the owner at depth 0.
         agentRun: () => {
@@ -11290,6 +11292,30 @@ function registerIpcHandlers(): AgentDoors {
       withEngineAdapter(workspace, (adapter) =>
         adapter.resolveWorkReference({ workspaceId: workspace.workspaceId, reference }),
       ),
+    collections: (workspace, signal) => ({
+      notMoved: async () => {
+        if (!(await localDatasetStoreExists(workspace.rootPath))) return new Set();
+        const local = await localDatasetHostFor(workspace, signal);
+        return new Set(
+          local.keptDatasetIds().filter((id) => local.transferStatus(id)?.state !== "imported"),
+        );
+      },
+      kept: async (datasetId) => {
+        await warmCredentialCache();
+        if (!cachedCredentials) return "signed-out";
+        const opened = await openCopyForOfflineWrites(workspace, datasetId, signal, false);
+        return opened && (await opened.copy.kept(signal));
+      },
+    }),
+    openCollectionStore: (workspace) =>
+      createLocalDatasetHost({
+        workspaceId: workspace.workspaceId,
+        workspaceRoot: workspace.rootPath,
+        attachmentId: workspace.attachmentId,
+        localPersonId: localUserId,
+        holder: collectionsHolderCheck(workspace.workspaceId),
+        ...localDatasetRuntimes(),
+      }),
     workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
     defaultRoot: () => defaultWorkspaceRoot(effectiveHome()),
     roots: workspaceRootApproval,

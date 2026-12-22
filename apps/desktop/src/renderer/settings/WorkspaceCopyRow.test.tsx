@@ -28,6 +28,11 @@ const preview: WorkspaceCopyPreview = {
   files: 12,
   canvases: 1,
   automations: 1,
+  collections: [
+    { name: "Orders", savedAtMs: Date.now(), unsent: 2, mayHaveFiles: true },
+    { name: "Stock", savedAtMs: Date.now(), unsent: 0, mayHaveFiles: false },
+  ],
+  collectionsLeft: [{ name: "Old list", reason: "archived" }],
   leftOut,
 };
 const result: WorkspaceCopyResult = {
@@ -35,6 +40,8 @@ const result: WorkspaceCopyResult = {
   rootPath: "C:/work/Studio copy",
   files: 12,
   canvases: 1,
+  collections: preview.collections,
+  collectionsLeft: [...preview.collectionsLeft, { name: "Visits", reason: "failed" }],
   automationsOff: { count: 1, names: ["automations.yaml"] },
   automationsLeft: none,
   canvasesLeft: none,
@@ -73,9 +80,14 @@ it("says what comes along and what stays, copies, then opens the new workspace",
   await waitFor(() => expect(confirm().disabled).toBe(false));
   const dialog = screen.getByRole("dialog").textContent;
   expect(dialog).toContain("History and chats stay in this workspace.");
-  expect(dialog).toContain("12 files and 1 canvas come along.");
+  expect(dialog).toContain("12 files, 1 canvas and 2 Collections come along.");
   expect(dialog).toContain("Automations come along switched off.");
   expect(screen.getByTestId("copy-workspace-left-out").textContent).toContain("1 protected file");
+
+  const collections = () => screen.getByTestId("copy-workspace-collections").textContent;
+  expect(collections()).toMatch(/Orders: records saved Today, /u);
+  expect(collections()).toContain("2 unsent changes stay here. Files attached to its records");
+  expect(collections()).toContain("Old list stays here: it is archived.");
 
   const copying = deferred<WorkspaceCopyResult>();
   bridgeMock.copyWorkspace.mockReturnValueOnce(copying.promise);
@@ -93,6 +105,7 @@ it("says what comes along and what stays, copies, then opens the new workspace",
   expect(screen.getByRole("dialog").textContent).toContain(
     "2 widgets left off because their work stayed behind.",
   );
+  expect(collections()).toContain("Visits stays here: dohc couldn't copy its records.");
   fireEvent.click(openNew);
   expect(bridgeMock.openWorkspaceWindow).toHaveBeenCalledWith({ workspaceId: "copied" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
