@@ -8590,7 +8590,11 @@ const describeWorkReferences = createDescribeWorkReferencesHandler<
   DesktopWorkspaceOperation["workspace"],
   DesktopWorkspaceOperation
 >({ withEngineAdapter });
-async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requested?: string[]) {
+async function receivedCanvasForAgent(
+  operation: DesktopWorkspaceOperation,
+  requested?: string[],
+  onlyList?: string,
+) {
   const { workspace, signal } = operation;
   const scope = (await receivedScopes(workspace)).find((entry) => !entry.pathPrefix);
   operation.assertCurrent();
@@ -8627,6 +8631,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
       describeList: (id) => data.describe(id),
     },
     requested,
+    onlyList,
   );
   return { ...result, data, assertCurrent: scope.assertCurrent };
 }
@@ -12476,7 +12481,7 @@ function registerIpcHandlers(): AgentDoors {
   >({
     ...datasetDependencies,
     receivedListData: async (operation, request) => {
-      const { lists, data } = await receivedCanvasForAgent(operation);
+      const { lists, data } = await receivedCanvasForAgent(operation, undefined, request.datasetId);
       const list = lists.get(request.datasetId);
       if (
         !list ||

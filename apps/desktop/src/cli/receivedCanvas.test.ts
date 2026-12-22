@@ -3,7 +3,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
+import { describe, expect, it, vi } from "vitest";
+import { fetchShareViewInfo } from "../workspaces/shareViewInfo";
 import { readReceivedCanvas } from "./receivedCanvas";
 
 it.each(["view", "comment", "edit"] as const)(
@@ -171,3 +173,163 @@ it.each(["view", "comment", "edit"] as const)(
     }
   },
 );
+
+describe("a received canvas the server didn't confirm", () => {
+  const pin = {
+    receivedSource: "share-source:v1:" + "b".repeat(64),
+    grantId: "grant",
+    generation: 2,
+  };
+  const bounds = { x: 0, y: 0, width: 540, height: 560 };
+
+  async function withCanvas(
+    work: (received: {
+      session: Parameters<typeof readReceivedCanvas>[0];
+      info: Awaited<ReturnType<typeof fetchShareViewInfo>>;
+      lists: [string, string];
+    }) => Promise<void>,
+  ) {
+    const rootPath = await mkdtemp(join(tmpdir(), "dohc-received-"));
+    try {
+      const id = randomUUID();
+      const folder = "canvas-" + id;
+      const references = ["A".repeat(43), "B".repeat(43)];
+      const lists: [string, string] = [randomUUID(), randomUUID()];
+      const tableId = randomUUID();
+      const fieldId = randomUUID();
+      await mkdir(join(rootPath, folder));
+      await writeFile(
+        join(rootPath, folder, "canvas.dohc.json"),
+        JSON.stringify({
+          id,
+          title: "Market",
+          channelName: "Market",
+          version: 1,
+          roomId: "private",
+          cards: references.map((reference, z) => ({ id: randomUUID(), reference, bounds, z })),
+        }),
+      );
+      const selector = { paths: [folder], versionId: null, access: "view" as const };
+      const info = {
+        shareId: "share",
+        receivedIdentity: pin,
+        selector,
+        createdAtMs: 1,
+        granterUserId: "owner",
+        granterEmail: null,
+        genericChatWritable: false,
+      };
+      await work({
+        info,
+        lists,
+        session: {
+          shareId: "share",
+          rootPath,
+          scope: { workspace: {}, pin, selector, assertCurrent: vi.fn() },
+          fetchInfo: async () => info,
+          describe: async (refs) => ({
+            links: refs.map((reference) => ({
+              reference,
+              kind: "collection" as const,
+              label: "Stock",
+              open: {
+                to: "data" as const,
+                datasetId: lists[references.indexOf(reference)]!,
+                tableId,
+              },
+            })),
+          }),
+          describeList: async (datasetId) => ({
+            datasetId,
+            name: "Stock",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            tables: [
+              {
+                tableId,
+                name: "Stock",
+                fields: [{ fieldId, name: "ID", type: "text", required: true, unique: true }],
+              },
+            ],
+            operations: [
+              {
+                tableId,
+                kind: "read",
+                name: "read",
+                label: "read",
+                access: "helper",
+                operationId: randomUUID(),
+                readOnly: true,
+                fieldIds: [fieldId],
+              },
+            ],
+          }),
+        },
+      });
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  }
+
+  const answers = (fetchAnswer: () => Promise<Response>) => (shareId: string) =>
+    fetchShareViewInfo({
+      relay: { baseUrl: "https://relay.test", token: "token", fetch: fetchAnswer },
+      shareId,
+    });
+
+  it.each([
+    ["offline", () => Promise.reject(new TypeError("fetch failed")), /Check your connection/],
+    ["busy", async () => new Response("{}", { status: 429 }), /Check your connection/],
+    ["down", async () => new Response("{}", { status: 503 }), /Check your connection/],
+    ["signed out", async () => new Response("{}", { status: 401 }), /Sign in again/],
+    ["refused", async () => new Response("{}", { status: 403 }), /check your access/],
+    ["ended", async () => new Response("{}", { status: 404 }), /check your access/],
+    ["gone", async () => new Response("{}", { status: 410 }), /check your access/],
+  ])("returns nothing and names the cause when the server is %s", (_name, answer, words) =>
+    withCanvas(async ({ session, info }) => {
+      const failing = answers(answer);
+      await expect(readReceivedCanvas({ ...session, fetchInfo: failing })).rejects.toThrow(words);
+      // The check after the read refuses the same way.
+      const fetchInfo = vi.fn(failing).mockResolvedValueOnce(info);
+      await expect(readReceivedCanvas({ ...session, fetchInfo })).rejects.toThrow(words);
+      expect(fetchInfo).toHaveBeenCalledTimes(2);
+    }),
+  );
+
+  const listAnswer = (status: number) => Object.assign(new Error("no"), { status });
+
+  it.each([
+    ["the network fails", new TypeError("fetch failed")],
+    ["the server is busy", listAnswer(429)],
+    ["the server is down", listAnswer(503)],
+  ])("says a list didn't load when %s", (_name, error) =>
+    withCanvas(async ({ session, lists }) => {
+      const describeList = vi.fn(async (id: string) => {
+        if (id === lists[1]) throw error;
+        return await session.describeList(id);
+      });
+      await expect(readReceivedCanvas({ ...session, describeList })).rejects.toThrow(
+        /could not load a list on this canvas/,
+      );
+      // Work on one list doesn't wait for another.
+      const one = await readReceivedCanvas({ ...session, describeList }, undefined, lists[0]);
+      expect([...one.lists.keys()]).toEqual([lists[0]]);
+    }),
+  );
+
+  it.each([
+    ["refused", listAnswer(403)],
+    ["not found", listAnswer(404)],
+    ["ended", new ShareUnavailableError()],
+  ])("leaves out a list the server answers is %s", (_name, error) =>
+    withCanvas(async ({ session, lists }) => {
+      const describeList = async (id: string) => {
+        if (id === lists[1]) throw error;
+        return await session.describeList(id);
+      };
+      const result = await readReceivedCanvas({ ...session, describeList });
+      expect([...result.lists.keys()]).toEqual([lists[0]]);
+      expect(result.canvas.widgets).toHaveLength(1);
+    }),
+  );
+});
