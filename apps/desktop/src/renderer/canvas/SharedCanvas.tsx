@@ -380,6 +380,7 @@ export function SharedCanvas(props: Props) {
           onCamera={(next) => void (camera.current = next)}
           onFocus={setActive}
           onExpand={(id) => setExpanded(expanded === id ? null : id)}
+          tabs={false}
           renderTitle={renderTitle}
           renderBody={renderBody}
         />

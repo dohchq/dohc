@@ -137,6 +137,18 @@
 @media (max-width:660px) {
   .cv-footer {grid-template-columns:minmax(0,1fr)}
   .cv-actions {grid-column:1}
+  .cv-shell .cv-card[data-cv-expanded] {bottom:134px}
+  .cv-shell .cv-welcome {translate:0 -39px}
+}
+/* Too short for both rows as well, so a full-size widget or drawing takes the tabs' place.
+   Back to canvas and Done drawing bring them back. */
+@media (max-width:660px) and (max-height:400px) {
+  .cv-shell:has([data-current-canvas] :is([data-cv-has-expanded],.cv-ink-surface[data-tool])) .cv-strip {display:none}
+  .cv-shell .cv-card[data-cv-expanded] {bottom:74px}
+  .cv-shell .cv-welcome {
+    &::before,& :is(h2,p) {display:none}
+    & .cv-welcome-actions {margin-top:0}
+  }
 }
 .cv-tabs .cv-btn {
   /* A long title shortens so the current tab always fits. */
@@ -200,7 +212,6 @@
   bottom:74px;right:24px;
   border-radius:13px;color:var(--dohc-ink);background:var(--dohc-panel);
   box-shadow:0 1px 3px #0002;
-  @media (max-width:660px) {bottom:134px}
 }
 .cv-quick {
   position:fixed;inset:auto 19px 70px auto;margin:0;overflow:visible;

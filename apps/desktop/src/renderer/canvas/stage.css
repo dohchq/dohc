@@ -51,9 +51,6 @@
   }
   &[data-cv-expanded] {
     inset: 68px 17px 74px;
-    @media (max-width: 660px) {
-      bottom: 134px;
-    }
     background: var(--cv-card);
     box-shadow: var(--cv-shadow);
   }

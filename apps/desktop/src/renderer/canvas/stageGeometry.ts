@@ -16,9 +16,14 @@ export function zoomAt(camera: Camera, pivot: Point, factor: number): Camera {
   return { x: pivot.x - anchor.x * zoom, y: pivot.y - anchor.y * zoom, zoom };
 }
 
-export function viewport(rect: Pick<DOMRect, "width" | "height">) {
-  // The footer takes a second row at this width (shell.css).
-  const footer = rect.width <= 660 ? 134 : 74;
+// The canvas tabs take a second footer row at this width (shell.css).
+// A received canvas has no tabs.
+export function footerRoom(width: number, tabs = true) {
+  return tabs && width <= 660 ? 134 : 74;
+}
+
+export function viewport(rect: Pick<DOMRect, "width" | "height">, tabs = true) {
+  const footer = footerRoom(rect.width, tabs);
   return {
     center: { x: rect.width / 2, y: (rect.height + 56 - footer) / 2 },
     width: rect.width - 48,
@@ -120,9 +125,10 @@ export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],
   maxZoom = 1,
+  tabs = true,
 ): Camera {
   if (!placements.length) return { x: 0, y: 0, zoom: 1 };
-  const { width, height, center } = viewport(rect);
+  const { width, height, center } = viewport(rect, tabs);
   let left = Infinity,
     top = Infinity,
     right = -Infinity,

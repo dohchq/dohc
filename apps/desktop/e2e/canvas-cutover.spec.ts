@@ -483,7 +483,21 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
       window.unmaximize();
       window.setSize(1, 1);
     });
-    const width = await page.evaluate(() => window.innerWidth);
+    const innerWidth = () => page.evaluate(() => window.innerWidth);
+    await expect.poll(innerWidth).toBeLessThanOrEqual(720);
+    const width = await innerWidth();
+    const room = page.getByRole("article", { name: "Room", exact: true });
+    const notices = page.getByTestId("notice-toasts");
+    const start = (name: string) => page.locator(".cv-welcome").getByRole("button", { name });
+    const removeRoom = async () => {
+      await room.getByRole("button", { name: "Widget settings" }).click();
+      await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+      await expect(room).toHaveCount(0);
+    };
+    const fillWindowWithRoom = async () => {
+      await room.locator(".cv-grip").press("Enter");
+      await expect(room).toHaveAttribute("data-cv-expanded");
+    };
     const footer = () =>
       page.evaluate(() => {
         const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
@@ -499,9 +513,7 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
         };
       });
     for (let level = 0; level <= 5; level++) {
-      await expect
-        .poll(() => page.evaluate(() => window.innerWidth))
-        .toBeLessThan(width / 1.2 ** level + 2);
+      await expect.poll(innerWidth).toBeLessThan(width / 1.2 ** level + 2);
       await expect.poll(footer, `zoom ${level}`).toEqual({ tabInView: true, clearOfTools: true });
       if (level === 3) {
         // The Room and a notice stay clear of the tabs too.
@@ -510,16 +522,35 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
           const box = (await target.boundingBox())!;
           return box.y + box.height;
         };
-        const room = page.getByRole("article", { name: "Room", exact: true });
         await page.getByRole("button", { name: "Fit to canvas" }).click();
         await expect.poll(() => bottom(room)).toBeLessThan(top);
-        await room.getByRole("button", { name: "Widget settings" }).click();
-        await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
-        await expect(page.getByTestId("workspace-shell-notice")).toContainText(
-          "Removed from canvas.",
-        );
-        expect(await bottom(page.getByTestId("notice-toasts"))).toBeLessThan(top);
+        await removeRoom();
+        await expect(notices).toContainText("Removed from canvas.");
+        expect(await bottom(notices)).toBeLessThan(top);
+        // Above a full-size Room's message box, the notice stays in the window.
+        await page.getByRole("button", { name: "Add", exact: true }).hover();
+        await page.getByRole("group", { name: "Quick add" }).getByText("Room").click();
+        await fillWindowWithRoom();
+        await expect(notices).toContainText("Removed from canvas.");
+        expect((await notices.boundingBox())!.y).toBeGreaterThanOrEqual(0);
+        await removeRoom();
       }
+      if (level >= 3) {
+        // The tabs leave an empty canvas and the drawing tools in reach.
+        await page.getByRole("button", { name: "Dismiss workspace notice" }).click();
+        await start("Library").click({ trial: true });
+        await page.getByRole("button", { name: "Draw on canvas" }).click();
+        await page.getByRole("button", { name: "Done drawing" }).click();
+        // A full-size Room keeps space for its content.
+        await start("Room").click();
+        await fillWindowWithRoom();
+        const head = (await room.locator(".cv-head").boundingBox())!;
+        expect((await room.boundingBox())!.height - head.height).toBeGreaterThan(50);
+        await page.getByRole("button", { name: "Back to canvas" }).click({ trial: true });
+        await removeRoom();
+        await expect.poll(footer).toEqual({ tabInView: true, clearOfTools: true });
+      }
+      if (level === 5) break;
       // Tabs under the pointer never scroll, so keep it off their row.
       await page.mouse.move(1, 1);
       await app.evaluate(({ Menu }) => {
