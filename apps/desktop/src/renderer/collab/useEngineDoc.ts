@@ -175,7 +175,8 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
       bridge().onWorkspaceActivity?.((event) => {
         if (event.workspaceId !== undefined && event.workspaceId !== input.workspaceId) return;
         if (event.paths?.length && !event.paths.includes(input.path)) return;
-        if (!activityAffectsFiles(event)) return;
+        // Sync reaching its server again names no file, and can end a wait too.
+        if (!activityAffectsFiles(event) && !event.chatChanged) return;
         activityRevision.current++;
         if (waiting.current) setDeliveryRetry((value) => value + 1);
       }),

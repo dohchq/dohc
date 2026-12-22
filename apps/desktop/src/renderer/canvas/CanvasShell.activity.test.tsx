@@ -66,6 +66,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   );
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
+  const failing = new Set<string>();
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -108,9 +109,10 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
       if (firstLookupError && known.size === 0) throw firstLookupError;
+      if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
-          const path = known.get(reference);
+          const path = failing.has(reference) ? undefined : known.get(reference);
           return {
             reference,
             kind: path ? "file" : null,
@@ -206,6 +208,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   return {
     after,
     known,
+    failing,
     notifyRenderer,
     statusChanged: callbacks.notifyStatusChanged,
     sync: callbacks.createRelayOnChange(entry),
@@ -265,6 +268,20 @@ it("looks again on a status change after the first lookup failed", async () => {
     layouts: 0,
     links: 1,
   });
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again on a status change after one widget's lookup failed and kept its old file", async () => {
+  const other = "b".repeat(43);
+  const second = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: other };
+  const home = await openHome([card, second]);
+  home.known.set(reference, "Notes/moved.md").set(other, "Notes/other.md");
+  await home.after(() => home.sync({ files: true }));
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+  home.failing.add(reference);
+  await home.after(() => home.sync({ files: true }));
+  home.failing.clear();
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
 });
 

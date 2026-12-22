@@ -1001,7 +1001,8 @@ function Desk({
     const timer = setTimeout(() => void lookup.retry(), 1000);
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
-  const lookAgain = unresolved || lookup.error !== null;
+  // A widget keeps its last source when only its own lookup failed.
+  const lookAgain = unresolved || lookup.error !== null || lookup.value?.missed === true;
   const waitingForSource = useRef(lookAgain);
   useLayoutEffect(() => {
     waitingForSource.current = lookAgain;
