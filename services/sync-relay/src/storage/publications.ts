@@ -235,8 +235,8 @@ function authority(
 }
 /**
  * The Share selector, as stored, that a build published to a Grant is shown through. Refuses alike a
- * Grant that is not current, one of another Share, workspace or owner, and one that does not show the
- * build's version, App folder and every input.
+ * Grant that is not current, one of another Share, workspace or owner, one whose Share is not a choice
+ * of files, and one that does not show the build's version, App folder and every input.
  */
 export function requirePublicationGrant(
   storage: StorageContext,

@@ -555,7 +555,8 @@ it.each(["invalid principal", "revoked parent", "stale generation"] as const)(
 );
 
 it.each([
-  ["the app's folder", { paths: ["elsewhere"] }],
+  // The build's only input stays shown, so the folder alone decides.
+  ["the app's folder", { paths: ["app/index.ts"] }],
   ["the build's version", { versionId: "draft" }],
 ] as const)("refuses an app build once its share no longer shows %s", async (_, change) => {
   const f = await fixture();
