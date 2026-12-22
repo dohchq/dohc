@@ -411,7 +411,8 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
         .toBe("served");
     await served(shared.shareId, RECIPIENT);
 
-    const openShare = async (app: LaunchedDesktopApp, shareCode: string) => {
+    // The canvas's Room comes with its share, under its own chat grant at the share's level.
+    const openShare = async (app: LaunchedDesktopApp, shareCode: string, posts: boolean) => {
       const page = app.page;
       await page.getByTestId("first-run-open-share").click();
       await page.getByTestId("open-share-code").fill(shareCode);
@@ -428,7 +429,13 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       const list = canvasWidget(page, "Stock");
       await expect(list.getByRole("grid")).toContainText("Lanterns", { timeout: 60_000 });
       await expect(canvasWidget(page, "Plan")).toContainText("Bring the float.");
-      await expect(canvasWidget(page, "Room")).toContainText("isn't available in shared canvases");
+      const room = canvasWidget(page, "Room");
+      const composer = room.getByTestId("chats-lane-composer");
+      if (posts) await expect(composer).toBeVisible({ timeout: 30_000 });
+      else {
+        await expect(room).toContainText("You can read this Room.", { timeout: 30_000 });
+        await expect(composer).toHaveCount(0);
+      }
       await expect(canvasWidget(page, "Not shared")).toHaveText([
         /isn't part of this share/,
         /isn't part of this share/,
@@ -438,7 +445,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       return list;
     };
     recipient = await launchDesktopApp({ workspace: recipientTemp });
-    await openShare(recipient, shared.shareCode);
+    await openShare(recipient, shared.shareCode, false);
 
     // The owner raises the share to Edit in the sheet, in one click.
     await level.click();
@@ -465,7 +472,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await served(editing.shareId, EDITOR);
 
     editor = await launchDesktopApp({ workspace: editorTemp });
-    const list = await openShare(editor, editing.shareCode);
+    const list = await openShare(editor, editing.shareCode, true);
     const grid = list.getByRole("grid");
     const readStock = () =>
       dataset({
