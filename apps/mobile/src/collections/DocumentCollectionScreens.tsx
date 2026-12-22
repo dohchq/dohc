@@ -22,7 +22,6 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
-import { useBackCloses } from "../backCloses";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { SheetModal, useFileLifecycle } from "../home/FileNameSheet";
@@ -47,7 +46,7 @@ import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
-import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchBar } from "./CollectionSearchBar";
+import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchField } from "./CollectionSearchBar";
 import { DocumentViewBar, RelationPills } from "./DocumentViewBar";
 import {
   boardSections,
@@ -168,8 +167,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   }, []);
   const [problem, setProblem] = useState<{ cause: ReadProblem; more: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
-  const [searchInput, setSearchInput] = useState("");
-  // The search the records were last asked for, trimmed: the field's text applies after a pause, or at once when cleared.
+  // The search the records were last asked for, trimmed. The field keeps the text being typed, so a keystroke doesn't
+  // draw the records again.
   const [search, setSearch] = useState("");
   const searchRef = useRef(search);
   const [sort, setSort] = useState<RecordSort | null>(null);
@@ -194,6 +193,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   recordsRef.current = records;
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  const listed = useView(views.documentCollections).state.value;
+  // The Collection as last read, or before that as the workspace lists it: its views say how many records to ask for.
+  const known = useLatest(collection ?? listed?.find((each) => each.path === collectionPath));
+
   const load = useCallback(
     // Gives back the records and relation names it read, so a caller can use them before they show.
     async (
@@ -214,7 +217,18 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       const lands = () =>
         mounted.current && !abort.signal.aborted && signIn.isCurrent() && active.isOpen();
       const searchQuery = searchRef.current.slice(0, COLLECTION_SEARCH_MAX_LENGTH);
-      const read = async (afterPath: string | undefined) =>
+      // A refresh reads again as many records as show, and a sort, a filter, a board or a calendar reads up to
+      // SORT_SCAN_LIMIT records so they cover later pages instead of only the first.
+      const shown = mode === "refresh" || mode === "changed" ? recordsRef.current.length : 0;
+      const wanted = (from: DocumentCollectionSummary | undefined) =>
+        !after &&
+        (readAll ||
+          sortRef.current !== null ||
+          filterRef.current !== null ||
+          (from && viewReadsAll(chosenView(phoneViews(from), viewKeyRef.current))))
+          ? Math.max(shown, SORT_SCAN_LIMIT)
+          : shown;
+      const read = async (afterPath: string | undefined, count: number) =>
         (
           await readDocumentCollectionRecords(
             signIn.client,
@@ -222,35 +236,28 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             {
               collectionPath,
               ...(afterPath ? { afterPath } : {}),
+              limit: Math.min(SORT_SCAN_LIMIT, count),
               ...(searchQuery ? { search: searchQuery } : {}),
             },
             abort.signal,
           )
         ).value;
       try {
-        const value = await read(after);
+        const value = await read(after, Math.max(RECORD_PAGE, wanted(known.current)));
         if (!lands()) return;
         if (value.kind === "missing") {
           setMissing(true);
           showReading(null);
           return;
         }
-        // A refresh reads again as many records as show, and a sort, a filter, a board or a calendar reads up to
-        // SORT_SCAN_LIMIT records so they cover later pages instead of only the first 50.
-        const shown = mode === "refresh" || mode === "changed" ? recordsRef.current.length : 0;
-        const readsAll =
-          readAll ||
-          sortRef.current !== null ||
-          filterRef.current !== null ||
-          viewReadsAll(chosenView(phoneViews(value.collection), viewKeyRef.current));
-        const target = readsAll && !after ? Math.max(shown, SORT_SCAN_LIMIT) : shown;
+        const target = wanted(value.collection);
         const found = [...value.records];
         const seen = new Set(found.map((r) => r.path));
         let labels = value.relationLabels;
         let paths = value.relationPaths;
         let next = value.nextPath;
         while (next !== null && found.length < target) {
-          const page = await read(next);
+          const page = await read(next, target - found.length);
           if (!lands()) return;
           if (page.kind === "missing") {
             setMissing(true);
@@ -293,12 +300,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         showReading(null);
       }
     },
-    [collectionPath, data, mounted, showReading, signIn],
+    [collectionPath, data, known, mounted, showReading, signIn],
   );
 
   const focused = useIsFocused();
   const { state: filesState } = useView(views.files);
-  const listed = useView(views.documentCollections).state.value;
   const collectionFilesKey = useMemo(() => {
     const list = filesState.value;
     if (!list) return null;
@@ -353,25 +359,13 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     },
     [load],
   );
-  useEffect(() => {
-    const trimmed = searchInput.trim().slice(0, COLLECTION_SEARCH_MAX_LENGTH);
-    if (trimmed === searchRef.current) return;
-    if (!trimmed) {
-      applySearch("");
-      return;
-    }
-    const timer = setTimeout(() => applySearch(trimmed), 200);
-    return () => clearTimeout(timer);
-  }, [searchInput, applySearch]);
-  const clearQuery = useCallback(() => {
-    setSearchInput("");
+  const clearQuery = () => {
     sortRef.current = null;
     setSort(null);
     filterRef.current = null;
     setFilter(null);
     applySearch("");
-  }, [applySearch]);
-  useBackCloses(Boolean(searchInput || sort || filter), clearQuery);
+  };
   // Reads the records not yet read, up to SORT_SCAN_LIMIT, after a sort, a filter, or a view comes to need them.
   const readRest = useCallback(() => {
     if (nextPathRef.current !== null && recordsRef.current.length < SORT_SCAN_LIMIT)
@@ -744,14 +738,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       {header}
-      <CollectionSearchBar
-        value={searchInput}
-        onChangeText={setSearchInput}
-        onSubmit={() => applySearch(searchInput)}
-        onClear={() => {
-          setSearchInput("");
-          applySearch("");
-        }}
+      <CollectionSearchField
+        applied={search}
+        narrowed={sort !== null || filter !== null}
+        onSearch={applySearch}
+        onReset={clearQuery}
         accessibilityLabel={collectionWords.searchField(displayName)}
       />
       {problem ? (
