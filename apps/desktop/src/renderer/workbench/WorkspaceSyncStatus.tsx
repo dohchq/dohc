@@ -234,6 +234,14 @@ function outstanding(
   if (list === "pending") return mark("ring", "Saving list changes…");
 }
 
+// How many changes a backlog has sent while it is still going up. A conflict, a
+// failure or a needed update leaves the last count behind, so those have none.
+export function changesUploading(status: SyncStatusResult): number | undefined {
+  const uploading =
+    ["syncing", "local-changes", "synced"].includes(status.state) && !status.workspaceFolderMissing;
+  return uploading ? status.uploadedChangeCount : undefined;
+}
+
 // Every file change is on the server as of the last sync, with none held back.
 export function filesSyncedAtMs(status: SyncStatusResult): number | null {
   const held =
@@ -293,10 +301,7 @@ export function WorkspaceSyncStatus({
   const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
   // A backlog on its way to the server, such as a home's first upload.
-  const uploaded =
-    state === "syncing" || state === "local-changes" || state === "synced"
-      ? syncStatus?.uploadedChangeCount
-      : undefined;
+  const uploaded = syncStatus ? changesUploading(syncStatus) : undefined;
   const last = syncStatus?.lastSyncedAtMs && formatChatTime(syncStatus.lastSyncedAtMs).label;
   function delivery() {
     if (folderMissing)

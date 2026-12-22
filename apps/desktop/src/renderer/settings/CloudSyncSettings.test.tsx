@@ -123,6 +123,9 @@ describe("CloudSyncSettings", () => {
     expect(line({ ...status, state: "synced", lastSyncedAtMs: PAUSED_AT })).toMatch(
       /^Files synced as of /,
     );
+    // A conflict hides a failed upload, which leaves its count behind.
+    for (const state of ["conflict", "update-required"] as const)
+      expect(line({ ...status, state, uploadedChangeCount: 500 })).toBeNull();
     // An edit on its way, or one held back, isn't synced, whenever the last sync was.
     const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
     expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");

@@ -42,7 +42,7 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
-import { filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
+import { changesUploading, filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -756,7 +756,7 @@ function SyncProgressLine(props: { status: SyncStatusResult | null; starting: bo
   const words = () => {
     if (status?.state === "sync-failed")
       return status.syncFailure?.cause === "server-unreachable" ? SERVER_UNREACHABLE_KEEPS : null;
-    const uploaded = status?.uploadedChangeCount;
+    const uploaded = status ? changesUploading(status) : undefined;
     if (props.starting || uploaded)
       return uploaded ? `Uploading… ${changesSent(uploaded)} so far.` : "Uploading…";
     if (status?.state === "syncing") return "Syncing…";
