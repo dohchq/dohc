@@ -2051,3 +2051,96 @@ async fn a_pull_under_another_visibility_closes_the_copy_before_it_answers() {
     tagged["rebuildId"] = json!(rebuild_id);
     call(&transport, &handle, &mut id, "share.view.pull", tagged).await;
 }
+
+/// `share.channel.push` with `withhold` sets this view's unsent posts aside
+/// and never reaches the relay, and says where each named post stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_withheld_channel_push_sets_its_posts_aside_without_the_relay() {
+    let relay = FakeRelay::start(RelayState::default());
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, &relay, 1, "rpc-room").await;
+    let mut id = 1;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    let wire = call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.getWireId",
+        json!({ "channelId": "room" }),
+    )
+    .await["wireId"]
+        .as_str()
+        .expect("the Room's wire id")
+        .to_owned();
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.threads.start",
+        json!({
+            "channelId": "room",
+            "threadId": "thread",
+            "messageId": "m-withheld",
+            "authorKind": "human",
+            "authorDisplayName": "Alice",
+            "authorUserId": "alice",
+            "body": "Kept here",
+            "nowMs": 20,
+        }),
+    )
+    .await;
+    let withheld = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        json!({
+            "workspaceId": "rpc-room",
+            "shareId": "room-share",
+            "channelWireId": wire,
+            "withhold": true,
+            "posts": ["m-withheld", "m-unknown"],
+        }),
+    )
+    .await;
+    assert_eq!(withheld["pushed"], json!(0));
+    assert_eq!(withheld["setAside"], json!(1));
+    assert_eq!(
+        withheld["posts"],
+        json!([{ "messageId": "m-withheld", "state": "withheld" }])
+    );
+    assert!(relay.state.lock().expect("relay state").requests.is_empty());
+    let over = (0..=1_000).map(|n| format!("m-{n}")).collect::<Vec<_>>();
+    id += 1;
+    let error = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            id,
+            "share.channel.push",
+            Some(handle.clone()),
+            json!({
+                "workspaceId": "rpc-room",
+                "shareId": "room-share",
+                "channelWireId": wire,
+                "posts": over,
+            }),
+        ),
+    )
+    .await
+    .expect_err("too many posts named");
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+    assert_eq!(
+        error.message,
+        "share.channel.push reports on at most 1000 posts; this asked about 1001."
+    );
+    close(&transport, &handle, &mut id).await;
+}

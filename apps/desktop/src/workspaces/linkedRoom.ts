@@ -52,16 +52,21 @@ async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?:
     label: "Share request",
   });
   const body = (await response.json()) as Record<string, unknown>;
-  // The grant and its generation, as the relay states them now.
+  // The grant and its generation, as the relay states them now. An answer
+  // without them checked nothing.
   const pin = receivedReferencePin(body);
-  return pin && body.shareId === shareId ? { body, pin } : null;
+  if (!pin || Array.isArray(body) || body.shareId !== shareId) {
+    throw new Error("The server's share answer is malformed.");
+  }
+  return { body, pin };
 }
 
 /**
  * The relay's current answer for this canvas's Room, or null when any part of
  * it can't be confirmed: the canvas share ended, it names no Room, or the
  * Room's grant isn't a chat grant from the same owner and home on an ordinary
- * channel. Throws `RoomUncheckedError` when the relay doesn't answer.
+ * channel. Throws `RoomUncheckedError` when the relay doesn't answer, or its
+ * answer is malformed.
  * Ask on every use; a held answer outlives a change of level.
  */
 export async function resolveLinkedRoom(
@@ -86,19 +91,17 @@ export async function resolveLinkedRoom(
     return null;
   try {
     const canvas = await shareDetail(relay, shareView.shareId, signal);
-    const roomShareId = canvas?.body.roomShareId;
+    const roomShareId = canvas.body.roomShareId;
     if (
-      !canvas ||
       canvas.body.granterUserId !== shareView.granterUserId ||
       typeof roomShareId !== "string" ||
       !roomShareId
     )
       return null;
     const room = await shareDetail(relay, roomShareId, signal);
-    const selector = room?.body.selector as Record<string, unknown> | null | undefined;
+    const selector = room.body.selector as Record<string, unknown> | null | undefined;
     const wire = selector?.channelWireId;
     if (
-      !room ||
       room.body.granterUserId !== shareView.granterUserId ||
       room.pin.receivedSource !== canvas.pin.receivedSource ||
       selector?.kind !== "chat" ||

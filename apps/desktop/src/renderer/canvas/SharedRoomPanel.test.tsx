@@ -168,7 +168,7 @@ it("shows this person's own posts as waiting to send or not sent, and sends them
   expect(line("shared-room-post-waiting")).toBe("Waiting to send");
   expect(line("shared-room-post-not-sent")).toContain("Not sent");
   expect(line("shared-room-post-withheld")).toBe(
-    "Not sent. This Room became read-only for you before it was sent.",
+    "Not sent. The Room wasn't taking your posts when dohc tried to send it.",
   );
   // A post set aside for good has nothing to try again.
   expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);

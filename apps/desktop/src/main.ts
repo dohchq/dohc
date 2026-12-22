@@ -8211,15 +8211,21 @@ function linkedRoomRelay(
 ): LinkedRoomRelay {
   const view = workspace.shareView;
   return {
-    resolve: async () =>
-      view
-        ? await resolveLinkedRoom(
-            { workspaceId: workspace.workspaceId, shareView: view },
-            { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
-          )
-        : null,
+    resolve: async () => (view ? await roomOf(workspace.workspaceId, view, relay) : null),
     client: receivedRelayClient(workspace, relay),
   };
+}
+
+// The Room linked to a received canvas, as the relay states it now.
+function roomOf(
+  workspaceId: string,
+  shareView: NonNullable<RegistryEntry["shareView"]>,
+  relay: { baseUrl: string; token: string },
+): Promise<LinkedRoom | null> {
+  return resolveLinkedRoom(
+    { workspaceId, shareView },
+    { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
+  );
 }
 
 const linkedRoomSync = createLinkedRoomSync({
@@ -8252,8 +8258,8 @@ const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
 // A received canvas's Room sends only when its person posts there or asks
 // to send again: no Refresh or pull sends it.
 const sendLinkedRoomPosts = (workspaceId: string) =>
-  withReceivedRelay(workspaceId, (workspace, relay) =>
-    linkedRoomSync.send(workspaceId, linkedRoomRelay(workspace, relay)),
+  linkedRoomSync.send(workspaceId, (push) =>
+    withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
   );
 
 // The write gate's question, asked on each write without holding the workspace.
@@ -8262,14 +8268,10 @@ async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
   const view = findWorkspace(workspaceId)?.shareView;
   const credentials = cachedCredentials;
   if (!view || !joinedByAccount(view, credentials)) return null;
-  return await resolveLinkedRoom(
-    { workspaceId, shareView: view },
-    {
-      baseUrl: credentials.relayUrl,
-      token: credentials.token,
-      fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
-    },
-  );
+  return await roomOf(workspaceId, view, {
+    baseUrl: credentials.relayUrl,
+    token: credentials.token,
+  });
 }
 
 const chatWrites = createChatWrites({

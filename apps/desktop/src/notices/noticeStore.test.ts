@@ -449,7 +449,7 @@ it("says a received canvas's comment was not sent once the share went to View", 
   expect(byId.get("withheld")).toMatchObject({
     kind: "sync-refusal",
     title: "Your Room message was not sent",
-    body: "The Room was read-only for you when dohc tried to send it. dohc kept it on this device and won't send it.",
+    body: "The Room wasn't taking your posts when dohc tried to send it. dohc kept it on this device and won't send it.",
   });
   // A chat message names no file to look for.
   expect(byId.get("withheld")!.detail).not.toContain("Object:");

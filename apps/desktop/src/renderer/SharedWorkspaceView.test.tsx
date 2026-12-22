@@ -1037,7 +1037,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   // A received HTML file is never trusted to run on its own.
   expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
   // No Room is confirmed for this person, so none shows.
-  expect(widget("Room").textContent).toContain("This Room isn't open to you right now.");
+  expect(widget("Room").textContent).toContain("This Room isn't open to you now.");
   await waitFor(() =>
     expect(widget("shop").textContent).toContain("isn’t available in this share"),
   );
@@ -1285,9 +1285,7 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
   // The Room's grant ends: the panel goes.
   fake("sharedRoom").mockResolvedValue({ room: null });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  await waitFor(() =>
-    expect(widget.textContent).toContain("This Room isn't open to you right now."),
-  );
+  await waitFor(() => expect(widget.textContent).toContain("This Room isn't open to you now."));
 });
 
 it("stops posting in a received Room when a refresh can't check it, and says why", async () => {
@@ -1351,9 +1349,13 @@ it("closes the Room once access to the canvas ends, whatever the last check said
   const { rerender } = receivedRoomCanvas("comment");
   const widget = await roomWidget();
   await within(widget).findByTestId("chats-lane-composer");
+  const asked = called("sharedRoom").length;
   rerender({ access: "comment", ended: true });
   await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
   expect(widget.querySelector("[data-shared-room]")).toBeNull();
+  // An ended canvas asks the server nothing about its Room.
+  await act(async () => undefined);
+  expect(called("sharedRoom")).toHaveLength(asked);
 });
 
 it("shows no Room while the server can't be reached to check it, and checks again on Try again", async () => {

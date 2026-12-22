@@ -148,6 +148,8 @@ pub enum RelayOperation {
         channel_wire_id: String,
         /// Set this view's unsent posts aside instead of sending them.
         withhold: bool,
+        /// Posts, by message id, whose standing the outcome reports.
+        posts: Vec<String>,
     },
     PullShareView {
         workspace_id: String,
@@ -2206,6 +2208,7 @@ fn run_relay_operation(
             share_id,
             channel_wire_id,
             withhold,
+            posts,
         } => client
             .push_shared_channel(
                 store,
@@ -2213,6 +2216,7 @@ fn run_relay_operation(
                 &share_id,
                 &channel_wire_id,
                 withhold,
+                &posts,
                 &NoFaults,
             )
             .map(RelayOperationOutcome::SharedChannelPushed)
@@ -2975,6 +2979,7 @@ mod hosted_refusal_tests {
                 share_id: "share".into(),
                 channel_wire_id: "wire".into(),
                 withhold: false,
+                posts: Vec::new(),
             },
             RelayOperation::PushShareViewGroups {
                 workspace_id: ws(),

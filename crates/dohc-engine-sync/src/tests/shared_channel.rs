@@ -1,4 +1,5 @@
 use super::*;
+use crate::SharedPostState;
 
 #[test]
 fn share_view_and_shared_channel_fail_closed_outside_boundary() {
@@ -192,7 +193,15 @@ fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     assert_eq!(
         client
-            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
+            .push_shared_channel(
+                &mut engine,
+                "ws",
+                "share",
+                "channel-wire",
+                false,
+                &[],
+                &NoFaults
+            )
             .expect("first shared push")
             .pushed,
         1
@@ -225,7 +234,15 @@ fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     );
     assert_eq!(
         client
-            .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
+            .push_shared_channel(
+                &mut engine,
+                "ws",
+                "share",
+                "channel-wire",
+                false,
+                &[],
+                &NoFaults
+            )
             .expect("incremental shared push")
             .pushed,
         1
@@ -1468,7 +1485,7 @@ fn a_shared_channel_with_nothing_to_send_pushes_nothing() {
     let (_scratch, _path, mut engine) = open_store();
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     let push = |engine: &mut EngineStore| {
-        client.push_shared_channel(engine, "ws", "share", "channel-wire", false, &NoFaults)
+        client.push_shared_channel(engine, "ws", "share", "channel-wire", false, &[], &NoFaults)
     };
     let outcome = push(&mut engine).expect("a home that never synced has nothing to send");
     assert_eq!((outcome.pushed, outcome.set_aside), (0, 0));
@@ -1504,10 +1521,18 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
     post(&mut engine, 1_001);
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
     let withheld = client
-        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", true, &NoFaults)
+        .push_shared_channel(
+            &mut engine,
+            "ws",
+            "share",
+            "channel-wire",
+            true,
+            &names(&["m-1001"]),
+            &NoFaults,
+        )
         .expect("withhold the waiting post");
     assert_eq!((withheld.pushed, withheld.set_aside), (0, 1));
-    assert_eq!(withheld.set_aside_message_ids, ["m-1001"]);
+    assert_eq!(states(&withheld), [("m-1001", SharedPostState::Withheld)]);
     let reasons: Vec<String> = engine
         .read_with(|conn| {
             let mut statement = conn.prepare(
@@ -1523,10 +1548,24 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
     // The Room takes this view's posts again: only a post written after goes.
     post(&mut engine, 1_002);
     let pushed = client
-        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
+        .push_shared_channel(
+            &mut engine,
+            "ws",
+            "share",
+            "channel-wire",
+            false,
+            &names(&["m-1001", "m-1002"]),
+            &NoFaults,
+        )
         .expect("push after the Room takes posts again");
     assert_eq!((pushed.pushed, pushed.set_aside), (1, 0));
-    assert!(pushed.set_aside_message_ids.is_empty());
+    assert_eq!(
+        states(&pushed),
+        [
+            ("m-1001", SharedPostState::Withheld),
+            ("m-1002", SharedPostState::Sent)
+        ]
+    );
     let pushes = client
         .transport()
         .shared_pushes
@@ -1571,10 +1610,24 @@ fn a_room_push_names_each_message_the_relay_refused() {
     relay.refused_threads.insert("t-refused".to_owned());
     let client = RelaySyncClient::new(relay);
     let outcome = client
-        .push_shared_channel(&mut engine, "ws", "share", "channel-wire", false, &NoFaults)
+        .push_shared_channel(
+            &mut engine,
+            "ws",
+            "share",
+            "channel-wire",
+            false,
+            &names(&["m-sent", "m-refused", "m-reacted"]),
+            &NoFaults,
+        )
         .expect("push past the refused post");
     assert_eq!((outcome.pushed, outcome.set_aside), (1, 2));
-    assert_eq!(outcome.set_aside_message_ids, ["m-refused"]);
+    assert_eq!(
+        states(&outcome),
+        [
+            ("m-sent", SharedPostState::Sent),
+            ("m-refused", SharedPostState::Refused)
+        ]
+    );
 }
 
 fn seed_room(engine: &mut EngineStore, threads: &[&str]) {
@@ -1606,4 +1659,211 @@ fn seed_room(engine: &mut EngineStore, threads: &[&str]) {
             Ok::<_, SyncError>(())
         })
         .expect("shared channel fixture");
+}
+
+fn room_op(engine: &mut EngineStore, op_kind: &str, payload: serde_json::Value, at: i64) {
+    journal_local_replication_op(
+        engine, "ws", "local", "epoch-1", "stream-1", op_kind, &payload, at, &NoFaults,
+    )
+    .expect("journal a Room op");
+}
+
+fn room_post(engine: &mut EngineStore, thread: &str, message: &str, at: i64) {
+    room_op(
+        engine,
+        "chat.message.append",
+        json!({"threadId": thread, "messageId": message}),
+        at,
+    );
+}
+
+fn push_room(
+    engine: &mut EngineStore,
+    client: &RelaySyncClient<PagedShareRelay>,
+    withhold: bool,
+) -> Result<SharedChannelPushOutcome, RelayError> {
+    push_room_naming(engine, client, withhold, &[])
+}
+
+fn push_room_naming(
+    engine: &mut EngineStore,
+    client: &RelaySyncClient<PagedShareRelay>,
+    withhold: bool,
+    posts: &[&str],
+) -> Result<SharedChannelPushOutcome, RelayError> {
+    client.push_shared_channel(
+        engine,
+        "ws",
+        "share",
+        "channel-wire",
+        withhold,
+        &names(posts),
+        &NoFaults,
+    )
+}
+
+fn names(posts: &[&str]) -> Vec<String> {
+    posts.iter().map(|post| (*post).to_owned()).collect()
+}
+
+fn states(outcome: &SharedChannelPushOutcome) -> Vec<(&str, SharedPostState)> {
+    outcome
+        .posts
+        .iter()
+        .map(|post| (post.message_id.as_str(), post.state))
+        .collect()
+}
+
+/// The relay takes a Room post and its answer is lost. The Room then goes
+/// read-only for this person, and a send withholds.
+fn room_post_taken_unanswered_then_withheld() -> (
+    ScratchDir,
+    EngineStore,
+    RelaySyncClient<PagedShareRelay>,
+    SharedChannelPushOutcome,
+) {
+    let (scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread"]);
+    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
+    room_post(&mut engine, "thread", "m-taken", 1_001);
+    client
+        .transport()
+        .lose_next_answer
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        push_room(&mut engine, &client, false).map(|outcome| outcome.pushed),
+        Err(RelayError::Partitioned)
+    );
+    assert_eq!(held_messages(&client), [(0, "m-taken".to_owned())]);
+    let withheld = push_room_naming(&mut engine, &client, true, &["m-taken"]).expect("withhold");
+    (scratch, engine, client, withheld)
+}
+
+#[test]
+fn a_room_post_the_relay_took_unanswered_is_never_set_aside() {
+    let (_scratch, engine, _client, withheld) = room_post_taken_unanswered_then_withheld();
+    assert_eq!(
+        (states(&withheld), set_aside_messages(&engine)),
+        (
+            vec![("m-taken", SharedPostState::Unanswered)],
+            Vec::<String>::new()
+        ),
+        "the owner may already have m-taken"
+    );
+}
+
+#[test]
+fn a_room_post_after_one_the_relay_took_unanswered_still_reaches_the_owner() {
+    let (_scratch, mut engine, client, _withheld) = room_post_taken_unanswered_then_withheld();
+    room_post(&mut engine, "thread", "m-after", 1_002);
+    push_room(&mut engine, &client, false).expect("the push back at Comment");
+    room_post(&mut engine, "thread", "m-later", 1_003);
+    push_room(&mut engine, &client, false).expect("the next push");
+    assert_eq!(
+        held_messages(&client),
+        [
+            (0, "m-taken".to_owned()),
+            (1, "m-after".to_owned()),
+            (2, "m-later".to_owned())
+        ],
+        "each post reaches the owner once"
+    );
+}
+
+/// A Room post sent without an answer that the relay refuses when it goes
+/// again is named as refused.
+#[test]
+fn a_refused_resend_of_an_unanswered_room_post_names_it() {
+    let mut relay = PagedShareRelay::new([], []);
+    relay.refused_threads.insert("t-refused".to_owned());
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread", "t-refused"]);
+    let client = RelaySyncClient::new(relay);
+    room_post(&mut engine, "t-refused", "m-refused", 1_001);
+    fail_next_push(&client, RelayError::Partitioned);
+    assert!(push_room(&mut engine, &client, false).is_err());
+    room_post(&mut engine, "thread", "m-next", 1_002);
+    let next = push_room_naming(&mut engine, &client, false, &["m-refused", "m-next"])
+        .expect("the resend and the next post");
+    assert_eq!((next.pushed, next.set_aside), (1, 1));
+    assert_eq!(
+        states(&next),
+        [
+            ("m-refused", SharedPostState::Refused),
+            ("m-next", SharedPostState::Sent)
+        ]
+    );
+    assert_eq!(held_messages(&client), [(0, "m-next".to_owned())]);
+}
+
+/// The first post in an empty Room starts its thread. Withheld, it never
+/// reaches the owner, but the thread does once the Room takes posts again,
+/// so a later post in it is not refused.
+#[test]
+fn a_post_after_a_withheld_first_post_still_reaches_the_owner() {
+    let mut relay = PagedShareRelay::new([], []);
+    relay.threads_required = true;
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread"]);
+    let client = RelaySyncClient::new(relay);
+    room_op(
+        &mut engine,
+        "chat.thread.create",
+        json!({"threadId": "thread", "channelWireId": "channel-wire", "title": ""}),
+        1_000,
+    );
+    room_post(&mut engine, "thread", "m-withheld", 1_000);
+    push_room(&mut engine, &client, true).expect("withhold the first post");
+    room_post(&mut engine, "thread", "m-next", 1_001);
+    let next = push_room(&mut engine, &client, false).expect("the next post");
+    assert_eq!((next.pushed, next.set_aside), (2, 0));
+    let held: Vec<(String, String)> = client
+        .transport()
+        .share_log("share", "local")
+        .into_iter()
+        .map(|op| {
+            (
+                op.op_kind,
+                op.payload["messageId"]
+                    .as_str()
+                    .or(op.payload["threadId"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("chat.thread.create".to_owned(), "thread".to_owned()),
+            ("chat.message.append".to_owned(), "m-next".to_owned()),
+        ]
+    );
+}
+
+/// A withheld top-level post is its thread's create, the post and any
+/// reaction on it. Notices tells of all of it once.
+#[test]
+fn a_withheld_post_makes_one_notice() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread"]);
+    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
+    room_op(
+        &mut engine,
+        "chat.thread.create",
+        json!({"threadId": "thread", "channelWireId": "channel-wire", "title": ""}),
+        1_000,
+    );
+    room_post(&mut engine, "thread", "m-withheld", 1_000);
+    room_op(
+        &mut engine,
+        "chat.reaction.set",
+        json!({"threadId": "thread", "messageId": "m-withheld", "emoji": "👍"}),
+        1_001,
+    );
+    let withheld = push_room(&mut engine, &client, true).expect("withhold");
+    assert_eq!(withheld.set_aside, 2);
+    let notices = crate::list_refusal_notices(&engine, "ws").expect("notices");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].refusal_coordinates.len(), 2);
 }

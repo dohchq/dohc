@@ -1,10 +1,10 @@
-//! A received canvas's Comments pushed through the runtime's deferred
-//! transport, which answers each send on the request's next run.
+//! A received canvas's Comments and Room posts pushed through the runtime's
+//! deferred transport, which answers each send on the request's next run.
 
 use super::*;
 use dohc_engine_sync::{
-    SHARE_CHAT_REFUSED, SHARE_COMMENT_LEVEL_LOWERED, ShareAccess, ShareGrant,
-    ShareReplicationEnvelope, ShareScope, journal_local_replication_op,
+    SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD, SHARE_COMMENT_LEVEL_LOWERED, ShareAccess, ShareGrant,
+    ShareReplicationEnvelope, ShareScope, SharedPostState, journal_local_replication_op,
 };
 use serde_json::json;
 
@@ -584,4 +584,174 @@ fn a_comment_set_aside_while_an_earlier_answer_waits_is_never_sent() {
     assert!(!recorded_unanswered(&store));
     assert_eq!(relay.held(), vec![(0, "c1".to_owned())]);
     assert_eq!(not_sent(&store), vec![(2, "c2".to_owned())]);
+}
+
+/// A received canvas's Room with two threads, one the relay refuses posts in.
+fn room() -> (dohc_engine_testkit::ScratchDir, EngineStore) {
+    let (scratch, mut store) = received_canvas();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(
+                "INSERT INTO chat_channels \
+                 (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
+                 VALUES ('ws','room','Room','room','channel',1,1); \
+                 INSERT INTO chat_channel_wire_ids (workspace_id,wire_id,channel_id) \
+                 VALUES ('ws','room-wire','room'); \
+                 INSERT INTO chat_threads \
+                 (workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id) \
+                 VALUES ('ws','t-room','',1,1,'room'),('ws','t-refused','',1,1,'room');",
+            )
+            .map_err(dohc_engine_storage::StorageError::corrupt_public)
+        })
+        .expect("Room fixture");
+    (scratch, store)
+}
+
+fn push_room(withhold: bool, posts: &[&str]) -> RelayOperation {
+    RelayOperation::PushSharedChannel {
+        workspace_id: "ws".to_owned(),
+        share_id: SHARE.to_owned(),
+        channel_wire_id: "room-wire".to_owned(),
+        withhold,
+        posts: posts.iter().map(|post| (*post).to_owned()).collect(),
+    }
+}
+
+fn post_states(outcome: &SharedChannelPushOutcome) -> Vec<(&str, SharedPostState)> {
+    outcome
+        .posts
+        .iter()
+        .map(|post| (post.message_id.as_str(), post.state))
+        .collect()
+}
+
+/// A Room post whose answer is lost may be with the owner already, so a
+/// withhold leaves it waiting, and it goes once when the Room takes posts.
+#[test]
+fn a_room_post_whose_answer_is_lost_is_never_withheld_and_reaches_the_owner_once() {
+    let (_scratch, mut store) = room();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-room", "r1", 2_000);
+
+    let lost = run_request(&mut store, push_room(false, &[]), &mut relay, |_| {
+        Some(Ok(()))
+    });
+    assert!(
+        matches!(lost, Err(RuntimeError::Relay(RelayError::Partitioned))),
+        "{lost:?}"
+    );
+    assert!(recorded_unanswered(&store));
+
+    let withheld = pushed(run_request(
+        &mut store,
+        push_room(true, &["r1"]),
+        &mut relay,
+        |_| panic!("a withhold sends nothing"),
+    ));
+    assert_eq!(withheld.set_aside, 0);
+    assert_eq!(
+        post_states(&withheld),
+        [("r1", SharedPostState::Unanswered)]
+    );
+    assert_eq!(refusals(&store, SHARE_CHAT_WITHHELD), Vec::new());
+
+    comment_on(&mut store, "t-room", "r2", 3_000);
+    let again = pushed(run_request(
+        &mut store,
+        push_room(false, &["r1", "r2"]),
+        &mut relay,
+        |_| None,
+    ));
+    assert_eq!(
+        post_states(&again),
+        [("r1", SharedPostState::Sent), ("r2", SharedPostState::Sent)]
+    );
+    assert!(!recorded_unanswered(&store));
+    assert_eq!(
+        relay.held(),
+        vec![(0, "r1".to_owned()), (1, "r2".to_owned())]
+    );
+}
+
+/// A request's runs each start again from what this device keeps. What the
+/// relay did with each post in an earlier run still reaches the answer, as
+/// does a post saved while the first send was out.
+#[test]
+fn a_room_push_reports_each_post_across_its_runs() {
+    let (_scratch, mut store) = room();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-refused", "r1", 2_000);
+    comment_on(&mut store, "t-room", "r2", 2_100);
+
+    let outcome = pushed(run_request_between(
+        &mut store,
+        push_room(false, &["r1", "r2", "r3"]),
+        &mut relay,
+        |push| {
+            push.ops
+                .iter()
+                .any(|op| op.payload["threadId"] == "t-refused")
+                .then_some(Err(RelayError::ShareOperationRejected))
+        },
+        |store, sends| {
+            if sends == 1 {
+                comment_on(store, "t-room", "r3", 2_200);
+            }
+        },
+    ));
+
+    assert_eq!(
+        post_states(&outcome),
+        [
+            ("r1", SharedPostState::Refused),
+            ("r2", SharedPostState::Sent),
+            ("r3", SharedPostState::Sent)
+        ]
+    );
+    assert_eq!(outcome.pushed, 2);
+    assert_eq!(refused(&store), vec![(1, "r1".to_owned())]);
+    assert_eq!(
+        relay.held(),
+        vec![(0, "r2".to_owned()), (1, "r3".to_owned())]
+    );
+}
+
+/// A send that fails after an earlier post was refused loses nothing: the
+/// next push still says the refused post was refused.
+#[test]
+fn a_room_post_refused_before_a_failed_send_is_still_named() {
+    let (_scratch, mut store) = room();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-refused", "r1", 2_000);
+    comment_on(&mut store, "t-room", "r2", 2_100);
+
+    let failed = run_request(
+        &mut store,
+        push_room(false, &["r1", "r2"]),
+        &mut relay,
+        |push| match push.ops.as_slice() {
+            [_, _] => Some(Err(RelayError::ShareOperationRejected)),
+            [only] if only.payload["messageId"] == "r1" => {
+                Some(Err(RelayError::ShareOperationRejected))
+            }
+            _ => Some(Err(RelayError::Unauthorized)),
+        },
+    );
+    assert!(
+        matches!(failed, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+        "{failed:?}"
+    );
+    let next = pushed(run_request(
+        &mut store,
+        push_room(false, &["r1", "r2"]),
+        &mut relay,
+        |_| None,
+    ));
+    assert_eq!(
+        post_states(&next),
+        [
+            ("r1", SharedPostState::Refused),
+            ("r2", SharedPostState::Sent)
+        ]
+    );
 }

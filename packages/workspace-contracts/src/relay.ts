@@ -250,10 +250,16 @@ export interface PullSharedChannelResult {
   nextCursor: number;
 }
 
+// Where a post a push named stands once it returns: the relay took it, may
+// hold it after an answer that never came, or it was withheld, refused or is
+// still to send.
+export const SHARED_POST_STATES = ["sent", "unanswered", "withheld", "refused", "unsent"] as const;
+export type SharedPostState = (typeof SHARED_POST_STATES)[number];
+
 export interface PushSharedChannelResult {
   pushed: number;
-  // The chat messages among the posts the engine set aside instead of sending.
-  setAsideMessageIds?: string[];
+  // Each post the push was asked about that the engine has, and where it stands.
+  posts?: { messageId: string; state: SharedPostState }[];
 }
 
 export class ShareUnavailableError extends Error {

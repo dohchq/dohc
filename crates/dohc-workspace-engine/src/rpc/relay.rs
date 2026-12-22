@@ -248,7 +248,14 @@ struct SharedChannelPushParams {
     // Set this view's unsent posts aside instead of sending them.
     #[serde(default)]
     withhold: bool,
+    // Posts, by message id, whose standing the answer reports.
+    #[serde(default)]
+    posts: Vec<String>,
 }
+
+/// The most posts one channel push reports on. A Room view holds far fewer
+/// unsent at once.
+const MAX_SHARED_CHANNEL_PUSH_POSTS: usize = 1_000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -870,7 +877,16 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
             json!({
                 "pushed": outcome.pushed,
                 "setAside": outcome.set_aside,
-                "setAsideMessageIds": outcome.set_aside_message_ids,
+                "posts": outcome.posts.iter().map(|post| json!({
+                    "messageId": post.message_id,
+                    "state": match post.state {
+                        dohc_engine_sync::SharedPostState::Sent => "sent",
+                        dohc_engine_sync::SharedPostState::Unanswered => "unanswered",
+                        dohc_engine_sync::SharedPostState::Withheld => "withheld",
+                        dohc_engine_sync::SharedPostState::Refused => "refused",
+                        dohc_engine_sync::SharedPostState::Unsent => "unsent",
+                    },
+                })).collect::<Vec<_>>(),
             })
         }
         RelayOperationOutcome::ShareViewIdentity(record) => json!({
@@ -2463,6 +2479,15 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: SharedChannelPushParams = parse(params)?;
+        if params.posts.len() > MAX_SHARED_CHANNEL_PUSH_POSTS {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "share.channel.push reports on at most {MAX_SHARED_CHANNEL_PUSH_POSTS} posts; this asked about {}.",
+                    params.posts.len()
+                ),
+            ));
+        }
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2474,6 +2499,7 @@ impl EngineService {
                     share_id: params.share_id,
                     channel_wire_id: params.channel_wire_id,
                     withhold: params.withhold,
+                    posts: params.posts,
                 },
                 "share.channel.push",
             )

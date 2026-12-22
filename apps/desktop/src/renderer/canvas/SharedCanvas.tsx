@@ -68,7 +68,7 @@ const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Tabl
 // Widgets a shared canvas doesn't open. A web page would load in this
 // person's signed-in browser.
 const LATER: Record<"room" | "browser", string> = {
-  room: "This Room isn't open to you right now.",
+  room: "This Room isn't open to you now.",
   browser: "Web pages don't open in shared canvases.",
 };
 
@@ -135,7 +135,8 @@ export function SharedCanvas(props: Props) {
       return next;
     });
   }, []);
-  // The canvas's Room, under its own chat grant, asked again on each refresh.
+  // The canvas's Room, under its own chat grant, asked again on each refresh
+  // until access to the canvas ends.
   const hasRoom = placements.some(({ source }) => source?.kind === "room");
   const room = useWorkspaceQuery(session, {
     key: "shared-room",
@@ -144,7 +145,7 @@ export function SharedCanvas(props: Props) {
   });
   const askRoom = room.retry;
   useEffect(() => {
-    if (hasRoom) void askRoom();
+    if (hasRoom && !accessEnded) void askRoom();
   }, [askRoom, hasRoom, listRevision, accessEnded]);
   // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
   const [failure, setFailure] = useState<unknown>(null);

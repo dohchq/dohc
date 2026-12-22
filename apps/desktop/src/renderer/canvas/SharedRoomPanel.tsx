@@ -12,7 +12,7 @@ import { roomDraft } from "./CanvasRoom";
 export type { SharedRoom };
 
 const READ_ONLY = "You can read this Room. Posting needs Comment or Edit on the canvas.";
-const WITHHELD = "Not sent. This Room became read-only for you before it was sent.";
+const WITHHELD = "Not sent. The Room wasn't taking your posts when dohc tried to send it.";
 const REFUSED = "Not sent. The server didn't accept it.";
 const NO_CANDIDATES: never[] = [];
 const scopeOf = (viewWorkspaceId: string, room: SharedRoom) =>
@@ -24,6 +24,8 @@ const line = (testId: string, words: string) => (
 );
 // A draft that can't be saved on this device still holds while the Room is open.
 const keepQuiet = () => undefined;
+// The composer's text while it takes no post, which no one edits.
+const IDLE = createTextDraft("");
 
 /** The unsent post in a received Room, kept on this device. None at View. */
 export function useSharedRoomDraft(viewWorkspaceId: string, room: SharedRoom): TextDraft | null {
@@ -45,7 +47,8 @@ export function SharedRoomPanel(props: {
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
 }) {
   const { viewWorkspaceId, room, unchecked, onError } = props;
-  const channel = useWorkspaceQuery(useWorkspaceSession(), {
+  const session = useWorkspaceSession();
+  const channel = useWorkspaceQuery(session, {
     key: `shared-room:${room.roomShareId}:${room.channelWireId}`,
     load: async () =>
       (
@@ -58,7 +61,6 @@ export function SharedRoomPanel(props: {
   useEffect(() => void readAgain.current?.(), [room]);
   const scope = scopeOf(viewWorkspaceId, room);
   const draft = useSharedRoomDraft(viewWorkspaceId, room);
-  const [idle] = useState(() => createTextDraft(""));
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const replyDraft = useCallback(
     (id: string) => roomDraft(`${scope}:reply:${id}`, keepQuiet),
@@ -66,7 +68,6 @@ export function SharedRoomPanel(props: {
   );
   const [sending, setSending] = useState(false);
   // A send answers only the panel that asked, while it still shows this view.
-  const session = useWorkspaceSession();
   const shown = useRef<object | null>(null);
   useEffect(() => {
     shown.current = session;
@@ -130,7 +131,7 @@ export function SharedRoomPanel(props: {
         channel={channel.value}
         revision={0}
         mentionCandidates={NO_CANDIDATES}
-        draft={{ text: draft ?? idle, poll, onPollChange: setPoll }}
+        draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         room={{

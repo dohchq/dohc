@@ -2353,14 +2353,18 @@ fn a_pulled_message_naming_agents_to_wake_starts_no_run() {
             "wakeAgentIds": ["default"]
         }),
     );
-    let _ = apply_chat_envelope(&mut engine, &op, &NoFaults);
-    let runs: i64 = engine
+    apply_chat_envelope(&mut engine, &op, &NoFaults).expect("the pulled message applies");
+    let (messages, runs): (i64, i64) = engine
         .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM chat_dispatch_ledger", [], |row| {
-                row.get(0)
-            })
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM chat_messages WHERE message_id='wake-me'), \
+                 (SELECT COUNT(*) FROM chat_dispatch_ledger)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .map_err(dohc_engine_storage::StorageError::corrupt_public)
         })
-        .expect("dispatch ledger count");
+        .expect("message and dispatch ledger counts");
+    assert_eq!(messages, 1, "the pulled message is kept");
     assert_eq!(runs, 0, "a pulled message must not start an agent run");
 }

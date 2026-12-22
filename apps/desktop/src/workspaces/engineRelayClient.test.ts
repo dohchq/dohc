@@ -302,31 +302,64 @@ describe("EngineRelayClient", () => {
     await sessions.closeAll();
   });
 
-  it("says which of a Room's messages a push set aside instead of sending", async () => {
+  it("asks the engine to withhold a Room's posts and to say where each named post stands", async () => {
     const daemon = new MockDaemon((request) =>
       request.method === "share.channel.push"
-        ? { pushed: 1, setAside: 2, setAsideMessageIds: ["m2"] }
+        ? {
+            pushed: 1,
+            setAside: 1,
+            posts: [
+              { messageId: "m1", state: "sent" },
+              { messageId: "m2", state: "withheld" },
+            ],
+          }
         : undefined,
     );
     const { sessions, client } = await harness(daemon);
     await expect(
-      client.pushSharedChannel({ shareId: "room-share", channelWireId: "room-wire" }),
-    ).resolves.toEqual({ pushed: 1, setAsideMessageIds: ["m2"] });
+      client.pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        withhold: true,
+        posts: ["m1", "m2"],
+      }),
+    ).resolves.toEqual({
+      pushed: 1,
+      posts: [
+        { messageId: "m1", state: "sent" },
+        { messageId: "m2", state: "withheld" },
+      ],
+    });
+    const sent = daemon.requests.find((request) => request.method === "share.channel.push")!;
+    expect(sent.params).toEqual({
+      workspaceId: "workspace-a",
+      shareId: "room-share",
+      channelWireId: "room-wire",
+      withhold: true,
+      posts: ["m1", "m2"],
+    });
     await sessions.closeAll();
   });
 
-  it.each([{ ids: "m2" }, { ids: [""] }, { ids: [7] }])(
-    "refuses a push answer whose set-aside messages aren't message ids: $ids",
-    async ({ ids }) => {
+  it.each([
+    { posts: "m2" },
+    { posts: [{ messageId: "", state: "sent" }] },
+    { posts: [{ messageId: 7, state: "sent" }] },
+    { posts: [{ messageId: "m2", state: "lost" }] },
+  ])(
+    "refuses a push answer whose posts aren't message ids and states: $posts",
+    async ({ posts }) => {
       const daemon = new MockDaemon((request) =>
-        request.method === "share.channel.push"
-          ? { pushed: 0, setAside: 1, setAsideMessageIds: ids }
-          : undefined,
+        request.method === "share.channel.push" ? { pushed: 0, setAside: 1, posts } : undefined,
       );
       const { sessions, client } = await harness(daemon);
       await expect(
-        client.pushSharedChannel({ shareId: "room-share", channelWireId: "room-wire" }),
-      ).rejects.toThrow("must be message ids");
+        client.pushSharedChannel({
+          shareId: "room-share",
+          channelWireId: "room-wire",
+          posts: ["m2"],
+        }),
+      ).rejects.toThrow("must name each post and where it stands");
       await sessions.closeAll();
     },
   );

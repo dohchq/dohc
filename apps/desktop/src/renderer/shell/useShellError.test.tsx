@@ -35,7 +35,7 @@ describe("sync refusals", () => {
     const notice = {
       noticeId: "withheld",
       title: "Your Room message was not sent",
-      body: "The Room was read-only for you when dohc tried to send it.",
+      body: "The Room wasn't taking your posts when dohc tried to send it.",
       detail: SHARE_CHAT_WITHHELD,
       createdAtMs: Date.now(),
       readAtMs: null,

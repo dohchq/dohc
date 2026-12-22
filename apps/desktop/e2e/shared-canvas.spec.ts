@@ -58,10 +58,9 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       const plan = canvasWidget(page, "Plan");
       await expect(plan).toContainText("Bring the float to the fair.", { timeout: 60_000 });
       // Shared as a folder alone, the canvas comes without its Room's chat grant.
-      await expect(canvasWidget(page, "Room")).toContainText(
-        "This Room isn't open to you right now.",
-        { timeout: 60_000 },
-      );
+      await expect(canvasWidget(page, "Room")).toContainText("This Room isn't open to you now.", {
+        timeout: 60_000,
+      });
       await expect(canvasWidget(page, "Room").getByTestId("chats-lane-composer")).toHaveCount(0);
       // The granted list shows its records, and the recipient changes one. The
       // owner's Collection has the change.

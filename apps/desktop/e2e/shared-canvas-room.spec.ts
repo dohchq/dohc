@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,16 +22,62 @@ const OWNER = "e2e-room-owner";
 const RECIPIENT = "e2e-room-recipient";
 const WS = "shared-room-owner";
 
-// Two desktops over one relay. The owner shares a canvas at Comment, and its
-// Room comes with it: the recipient reads what was said before, posts, and
-// reads the owner's reply. At View the Room stays readable and takes no post.
-test("@canvas-cutover-shares a received canvas's Room is read at View and posted to at Comment and Edit", async () => {
-  test.setTimeout(300_000);
+// Posts through the composer's visible send button, then waits for the posted
+// row: text still in the composer would match a wait on the Room's text.
+async function post(where: Locator, text: string) {
+  await where.getByTestId("chats-lane-composer").fill(text);
+  await where
+    .getByRole("button", { name: /^Send (message|reply)$/ })
+    .filter({ visible: true })
+    .click();
+  await expect(where.getByTestId("chats-lane-message").filter({ hasText: text })).toBeVisible({
+    timeout: 30_000,
+  });
+}
+
+const room = (on: Page) => canvasWidget(on, "Room");
+
+// From the next post on, the post's two checks of the Room pass and the send's
+// own check can't reach the relay.
+async function failRoomSend(app: LaunchedDesktopApp, canvasShareId: string) {
+  await app.app.evaluate((_electron, canvasShareId) => {
+    const real = globalThis.fetch;
+    let roomChecks = 0;
+    Object.assign(globalThis, { restoreRoomFetch: () => (globalThis.fetch = real) });
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
+      if (share && share !== canvasShareId && ++roomChecks > 2) throw new TypeError("fetch failed");
+      return await real(input, init);
+    }) as typeof fetch;
+  }, canvasShareId);
+}
+
+async function restoreRoomSend(app: LaunchedDesktopApp) {
+  await app.app.evaluate(() =>
+    (globalThis as unknown as { restoreRoomFetch(): void }).restoreRoomFetch(),
+  );
+}
+
+type Desktops = {
+  ownerRoom: Locator;
+  shareTab: Locator;
+  shared: { shareId: string; grantId: string };
+  recipient: LaunchedDesktopApp;
+  recipientTemp: Awaited<ReturnType<typeof createTempWorkspace>>;
+  // Opens the canvas's Share sheet and sets the recipient's level there.
+  setLevel(access: "view" | "comment" | "edit", words: string): Promise<void>;
+};
+
+// Two desktops over one relay. The owner makes a canvas, says `kickoff` in its
+// Room when given, and shares it at Comment. The recipient opens the share
+// from an empty home.
+async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) => Promise<void>) {
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
-  let recipient: LaunchedDesktopApp | null = null;
+  const desktops: Partial<Desktops> = { recipientTemp };
   try {
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
@@ -68,9 +114,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     const title = await createCanvas(desk);
     const folder = `canvas-${await desk.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
     const ownerRoom = desk.locator("[data-current-canvas] [data-canvas-room]");
-    await ownerRoom.getByTestId("chats-lane-composer").fill("Kickoff: bring the float.");
-    await ownerRoom.getByTestId("chats-lane-composer").press("Enter");
-    await expect(ownerRoom).toContainText("Kickoff: bring the float.");
+    if (kickoff) await post(ownerRoom, kickoff);
 
     // A second canvas brings the tab strip, where the first one's Share sheet opens.
     await createCanvas(desk);
@@ -105,15 +149,24 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
         shareCode: details.status === "active" ? details.shareCode : "",
       };
     }, folder);
-    const setLevel = async (access: "view" | "edit", words: string) => {
-      await level.click();
-      await desk.getByTestId(`share-person-access-${shared.grantId}-${access}`).click();
-      await expect(level).toContainText(words, { timeout: 30_000 });
-    };
+    await sheet.getByRole("button", { name: "Close" }).click();
+    Object.assign(desktops, {
+      ownerRoom,
+      shareTab,
+      shared,
+      async setLevel(access: "view" | "comment" | "edit", words: string) {
+        await shareTab.click({ button: "right" });
+        await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
+        await level.click();
+        await desk.getByTestId(`share-person-access-${shared.grantId}-${access}`).click();
+        await expect(level).toContainText(words, { timeout: 30_000 });
+        await sheet.getByRole("button", { name: "Close" }).click();
+        await shareTab.click();
+      },
+    });
 
-    // From an empty home: the Room shows what was said before, and takes a post.
-    recipient = await launchDesktopApp({ workspace: recipientTemp });
-    let page = recipient.page;
+    desktops.recipient = await launchDesktopApp({ workspace: recipientTemp });
+    const page = desktops.recipient.page;
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(shared.shareCode);
     await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
@@ -121,15 +174,28 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
       timeout: 60_000,
     });
-    const room = (on: Page) => canvasWidget(on, "Room");
+    await run(desktops as Desktops);
+  } finally {
+    await relay?.stop();
+    await cleanupDesktopWorkspace(desktops.recipient ?? null, recipientTemp);
+    await cleanupDesktopWorkspace(owner, ownerTemp);
+  }
+}
+
+// The Room comes with the canvas: the recipient reads what was said before,
+// posts, and reads the owner's reply. At View it stays readable and takes no post.
+test("@canvas-cutover-shares a received canvas's Room is read at View and posted to at Comment and Edit", async () => {
+  test.setTimeout(300_000);
+  await withSharedCanvasRoom("Kickoff: bring the float.", async (d) => {
+    const { ownerRoom, shareTab, shared, recipientTemp } = d;
+    let page = d.recipient.page;
+    // From an empty home: the Room shows what was said before, and takes a post.
     await expect(room(page)).toContainText("Kickoff: bring the float.", { timeout: 60_000 });
     // The owner has no profile name, so their post was written as "You". Here it's theirs.
     const kickoffAuthor = room(page).getByTestId("chats-lane-message-author").first();
     await expect(kickoffAuthor).toBeVisible();
     await expect(kickoffAuthor).not.toHaveText(/^You$/);
-    await room(page).getByTestId("chats-lane-composer").fill("Two more boxes are coming.");
-    await room(page).getByTestId("chats-lane-composer").press("Enter");
-    await expect(room(page)).toContainText("Two more boxes are coming.");
+    await post(room(page), "Two more boxes are coming.");
     // Once it's sent, it no longer says it's waiting.
     await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
       timeout: 30_000,
@@ -137,11 +203,9 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await shoot(page, "shared-room-comment-empty-home");
 
     // The owner sees the post in their own Room and replies.
-    await sheet.getByRole("button", { name: "Close" }).click();
     await shareTab.click();
     await expect(ownerRoom).toContainText("Two more boxes are coming.", { timeout: 60_000 });
-    await ownerRoom.getByTestId("chats-lane-composer").fill("Thanks, I'll make room.");
-    await ownerRoom.getByTestId("chats-lane-composer").press("Enter");
+    await post(ownerRoom, "Thanks, I'll make room.");
     await expect
       .poll(
         async () => {
@@ -153,21 +217,17 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
       .toContain("Thanks, I'll make room.");
 
     // At Edit, the received canvas reopens with its Room after a restart.
-    await shareTab.click({ button: "right" });
-    await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
-    await setLevel("edit", "Can edit");
-    await recipient.close();
-    recipient = await launchDesktopApp({ workspace: recipientTemp });
-    page = recipient.page;
+    await d.setLevel("edit", "Can edit");
+    await d.recipient.close();
+    d.recipient = await launchDesktopApp({ workspace: recipientTemp });
+    page = d.recipient.page;
     await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
       timeout: 60_000,
     });
     await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 60_000 });
     await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible();
     // A post at Edit reaches the owner's Room too.
-    await room(page).getByTestId("chats-lane-composer").fill("The till is set up.");
-    await room(page).getByTestId("chats-lane-composer").press("Enter");
-    await sheet.getByRole("button", { name: "Close" }).click();
+    await post(room(page), "The till is set up.");
     await expect(ownerRoom).toContainText("The till is set up.", { timeout: 60_000 });
     await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
       timeout: 30_000,
@@ -175,27 +235,12 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await shoot(page, "shared-room-edit-existing");
 
     // A post whose send can't check the Room waits for Try again. A Refresh never sends it.
-    await recipient.app.evaluate((_electron, canvasShareId) => {
-      const real = globalThis.fetch;
-      let roomChecks = 0;
-      Object.assign(globalThis, { restoreRoomFetch: () => (globalThis.fetch = real) });
-      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(input instanceof Request ? input.url : input);
-        const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
-        // The post's two checks pass. The send's own check can't reach the relay.
-        if (share && share !== canvasShareId && ++roomChecks > 2)
-          throw new TypeError("fetch failed");
-        return await real(input, init);
-      }) as typeof fetch;
-    }, shared.shareId);
-    await room(page).getByTestId("chats-lane-composer").fill("The banner is up.");
-    await room(page).getByTestId("chats-lane-composer").press("Enter");
+    await failRoomSend(d.recipient, shared.shareId);
+    await post(room(page), "The banner is up.");
     const notSent = room(page).getByTestId("shared-room-post-not-sent");
     await expect(notSent).toBeVisible({ timeout: 30_000 });
     await shoot(page, "shared-room-not-sent");
-    await recipient.app.evaluate(() =>
-      (globalThis as unknown as { restoreRoomFetch(): void }).restoreRoomFetch(),
-    );
+    await restoreRoomSend(d.recipient);
     const refresh = page.getByRole("button", { name: "Refresh" });
     await refresh.click();
     await expect(refresh).toBeEnabled({ timeout: 30_000 });
@@ -206,9 +251,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await expect(ownerRoom).toContainText("The banner is up.", { timeout: 60_000 });
 
     // At View the Room stays readable and takes no post.
-    await shareTab.click({ button: "right" });
-    await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
-    await setLevel("view", "Can view");
+    await d.setLevel("view", "Can view");
     await expect
       .poll(
         async () => {
@@ -222,11 +265,57 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await expect(room(page)).toContainText("Two more boxes are coming.");
     await expect(room(page).getByTestId("chats-lane-composer")).toHaveCount(0);
     await shoot(page, "shared-room-view-existing");
-  } finally {
-    await relay?.stop();
-    await cleanupDesktopWorkspace(recipient, recipientTemp);
-    await cleanupDesktopWorkspace(owner, ownerTemp);
-  }
+  });
+});
+
+// The recipient's first post in an empty Room is sent once the Room is at
+// View, so dohc sets it aside. Back at Comment, their next post reaches the
+// owner, and the one set aside never does.
+test("@canvas-cutover-shares a post after a first post set aside in an empty Room reaches the owner", async () => {
+  test.setTimeout(300_000);
+  await withSharedCanvasRoom(null, async (d) => {
+    const { ownerRoom, shared } = d;
+    const page = d.recipient.page;
+    await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible({ timeout: 60_000 });
+    await failRoomSend(d.recipient, shared.shareId);
+    await post(room(page), "First, from an empty Room.");
+    await expect(room(page).getByTestId("shared-room-post-not-sent")).toBeVisible({
+      timeout: 30_000,
+    });
+    await restoreRoomSend(d.recipient);
+
+    await d.setLevel("view", "Can view");
+    // Try again, before this window learns of View: the send checks the Room
+    // and sets the post aside for good.
+    await page.evaluate(async () => {
+      const api = (window as unknown as ApiWindow).dohcDesktop;
+      const registry = await api.getWorkspaceRegistry();
+      const workspaceId = registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
+      await api.sendSharedRoomPosts({ workspaceId });
+    });
+    await expect(room(page).getByTestId("shared-room-post-withheld")).toBeVisible({
+      timeout: 30_000,
+    });
+    await shoot(page, "shared-room-withheld");
+
+    await d.setLevel("comment", "Can comment");
+    await expect
+      .poll(
+        async () => {
+          await page.getByRole("button", { name: "Refresh" }).click();
+          return room(page).getByTestId("chats-lane-composer").count();
+        },
+        { timeout: 60_000, intervals: [2_000] },
+      )
+      .toBe(1);
+    await post(room(page), "Second, after the one set aside.");
+    await expect(ownerRoom).toContainText("Second, after the one set aside.", { timeout: 60_000 });
+    await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
+      timeout: 30_000,
+    });
+    await expect(room(page).getByTestId("shared-room-post-refused")).toHaveCount(0);
+    await expect(ownerRoom).not.toContainText("First, from an empty Room.");
+  });
 });
 
 async function shoot(page: Page, name: string) {

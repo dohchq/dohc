@@ -27,6 +27,7 @@ import {
   type SharingDeclined,
   type PullWorkspaceFromRelayResult,
   type PushSharedChannelResult,
+  SHARED_POST_STATES,
   type PushWorkspaceToRelayResult,
   type RecoverRelayOriginResult,
   type DirectWriteReport,
@@ -588,6 +589,8 @@ export interface EngineRelayWorkspaceClient {
     channelWireId: string;
     // Sets this view's unsent posts aside for good instead of sending them.
     withhold?: true;
+    // The posts to say where each stands once the push returns.
+    posts?: string[];
   }): Promise<PushSharedChannelResult>;
   // A joined workspace's own posts in its Groups and comments on its files,
   // with Comment or Edit somewhere.
@@ -1028,26 +1031,38 @@ export class EngineRelayClient {
           nextCursor,
         };
       },
-      pushSharedChannel: async ({ shareId, channelWireId, withhold }) => {
+      pushSharedChannel: async ({ shareId, channelWireId, withhold, posts }) => {
         const result = resultRecord(
           await request("share.channel.push", {
             workspaceId: workspace.workspaceId,
             shareId,
             channelWireId,
             ...(withhold ? { withhold } : {}),
+            ...(posts ? { posts } : {}),
           }),
           "share.channel.push",
         );
-        const setAside = result.setAsideMessageIds;
+        const states = result.posts;
         if (
-          setAside !== undefined &&
-          (!Array.isArray(setAside) || !setAside.every((id) => typeof id === "string" && id))
+          states !== undefined &&
+          (!Array.isArray(states) ||
+            !states.every(
+              (post) =>
+                typeof post === "object" &&
+                post !== null &&
+                !Array.isArray(post) &&
+                typeof post.messageId === "string" &&
+                post.messageId !== "" &&
+                (SHARED_POST_STATES as readonly unknown[]).includes(post.state),
+            ))
         ) {
-          throw new Error("Rust engine share.channel.push.setAsideMessageIds must be message ids.");
+          throw new Error(
+            "Rust engine share.channel.push.posts must name each post and where it stands.",
+          );
         }
         return {
           pushed: numberField(result, "pushed", "share.channel.push"),
-          ...(setAside ? { setAsideMessageIds: setAside as string[] } : {}),
+          ...(states ? { posts: states as NonNullable<PushSharedChannelResult["posts"]> } : {}),
         };
       },
       pushShareViewChat: async ({ shareId, grantedSelector, reach }) => {

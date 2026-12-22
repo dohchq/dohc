@@ -962,7 +962,7 @@ export function createNoticeStore(deps: {
           const body = commentLowered
             ? "The owner changed this share to View before your comment reached them. dohc kept it beside the file. Ask the owner for Comment access, then comment again."
             : roomWithheld
-              ? "The Room was read-only for you when dohc tried to send it. dohc kept it on this device and won't send it."
+              ? "The Room wasn't taking your posts when dohc tried to send it. dohc kept it on this device and won't send it."
               : chatRefused
                 ? "dohc set it aside and sent the messages after it. Send it again if you still need it."
                 : newerFormat

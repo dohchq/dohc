@@ -24,6 +24,7 @@ import { shareViewIsPresent } from "./shareViewMarker";
 import { logUnlessClosedCopy } from "./shareViewRebuild";
 import { recordedShareSelector } from "./shareViewRecords";
 import { grantOf, type LinkedRoom } from "./linkedRoom";
+import type { RoomSendOptions } from "./linkedRoomPosts";
 import { isCanvasFolder } from "../canvasFolder";
 import {
   joinedByAccount,
@@ -164,6 +165,7 @@ interface Admission {
 const SESSION_CHANGED = "Your server session changed. Try again.";
 const ROOM_READ_ONLY = "This Room is read-only for you now.";
 const ROOM_ENDED = "This Room isn't open to you now.";
+const ROOM_CHANGED = "This Room changed while you were posting. Try again.";
 // How long a Room post waits to learn whether the Room is shared before it wakes an agent.
 const ROOM_CHECK_BUDGET_MS = 15_000;
 
@@ -272,8 +274,11 @@ export function createChatWrites(dependencies: {
   ): Promise<unknown>;
   // Sends a joined workspace's own Group posts and file comments to the owner.
   pushShareViewChat(workspaceId: string): Promise<unknown>;
-  // Sends this person's posts in a received canvas's Room, after they post or react there.
-  sendRoomPosts?(workspaceId: string): Promise<unknown>;
+  // Sends this person's posts in a received canvas's Room, after they post or
+  // react there. With `unlessPostsWait` it sends nothing while an older post
+  // waits to send. With `setAsideOnly` it sends nothing, and sets the posts
+  // aside for good unless the Room takes them.
+  sendRoomPosts?(workspaceId: string, options?: RoomSendOptions): Promise<unknown>;
   scanChatDispatch(workspaceId: string): Promise<unknown>;
   // Runs a write of several rows where no dispatch scan of the workspace
   // reads it half done.
@@ -559,18 +564,27 @@ export function createChatWrites(dependencies: {
     // Throws when the relay can't be reached to say.
     const room = await dependencies.linkedRoomFor(workspaceId);
     // A received canvas's chat channel is its Room's.
-    if (!room) throw new SharedFileReadOnlyError(ROOM_ENDED);
-    if (room.channelWireId !== wireId) return null;
-    if (room.access !== "read-write") throw new SharedFileReadOnlyError(ROOM_READ_ONLY);
-    return room;
+    if (room && room.channelWireId !== wireId) return null;
+    assertRoomTakesPosts(workspaceId, room);
+    return room!;
+  }
+
+  // A Room that ended or went read-only takes no post, and the person's older
+  // unsent posts there are set aside for good.
+  function assertRoomTakesPosts(workspaceId: string, room: LinkedRoom | null) {
+    if (room?.access === "read-write") return;
+    void dependencies
+      .sendRoomPosts?.(workspaceId, { setAsideOnly: true })
+      ?.catch(logUnlessClosedCopy("[desktop] Room posts set aside:"));
+    throw new SharedFileReadOnlyError(room ? ROOM_READ_ONLY : ROOM_ENDED);
   }
 
   // Asks the relay again just before the write: a Room that went read-only,
   // ended or was granted again since admission takes no post.
   async function assertLinkedRoomHolds(place: ChatWritePlace, admitted: LinkedRoom) {
-    const room = await dependencies.linkedRoomFor?.(place.workspaceId);
-    if (!room) throw new SharedFileReadOnlyError(ROOM_ENDED);
-    if (grantOf(room) !== grantOf(admitted)) throw new SharedFileReadOnlyError(ROOM_READ_ONLY);
+    const room = (await dependencies.linkedRoomFor?.(place.workspaceId)) ?? null;
+    assertRoomTakesPosts(place.workspaceId, room);
+    if (grantOf(room!) !== grantOf(admitted)) throw new SharedFileReadOnlyError(ROOM_CHANGED);
   }
 
   // Refuses a received share's write that its level or its Room doesn't
@@ -950,8 +964,14 @@ export function createChatWrites(dependencies: {
       // A write in a received canvas's Room sends that Room's posts alone.
       // Otherwise a failed send stays queued in the view's store, and the
       // next pull of the view sends it again.
+      // A reaction or an answer sends no older post: only a new post or Try
+      // again does.
       void (
-        inRoom ? dependencies.sendRoomPosts?.(workspaceId) : pushShareViewChat(workspaceId)
+        inRoom
+          ? message
+            ? dependencies.sendRoomPosts?.(workspaceId)
+            : dependencies.sendRoomPosts?.(workspaceId, { unlessPostsWait: true })
+          : pushShareViewChat(workspaceId)
       )?.catch(logUnlessClosedCopy("[desktop] joined workspace chat push:"));
       return;
     }
