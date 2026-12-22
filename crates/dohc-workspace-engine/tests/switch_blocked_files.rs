@@ -75,8 +75,7 @@ async fn files_saved_during_a_switch_stop_it_and_stay_in_the_version_on_disk() {
 #[cfg(windows)]
 mod held_open {
     use super::*;
-    use crate::capture_after_switch::WS;
-    use crate::capture_after_switch::store;
+    use crate::capture_after_switch::{WS, store};
     use std::os::windows::fs::OpenOptionsExt as _;
 
     /// Open for reading, as a viewer does that lets nobody replace the file.
@@ -154,6 +153,13 @@ mod held_open {
                 json!([{ "reason": "old-text", "count": 1, "files": [{ "path": "plan.md" }] }])
             );
         }
+        // Making a version names it too.
+        let third = json!({"workspaceId": WS, "name": "Third", "fromVersionId": "main"});
+        let refused = home.try_call("versions.createNamed", third).await;
+        assert_eq!(
+            refused.expect_err("make no version"),
+            blocked("open", &["plan.md"])
+        );
         drop(held);
         home.call("versions.setActive", main).await;
         assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main\n"[..]));

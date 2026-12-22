@@ -547,6 +547,7 @@ impl Drop for LockedFolder {
 #[cfg(windows)]
 mod held_open {
     use super::*;
+    use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
     use std::os::windows::fs::OpenOptionsExt as _;
 
     const READ: u32 = 0x1;
@@ -644,6 +645,40 @@ mod held_open {
 
         held.lock().unwrap().take();
         home.assert_switches().await;
+        home.close();
+    }
+
+    /// dohc leaves a file History cannot keep where it is. Only the write to that
+    /// file waits, so a program that has it open stops nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_dohc_holds_stops_no_switch() {
+        const OUTSIDE: &str = "changed outside\n";
+        let home = Fixture::new();
+        let kept_back = CaptureFileHold {
+            workspace_id: WS.into(),
+            source_version_id: "main".into(),
+            object_id: home.both_object.clone(),
+            path: "both.md".into(),
+            observed_sha256: hex_sha256(OUTSIDE.as_bytes()),
+            observed_size: OUTSIDE.len() as u64,
+            reason: capture_file_holds::NOT_REPRESENTABLE.into(),
+            observed_at_ms: 5,
+            attempt_count: 1,
+            retry_requested: false,
+        };
+        let home = home.with_store(|store, root| {
+            store
+                .write_with(&NoFaults, |tx| {
+                    capture_file_holds::record_in(tx, &kept_back)
+                })
+                .unwrap();
+            std::fs::write(root.join("both.md"), OUTSIDE).unwrap();
+        });
+        let _open = hold(&home.file("both.md"), false, READ);
+        assert_eq!(left(home.switch().await), vec![]);
+        let mut expected = files(&TARGET);
+        expected[0].1 = OUTSIDE.into();
+        assert_eq!(home.on_disk(), expected);
         home.close();
     }
 
