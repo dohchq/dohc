@@ -132,6 +132,24 @@ it("opens the owner's page through the relay's page open with only the cookie, o
   expect(await c.fetchRelay.mock.calls[1]![0].json()).toEqual({ path: "trip/plan.markdown" });
 });
 
+it("asks the relay for exactly the page a canvas shows", async () => {
+  const c = client(() => Response.json(ownerReady));
+  const page = { workspaceId: "ws-1", path: "trip/plan.md", expectedObjectId: "object-1" };
+  expect((await c.handle(open("owner", {}, page))).status).toBe(200);
+  expect(await c.fetchRelay.mock.calls[0]![0].json()).toEqual({
+    path: "trip/plan.md",
+    expectedObjectId: "object-1",
+  });
+  for (const body of [
+    { ...page, expectedObjectId: 7 },
+    { ...page, expectedObjectId: "" },
+    // A member's open names no page but its path.
+    { grantId: "grant-1", path: "trip/plan.md", expectedObjectId: "object-1" },
+  ])
+    expect((await c.handle(open("grantId" in body ? "open" : "owner", {}, body))).status).toBe(404);
+  expect(c.fetchRelay).toHaveBeenCalledTimes(1);
+});
+
 it.each([
   ["a signed-out browser", { cookie: "other=secret" }, undefined],
   ["another site", { origin: "https://elsewhere.test" }, undefined],

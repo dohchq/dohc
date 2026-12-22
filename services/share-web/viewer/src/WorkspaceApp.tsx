@@ -344,6 +344,7 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
         onAccount={setSignedIn}
         toastSlot={toastSlot}
         kept={kept}
+        holding={holding}
         nameFor={(path) => shownPath(path, shown)}
       />
       {/* Toasts land at the window's bottom right. */}
@@ -362,6 +363,7 @@ function MemberEntry({
   onAccount,
   toastSlot,
   kept,
+  holding,
   nameFor,
 }: {
   target: WorkspaceTarget | null;
@@ -370,6 +372,8 @@ function MemberEntry({
   onAccount(id: string | null): void;
   toastSlot: HTMLElement | null;
   kept: ReactNode;
+  /** The browser asks before this tab closes, for text or changes it still holds. */
+  holding: boolean;
   nameFor(path: string): string;
 }) {
   const [account, setAccount] = useState<Account | null | undefined>(undefined);
@@ -381,6 +385,8 @@ function MemberEntry({
   );
   const targetKey = target && JSON.stringify(target);
   const [error, setError] = useState<string | null>(null);
+  // Only signing in on this page lands on a canvas. Someone who opens their list signed in gets the list.
+  const [landing, setLanding] = useState(false);
   const request = useRef<AbortController | null>(null);
   const start = (work: "account" | "sign-in" | "sign-out") => {
     request.current?.abort();
@@ -415,7 +421,11 @@ function MemberEntry({
   const signIn = (credentials: { email: string; password: string }) => {
     const controller = start("sign-in");
     void namedRequest("/api/account/sign-in", controller.signal, credentials).then(
-      () => check(controller),
+      () => {
+        // Leaving the list for a canvas would make the browser ask about text this tab still holds.
+        setLanding(!holding);
+        check(controller);
+      },
       (reason: unknown) => {
         if (current(controller)) {
           setPending(null);
@@ -515,6 +525,7 @@ function MemberEntry({
     return (
       <WorkspaceList
         account={account}
+        landing={landing}
         signingOut={pending === "sign-out"}
         signOutError={error === SIGN_OUT_FAILED ? error : null}
         onSignOut={signOut}
@@ -534,6 +545,9 @@ function MemberEntry({
           onSignOut={signOut}
           onSessionEnded={sessionEnded}
           onCollectionDirty={onCollectionDirty}
+          onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
+          nameFor={nameFor}
+          toastSlot={toastSlot}
           kept={kept}
         />
       </Suspense>

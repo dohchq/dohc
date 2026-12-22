@@ -146,20 +146,23 @@ test("a member reads a page, comments on it and posts in a Group in the browser 
       `/s/workspace/${encodeURIComponent(grantId!.grantId)}`,
     );
 
-    // The owner signs in on the list, opens the workspace, reads it, and posts in a Group.
+    // The owner signs in and lands in their own home, on its files while it has no canvas. They open it again from the list,
+    // read it, and post in a Group.
     const ownerPage = await fixture.newPage();
     await ownerPage.goto(`${viewer}/workspaces`);
     await signIn(ownerPage, "ana@example.test");
+    await expect(ownerPage).toHaveURL(`${viewer}/s/workspace/owner/${workspaceId}`);
+    await ownerPage.goto(`${viewer}/workspaces`);
     await expect(ownerPage.getByRole("link", { name: "Lisbon trip" })).toBeVisible();
     await ownerPage.screenshot({ path: testInfo.outputPath("owner-workspaces.png") });
+    // Opening a page, as the files do with their first, asks the relay for the owner's live editor, as the phone does. This relay hosts no live pages, so the page reads quietly.
+    const ownerOpen = ownerPage.waitForResponse((response) =>
+      response.url().endsWith("/api/live/owner-open"),
+    );
     await ownerPage.getByRole("link", { name: "Lisbon trip" }).click();
     await expect(ownerPage).toHaveURL(`${viewer}/s/workspace/owner/${workspaceId}`);
     const ownerFiles = ownerPage.getByRole("navigation", { name: "Workspace files" });
     await expect(ownerFiles.getByRole("heading", { level: 1 })).toHaveText("Lisbon trip");
-    // Opening a page asks the relay for the owner's live editor, as the phone does. This relay hosts no live pages, so the page reads quietly.
-    const ownerOpen = ownerPage.waitForResponse((response) =>
-      response.url().endsWith("/api/live/owner-open"),
-    );
     await ownerFiles.getByRole("treeitem", { name: "budget.md" }).click();
     const opened = await ownerOpen;
     expect(opened.request().postDataJSON()).toEqual({ workspaceId, path: "trip/budget.md" });

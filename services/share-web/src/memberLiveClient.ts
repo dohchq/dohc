@@ -91,7 +91,9 @@ export function createMemberLiveClient(options: {
           !input ||
           typeof input !== "object" ||
           Array.isArray(input) ||
-          Object.keys(input).sort().join() !== (owner ? "path,workspaceId" : "grantId,path")
+          !(
+            owner ? ["path,workspaceId", "expectedObjectId,path,workspaceId"] : ["grantId,path"]
+          ).includes(Object.keys(input).sort().join())
         )
           return refusal();
         const value = input as Record<string, unknown>;
@@ -99,7 +101,18 @@ export function createMemberLiveClient(options: {
           return refusal();
         const body = JSON.stringify(
           owner
-            ? { path: value.path }
+            ? {
+                path: value.path,
+                // The page a canvas shows. The relay refuses another page at the same path before it opens anything.
+                ...("expectedObjectId" in value
+                  ? {
+                      expectedObjectId: parseLiveUpdateIdentifier(
+                        value.expectedObjectId,
+                        "object ID",
+                      ),
+                    }
+                  : {}),
+              }
             : { grantId: parseLiveUpdateIdentifier(value.grantId, "grant ID"), path: value.path },
         );
         if (Buffer.byteLength(body) > limits.maxRequestBytes) return refusal();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newCanvas, type Card } from "@dohc/workspace-contracts/canvas";
 import type {
   BrowserCanvasDestination,
@@ -10,12 +10,21 @@ import type {
 import "./OwnerCanvas";
 import WorkspaceApp from "./WorkspaceApp";
 import { writeDraft } from "./drafts";
-import { lastCanvas, rememberCanvas } from "./lastCanvas";
+import { landingHome, lastCanvas, rememberCanvas } from "./lastCanvas";
+import { liveSession } from "./liveTesting";
+import { memberDocument, openMemberPage } from "./memberLive";
+import "./MemberLivePage";
 import { jsonResponse, setControlValue, settle } from "./testing";
 import { ownerCanvasPath, workspaceTarget } from "./workspaceTarget";
 
 // An owner's canvases in a browser: what each widget shows, opening one, and what happens when a read fails,
 // the account signs out or a list has an unsaved change.
+
+vi.mock("./memberLive", () => ({
+  openMemberPage: vi.fn(),
+  memberPageReady: vi.fn(),
+  memberDocument: vi.fn(),
+}));
 
 const HOME = "home-1",
   TRIP = "11111111-1111-4111-8111-111111111111",
@@ -138,7 +147,9 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   localStorage.clear();
+  sessionStorage.clear();
   writeDraft("unsent-edits", "");
+  vi.resetAllMocks();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -163,6 +174,11 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       if (holdAccount) await held<void>(init?.signal, holdAccount);
       if (accountFails) return jsonResponse({ ok: false }, 503);
       return jsonResponse({ user });
+    case "/api/account/sign-in":
+      user = { id: "ana", name: "Ana" };
+      return jsonResponse({ ok: true });
+    case "/api/workspaces":
+      return jsonResponse({ ok: true, owned: [{ workspaceId: HOME, name: "Trips" }], joined: [] });
     case "/api/account/sign-out":
       if (signOutFails) return jsonResponse({ ok: false }, 503);
       user = null;
@@ -693,7 +709,7 @@ it("forgets which canvases an account opened here once it signs out", async () =
   await open(TRIP);
   await settle(() => lastCanvas("ana", HOME) === TRIP);
   await press("Sign out");
-  await settle(() => host.querySelector('input[type="email"]') !== null);
+  await settle(() => host.querySelector('input[name="email"]') !== null);
   expect(localStorage).toHaveLength(0);
   // The next person at this computer sees no name either.
   expect(document.title).toBe("dohc");
@@ -888,4 +904,269 @@ it("offers the owner's files and the app when a home has too many canvases for a
     "files here",
     `/s/workspace/owner/${HOME}`,
   ]);
+});
+
+describe("editing a page", () => {
+  const editor = () =>
+    host.querySelector<HTMLElement>('.named-body-editor:not([hidden]) [role="textbox"]');
+  async function edit() {
+    const other = { ...PLAN, path: "trip/food.md", objectId: "object-food" };
+    canvases = {
+      [TRIP]: trip([card(ref("a")), card(ref("b"))], { [ref("a")]: PLAN, [ref("b")]: other }),
+      [WORK]: { ...trip([]), layout: { ...trip([]).layout, id: WORK, title: "Work" } },
+    };
+    const session = liveSession();
+    vi.mocked(openMemberPage).mockImplementation(async (_target, _path, _signal, objectId) => ({
+      kind: "owner",
+      objectId: objectId!,
+      lineageClaimId: "c".repeat(64),
+      token: "ab".repeat(32),
+      limits: {},
+    }));
+    vi.mocked(memberDocument).mockReturnValue({ session: session as never, close: vi.fn() });
+    await open(TRIP);
+    await shows("Leave at nine.");
+    expect(vi.mocked(openMemberPage)).not.toHaveBeenCalled();
+    await press("Edit plan");
+    await settle(() => editor() !== null);
+    return session;
+  }
+
+  it("edits exactly the page the canvas shows, in its own widget, and says while it saves", async () => {
+    const session = await edit();
+    expect(widget("plan").contains(editor())).toBe(true);
+    expect(vi.mocked(openMemberPage)).toHaveBeenCalledWith(
+      { workspaceId: HOME },
+      PLAN.path,
+      expect.any(AbortSignal),
+      PLAN.objectId,
+    );
+    expect(vi.mocked(memberDocument)).toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: "ana", expectedObjectId: PLAN.objectId }),
+    );
+    await act(async () => session.type("Leave at ten."));
+    expect(widget("plan").querySelector(".cv-head")!.textContent).toContain("Saving changes…");
+    // Opening it to fill the view, and putting it back, is the same editor.
+    const before = editor();
+    await press("Open plan");
+    await press("Close plan");
+    await settle(() => !widget("plan").hasAttribute("data-open"));
+    expect(editor()).toBe(before);
+    expect(session.close).not.toHaveBeenCalled();
+  });
+
+  it("asks before Done, another page, another canvas or Back takes text that isn't saved", async () => {
+    const session = await edit();
+    await act(async () => session.type("Leave at ten."));
+    await act(async () => session.drop("disconnected"));
+    for (const leave of ["Done editing plan", "Edit food", "Work"]) {
+      await press(leave);
+      await settle(() => host.querySelector("dialog") !== null);
+      await press("Cancel", host.querySelector("dialog")!);
+      expect(editor(), leave).not.toBeNull();
+    }
+    history.pushState(null, "", ownerCanvasPath(HOME, WORK));
+    await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
+    await settle(() => host.querySelector("dialog") !== null);
+    expect(new URLSearchParams(location.search).get("canvas")).toBe(TRIP);
+    await press("Discard", host.querySelector("dialog")!);
+    await settle(() => host.querySelector("h1")?.textContent === "Work");
+    expect(new URLSearchParams(location.search).get("canvas")).toBe(WORK);
+    expect(session.close).toHaveBeenCalled();
+  });
+
+  it("keeps unsent text to copy or download when the page leaves the canvas elsewhere", async () => {
+    const session = await edit();
+    await act(async () => session.type("Leave at ten."));
+    canvases[TRIP] = trip([]);
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await settle(() => host.querySelector('[aria-label="Unsent edits"]') !== null);
+    expect(
+      host.querySelector<HTMLTextAreaElement>('[aria-label="Unsent edits"] textarea')!.value,
+    ).toContain("Leave at ten.");
+  });
+
+  it("finishes an ordinary save before Done or another page, without asking", async () => {
+    const session = await edit();
+    for (const [leave, next] of [
+      ["Edit food", "Done editing food"],
+      ["Done editing food", "Edit food"],
+    ] as const) {
+      await act(async () => session.type("Leave at ten."));
+      await press(leave);
+      expect(host.querySelector("dialog")).toBeNull();
+      await act(async () => session.saved());
+      await settle(() => button(next) !== undefined);
+      expect(host.querySelector("dialog")).toBeNull();
+    }
+    await settle(() => editor() === null);
+    expect(host.querySelector('[aria-label="Unsent edits"]')).toBeNull();
+  });
+
+  it("asks at once before another canvas, Back or signing out, even while a page saves", async () => {
+    const session = await edit();
+    const goBack = async () => {
+      history.pushState(null, "", ownerCanvasPath(HOME, WORK));
+      await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
+    };
+    await act(async () => session.type("Leave at ten."));
+    // A wait here could outlast a new list change, or end with the widget and drop what the person chose.
+    for (const leave of [() => press("Work"), goBack, () => press("Sign out")]) {
+      await leave();
+      expect(host.querySelector("dialog")).not.toBeNull();
+      await press("Cancel", host.querySelector("dialog")!);
+      expect(editor()).not.toBeNull();
+      expect(new URLSearchParams(location.search).get("canvas")).toBe(TRIP);
+    }
+  });
+
+  it("stops editing when its widget shows another page, and keeps the unsent text", async () => {
+    const session = await edit();
+    await act(async () => session.type("Leave at ten."));
+    const { cards } = canvases[TRIP]!.layout;
+    const other = { ...PLAN, path: "trip/packing.md", objectId: "object-packing" };
+    canvases[TRIP] = trip(cards, { ...canvases[TRIP]!.references, [ref("a")]: other });
+    await returns();
+    await settle(() => host.querySelector('[aria-label="Unsent edits"]') !== null);
+    expect(editor()).toBeNull();
+    expect(button("Edit packing")).toBeDefined();
+    // Putting the first page back does not start editing again.
+    canvases[TRIP] = trip(cards, { ...canvases[TRIP]!.references, [ref("a")]: PLAN });
+    await returns();
+    await settle(() => button("Edit plan") !== undefined);
+    expect(vi.mocked(openMemberPage)).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what is typed after a sign-out that failed", async () => {
+    const session = await edit();
+    await act(async () => session.type("Leave at ten."));
+    signOutFails = true;
+    await press("Sign out");
+    await settle(() => host.querySelector("dialog") !== null);
+    await press("Discard", host.querySelector("dialog")!);
+    await settle(() => host.querySelector(".cv-alert") !== null);
+    expect(editor()).toBeNull();
+    const again = liveSession();
+    vi.mocked(memberDocument).mockReturnValue({ session: again as never, close: vi.fn() });
+    await press("Edit plan");
+    await settle(() => editor() !== null);
+    await act(async () => again.type("Leave at noon."));
+    canvases[TRIP] = trip([]);
+    await returns();
+    await settle(() => host.querySelector('[aria-label="Unsent edits"]') !== null);
+    expect(
+      host.querySelector<HTMLTextAreaElement>('[aria-label="Unsent edits"] textarea')!.value,
+    ).toContain("Leave at noon.");
+  });
+
+  it("shows unsent text when the server refuses the canvas", async () => {
+    const session = await edit();
+    await act(async () => session.type("Leave at ten."));
+    failing = 404;
+    await returns();
+    await shows("dohc could not open this workspace with this account.");
+    expect(host.querySelector('[aria-label="Unsent edits"]')).not.toBeNull();
+  });
+
+  it("hides unsent text from another account, and shows it once its own is back", async () => {
+    const session = await edit();
+    const text = () => host.querySelector('[aria-label="Unsent edits"]');
+    await press("Work");
+    await press("Trip");
+    await press("Edit plan");
+    await settle(() => editor() !== null);
+    await act(async () => session.type("Leave at ten."));
+    user = { id: "lee", name: "Lee" };
+    failing = 404;
+    let release: (() => void) | undefined;
+    holdAccount = (done) => (release = done);
+    await returns();
+    await settle(() => release !== undefined);
+    expect(text()).toBeNull();
+    holdAccount = null;
+    await act(async () => release!());
+    await shows("This browser is now signed in as Lee.");
+    expect(text()).toBeNull();
+    failing = 503;
+    await act(async () => history.back());
+    await shows("dohc could not open this canvas.");
+    expect(text()).toBeNull();
+    user = { id: "ana", name: "Ana" };
+    failing = null;
+    await press("Try again");
+    await settle(() => text() !== null);
+  });
+
+  it("keeps the canvas when the editor can't load, and tries again", async () => {
+    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
+    vi.mocked(openMemberPage).mockResolvedValue({ kind: "preparing" });
+    vi.doMock("./MemberLivePage", () => {
+      throw Error("Failed to fetch dynamically imported module");
+    });
+    await open(TRIP);
+    await shows("Leave at nine.");
+    await press("Edit plan");
+    await shows("dohc could not open the editor.");
+    expect(widget("plan").textContent).toContain("Leave at nine.");
+    vi.doUnmock("./MemberLivePage");
+    await press("Try again");
+    await settle(() => vi.mocked(openMemberPage).mock.calls.length > 0);
+  });
+
+  it("reads the canvas again when the page moved since", async () => {
+    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
+    vi.mocked(openMemberPage).mockResolvedValue({ kind: "refused", code: "missing" });
+    await open(TRIP);
+    await shows("Leave at nine.");
+    const before = reads.length;
+    await press("Edit plan");
+    await shows("The page moved or was deleted. You can still read it.");
+    await settle(() => reads.length === before + 1);
+  });
+
+  it("keeps the page readable and says why when its host won't open it", async () => {
+    canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
+    vi.mocked(openMemberPage).mockResolvedValue({ kind: "refused", code: "document-unavailable" });
+    await open(TRIP);
+    await shows("Leave at nine.");
+    await press("Edit plan");
+    await shows("The page moved or was deleted. You can still read it.");
+    expect(widget("plan").textContent).toContain("Leave at nine.");
+    await press("Done editing plan");
+    expect(widget("plan").textContent).not.toContain("The page moved or was deleted.");
+    // The person asked to edit, so a server that never edits pages says so too.
+    vi.mocked(openMemberPage).mockResolvedValue({
+      kind: "refused",
+      code: "live_hosting_unsupported",
+    });
+    await press("Edit plan");
+    await shows("This server can't edit pages in a browser. Edit it in the dohc app.");
+  });
+});
+
+it("shows the list after sign-in while this tab still holds unsent text", async () => {
+  user = null;
+  sessionStorage.setItem(
+    "dohc.draft.unsent-edits",
+    JSON.stringify([{ id: 1, accountId: "ana", path: "trip/plan.md", text: "Leave at ten." }]),
+  );
+  await act(async () => root.render(<WorkspaceApp target={{ kind: "list" }} />));
+  await settle(() => host.querySelector('input[name="password"]') !== null);
+  setControlValue(host.querySelector<HTMLInputElement>('input[name="email"]')!, "ana@example.com");
+  setControlValue(host.querySelector<HTMLInputElement>('input[name="password"]')!, "correct horse");
+  await act(async () => host.querySelector("form")!.requestSubmit());
+  await shows("Trips");
+});
+
+it("lands on the only home, else the one last used here, else the list", () => {
+  expect(landingHome("ana", [])).toBeNull();
+  expect(landingHome("ana", ["home-1"])).toBe("home-1");
+  expect(landingHome("ana", ["home-1", "home-2"])).toBeNull();
+  rememberCanvas("ana", "home-1", TRIP);
+  rememberCanvas("ana", "home-2", WORK);
+  rememberCanvas("ana", "home-1", WORK);
+  expect(landingHome("ana", ["home-2", "home-1"])).toBe("home-1");
+  // A home this account no longer owns opens nothing.
+  expect(landingHome("ana", ["home-2", "home-3"])).toBe("home-2");
+  expect(landingHome("lee", ["home-1", "home-2"])).toBeNull();
 });

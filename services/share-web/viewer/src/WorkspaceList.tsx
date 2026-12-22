@@ -8,7 +8,8 @@ import { WORKSPACES_API } from "./joinWire";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
-import { memberPagePath, ownerPagePath } from "./workspaceTarget";
+import { landingHome } from "./lastCanvas";
+import { memberPagePath, ownerCanvasPath } from "./workspaceTarget";
 
 const LIST_FAILED = "dohc could not load your workspaces. Check your connection.";
 
@@ -38,12 +39,15 @@ export function WorkspacesOpening() {
 /** The signed-in account's workspaces: those it owns and those it joined, each linking to its workspace page. */
 export function WorkspaceList({
   account,
+  landing,
   signingOut,
   signOutError,
   onSignOut,
   onSessionEnded,
 }: {
   account: { id: string; name: string };
+  /** The person just signed in here, so their own canvas opens when one home is clearly theirs. */
+  landing: boolean;
   signingOut: boolean;
   signOutError: string | null;
   onSignOut(): void;
@@ -62,7 +66,15 @@ export function WorkspaceList({
       try {
         const value = parseBrowserWorkspaceList(await namedRequest(WORKSPACES_API, signal));
         if (!value) throw Error("Invalid workspaces");
-        if (!signal.aborted) setList(value);
+        if (signal.aborted) return;
+        const home = landing
+          ? landingHome(
+              account.id,
+              value.owned.map((item) => item.workspaceId),
+            )
+          : null;
+        if (home) location.replace(ownerCanvasPath(home));
+        else setList(value);
         return;
       } catch {
         if (signal.aborted) return;
@@ -76,7 +88,7 @@ export function WorkspaceList({
       else setList("failed");
     })();
     return () => controller.abort();
-  }, [account.id, attempt, onSessionEnded]);
+  }, [account.id, landing, attempt, onSessionEnded]);
 
   return (
     <div className="state-page workspaces-page">
@@ -105,7 +117,7 @@ export function WorkspaceList({
                 <ul>
                   {list.owned.map((item) => (
                     <li key={item.workspaceId}>
-                      <a className="workspace-row" href={ownerPagePath(item.workspaceId)}>
+                      <a className="workspace-row" href={ownerCanvasPath(item.workspaceId)}>
                         <Icon name="folder" size={16} />
                         <span className="workspace-row-name">
                           {item.name ?? "Unnamed workspace"}

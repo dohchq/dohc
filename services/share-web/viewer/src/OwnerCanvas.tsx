@@ -9,14 +9,22 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type { Ended } from "./ChatChannel";
 import { canvasRows } from "./canvasGeometry";
 import { useCanvas } from "./canvasRead";
 import { CanvasStage } from "./CanvasStage";
-import { WidgetBody, widgetFace, type HomeFiles, type OpenCanvas } from "./CanvasWidget";
 import { DiscardDraft } from "./DiscardDraft";
+import {
+  pageToEdit,
+  WidgetBody,
+  widgetFace,
+  type HomeFiles,
+  type OpenCanvas,
+} from "./CanvasWidget";
 import { DohcMark, Icon } from "./icons";
 import { lastCanvas, rememberCanvas } from "./lastCanvas";
+import type { LiveNote } from "./liveNote";
 import { filesFromAccumulator } from "./model";
 import { LaunchFailure } from "./OpenSharedApp";
 import { WORKSPACES_PATH } from "./pages";
@@ -76,6 +84,9 @@ export default function OwnerCanvas({
   onSignOut,
   onSessionEnded,
   onCollectionDirty,
+  onUnsent,
+  nameFor,
+  toastSlot,
   kept: unsentText,
 }: {
   workspaceId: string;
@@ -87,6 +98,9 @@ export default function OwnerCanvas({
   onSignOut(): void;
   onSessionEnded(): void;
   onCollectionDirty(dirty: boolean): void;
+  onUnsent(path: string, text: string, discarded?: boolean): void;
+  nameFor(path: string): string;
+  toastSlot: HTMLElement | null;
   kept: ReactNode;
 }) {
   const session = `owner.${workspaceId}`;
@@ -129,9 +143,29 @@ export default function OwnerCanvas({
   // Discarding draws the lists afresh, so nothing discarded stays on screen if leaving then fails.
   const [discards, setDiscards] = useState(0);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  // The page being edited, and its question before unsent text would go with it. Choosing Edit chose this page,
+  // so a widget that shows another one, or none, stops editing.
+  const [editing, setEditing] = useState<{ card: string; page: string } | null>(null);
+  const pageOf = (cardId: string) =>
+    canvas &&
+    pageToEdit(
+      canvas.layout.cards.find((card) => card.id === cardId),
+      canvas,
+    );
+  const editingId = editing && pageOf(editing.card) === editing.page ? editing.card : null;
+  useEffect(() => {
+    if (editing && !editingId) setEditing(null);
+  }, [editing, editingId]);
+  const leavePage = useRef<LiveNote["leave"] | null>(null);
   const guard = useCallback((action: () => void) => {
-    if (dirty.current.size) setLeaving(() => action);
-    else action();
+    // Leaving can fail. The page is closed first, so what the person types after that starts afresh.
+    const end = () => {
+      flushSync(() => setEditing(null));
+      action();
+    };
+    const rest = () => (leavePage.current ?? ((run) => run()))(end);
+    if (dirty.current.size) setLeaving(() => rest);
+    else rest();
   }, []);
   const markDirty = useCallback(
     (cardId: string, value: boolean) => {
@@ -161,17 +195,22 @@ export default function OwnerCanvas({
     const back = () => {
       const id = canvasParameter(location.search);
       if (!id || id === current.current) return setOpenId(openedWidget());
-      if (!dirty.current.size) return show(id);
-      // The unsaved change is still on the canvas being left, so its address comes back until the person decides.
-      history.pushState(null, "", ownerCanvasPath(workspaceId, current.current ?? ""));
-      setLeaving(() => () => {
-        history.replaceState(null, "", ownerCanvasPath(workspaceId, id));
+      const from = current.current ?? "";
+      let left = false,
+        asked = false;
+      guard(() => {
+        left = true;
+        if (asked) history.replaceState(null, "", ownerCanvasPath(workspaceId, id));
         show(id);
       });
+      if (left) return;
+      // The unsaved change is still on the canvas being left, so its address comes back until the person decides.
+      asked = true;
+      history.pushState(null, "", ownerCanvasPath(workspaceId, from));
     };
     window.addEventListener("popstate", back);
     return () => window.removeEventListener("popstate", back);
-  }, [workspaceId, show]);
+  }, [workspaceId, show, guard]);
 
   // The address names the canvas that opened, and this browser remembers it.
   useEffect(() => {
@@ -251,7 +290,6 @@ export default function OwnerCanvas({
   const leave = (event: MouseEvent<HTMLAnchorElement>) => {
     const { href } = event.currentTarget;
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!dirty.current.size) return;
     event.preventDefault();
     guard(() => location.assign(href));
   };
@@ -384,7 +422,19 @@ export default function OwnerCanvas({
           openId={opened ? openId : null}
           onOpen={open}
           onClose={close}
-          body={(card, shown) => (
+          editingId={editingId}
+          onEdit={(id) => {
+            // One page is edited at a time, so starting another leaves this one.
+            const page = id && pageOf(id);
+            const next = () => {
+              setEditing(id && page ? { card: id, page } : null);
+              // The canvas catches up with what the page just saved.
+              if (id === null) recheck();
+            };
+            if (leavePage.current) leavePage.current(next, true);
+            else next();
+          }}
+          body={(card, shown, status) => (
             <WidgetBody
               card={card}
               canvas={canvas}
@@ -395,6 +445,11 @@ export default function OwnerCanvas({
               cache={cache}
               files={files}
               discards={discards}
+              editing={
+                card.id === editingId
+                  ? { status, toastSlot, leave: leavePage, nameFor, onUnsent, onMoved: recheck }
+                  : null
+              }
               onNeedFiles={() => setNeedFiles(true)}
               onStaleBlob={staleBlob}
               onOpenFile={openFile}
@@ -490,16 +545,20 @@ function CanvasCards({
   canvas,
   narrow,
   openId,
+  editingId,
   onOpen,
   onClose,
+  onEdit,
   body,
 }: {
   canvas: OpenCanvas;
   narrow: boolean;
   openId: string | null;
+  editingId: string | null;
   onOpen(id: string): void;
   onClose(): void;
-  body(card: Card, shown: boolean): ReactNode;
+  onEdit(id: string | null): void;
+  body(card: Card, shown: boolean, status: HTMLElement | null): ReactNode;
 }) {
   const { cards } = canvas.layout;
   const width = useWidth(narrow);
@@ -516,8 +575,10 @@ function CanvasCards({
               narrow={narrow}
               half={row.length > 1}
               open={card.id === openId}
+              editing={card.id === editingId}
               onOpen={onOpen}
               onClose={onClose}
+              onEdit={onEdit}
               body={body}
             />
           )),
@@ -547,8 +608,10 @@ function CanvasCard({
   narrow,
   half,
   open,
+  editing,
   onOpen,
   onClose,
+  onEdit,
   body,
 }: {
   card: Card;
@@ -556,11 +619,14 @@ function CanvasCard({
   narrow: boolean;
   half: boolean;
   open: boolean;
+  editing: boolean;
   onOpen(id: string): void;
   onClose(): void;
-  body(card: Card, shown: boolean): ReactNode;
+  onEdit(id: string | null): void;
+  body(card: Card, shown: boolean, status: HTMLElement | null): ReactNode;
 }) {
   const { title, icon, opens } = widgetFace(card, canvas);
+  const [status, setStatus] = useState<HTMLElement | null>(null);
   const node = useRef<HTMLElement>(null);
   const seen = useSeen(node) || open;
   // In the list a widget is a preview. Tapping anywhere on it opens it.
@@ -606,9 +672,21 @@ function CanvasCard({
               </span>
             )}
           </h2>
+          {!preview && pageToEdit(card, canvas) !== null && (
+            <div className="cv-edit">
+              <div className="workspace-status" ref={setStatus} />
+              <button
+                type="button"
+                aria-label={editing ? `Done editing ${title}` : `Edit ${title}`}
+                onClick={() => onEdit(editing ? null : card.id)}
+              >
+                {editing ? "Done" : "Edit"}
+              </button>
+            </div>
+          )}
         </header>
         <div className="cv-body link-page workspace-page" inert={preview}>
-          {seen && body(card, !preview)}
+          {(seen || editing) && body(card, !preview, status)}
         </div>
       </div>
     </section>
