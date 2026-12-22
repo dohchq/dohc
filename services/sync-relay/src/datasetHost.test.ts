@@ -554,6 +554,31 @@ it.each(["invalid principal", "revoked parent", "stale generation"] as const)(
   },
 );
 
+it.each([
+  ["the app's folder", { paths: ["elsewhere"] }],
+  ["the build's version", { versionId: "draft" }],
+] as const)("refuses an app build once its share no longer shows %s", async (_, change) => {
+  const f = await fixture();
+  await f.activate();
+  f.addHelper();
+  const publicationId = f.publish([id(6)]);
+  const select = (selector: string) =>
+    f.storage.tx(() =>
+      f.storage.db
+        .prepare("UPDATE sync_relay_shares SET selector_json=? WHERE share_id='s'")
+        .run(selector),
+    );
+  const shown = f.storage.getShare("s")!.selectorJson;
+  for (const auth of [owner, helper]) expect(f.host.publication(auth, publicationId)).toBeTruthy();
+  select(JSON.stringify({ ...JSON.parse(shown), ...change }));
+  for (const auth of [owner, helper])
+    expect(() => f.host.publication(auth, publicationId)).toThrow(
+      expect.objectContaining({ code: "not_found" }),
+    );
+  select(shown);
+  for (const auth of [owner, helper]) expect(f.host.publication(auth, publicationId)).toBeTruthy();
+});
+
 it("rejects cross-workspace grant targets and returns metadata quota on revocation", async () => {
   const f = await fixture();
   await f.activate();

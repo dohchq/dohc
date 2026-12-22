@@ -20,6 +20,7 @@ import {
   effectiveShareSelector,
   MAIN_VERSION_ID,
   parseStoredAnyShareSelectorJson,
+  type StoredAnyShareSelector,
   targetVersionId,
 } from "../shareFilter";
 import { getWorkspaceMembership } from "./workspaceMembers";
@@ -230,6 +231,18 @@ function authority(
       throw notFound();
     return;
   }
+  requirePublicationGrant(storage, owner, candidate);
+}
+/**
+ * The Share selector, as stored, that a build published to a Grant is shown through. Refuses alike a
+ * Grant that is not current, one of another Share, workspace or owner, and one that does not show the
+ * build's version, App folder and every input.
+ */
+export function requirePublicationGrant(
+  storage: StorageContext,
+  owner: LinkPublicationOwner,
+  candidate?: AppPublicationCandidate,
+): StoredAnyShareSelector {
   const current = readCurrentShareGrant(storage, {
     grantId: owner.grantId,
     generation: owner.generation,
@@ -251,7 +264,7 @@ function authority(
         parsed,
         grant.access,
       );
-  if (!selector || "kind" in selector) throw notFound();
+  if (!parsed || !selector || "kind" in selector) throw notFound();
   if (
     candidate &&
     (targetVersionId(selector) !== candidate.versionId ||
@@ -259,6 +272,7 @@ function authority(
       candidate.inputs.some((file) => visibleSharePath(selector, file.path) !== file.path))
   )
     throw notFound();
+  return parsed;
 }
 export function putPublicationBlob(
   storage: StorageContext,
