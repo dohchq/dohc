@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -165,19 +165,22 @@ it("shows this person's own posts as waiting to send or not sent, and sends them
   render(panel(atComment));
   await screen.findByText("Post kept");
   const line = (testId: string) => screen.getByTestId(testId).textContent;
-  expect(line("shared-room-post-waiting")).toBe("Waiting to send");
+  expect(line("shared-room-post-waiting")).toContain("Waiting to send");
   expect(line("shared-room-post-not-sent")).toContain("Not sent");
   expect(line("shared-room-post-withheld")).toBe(
     "Not sent. The Room wasn't taking your posts when dohc tried to send it.",
   );
-  // A post set aside for good has nothing to try again.
-  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  // A post that may still be on its way can be tried again; one set aside for
+  // good has nothing to try again.
+  const tryAgain = (testId: string) =>
+    within(screen.getByTestId(testId)).getByRole("button", { name: "Try again" });
+  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(2);
+  fireEvent.click(tryAgain("shared-room-post-waiting"));
   await waitFor(() => expect(sendSharedRoomPosts).toHaveBeenCalledWith({ workspaceId: VIEW }));
   expect(onError).not.toHaveBeenCalled();
 
   sendSharedRoomPosts.mockRejectedValueOnce(new Error("dohc can't reach the server"));
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(tryAgain("shared-room-post-not-sent"));
   await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
   const [words, cause, retry] = onError.mock.calls[0]!;
   expect([words, (cause as Error).message]).toEqual([
@@ -191,10 +194,12 @@ it("shows this person's own posts as waiting to send or not sent, and sends them
 it("says a post the server refused wasn't sent, and offers no Try again at View", async () => {
   const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
     Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery });
+  mine("waits", "waiting");
   mine("failed", "not-sent");
   mine("refused", "refused");
   render(panel(atView));
   await screen.findByText("Post refused");
+  expect(screen.getByTestId("shared-room-post-waiting").textContent).toBe("Waiting to send");
   expect(screen.getByTestId("shared-room-post-refused").textContent).toBe(
     "Not sent. The server didn't accept it.",
   );

@@ -8228,13 +8228,6 @@ function roomOf(
   );
 }
 
-const linkedRoomSync = createLinkedRoomSync({
-  changed: (workspaceId) => {
-    signalChatWrite(workspaceId);
-    notifyRenderer({ workspaceId, chatChanged: true });
-  },
-});
-
 async function withReceivedRelay<Result>(
   workspaceId: string,
   work: (
@@ -8255,12 +8248,16 @@ async function withReceivedRelay<Result>(
 const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
   withReceivedRelay<unknown>(workspaceId, shareViewChatPush);
 
-// A received canvas's Room sends only when its person posts there or asks
+// A received canvas's Room pushes only when its person writes there or asks
 // to send again: no Refresh or pull sends it.
-const sendLinkedRoomPosts = (workspaceId: string) =>
-  linkedRoomSync.send(workspaceId, (push) =>
+const linkedRoomSync = createLinkedRoomSync({
+  changed: (workspaceId) => {
+    signalChatWrite(workspaceId);
+    notifyRenderer({ workspaceId, chatChanged: true });
+  },
+  reach: (workspaceId, push) =>
     withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
-  );
+});
 
 // The write gate's question, asked on each write without holding the workspace.
 async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
@@ -8301,7 +8298,7 @@ const chatWrites = createChatWrites({
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
   syncSharedChannelsForChatTarget,
   pushShareViewChat,
-  sendRoomPosts: sendLinkedRoomPosts,
+  sendRoomPosts: linkedRoomSync.send,
   linkedRoomFor,
   roomPostQueued: (workspaceId, messageId, room) =>
     linkedRoomSync.queued(workspaceId, messageId, room),
@@ -14042,7 +14039,7 @@ function registerIpcHandlers(): AgentDoors {
       withReceivedRelay(workspaceId, (workspace, relay) =>
         linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
       ),
-    sendLinkedRoomPosts,
+    sendLinkedRoomPosts: linkedRoomSync.send,
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,

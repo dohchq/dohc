@@ -1,5 +1,5 @@
 import { signalChatWrite } from "./chatWriteSignals";
-import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
+import { SharedFileReadOnlyError, type RoomPushMode } from "@dohc/workspace-contracts/relay";
 import type {
   ChatMessage,
   ChatReportedAgent,
@@ -24,7 +24,6 @@ import { shareViewIsPresent } from "./shareViewMarker";
 import { logUnlessClosedCopy } from "./shareViewRebuild";
 import { recordedShareSelector } from "./shareViewRecords";
 import { grantOf, type LinkedRoom } from "./linkedRoom";
-import type { RoomSendOptions } from "./linkedRoomPosts";
 import { isCanvasFolder } from "../canvasFolder";
 import {
   joinedByAccount,
@@ -274,11 +273,10 @@ export function createChatWrites(dependencies: {
   ): Promise<unknown>;
   // Sends a joined workspace's own Group posts and file comments to the owner.
   pushShareViewChat(workspaceId: string): Promise<unknown>;
-  // Sends this person's posts in a received canvas's Room, after they post or
-  // react there. With `unlessPostsWait` it sends nothing while an older post
-  // waits to send. With `setAsideOnly` it sends nothing, and sets the posts
-  // aside for good unless the Room takes them.
-  sendRoomPosts?(workspaceId: string, options?: RoomSendOptions): Promise<unknown>;
+  // Pushes a received canvas's Room after this person posts, reacts or
+  // answers there, or after the Room refuses a write, in the mode the engine
+  // holds to (`RoomPushMode`).
+  sendRoomPosts?(workspaceId: string, mode: RoomPushMode): Promise<unknown>;
   scanChatDispatch(workspaceId: string): Promise<unknown>;
   // Runs a write of several rows where no dispatch scan of the workspace
   // reads it half done.
@@ -574,7 +572,7 @@ export function createChatWrites(dependencies: {
   function assertRoomTakesPosts(workspaceId: string, room: LinkedRoom | null) {
     if (room?.access === "read-write") return;
     void dependencies
-      .sendRoomPosts?.(workspaceId, { setAsideOnly: true })
+      .sendRoomPosts?.(workspaceId, "setAsideOnly")
       ?.catch(logUnlessClosedCopy("[desktop] Room posts set aside:"));
     throw new SharedFileReadOnlyError(room ? ROOM_READ_ONLY : ROOM_ENDED);
   }
@@ -964,13 +962,13 @@ export function createChatWrites(dependencies: {
       // A write in a received canvas's Room sends that Room's posts alone.
       // Otherwise a failed send stays queued in the view's store, and the
       // next pull of the view sends it again.
-      // A reaction or an answer sends no older post: only a new post or Try
-      // again does.
+      // The engine sends nothing for a reaction or an answer while an older
+      // post is unsent: only a new post or Try again sends that.
       void (
         inRoom
           ? message
-            ? dependencies.sendRoomPosts?.(workspaceId)
-            : dependencies.sendRoomPosts?.(workspaceId, { unlessPostsWait: true })
+            ? dependencies.sendRoomPosts?.(workspaceId, "send")
+            : dependencies.sendRoomPosts?.(workspaceId, "unlessPostsWait")
           : pushShareViewChat(workspaceId)
       )?.catch(logUnlessClosedCopy("[desktop] joined workspace chat push:"));
       return;

@@ -1,6 +1,10 @@
 import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
 import { pullLinkedRoom, type LinkedRoom } from "./linkedRoom";
-import type { SharedPostState } from "@dohc/workspace-contracts/relay";
+import {
+  SharedChannelPushError,
+  type RoomPushMode,
+  type SharedPostState,
+} from "@dohc/workspace-contracts/relay";
 
 /**
  * Where a post this person wrote in a received canvas's Room stands on this
@@ -11,14 +15,8 @@ import type { SharedPostState } from "@dohc/workspace-contracts/relay";
  */
 export type RoomPostDelivery = "waiting" | "not-sent" | "withheld" | "refused";
 
-// A post the relay may hold waits, since it's never called not sent.
-const DELIVERY: Record<SharedPostState, RoomPostDelivery | null> = {
-  sent: null,
-  unanswered: "waiting",
-  withheld: "withheld",
-  refused: "refused",
-  unsent: "not-sent",
-};
+// The engine reports on at most this many posts in one push.
+const POSTS_PER_PUSH = 1_000;
 
 export interface LinkedRoomRelay {
   // The Room as the relay states it now (`resolveLinkedRoom`).
@@ -26,24 +24,25 @@ export interface LinkedRoomRelay {
   client: Pick<EngineRelayWorkspaceClient, "pullSharedChannel" | "pushSharedChannel">;
 }
 
-// `unlessPostsWait`: a reaction or an answer, which sends nothing while an
-// older post waits to send. `setAsideOnly`: a write the Room refused, which
-// sends nothing and sets the posts aside unless the Room takes them.
-export type RoomSendOptions = { unlessPostsWait: true } | { setAsideOnly: true };
-
-type Reach = (push: (relay: LinkedRoomRelay) => Promise<void>) => Promise<unknown>;
-
 /**
  * A received canvas's Room kept in step with the relay. A read only pulls.
- * Only a post or Try again sends, one send at a time for each view: while the
- * Room takes this person's posts it pushes them, and otherwise sets them aside
- * for good. Any failure leaves them not sent.
+ * Only a post, a reaction, an answer, a refused write or Try again pushes, one
+ * push at a time for each view, and the engine decides what each one sends:
+ * see `RoomPushMode`. While the Room takes this person's posts the engine
+ * sends them, and otherwise sets them aside for good. Each post is labelled by
+ * where the engine says it stands.
  */
 export function createLinkedRoomSync(dependencies: {
   // The view's chat changed: a pull brought posts, or a post's delivery moved.
   changed(viewWorkspaceId: string): void;
+  // Runs the push while this person's account still reaches the canvas, or
+  // returns without it when it no longer does.
+  reach(viewWorkspaceId: string, push: (relay: LinkedRoomRelay) => Promise<void>): Promise<unknown>;
 }) {
   const posts = new Map<string, Map<string, RoomPostDelivery>>();
+  // The posts the relay may hold: a push carried them and no answer said where
+  // they stand. Only the engine moves them on.
+  const mayHold = new Map<string, Set<string>>();
   // The Room each view's latest post was written in, to set posts aside under
   // once it ends.
   const known = new Map<string, LinkedRoom>();
@@ -52,67 +51,132 @@ export function createLinkedRoomSync(dependencies: {
   const changes = new Map<string, number>();
   const sending = new Map<string, Promise<void>>();
   const postsOf = (view: string) => posts.get(view) ?? new Map<string, RoomPostDelivery>();
-  // The posts a send still owes: waiting, or not sent after an earlier try.
+  const heldOf = (view: string) => {
+    const held = mayHold.get(view) ?? new Set<string>();
+    mayHold.set(view, held);
+    return held;
+  };
+  // The posts a push still asks about: waiting, or not sent after an earlier try.
   const unsent = (view: string) =>
     [...postsOf(view)]
       .filter(([, delivery]) => delivery === "waiting" || delivery === "not-sent")
       .map(([id]) => id);
 
-  function settle(view: string, ids: string[], delivery: (id: string) => RoomPostDelivery | null) {
+  function settle(
+    view: string,
+    ids: string[],
+    delivery: (id: string, now: RoomPostDelivery | undefined) => RoomPostDelivery | null,
+  ) {
     if (ids.length === 0) return;
-    const held = postsOf(view);
+    const labels = postsOf(view);
+    const held = heldOf(view);
+    let moved = false;
     for (const id of ids) {
-      const next = delivery(id);
-      if (next) held.set(id, next);
-      else held.delete(id);
+      const now = labels.get(id);
+      const next = delivery(id, now);
+      if (next === (now ?? null)) continue;
+      moved = true;
+      if (next) labels.set(id, next);
+      else labels.delete(id);
+      if (next !== "waiting") held.delete(id);
     }
-    posts.set(view, held);
+    posts.set(view, labels);
+    if (!moved) return;
     changes.set(view, (changes.get(view) ?? 0) + 1);
     dependencies.changed(view);
+  }
+
+  // Where the engine says a post stands. One it doesn't name isn't sent. Only
+  // a send says a post it didn't send is not sent; anything else leaves it to
+  // that post's own send.
+  function label(
+    view: string,
+    id: string,
+    state: SharedPostState | undefined,
+    mode: RoomPushMode,
+    now: RoomPostDelivery | undefined,
+  ): RoomPostDelivery | null {
+    switch (state ?? "unsent") {
+      case "sent":
+        return null;
+      case "unanswered":
+        heldOf(view).add(id);
+        return "waiting";
+      case "withheld":
+        return "withheld";
+      case "refused":
+        return "refused";
+      case "unsent":
+        return mode === "send" || !now ? "not-sent" : now;
+    }
   }
 
   async function push(
     view: string,
     relay: LinkedRoomRelay,
-    going: { ids: string[] },
-    setAsideOnly: boolean,
+    going: { ids: string[]; started: boolean },
+    mode: RoomPushMode,
   ) {
     const room = await relay.resolve();
     const under = room ?? known.get(view);
+    if (!under) return;
     const withhold = room?.access !== "read-write";
-    if (!under || (setAsideOnly && !withhold)) return;
     // The posts this push carries: every one saved before it starts.
     going.ids = unsent(view);
-    const pushed = await relay.client.pushSharedChannel({
-      shareId: under.roomShareId,
-      channelWireId: under.channelWireId,
-      ...(withhold ? { withhold } : {}),
-      posts: going.ids,
+    const states = new Map<string, SharedPostState>();
+    // Posts a failed push call carried, with no answer for them.
+    const unknown = new Set<string>();
+    let failure: { error: unknown } | undefined;
+    for (let first = 0; first === 0 || first < going.ids.length; first += POSTS_PER_PUSH) {
+      const named = going.ids.slice(first, first + POSTS_PER_PUSH);
+      going.started = true;
+      try {
+        const pushed = await relay.client.pushSharedChannel({
+          shareId: under.roomShareId,
+          channelWireId: under.channelWireId,
+          // Only the first push sends. The rest ask where their posts stand.
+          mode: first === 0 ? mode : "setAsideOnly",
+          ...(withhold ? { withhold } : {}),
+          posts: named,
+        });
+        for (const post of pushed.posts ?? []) states.set(post.messageId, post.state);
+      } catch (error) {
+        failure ??= { error };
+        if (error instanceof SharedChannelPushError) {
+          for (const post of error.posts) states.set(post.messageId, post.state);
+        } else {
+          for (const id of named) unknown.add(id);
+        }
+      }
+    }
+    settle(view, going.ids, (id, now) => {
+      if (states.has(id) || !unknown.has(id)) return label(view, id, states.get(id), mode, now);
+      heldOf(view).add(id);
+      return "waiting";
     });
-    // The engine says where each post it has stands. One it no longer has
-    // went before.
-    const stands = new Map(pushed.posts?.map((post) => [post.messageId, post.state]));
-    settle(view, going.ids, (id) => DELIVERY[stands.get(id) ?? "sent"]);
+    if (failure) throw failure.error;
   }
 
-  // `reach` runs the push while this person's account still reaches the
-  // canvas, or returns without it when it no longer does.
-  async function sendNow(view: string, reach: Reach, options?: RoomSendOptions) {
-    // A reaction or an answer goes alone, or waits with an older post for its
-    // Try again.
-    if (options && "unlessPostsWait" in options && unsent(view).length > 0) return;
-    const going = { ids: unsent(view) };
-    let pushed = false;
+  // A push that never reached the engine leaves a post the relay may hold
+  // waiting, and says any other it was to carry is not sent.
+  function notPushed(view: string, ids: string[]) {
+    const held = heldOf(view);
+    settle(view, ids, (id, now) =>
+      held.has(id) || !now || (now !== "waiting" && now !== "not-sent")
+        ? (now ?? null)
+        : "not-sent",
+    );
+  }
+
+  async function sendNow(view: string, mode: RoomPushMode) {
+    const going = { ids: unsent(view), started: false };
     try {
-      await reach((relay) => {
-        pushed = true;
-        return push(view, relay, going, options !== undefined && "setAsideOnly" in options);
-      });
+      await dependencies.reach(view, (relay) => push(view, relay, going, mode));
     } catch (error) {
-      settle(view, going.ids, () => "not-sent");
+      if (!going.started) notPushed(view, going.ids);
       throw error;
     }
-    if (!pushed) settle(view, going.ids, () => "not-sent");
+    if (!going.started) notPushed(view, going.ids);
   }
 
   return {
@@ -133,10 +197,11 @@ export function createLinkedRoomSync(dependencies: {
     deliveryChanges(view: string): number {
       return changes.get(view) ?? 0;
     },
-    send(view: string, reach: Reach, options?: RoomSendOptions): Promise<void> {
+    // Pushes this view's Room in the given mode, after any push already running.
+    send(view: string, mode: RoomPushMode): Promise<void> {
       const next = (sending.get(view) ?? Promise.resolve())
         .catch(() => undefined)
-        .then(() => sendNow(view, reach, options));
+        .then(() => sendNow(view, mode));
       sending.set(view, next);
       void next
         .finally(() => {

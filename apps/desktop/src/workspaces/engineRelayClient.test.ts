@@ -7,6 +7,7 @@ import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
+import { RelayUnauthorizedError, SharedChannelPushError } from "@dohc/workspace-contracts/relay";
 import {
   allowInsecureLoopbackRelayForTests,
   EngineRelayClient,
@@ -320,6 +321,7 @@ describe("EngineRelayClient", () => {
       client.pushSharedChannel({
         shareId: "room-share",
         channelWireId: "room-wire",
+        mode: "unlessPostsWait",
         withhold: true,
         posts: ["m1", "m2"],
       }),
@@ -335,9 +337,68 @@ describe("EngineRelayClient", () => {
       workspaceId: "workspace-a",
       shareId: "room-share",
       channelWireId: "room-wire",
+      mode: "unlessPostsWait",
       withhold: true,
       posts: ["m1", "m2"],
     });
+    await sessions.closeAll();
+  });
+
+  it("says where each named post stands when a Room push fails, and why it failed", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? {
+            pushed: 1,
+            setAside: 0,
+            posts: [
+              { messageId: "m1", state: "sent" },
+              { messageId: "m2", state: "unanswered" },
+            ],
+            failed: { code: "AUTH_FAILED", message: "workspace operation failed", retry: "no" },
+          }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    const failed = await client
+      .pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        mode: "send",
+        posts: ["m1", "m2"],
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failed).toBeInstanceOf(SharedChannelPushError);
+    expect((failed as SharedChannelPushError).cause).toBeInstanceOf(RelayUnauthorizedError);
+    expect((failed as SharedChannelPushError).posts).toEqual([
+      { messageId: "m1", state: "sent" },
+      { messageId: "m2", state: "unanswered" },
+    ]);
+    await sessions.closeAll();
+  });
+
+  it.each([
+    { failed: "down" },
+    { failed: { code: "NOT_A_CODE", message: "x", retry: "no" } },
+    { failed: { code: "AUTH_FAILED", message: 7, retry: "no" } },
+    { failed: { code: "AUTH_FAILED", message: "x", retry: "later" } },
+  ])("refuses a push answer that fails without saying why: $failed", async ({ failed }) => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? { pushed: 0, setAside: 0, posts: [], failed }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    await expect(
+      client.pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        mode: "send",
+        posts: [],
+      }),
+    ).rejects.toThrow("must say why the push failed");
     await sessions.closeAll();
   });
 

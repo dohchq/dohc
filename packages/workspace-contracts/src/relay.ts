@@ -262,6 +262,28 @@ export interface PushSharedChannelResult {
   posts?: { messageId: string; state: SharedPostState }[];
 }
 
+// How a push of a received canvas's Room treats this person's unsent posts.
+// `send` (a post or Try again) sends every one it can. `unlessPostsWait` (a
+// reaction or an answer) sends nothing while an earlier post in the Room is
+// unsent or waits for the relay's answer. `setAsideOnly` (a write the Room
+// refused) never sends, and sets the posts aside when the Room doesn't take
+// them.
+export type RoomPushMode = "send" | "unlessPostsWait" | "setAsideOnly";
+
+// A Room push that failed, with where each post it was asked about stands.
+export class SharedChannelPushError extends Error {
+  readonly posts: NonNullable<PushSharedChannelResult["posts"]>;
+
+  constructor(posts: NonNullable<PushSharedChannelResult["posts"]>, options: { cause: unknown }) {
+    super(
+      options.cause instanceof Error ? options.cause.message : "The Room push failed.",
+      options,
+    );
+    this.name = "SharedChannelPushError";
+    this.posts = posts;
+  }
+}
+
 export class ShareUnavailableError extends Error {
   constructor(message = "This share was ended, or the code does not match your account.") {
     super(message);

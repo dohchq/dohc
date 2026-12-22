@@ -78,7 +78,7 @@ describe("a received canvas's Room", () => {
   it("sends this person's Room posts when they ask, and says why it couldn't", async () => {
     const h = await harness();
     await h.invoke(sharedViewAccessOperations.sendSharedRoomPosts.channel, payload);
-    expect(h.sendRoomPosts).toHaveBeenCalledWith("existing");
+    expect(h.sendRoomPosts).toHaveBeenCalledWith("existing", "send");
     h.sendRoomPosts.mockRejectedValueOnce(new Error("dohc can't reach the server"));
     await expect(
       h.invoke(sharedViewAccessOperations.sendSharedRoomPosts.channel, payload),

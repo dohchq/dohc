@@ -26,6 +26,7 @@ import { parseShareCode, relayUrlsMatch } from "../workspaces/syncCode";
 import {
   RelayUnauthorizedError,
   ShareUnavailableError,
+  type RoomPushMode,
   type ShareReachSignatures,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
@@ -108,8 +109,9 @@ export function registerSharedViewsIpcHandlers<
   fetchShareViewAccess: typeof fetchShareViewAccess;
   // A received canvas's Room, pulled in under its own grant, or null.
   readLinkedRoom(workspaceId: string): Promise<LinkedRoom | null>;
-  // Sends this view's waiting posts in its Room while the Room takes them.
-  sendLinkedRoomPosts(workspaceId: string): Promise<unknown>;
+  // Pushes this view's Room: Try again sends its unsent posts while the Room
+  // takes them.
+  sendLinkedRoomPosts(workspaceId: string, mode: RoomPushMode): Promise<unknown>;
   fetchShareViewReach: typeof fetchShareViewReach;
   probeShareViewLog: typeof probeShareViewLog;
   usableRoot(path: string): string;
@@ -1485,7 +1487,7 @@ export function registerSharedViewsIpcHandlers<
       },
       sendSharedRoomPosts: async (input, { operation }) => {
         operation.assertCurrent();
-        await dependencies.sendLinkedRoomPosts(input.workspaceId);
+        await dependencies.sendLinkedRoomPosts(input.workspaceId, "send");
       },
       checkSharedViewAccess: async (input, { event }): Promise<CheckSharedViewAccessResult> => {
         if (checks.has(event.sender)) return { status: "unverified" };

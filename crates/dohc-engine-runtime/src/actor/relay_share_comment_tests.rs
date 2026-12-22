@@ -608,11 +608,19 @@ fn room() -> (dohc_engine_testkit::ScratchDir, EngineStore) {
 }
 
 fn push_room(withhold: bool, posts: &[&str]) -> RelayOperation {
+    push_room_as(dohc_engine_sync::RoomPushMode::Send, withhold, posts)
+}
+
+fn push_room_as(
+    mode: dohc_engine_sync::RoomPushMode,
+    withhold: bool,
+    posts: &[&str],
+) -> RelayOperation {
     RelayOperation::PushSharedChannel {
         workspace_id: "ws".to_owned(),
         share_id: SHARE.to_owned(),
         channel_wire_id: "room-wire".to_owned(),
-        withhold,
+        push: dohc_engine_sync::SharedChannelPush::Room { mode, withhold },
         posts: posts.iter().map(|post| (*post).to_owned()).collect(),
     }
 }
@@ -633,13 +641,13 @@ fn a_room_post_whose_answer_is_lost_is_never_withheld_and_reaches_the_owner_once
     let mut relay = Relay::default();
     comment_on(&mut store, "t-room", "r1", 2_000);
 
-    let lost = run_request(&mut store, push_room(false, &[]), &mut relay, |_| {
-        Some(Ok(()))
-    });
-    assert!(
-        matches!(lost, Err(RuntimeError::Relay(RelayError::Partitioned))),
-        "{lost:?}"
-    );
+    let lost = pushed(run_request(
+        &mut store,
+        push_room(false, &[]),
+        &mut relay,
+        |_| Some(Ok(())),
+    ));
+    assert_eq!(lost.failed, Some(RelayError::Partitioned));
     assert!(recorded_unanswered(&store));
 
     let withheld = pushed(run_request(
@@ -737,10 +745,7 @@ fn a_room_post_refused_before_a_failed_send_is_still_named() {
             _ => Some(Err(RelayError::Unauthorized)),
         },
     );
-    assert!(
-        matches!(failed, Err(RuntimeError::Relay(RelayError::Unauthorized))),
-        "{failed:?}"
-    );
+    assert_eq!(pushed(failed).failed, Some(RelayError::Unauthorized));
     let next = pushed(run_request(
         &mut store,
         push_room(false, &["r1", "r2"]),
@@ -754,4 +759,78 @@ fn a_room_post_refused_before_a_failed_send_is_still_named() {
             ("r2", SharedPostState::Sent)
         ]
     );
+}
+
+/// One push sends three Room posts that go one at a time: the relay takes
+/// the first, refuses the second, and loses its answer to the third. The
+/// failed request still says where each one stands, and what it sent and set
+/// aside in earlier runs.
+#[test]
+fn a_room_push_that_fails_part_way_says_where_each_post_stands() {
+    let (_scratch, mut store) = room();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-room", "r1", 2_000);
+    comment_on(&mut store, "t-refused", "r2", 2_100);
+    comment_on(&mut store, "t-room", "r3", 2_200);
+
+    let outcome = pushed(run_request(
+        &mut store,
+        push_room(false, &["r1", "r2", "r3"]),
+        &mut relay,
+        |push| match push.ops.as_slice() {
+            [_, _, _] => Some(Err(RelayError::ShareOperationRejected)),
+            [only] if only.payload["messageId"] == "r2" => {
+                Some(Err(RelayError::ShareOperationRejected))
+            }
+            [only] if only.payload["messageId"] == "r3" => Some(Ok(())),
+            _ => None,
+        },
+    ));
+
+    assert_eq!(outcome.failed, Some(RelayError::Partitioned));
+    assert_eq!(
+        post_states(&outcome),
+        [
+            ("r1", SharedPostState::Sent),
+            ("r2", SharedPostState::Refused),
+            ("r3", SharedPostState::Unanswered)
+        ]
+    );
+    assert_eq!((outcome.pushed, outcome.set_aside), (1, 1));
+}
+
+/// A reaction after a post whose send failed reaches the engine's hold
+/// through the runtime, and sends nothing.
+#[test]
+fn a_reaction_waits_behind_an_older_post_through_the_runtime() {
+    let (_scratch, mut store) = room();
+    let mut relay = Relay::default();
+    comment_on(&mut store, "t-room", "r1", 2_000);
+    let _ = run_request(&mut store, push_room(false, &[]), &mut relay, |_| {
+        Some(Err(RelayError::Unauthorized))
+    });
+    journal_local_replication_op(
+        &mut store,
+        "ws",
+        "local",
+        "epoch-1",
+        "stream-1",
+        "chat.reaction.set",
+        &json!({"threadId": "t-room", "messageId": "m-owner", "emoji": "👍"}),
+        2_100,
+        &NoFaults,
+    )
+    .expect("journal a reaction");
+
+    let held = pushed(run_request(
+        &mut store,
+        push_room_as(
+            dohc_engine_sync::RoomPushMode::UnlessPostsWait,
+            false,
+            &["r1"],
+        ),
+        &mut relay,
+        |_| panic!("a reaction behind an unsent post sends nothing"),
+    ));
+    assert_eq!(post_states(&held), [("r1", SharedPostState::Unsent)]);
 }

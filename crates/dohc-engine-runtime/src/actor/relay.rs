@@ -146,8 +146,8 @@ pub enum RelayOperation {
         workspace_id: String,
         share_id: String,
         channel_wire_id: String,
-        /// Set this view's unsent posts aside instead of sending them.
-        withhold: bool,
+        /// A joined channel's push, or a Room's and the write that asked.
+        push: dohc_engine_sync::SharedChannelPush,
         /// Posts, by message id, whose standing the outcome reports.
         posts: Vec<String>,
     },
@@ -385,6 +385,8 @@ struct DeferredRelayState {
     pending: Option<RelayIoRequest>,
     workspace_pushed: usize,
     share_log_pushed: usize,
+    /// Share log ops the relay refused one at a time, each set aside.
+    share_log_set_aside: usize,
 }
 
 /// One pull request at a time on a store, held from its fetch through every
@@ -543,6 +545,12 @@ impl DeferredRelayTransport {
         if let Ok(RelayIoResponse::ShareLogPush(response)) = &result {
             state.share_log_pushed = state.share_log_pushed.saturating_add(response.inserted);
         }
+        if let (RelayIoRequest::ShareLogPush(push), Err(RelayError::ShareOperationRejected)) =
+            (&request, &result)
+            && push.ops.len() == 1
+        {
+            state.share_log_set_aside = state.share_log_set_aside.saturating_add(1);
+        }
         // A completed upload stays for every rerun of its operation, so it
         // keeps only what names it: the content is gone once it is sent.
         let request = match request {
@@ -568,6 +576,9 @@ impl DeferredRelayTransport {
             }
             RelayOperationOutcome::SharedChannelPushed(outcome) => {
                 outcome.pushed = state.share_log_pushed;
+                // An op refused in an earlier run is behind this run's scan,
+                // so only the transport still counts it.
+                outcome.set_aside = outcome.set_aside.max(state.share_log_set_aside);
             }
             _ => {}
         }
@@ -2207,7 +2218,7 @@ fn run_relay_operation(
             workspace_id,
             share_id,
             channel_wire_id,
-            withhold,
+            push,
             posts,
         } => client
             .push_shared_channel(
@@ -2215,7 +2226,7 @@ fn run_relay_operation(
                 &workspace_id,
                 &share_id,
                 &channel_wire_id,
-                withhold,
+                push,
                 &posts,
                 &NoFaults,
             )
@@ -2978,7 +2989,7 @@ mod hosted_refusal_tests {
                 workspace_id: ws(),
                 share_id: "share".into(),
                 channel_wire_id: "wire".into(),
-                withhold: false,
+                push: dohc_engine_sync::SharedChannelPush::Joined,
                 posts: Vec::new(),
             },
             RelayOperation::PushShareViewGroups {

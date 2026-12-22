@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChatMessageRecord, SharedRoom } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { RetryRow } from "../ui/controls";
+import { RetryRow, SecondaryButton } from "../ui/controls";
 import type { ComposerPollDraft } from "../workbench/chatPoll";
 import { ChatLane } from "../workbench/ChatLane";
 import { createTextDraft, type TextDraft } from "../workbench/textDraft";
@@ -91,7 +91,21 @@ export function SharedRoomPanel(props: {
   const delivery = useCallback(
     (message: ChatMessageRecord) =>
       message.delivery === "waiting" ? (
-        line("shared-room-post-waiting", "Waiting to send")
+        // The relay may hold it, so it's never called not sent. Try again
+        // sends it once more.
+        writable ? (
+          <div
+            className="mt-1 flex flex-wrap items-center gap-2"
+            data-testid="shared-room-post-waiting"
+          >
+            <span className="text-[12px] text-muted">Waiting to send</span>
+            <SecondaryButton size="compact" disabled={sending} onClick={() => void sendAgain()}>
+              Try again
+            </SecondaryButton>
+          </div>
+        ) : (
+          line("shared-room-post-waiting", "Waiting to send")
+        )
       ) : message.delivery === "not-sent" ? (
         // At View a Try again could only set it aside, so it waits for Comment.
         writable ? (

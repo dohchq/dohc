@@ -11,6 +11,7 @@ import {
   RoomUncheckedError,
   type LinkedRoom,
 } from "./linkedRoom";
+import { createLinkedRoomSync } from "./linkedRoomPosts";
 import type { ShareViewIdentity } from "./registryStore";
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
@@ -169,7 +170,6 @@ describe("resolveLinkedRoom", () => {
       },
       { ...VIEW, granterUserId: undefined },
     ],
-    ["the Room level is unreadable", { room: roomBody({ access: "edit" }) }, VIEW],
     [
       "the Room comes from another home than the canvas",
       { room: roomBody({ receivedSource: `share-source:v1:${"b".repeat(64)}` }) },
@@ -206,8 +206,35 @@ describe("resolveLinkedRoom", () => {
     ["the Room answer is for another share", { room: roomBody({ shareId: "other" }) }],
     ["the Room grant's generation is missing", { room: roomBody({ generation: undefined }) }],
     ["the Room answer names no home", { room: roomBody({ receivedSource: undefined }) }],
+    ["the Room level is unreadable", { room: roomBody({ access: "edit" }) }],
+    ["the Room level is missing", { room: roomBody({ access: undefined }) }],
   ])("says it can't check the Room when %s", async (_why, bodies) => {
     await expect(resolve(bodies).result).rejects.toBeInstanceOf(RoomUncheckedError);
+  });
+
+  it("sets nothing aside when it can't read the Room's level", async () => {
+    const pushSharedChannel = vi.fn(async () => ({ pushed: 0 }));
+    const room = createLinkedRoomSync({
+      changed: () => undefined,
+      reach: async (_view, push) =>
+        await push({
+          resolve: () => resolve({ room: roomBody({ access: "edit" }) }).result,
+          client: { pullSharedChannel: vi.fn(), pushSharedChannel },
+        }),
+    });
+    room.queued("view", "m1", {
+      roomShareId: "room-share",
+      fileShareId: "canvas-share",
+      ownerWorkspaceId: SOURCE,
+      channelWireId: "room-wire",
+      granterUserId: "owner",
+      recipientUserId: "ben",
+      access: "read-write",
+      grant: { grantId: "g2", generation: 2 },
+    });
+    await expect(room.send("view", "send")).rejects.toBeInstanceOf(RoomUncheckedError);
+    expect(pushSharedChannel).not.toHaveBeenCalled();
+    expect(room.delivery("view", "m1")).toBe("not-sent");
   });
 
   it.each([

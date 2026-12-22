@@ -31,6 +31,7 @@ export {
   isYdocSeedFidelityRefusal,
   YdocUpdateNotRecordedError,
   DAEMON_ERROR_CODES,
+  parseWireError,
   type CompletedDaemonBlob,
   type DaemonErrorCode,
   type EngineStoreRefusal,

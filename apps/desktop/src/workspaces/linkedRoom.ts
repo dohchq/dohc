@@ -55,7 +55,7 @@ async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?:
   // The grant and its generation, as the relay states them now. An answer
   // without them checked nothing.
   const pin = receivedReferencePin(body);
-  if (!pin || Array.isArray(body) || body.shareId !== shareId) {
+  if (!pin || body.shareId !== shareId) {
     throw new Error("The server's share answer is malformed.");
   }
   return { body, pin };
@@ -66,7 +66,7 @@ async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?:
  * it can't be confirmed: the canvas share ended, it names no Room, or the
  * Room's grant isn't a chat grant from the same owner and home on an ordinary
  * channel. Throws `RoomUncheckedError` when the relay doesn't answer, or its
- * answer is malformed.
+ * answer is malformed or names no level this app reads.
  * Ask on every use; a held answer outlives a change of level.
  */
 export async function resolveLinkedRoom(
@@ -108,10 +108,13 @@ export async function resolveLinkedRoom(
       typeof wire !== "string" ||
       !wire ||
       wire === GENERAL_CHANNEL_WIRE_ID ||
-      agentIdForChannelWireId(wire) !== null ||
-      !isChatShareAccessValue(room.body.access)
+      agentIdForChannelWireId(wire) !== null
     )
       return null;
+    // A Room grant with no level this app reads checked nothing.
+    if (!isChatShareAccessValue(room.body.access)) {
+      throw new Error("The server's Room answer names no level this app reads.");
+    }
     return {
       roomShareId,
       fileShareId: shareView.shareId,

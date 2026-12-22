@@ -245,12 +245,23 @@ struct SharedChannelPushParams {
     workspace_id: String,
     share_id: String,
     channel_wire_id: String,
-    // Set this view's unsent posts aside instead of sending them.
+    // A Room's push: the write that asked. A joined channel's names none.
+    #[serde(default)]
+    mode: Option<RoomPushModeParam>,
+    // With `mode`: set this view's unsent posts aside instead of sending them.
     #[serde(default)]
     withhold: bool,
     // Posts, by message id, whose standing the answer reports.
     #[serde(default)]
     posts: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum RoomPushModeParam {
+    Send,
+    UnlessPostsWait,
+    SetAsideOnly,
 }
 
 /// The most posts one channel push reports on. A Room view holds far fewer
@@ -874,7 +885,7 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
             "nextCursor": outcome.next_cursor,
         }),
         RelayOperationOutcome::SharedChannelPushed(outcome) => {
-            json!({
+            let mut pushed = json!({
                 "pushed": outcome.pushed,
                 "setAside": outcome.set_aside,
                 "posts": outcome.posts.iter().map(|post| json!({
@@ -887,7 +898,15 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
                         dohc_engine_sync::SharedPostState::Unsent => "unsent",
                     },
                 })).collect::<Vec<_>>(),
-            })
+            });
+            // A Room push that failed still says where each post stands, so
+            // it answers with how it failed beside them.
+            if let Some(failed) = outcome.failed {
+                pushed["failed"] = json!(map_runtime(dohc_engine_runtime::RuntimeError::Relay(
+                    failed
+                )));
+            }
+            pushed
         }
         RelayOperationOutcome::ShareViewIdentity(record) => json!({
             "identity": match record {
@@ -2488,6 +2507,25 @@ impl EngineService {
                 ),
             ));
         }
+        let push = match (params.mode, params.withhold) {
+            (None, false) => dohc_engine_sync::SharedChannelPush::Joined,
+            (None, true) => {
+                return Err(WireError::new(
+                    ErrorCode::InvalidParams,
+                    "share.channel.push withholds only a Room's posts, so it needs a mode.",
+                ));
+            }
+            (Some(mode), withhold) => dohc_engine_sync::SharedChannelPush::Room {
+                mode: match mode {
+                    RoomPushModeParam::Send => dohc_engine_sync::RoomPushMode::Send,
+                    RoomPushModeParam::UnlessPostsWait => {
+                        dohc_engine_sync::RoomPushMode::UnlessPostsWait
+                    }
+                    RoomPushModeParam::SetAsideOnly => dohc_engine_sync::RoomPushMode::SetAsideOnly,
+                },
+                withhold,
+            },
+        };
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2498,7 +2536,7 @@ impl EngineService {
                     workspace_id: open.workspace_id.clone(),
                     share_id: params.share_id,
                     channel_wire_id: params.channel_wire_id,
-                    withhold: params.withhold,
+                    push,
                     posts: params.posts,
                 },
                 "share.channel.push",

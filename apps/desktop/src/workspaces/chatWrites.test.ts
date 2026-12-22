@@ -22,8 +22,12 @@ import {
 } from "@dohc/workspace-operations/chat-writes";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { RoomUncheckedError, type LinkedRoom } from "./linkedRoom";
-import { createLinkedRoomSync, type RoomSendOptions } from "./linkedRoomPosts";
-import type { PushSharedChannelResult } from "@dohc/workspace-contracts/relay";
+import { createLinkedRoomSync, type LinkedRoomRelay } from "./linkedRoomPosts";
+import {
+  SharedChannelPushError,
+  type PushSharedChannelResult,
+  type RoomPushMode,
+} from "@dohc/workspace-contracts/relay";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
 import { createShareRosters } from "../automations/shareRoster";
@@ -202,7 +206,7 @@ function fixture() {
     syncSharedChannelsForChatTarget: vi.fn(async () => undefined),
     pushShareViewChat: vi.fn(async () => undefined),
     sendRoomPosts: vi.fn(
-      async (_workspaceId: string, _options?: RoomSendOptions): Promise<unknown> => undefined,
+      async (_workspaceId: string, _mode: RoomPushMode): Promise<unknown> => undefined,
     ),
     scanChatDispatch: vi.fn(async () => undefined),
     notifyRenderer: vi.fn(),
@@ -365,7 +369,7 @@ function expectNothingWritten(test: ReturnType<typeof fixture>, roomSetAside = f
   }
   for (const [name, effect] of Object.entries(test.effects)) {
     if (name === "sendRoomPosts" && roomSetAside) {
-      expect(effect).toHaveBeenCalledExactlyOnceWith("workspace", { setAsideOnly: true });
+      expect(effect).toHaveBeenCalledExactlyOnceWith("workspace", "setAsideOnly");
     } else expect(effect).not.toHaveBeenCalled();
   }
 }
@@ -699,41 +703,66 @@ describe("chat writes", () => {
       await post(test);
       await test.writeEach.react();
       await vi.waitFor(() => expect(test.effects.sendRoomPosts).toHaveBeenCalledTimes(2));
-      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(1, "workspace");
-      // A reaction sends no older post.
-      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(2, "workspace", {
-        unlessPostsWait: true,
-      });
+      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(1, "workspace", "send");
+      // A reaction sends nothing while an older post is unsent.
+      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(2, "workspace", "unlessPostsWait");
       expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
     });
 
     type Test = ReturnType<typeof fixture>;
-    // The Room's own send on this device, over a push that does as the engine does.
+    // The Room's own send on this device, over a push that does as the engine
+    // does: it holds a reaction or an answer behind an unsent post.
     function liveRoom(test: Test) {
-      const rooms = createLinkedRoomSync({ changed: () => undefined });
+      const unsent = new Set<string>();
+      const sent: string[] = [];
+      let failNext = false;
       const push = vi.fn(
-        async (input: { withhold?: true; posts?: string[] }): Promise<PushSharedChannelResult> => ({
-          pushed: input.withhold ? 0 : (input.posts?.length ?? 0),
-          posts: (input.posts ?? []).map((messageId) => ({
+        async (input: {
+          mode?: RoomPushMode;
+          withhold?: true;
+          posts?: string[];
+        }): Promise<PushSharedChannelResult> => {
+          // This device asks only about posts it hasn't seen sent.
+          for (const id of input.posts ?? []) unsent.add(id);
+          const sends =
+            !input.withhold &&
+            input.mode !== "setAsideOnly" &&
+            !(input.mode === "unlessPostsWait" && unsent.size > 0);
+          const states = (input.posts ?? []).map((messageId) => ({
             messageId,
-            state: input.withhold ? "withheld" : "sent",
-          })),
-        }),
+            state: input.withhold
+              ? ("withheld" as const)
+              : sends && !failNext
+                ? ("sent" as const)
+                : ("unsent" as const),
+          }));
+          if (failNext) {
+            failNext = false;
+            throw new SharedChannelPushError(states, { cause: new Error("relay down") });
+          }
+          if (sends || input.withhold) {
+            for (const id of unsent) if (sends) sent.push(id);
+            unsent.clear();
+          }
+          return { pushed: sends ? states.length : 0, posts: states };
+        },
       );
-      const relay = {
+      const relay: LinkedRoomRelay = {
         resolve: () => test.linkedRoomFor(),
         client: { pullSharedChannel: vi.fn(), pushSharedChannel: push },
       };
+      const rooms = createLinkedRoomSync({
+        changed: () => undefined,
+        reach: async (_view, send) => await send(relay),
+      });
       test.roomPostQueued.mockImplementation((view: string, id: string, room: LinkedRoom) =>
         rooms.queued(view, id, room),
       );
-      test.effects.sendRoomPosts.mockImplementation((view: string, options?: RoomSendOptions) =>
-        rooms.send(view, (send) => send(relay), options),
-      );
+      test.effects.sendRoomPosts.mockImplementation(rooms.send);
       // Settles once every send asked for so far has.
-      const sent = () =>
+      const settled = () =>
         Promise.allSettled(test.effects.sendRoomPosts.mock.results.map((result) => result.value));
-      return { rooms, push, sent };
+      return { rooms, push, sent: settled, delivered: sent, failNext: () => (failNext = true) };
     }
 
     it.each([
@@ -746,17 +775,19 @@ describe("chat writes", () => {
       ],
     ])("leaves a post that wasn't sent alone when %s sends", async (_what, before, write) => {
       const test = recipient();
-      const { rooms, push, sent } = liveRoom(test);
+      const { rooms, push, sent, delivered, failNext } = liveRoom(test);
       await before(test);
       await sent();
-      push.mockRejectedValueOnce(new Error("relay down"));
+      failNext();
       const failed = await post(test);
       await sent();
       expect(rooms.delivery("workspace", failed.id)).toBe("not-sent");
+      const deliveredBefore = delivered.length;
       push.mockClear();
       await write(test);
       await sent();
-      expect(push).not.toHaveBeenCalled();
+      expect(push).toHaveBeenCalledWith(expect.objectContaining({ mode: "unlessPostsWait" }));
+      expect(delivered.slice(deliveredBefore)).toEqual([]);
       expect(rooms.delivery("workspace", failed.id)).toBe("not-sent");
     });
 
@@ -766,8 +797,8 @@ describe("chat writes", () => {
     ])("sets older posts aside for good when a post finds the Room %s", async (_why, now) => {
       for (const at of ["admission", "commit"]) {
         const test = recipient();
-        const { rooms, push, sent } = liveRoom(test);
-        push.mockRejectedValueOnce(new Error("relay down"));
+        const { rooms, push, sent, failNext } = liveRoom(test);
+        failNext();
         const failed = await post(test);
         await sent();
         test.room.now = now;
@@ -777,6 +808,7 @@ describe("chat writes", () => {
         expect(push).toHaveBeenLastCalledWith({
           shareId: "room-share",
           channelWireId: "wire",
+          mode: "setAsideOnly",
           withhold: true,
           posts: [failed.id],
         });
@@ -787,8 +819,8 @@ describe("chat writes", () => {
     it("keeps older posts to send again when a post can't check the Room", async () => {
       for (const at of ["admission", "commit"]) {
         const test = recipient();
-        const { rooms, push, sent } = liveRoom(test);
-        push.mockRejectedValueOnce(new Error("relay down"));
+        const { rooms, push, sent, failNext } = liveRoom(test);
+        failNext();
         const failed = await post(test);
         await sent();
         push.mockClear();

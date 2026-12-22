@@ -302,40 +302,6 @@ fn next_local_coordinate(
     Ok((origin_id, previous + 1))
 }
 
-/// Journals `op_kind` with `payload_json` again under this origin's next
-/// sequence, in `tx`, and returns that sequence.
-pub(crate) fn journal_again_in_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    origin_id: &str,
-    op_kind: &str,
-    payload_json: &str,
-    recorded_at_ms: i64,
-) -> Result<i64, SyncError> {
-    let (origin_id, origin_seq) = next_local_coordinate(
-        tx,
-        workspace_id,
-        origin_id.to_owned(),
-        op_kind,
-        payload_json,
-    )?;
-    tx.execute(
-        "INSERT INTO replication_log \
-         (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, imported) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
-        params![
-            workspace_id,
-            origin_id,
-            origin_seq,
-            op_kind,
-            payload_json,
-            recorded_at_ms
-        ],
-    )
-    .map_err(SyncError::persist)?;
-    Ok(origin_seq)
-}
-
 pub(crate) fn validate_local_payload_json(
     workspace_id: &str,
     op_kind: &str,

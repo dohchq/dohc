@@ -38,25 +38,71 @@ async function post(where: Locator, text: string) {
 const room = (on: Page) => canvasWidget(on, "Room");
 
 // From the next post on, the post's two checks of the Room pass and the send's
-// own check can't reach the relay.
-async function failRoomSend(app: LaunchedDesktopApp, canvasShareId: string) {
+// own check can't reach the relay. `passing` sets how many Room checks pass.
+async function failRoomSend(app: LaunchedDesktopApp, canvasShareId: string, passing = 2) {
+  await app.app.evaluate(
+    (_electron, { canvasShareId, passing }) => {
+      const real = globalThis.fetch;
+      let roomChecks = 0;
+      Object.assign(globalThis, {
+        restoreRoomFetch: () => (globalThis.fetch = real),
+        roomChecks: () => roomChecks,
+      });
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
+        if (share && share !== canvasShareId && ++roomChecks > passing)
+          throw new TypeError("fetch failed");
+        return await real(input, init);
+      }) as typeof fetch;
+    },
+    { canvasShareId, passing },
+  );
+}
+
+// From the next post on, the post's two checks of the Room pass and the send's
+// own check waits until `restoreRoomSend`.
+async function holdRoomSend(app: LaunchedDesktopApp, canvasShareId: string) {
   await app.app.evaluate((_electron, canvasShareId) => {
     const real = globalThis.fetch;
     let roomChecks = 0;
-    Object.assign(globalThis, { restoreRoomFetch: () => (globalThis.fetch = real) });
+    let release!: () => void;
+    const held = new Promise<void>((done) => (release = done));
+    Object.assign(globalThis, {
+      restoreRoomFetch: () => {
+        globalThis.fetch = real;
+        release();
+      },
+      roomChecks: () => roomChecks,
+    });
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
-      if (share && share !== canvasShareId && ++roomChecks > 2) throw new TypeError("fetch failed");
+      if (share && share !== canvasShareId && ++roomChecks > 2) await held;
       return await real(input, init);
     }) as typeof fetch;
   }, canvasShareId);
+}
+
+async function roomChecks(app: LaunchedDesktopApp): Promise<number> {
+  return await app.app.evaluate(() =>
+    (globalThis as unknown as { roomChecks(): number }).roomChecks(),
+  );
 }
 
 async function restoreRoomSend(app: LaunchedDesktopApp) {
   await app.app.evaluate(() =>
     (globalThis as unknown as { restoreRoomFetch(): void }).restoreRoomFetch(),
   );
+}
+
+// The received view's workspace, as the renderer's bridge names it.
+async function viewWorkspaceId(page: Page): Promise<string> {
+  return await page.evaluate(async () => {
+    const api = (window as unknown as ApiWindow).dohcDesktop;
+    const registry = await api.getWorkspaceRegistry();
+    return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
+  });
 }
 
 type Desktops = {
@@ -315,6 +361,94 @@ test("@canvas-cutover-shares a post after a first post set aside in an empty Roo
     });
     await expect(room(page).getByTestId("shared-room-post-refused")).toHaveCount(0);
     await expect(ownerRoom).not.toContainText("First, from an empty Room.");
+  });
+});
+
+// A reaction after a post that wasn't sent sends nothing: the post stays not
+// sent until Try again, and only then reaches the owner.
+test("@canvas-cutover-shares a reaction after a Room post that wasn't sent sends nothing", async () => {
+  test.setTimeout(300_000);
+  await withSharedCanvasRoom("Kickoff: bring the float.", async (d) => {
+    const { ownerRoom, shareTab, shared } = d;
+    const page = d.recipient.page;
+    await expect(room(page)).toContainText("Kickoff: bring the float.", { timeout: 60_000 });
+    await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible({ timeout: 60_000 });
+    await failRoomSend(d.recipient, shared.shareId);
+    await post(room(page), "The banner is up.");
+    const notSent = room(page).getByTestId("shared-room-post-not-sent");
+    await expect(notSent).toBeVisible({ timeout: 30_000 });
+    await restoreRoomSend(d.recipient);
+
+    // The reaction's two checks of the Room and its send's own check pass. The
+    // Try again after it can't check the Room, so it fails once the reaction's
+    // send has finished, since a view's sends run one at a time.
+    await failRoomSend(d.recipient, shared.shareId, 3);
+    const workspaceId = await viewWorkspaceId(page);
+    const outcome = await page.evaluate(async (workspaceId) => {
+      const api = (window as unknown as ApiWindow).dohcDesktop;
+      const { channels } = await api.listChatChannels({ workspaceId, localOnly: true });
+      let reacted = "no kickoff message found";
+      let threadOfPost: string | null = null;
+      for (const channel of channels) {
+        const { threads } = await api.listChannelThreads({
+          workspaceId,
+          channelId: channel.id,
+          lane: "chat",
+        });
+        for (const thread of threads) {
+          const { messages } = await api.listChatMessages({ workspaceId, threadId: thread.id });
+          if (messages.some((message) => JSON.stringify(message).includes("The banner is up.")))
+            threadOfPost = thread.id;
+          const kickoff = messages.find((message) => JSON.stringify(message).includes("Kickoff"));
+          if (!kickoff) continue;
+          const result = await api.setChatReaction({
+            workspaceId,
+            threadId: thread.id,
+            messageId: kickoff.id,
+            emoji: "👍",
+            state: "added",
+          });
+          reacted = result.reaction.state;
+        }
+      }
+      const tryAgain = await api.sendSharedRoomPosts({ workspaceId }).then(
+        () => "sent",
+        () => "failed",
+      );
+      // Where the post stands once both sends have finished, as this device
+      // labels it.
+      const { messages } = threadOfPost
+        ? await api.listChatMessages({ workspaceId, threadId: threadOfPost })
+        : { messages: [] };
+      const banner = messages.find((message) =>
+        JSON.stringify(message).includes("The banner is up."),
+      );
+      return { reacted, tryAgain, delivery: banner?.delivery ?? "sent" };
+    }, workspaceId);
+    expect(outcome).toEqual({ reacted: "added", tryAgain: "failed", delivery: "not-sent" });
+    // Every check ran: the reaction's two, its send's, and the Try again's.
+    expect(await roomChecks(d.recipient)).toBe(4);
+    await expect(notSent).toBeVisible();
+    await shareTab.click();
+    await expect(ownerRoom).not.toContainText("The banner is up.");
+
+    // Try again sends it, once the Room can be checked.
+    await restoreRoomSend(d.recipient);
+    await notSent.getByRole("button", { name: "Try again" }).click();
+    await expect(notSent).toHaveCount(0, { timeout: 30_000 });
+    await expect(ownerRoom).toContainText("The banner is up.", { timeout: 60_000 });
+
+    // A post whose send hasn't finished waits to send, with Try again.
+    await holdRoomSend(d.recipient, shared.shareId);
+    await post(room(page), "Chairs are out.");
+    const waiting = room(page).getByTestId("shared-room-post-waiting");
+    await expect(waiting.getByRole("button", { name: "Try again" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await shoot(page, "shared-room-waiting");
+    await restoreRoomSend(d.recipient);
+    await expect(waiting).toHaveCount(0, { timeout: 30_000 });
+    await expect(ownerRoom).toContainText("Chairs are out.", { timeout: 60_000 });
   });
 });
 
