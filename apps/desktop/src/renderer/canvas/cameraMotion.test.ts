@@ -79,6 +79,12 @@ it("reads the release speed from the last moments of a long pan", () => {
   expect(flick(from, samples, at + 100)).toBeNull();
 });
 
+it("still flicks when a slow computer sees a move only every 60 ms", () => {
+  const samples: PanSample[] = [];
+  for (const sample of pan(1, 6, 60)) addSample(samples, sample);
+  expect(flick(from, samples, samples.at(-1)!.at + 45)).not.toBeNull();
+});
+
 it("does neither when less motion is asked for", () => {
   reduced = true;
   expect(glide(from, { ...from, x: 500 })).toBeNull();

@@ -155,14 +155,12 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         ),
       ).toContain("dataset.json path");
 
-      // Nothing rearranges the owner's canvas: no resize edges, and the widget
-      // menu has no Remove or Reset size.
+      // Nothing rearranges the owner's canvas: no resize edges, and no widget
+      // menu with Remove or Reset size.
       await expect(page.locator(".cv-edge")).toHaveCount(0);
-      await plan.getByRole("button", { name: "Widget settings", exact: true }).click();
-      await expect(page.getByRole("menuitem", { name: "Zoom to widget" })).toBeVisible();
-      await expect(page.getByRole("menuitem", { name: "Remove from canvas" })).toHaveCount(0);
-      await expect(page.getByRole("menuitem", { name: "Reset size" })).toHaveCount(0);
-      await page.keyboard.press("Escape");
+      await expect(plan.getByRole("button", { name: "Widget settings", exact: true })).toHaveCount(
+        0,
+      );
 
       await page.getByRole("tab", { name: "Files", exact: true }).click();
       await expect(

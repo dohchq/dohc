@@ -166,7 +166,10 @@ export function serviceHostSharePaths(
         file.contentKind === "text" &&
         liveDocumentKindForPath(file.path) === "richdoc" &&
         visibleSharePath(selector, file.path) === file.path &&
-        (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)),
+        (!input.missingOnly ||
+          !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
+        // One layout among the paths would refuse the whole share.
+        !storage.movedLayout(input.workspaceId, "main", file.path, file.blobSha256),
     )
     .map((file) => file.path);
   if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");

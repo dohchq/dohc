@@ -22,7 +22,6 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  manageList,
   openCanvasSettings,
   openCanvasSyncSettings,
   openHomeFile,
@@ -31,6 +30,7 @@ import {
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasFile,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -450,14 +450,14 @@ test("@ui-audit capture baseline screenshots", async () => {
     ]);
     const review = page.getByTestId("app-publication-dialog");
     const counter = await placeCanvasApp(page, "Counter");
-    await counter.getByTestId("app-view-review").click();
+    await widgetMenu(counter, "App access");
     await expect(review.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 20_000 });
     await shoot(page, "31-app-review");
     await page.keyboard.press("Escape");
     await expect(review).toHaveCount(0);
 
     const broken = await placeCanvasApp(page, "Broken app");
-    await broken.getByTestId("app-view-review").click();
+    await widgetMenu(broken, "App access");
     await expect(review.getByTestId("app-access-retry")).toBeVisible({ timeout: 20_000 });
     await shoot(page, "34-app-review-failed");
     await page.keyboard.press("Escape");
@@ -473,7 +473,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     // Connections stand in for the retired Graph: a list, and an app that acts on it.
     await createCanvas(page);
     const list = await createCanvasList(page, "Trip budget");
-    await manageList(list, "Create form");
+    await widgetMenu(list, "Create form");
     const formDialog = page.getByTestId("create-dataset-form-dialog");
     await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
     await expect(formDialog).toBeHidden();

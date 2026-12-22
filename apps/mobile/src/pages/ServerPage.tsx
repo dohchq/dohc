@@ -60,6 +60,7 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
+import { fileRoute } from "../workspace/fileRoute";
 import { useFeed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
@@ -124,8 +125,8 @@ const pageScript = (
     touchSize: TOUCH,
   })}; true;`;
 
-// A page opened from a Notice names its workspace. It shows only while that workspace is the one open, so it never
-// reads the page from another.
+// A link names the workspace it was made in. The page never shows from another, which may hold the same path. With none
+// open, it says why, unless the link also names a store instance, as a canvas card does.
 export function ServerPage() {
   const { data } = useAccountStores();
   const signIn = useSignIn();
@@ -133,7 +134,7 @@ export function ServerPage() {
   const path = one(params.path) ?? "";
   const workspace = one(params.workspace);
   const heading = one(params.heading);
-  const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
+  const elsewhere = workspace !== undefined && data !== null && data.workspaceId !== workspace;
   const heldRef = useRef<HeldPageMount | null>(null);
   const holdingRef = useRef(false);
   const activeKey = useRef("");
@@ -569,7 +570,7 @@ function PageScreen(props: {
       onDone: (nextPath) =>
         expectedObjectId
           ? router.setParams({ path: encodeURIComponent(nextPath) })
-          : router.replace({ pathname: "/page", params: { path: nextPath } }),
+          : data && router.replace(fileRoute("page", data.workspaceId, nextPath)),
       onCancel: cancelMutation,
     });
   };
@@ -630,19 +631,9 @@ function PageScreen(props: {
           );
         return;
       }
-      router.push({
-        pathname: "/page",
-        params: {
-          path: link.path,
-          t0: String(Date.now()),
-          ...(link.heading ? { heading: link.heading } : {}),
-        },
-      });
-    } else
-      router.push({
-        pathname: link.kind === "sketch" ? "/sketch" : "/file",
-        params: { path: link.path },
-      });
+      if (data)
+        router.push(fileRoute("page", data.workspaceId, link.path, { heading: link.heading }));
+    } else if (data) router.push(fileRoute(link.kind, data.workspaceId, link.path));
   };
   const openLink = (href: string, linkKind: LinkKind) => {
     const token = (linkRequest.current += 1);
@@ -703,7 +694,7 @@ function PageScreen(props: {
         : [],
     );
     const open = (linkPath: string) =>
-      router.push({ pathname: "/page", params: { path: linkPath, t0: String(Date.now()) } });
+      data && router.push(fileRoute("page", data.workspaceId, linkPath));
     if (links.length === 0) {
       if (editable) editProperty(key, val);
       return;

@@ -84,18 +84,30 @@ test("@canvas-camera zooming glides, letting go of a pan coasts, and any press o
     // Empty paper under the bottom left of the canvas.
     const stage = (await page.locator("[data-current-canvas] .cv-stage").boundingBox())!;
     const paper = { x: stage.x + stage.width * 0.12, y: stage.y + stage.height * 0.7 };
-    // Moves the canvas right and lets go, still moving unless it pauses first. Returns where it let go. Nothing may
-    // wait between the last move and letting go, because that is a pause.
-    const pan = async (pause = 0) => {
+    // Moves the canvas right and lets go, still moving unless it pauses first. Returns where it let go. Each event says
+    // when it happened, so a slow computer can't turn a flick into a pause.
+    const input = await page.context().newCDPSession(page);
+    const pan = async (pause = 8) => {
       const from = await camera(page);
       await page.mouse.move(paper.x, paper.y);
-      await page.mouse.down();
-      for (let i = 1; i <= 6; i++) {
-        await page.mouse.move(paper.x + i * 14, paper.y);
-        await page.waitForTimeout(8);
-      }
-      if (pause) await page.waitForTimeout(pause);
-      await page.mouse.up();
+      let at = Date.now();
+      const send = (
+        type: "mousePressed" | "mouseMoved" | "mouseReleased",
+        x: number,
+        wait: number,
+      ) =>
+        input.send("Input.dispatchMouseEvent", {
+          type,
+          x: paper.x + x,
+          y: paper.y,
+          button: "left",
+          buttons: type === "mouseReleased" ? 0 : 1,
+          clickCount: type === "mouseMoved" ? 0 : 1,
+          timestamp: (at += wait) / 1000,
+        });
+      await send("mousePressed", 0, 0);
+      for (let i = 1; i <= 6; i++) await send("mouseMoved", i * 14, 16);
+      await send("mouseReleased", 6 * 14, pause);
       return from.x + 6 * 14;
     };
 

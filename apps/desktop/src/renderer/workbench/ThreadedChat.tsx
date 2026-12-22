@@ -67,7 +67,6 @@ export function ThreadedChat(props: {
   messages: readonly ChatMessageRecord[];
   loading: boolean;
   emptyLabel: string;
-  emptyAction?: ReactNode;
   emptyPicture?: ReactNode;
   failed?: ReactNode;
   // Where a thread is, for its header: "# general" or a name.
@@ -504,12 +503,7 @@ export function ThreadedChat(props: {
             loading={props.loading}
             emptyLabel={props.emptyLabel}
             emptyPicture={props.emptyPicture ?? EMPTY_ART.posts}
-            emptyAction={
-              <>
-                {props.emptyAction}
-                {centerNotice ? props.notice : null}
-              </>
-            }
+            emptyAction={centerNotice ? props.notice : null}
             failed={props.failed}
             listRef={streamListRef}
             mentionCandidates={mentionCandidates}

@@ -428,6 +428,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     anyAgentRun: () => situation.run !== undefined && situation.run !== "ended",
     // Every run here is a Room's or an automation's.
     anyRoomOrAutomationRun: () => situation.run !== undefined && situation.run !== "ended",
+    anyPrivateQuestion: () => false,
     anyRoomRun: () => !!situation.room && situation.run !== undefined && situation.run !== "ended",
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>

@@ -79,7 +79,6 @@
 .cv-add-head,
 .cv-add-search,
 .cv-add-folders,
-.cv-add-device,
 .cv-add-row,
 .cv-add-footer,
 .cv-app-ended {
@@ -126,9 +125,7 @@
 .cv-add-search svg,
 .cv-add-search input::placeholder,
 .cv-add-entry small,
-.cv-add-folders span,
-.cv-add-footer span,
-.cv-add-device span {
+.cv-add-footer span {
   color: var(--cv-muted);
   font-size: 12px;
 }
@@ -153,7 +150,6 @@
   font-weight: 450;
 }
 .cv-add-entry span,
-.cv-add-folders span,
 .cv-add-footer span {
   flex: 1;
 }
@@ -180,16 +176,11 @@
   color: var(--cv-muted);
   margin: 0;
 }
-.cv-add-device {
-  gap: 12px;
-}
-.cv-add-device button,
 .cv-add-footer button {
   background: var(--cv-ink);
   color: var(--cv-paper);
   padding-inline: 12px;
 }
-.cv-add-device button:enabled:hover,
 .cv-add-footer button:enabled:hover {
   background: color-mix(in srgb, var(--cv-ink) 85%, var(--cv-paper));
 }
@@ -213,17 +204,6 @@
 .cv-app-ended {
   justify-content: center;
   font-size: 12px;
-}
-.cv-live-table [data-collection-heading] {
-  padding: 6px 10px 0;
-}
-.cv-live-table [data-collection-heading] h1,
-.cv-live-table [data-collection-heading] [data-testid="collection-icon"] {
-  display: none;
-}
-.cv-live-table [data-collection-heading] > div:first-child {
-  display: flex;
-  flex-basis: auto;
 }
 .cv-live-table [data-view-tools] {
   padding-top: 3px;
@@ -311,7 +291,7 @@
     }
   }
   & .cv-add-results {
-    display:grid;align-content:start;grid-template-columns:repeat(auto-fill,minmax(min(182px,100%),1fr));
+    display:grid;align-content:start;align-items:start;grid-template-columns:repeat(auto-fill,minmax(min(182px,100%),1fr));
     gap:16px 12px;scrollbar-width:thin;padding:4px 3px 22px;
     & > :is(p,[role=alert],button:not(.cv-add-entry)) {grid-column:1/-1}
     & button.cv-add-entry {
@@ -319,7 +299,6 @@
       gap:0;padding:0 0 8px;border-radius:15px;
       & > span:nth-child(2) {margin:9px 6px 0;flex:none;font-weight:610;font-size:14px;letter-spacing:-.025em}
       & > small {margin:3px 6px 0;max-width:100%;font-size:12px;line-height:17px}
-      & > small svg {display:inline;vertical-align:-2px;margin-right:5px}
       &:has(> [data-art=folder]) {
         display:grid;grid-template-columns:minmax(0,max-content) 1fr;
         align-content:start;align-items:center;
@@ -332,6 +311,9 @@
   & .cv-add-row {position:relative;min-width:0}
   & .cv-add-row>button:nth-child(2) {
     position:absolute;top:7px;right:7px;background:var(--cv-card);box-shadow:0 2px 6px #0001
+  }
+  @media(hover:hover) {
+    & .cv-add-row:not(:hover,:focus-within)>button:nth-child(2) {opacity:0}
   }
 }
 .cv-library .cv-art {
@@ -375,20 +357,15 @@
   & input:focus {border-color:color-mix(in srgb,var(--cv-accent) 60%,var(--cv-line));outline:none}
   & [role=alert] {margin:0;color:var(--cv-muted);overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
   & footer {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;padding-top:4px}
-  & footer small {color:var(--cv-muted);font-size:12px}
-  & footer button {background:var(--cv-ink);color:var(--cv-paper);padding-inline:12px}
+  & .cv-browser-incognito {display:flex;align-items:center;gap:8px;color:var(--cv-ink);font-size:13px;cursor:pointer}
+  & .cv-browser-incognito input {width:16px;height:16px;padding:0;accent-color:var(--cv-accent);cursor:pointer}
+  & footer button {margin-left:auto;background:var(--cv-ink);color:var(--cv-paper);padding-inline:12px}
   & footer button:enabled:hover {background:color-mix(in srgb,var(--cv-ink) 85%,var(--cv-paper))}
 }
 @media(max-width:700px){
   .cv-library {grid-template-columns:125px minmax(0,1fr)}
   .cv-library .cv-categories {padding-inline:6px; & button {gap:5px;padding-inline:5px;font-size:12px}}
   .cv-library .cv-add-results {grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr))}
-}
-.cv-browser-profiles {
-  display:grid;gap:6px;border:0;margin:0;padding:0;
-  & legend {margin-bottom:6px;color:var(--cv-muted);font-size:12px;font-weight:550}
-  & label {display:flex;align-items:center;gap:8px;color:var(--cv-ink);font-size:13px}
-  & small {color:var(--cv-muted)}
 }
 .cv-browser {
   & .cv-browser-bar {display:flex;align-items:center;gap:2px;padding:4px 6px;border-bottom:1px solid var(--cv-line)}

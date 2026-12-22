@@ -17,7 +17,7 @@ import { workspaceAppPage } from "./storage/memberApps";
 export const NAMED_APPS_PATH = "/sync/live/named-apps";
 
 const MAX_REQUEST_BYTES = 4096;
-const MAX_APP_PAGES = 20;
+export const MAX_APP_PAGES = 20;
 const MAX_RETURNED_APPS = 200;
 const APP_ROUTE_WORKSPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const APP_ROUTE_PUBLICATION_ID = /^[a-f0-9]{64}$/;
@@ -29,6 +29,38 @@ export interface NamedBrowserApp {
   authorName: string | null;
   url: string;
 }
+
+type ServesPublications = Pick<RelayDatasetHost, "servedPublication">;
+
+/** The published app a browser may open now, or null. */
+export function browserPublication(
+  datasetHost: ServesPublications | undefined,
+  auth: Extract<Parameters<ServesPublications["servedPublication"]>[0], { kind: "named" }>,
+  publicationId: string,
+) {
+  if (!datasetHost) return null;
+  let served: ReturnType<ServesPublications["servedPublication"]>;
+  try {
+    served = datasetHost.servedPublication(auth, publicationId);
+  } catch (error) {
+    if (error instanceof RelayError || error instanceof DatasetHostError) return null;
+    throw error;
+  }
+  if (
+    !served ||
+    served.local ||
+    hiddenFile(served.candidate.appRoot) ||
+    served.candidate.capabilities.some((capability) => capability.kind !== "dataset")
+  )
+    return null;
+  return served;
+}
+
+/** The address a browser opens a published app at, or null for an ID no address can carry. */
+export const browserAppUrl = (workspaceId: string, publicationId: string) =>
+  APP_ROUTE_WORKSPACE_ID.test(workspaceId) && APP_ROUTE_PUBLICATION_ID.test(publicationId)
+    ? `/s/apps/${workspaceId}/${publicationId}`
+    : null;
 
 /**
  * Lists the Workspace Publications and Member apps a signed-in browser user can
@@ -155,27 +187,8 @@ export function createNamedAppsRoute(options: {
       userId: caller.userId,
       ...(memberGrantId ? { grantId: memberGrantId } : {}),
     };
-    const reachablePublication = (publicationId: string) => {
-      if (!datasetHost) return null;
-      let served: ReturnType<Pick<RelayDatasetHost, "servedPublication">["servedPublication"]>;
-      try {
-        served = datasetHost.servedPublication(auth, publicationId);
-      } catch (error) {
-        if (error instanceof RelayError || error instanceof DatasetHostError) {
-          return null;
-        }
-        throw error;
-      }
-      if (
-        !served ||
-        served.local ||
-        hiddenFile(served.candidate.appRoot) ||
-        served.candidate.capabilities.some((capability) => capability.kind !== "dataset")
-      ) {
-        return null;
-      }
-      return served;
-    };
+    const reachablePublication = (publicationId: string) =>
+      browserPublication(datasetHost, auth, publicationId);
 
     const candidates: Array<{
       publicationId: string;

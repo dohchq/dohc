@@ -26,6 +26,7 @@ import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
 import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
+import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
 import {
   createNamedCollectionAttachmentsRoute,
   createNamedCollectionsRoute,
@@ -194,7 +195,7 @@ import {
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createWorkspaceMemberRoutes, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
 import { PresenceHub } from "./presence";
-import { ReplicaWatches } from "./replicaWatches";
+import { OwnerListeners } from "./ownerListeners";
 import { createPresenceRoutes } from "./presenceRoutes";
 import { createProposalRoutes } from "./proposalRoutes";
 import { parseShareId, parseWorkspaceId } from "./requestInputs";
@@ -277,7 +278,7 @@ export interface CreateSyncRelayHandlerOptions {
   // Wake-only long-poll coordination. Durable revisions and data stay in
   // storage, so replacing this hub cannot invalidate a client watermark.
   discussionActivity?: DiscussionActivityHub;
-  replicaWatches?: Pick<ReplicaWatches, "watched">;
+  ownerListeners?: OwnerListeners;
   // Relay-instance HMAC key. When absent, every link route refuses without
   // touching storage. main.ts requires it outside development and test.
   linkKey?: string | Uint8Array;
@@ -374,7 +375,7 @@ export function createSyncRelayHandler({
   newId = () => randomUUID(),
   presence = new PresenceHub(),
   discussionActivity = new DiscussionActivityHub(),
-  replicaWatches = new ReplicaWatches(discussionActivity),
+  ownerListeners = new OwnerListeners(discussionActivity),
   linkKey,
   secretKeyring = workspaceSecretKeyring({ linkKey }),
   shareWebOrigin,
@@ -884,7 +885,7 @@ export function createSyncRelayHandler({
       storage,
       nowMs,
       discussionActivity,
-      replicaWatches,
+      ownerListeners,
       lookupUserDisplayName,
       refreshMentionAccountNames,
       onWorkspaceCreated,
@@ -1038,7 +1039,10 @@ export function createSyncRelayHandler({
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,
-          revoked: (userId, sessionId) => phoneApps.end({ userId, sessionId }),
+          revoked: (userId, sessionId) => {
+            ownerListeners.endSession(userId, sessionId);
+            phoneApps.end({ userId, sessionId });
+          },
         })
       : undefined;
   const phoneCollections = createPhoneCollections({ storage, host: datasetHost });
@@ -1073,6 +1077,19 @@ export function createSyncRelayHandler({
           datasetHost,
           resolveAccountSession: accountUsageSessions,
           lookupUserDisplayName,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
+          limiter: accountOperationRateLimiter,
+          nowMs,
+        })
+      : undefined;
+  const namedCanvases =
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
+      ? createNamedCanvasesRoute({
+          storage,
+          datasetHost,
+          collections: phoneCollections,
+          resolveAccountSession: accountUsageSessions,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
           limiter: accountOperationRateLimiter,
@@ -2085,7 +2102,8 @@ export function createSyncRelayHandler({
   ) =>
     await respondToWorkspaceReplication(request, route, actor, undefined, async () => {
       const current = await resolveActor(request, route.workspaceId);
-      if (current.userId !== actor.userId) throw notFound();
+      if (current.userId !== actor.userId || current.signIn?.sessionId !== actor.signIn?.sessionId)
+        throw notFound();
     });
   const handlers: RelayRouteHandlers = {
     "incoming-webhook": (request, route) =>
@@ -2375,6 +2393,9 @@ export function createSyncRelayHandler({
       if (pathname === NAMED_APPS_PATH) {
         return namedApps ? await namedApps(request) : errorResponse(notFound());
       }
+      if (pathname === NAMED_CANVASES_PATH) {
+        return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());
+      }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
       }
@@ -2429,6 +2450,7 @@ export function createSyncRelayHandler({
     deleteAccount(userId: string, workspaceIds: readonly string[], shareIds: readonly string[]) {
       // Held reads check the fenced account now.
       wakeAccountWaits(userId);
+      ownerListeners.deleteAccount(userId);
       personalAgents.deleteAccount(userId);
       presence.deleteAccount(userId, workspaceIds);
       deletePresenceAccount(userId);

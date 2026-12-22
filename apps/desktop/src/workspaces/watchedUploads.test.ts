@@ -95,7 +95,7 @@ it("does not start a watched window for work already covered by an ordinary pass
   await f.sync.stop();
 });
 
-it("pushes continuous watched edits within 250 ms without pulling or announcing a change", async () => {
+it("pushes the first watched edit at once and steady ones each second, without pulling or announcing a change", async () => {
   vi.useFakeTimers();
   const f = fixture();
   await f.sync.start();
@@ -125,10 +125,11 @@ it("pushes continuous watched edits within 250 ms without pulling or announcing 
     f.edit();
     await vi.advanceTimersByTimeAsync(100);
   }
-  await vi.advanceTimersByTimeAsync(250);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(starts[0]).toBe(edits[0]);
   for (const edit of edits)
-    expect(starts.find((start) => start >= edit)! - edit).toBeLessThanOrEqual(250);
-  expect(starts.length).toBeLessThanOrEqual(13);
+    expect(starts.find((start) => start >= edit)! - edit).toBeLessThanOrEqual(1000);
+  expect(starts.length).toBeLessThanOrEqual(4);
   expect(f.pull).not.toHaveBeenCalled();
   expect(f.onChange).not.toHaveBeenCalled();
   expect(f.shared).not.toHaveBeenCalled();

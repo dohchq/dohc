@@ -160,6 +160,10 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
+// While another computer listens, the first edit uploads at once and steady
+// edits follow at this pace. Each upload makes that computer pull.
+const WATCHED_UPLOAD_INTERVAL_MS = 1_000;
+
 export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyncEngine {
   const operations = options.operations;
   const debounceMs = options.debounceMs ?? 1500;
@@ -352,7 +356,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       !canUploadWatched()
     )
       return;
-    const delay = Math.max(0, lastWatchedStart + 250 - Date.now());
+    const delay = Math.max(0, lastWatchedStart + WATCHED_UPLOAD_INTERVAL_MS - Date.now());
     if (delay === 0) runWatchedUpload();
     else
       watchedTimer = setTimeout(() => {

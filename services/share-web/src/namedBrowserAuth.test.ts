@@ -170,11 +170,11 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
       new Request("https://relay.example.test/sync/shares/share", {
         headers: { cookie, "x-user-id": bob.user.id },
       });
-    expect(await resolve(actorRequest(aliceCookie), "workspace")).toEqual({
+    expect(await resolve(actorRequest(aliceCookie), "workspace")).toMatchObject({
       userId: alice.user.id,
       workspaceId: "workspace",
     });
-    expect(await resolve(actorRequest(bobCookie), "workspace")).toEqual({
+    expect(await resolve(actorRequest(bobCookie), "workspace")).toMatchObject({
       userId: bob.user.id,
       workspaceId: "workspace",
     });
@@ -261,7 +261,7 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
     ).toBe(true);
     expect(await resolveBrowser(actorRequest(bobCookie), bobScope)).toBeNull();
     expect(await sessions.resolve(actorRequest(bobCookie), bobSession.discriminator)).toBeNull();
-    expect(await resolve(actorRequest(bobCookie), "workspace")).toEqual({
+    expect(await resolve(actorRequest(bobCookie), "workspace")).toMatchObject({
       userId: bob.user.id,
       workspaceId: "workspace",
     });

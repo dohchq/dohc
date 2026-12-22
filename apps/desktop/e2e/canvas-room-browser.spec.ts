@@ -104,7 +104,7 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
     const card = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
     await expect(card).toHaveCount(1);
     await expect(card.getByLabel("Web address")).toHaveValue(shop.base + "/");
-    await expect(card.getByText("Agent active")).toBeVisible();
+    await expect(card.getByText("Agent in control")).toBeVisible();
     if (PICTURE) {
       // Drag the Room off the page and fit both in view.
       const roomCard = page.locator('[data-current-canvas] [data-cv-kind="room"]');
@@ -118,7 +118,7 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
       await page.mouse.up();
       await page.getByRole("button", { name: "Fit to canvas" }).click();
       await page.mouse.move(4, 4);
-      await expect(card.getByText("Agent active")).toBeVisible({ timeout: 1000 });
+      await expect(card.getByText("Agent in control")).toBeVisible({ timeout: 1000 });
       await cameraStill(page);
       await page.screenshot({ path: PICTURE });
     }

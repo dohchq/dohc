@@ -16,7 +16,7 @@ const FRAME_MS = 1000 / 60;
 
 // Speeds are in pixels per millisecond.
 const FLICK = {
-  // Release speed comes from the pan's last moments, not its average.
+  // Speed comes from this long before the last move. A slow computer may only see two moves in it.
   windowMs: 80,
   // Holding still this long before release means stop here.
   pauseMs: 50,
@@ -66,9 +66,8 @@ export function flick(
   samples: readonly PanSample[],
   releasedAt: number,
 ): CameraMotion | null {
-  const recent = samples.filter((s) => releasedAt - s.at <= FLICK.windowMs);
-  const first = recent[0];
-  const last = recent.at(-1);
+  const first = samples[0];
+  const last = samples.at(-1);
   if (!first || !last || releasedAt - last.at > FLICK.pauseMs || prefersReducedMotion())
     return null;
   const elapsed = last.at - first.at;

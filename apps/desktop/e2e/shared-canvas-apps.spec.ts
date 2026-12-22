@@ -15,6 +15,7 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   waitForWorkspaceFile,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -244,7 +245,7 @@ test("a canvas owner includes, updates and removes one Library app for one perso
       await inApp("fetch('http://public.test/',{mode:'no-cors'}).then(()=>true,()=>false)"),
     ).toBe(false);
     await desk.screenshot({ path: info.outputPath("running.png") });
-    await card.getByRole("button", { name: "Close app" }).click();
+    await widgetMenu(card, "Close app");
     await openTally();
     await button("Done").click();
     await manage();

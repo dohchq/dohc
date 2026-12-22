@@ -19,6 +19,8 @@
 //!    (`migration.rs`), then validate the required tables and `quick_check`.
 //!    An actor's open (`open_engine_db_serving_first`) leaves `quick_check`,
 //!    a pending migration's too, to the check that runs after the open.
+//! 6. Only for an actor's owner store: finish a WAL long enough to refuse its
+//!    writes, before the first of them.
 
 use crate::error::StorageError;
 use crate::faults::{FaultInjector, NoFaults};
@@ -549,8 +551,11 @@ fn open_engine_db_configured(
     if let Some(checkpoints) = &checkpoints {
         if disposition == Disposition::Fresh {
             checkpoints.checkpoint_fresh_schema(&conn);
-        } else if newly_applied > 0 {
-            checkpoints.checkpoint_migration_tail_if_small(&conn);
+        } else {
+            checkpoints.finish_leftover_wal(&conn)?;
+            if newly_applied > 0 {
+                checkpoints.checkpoint_migration_tail_if_small(&conn);
+            }
         }
         checkpoints.request();
     }

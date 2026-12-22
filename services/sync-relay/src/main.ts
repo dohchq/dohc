@@ -629,22 +629,30 @@ const noticePostRateLimiter = new TokenBucketLimiter(
   NOTICE_POST_MAX_SENDERS,
 );
 
-function createTestActorResolver(): ResolveActor {
-  return (request, workspaceId) => {
+// `test:<user>` is one sign-in per user. `test-session:<sign-in>:<user>` names another.
+function createTestActorResolver() {
+  return (request: Request, workspaceId: string) => {
     const authorization = request.headers.get("authorization") ?? "";
-    const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(authorization);
+    const match = /^Bearer (?:test|test-session:([A-Za-z0-9-]+)):([A-Za-z0-9_.:-]+)$/u.exec(
+      authorization,
+    );
     if (!match) throw new UnauthorizedError();
-    return { userId: match[1]!, workspaceId };
+    const userId = match[2]!;
+    return {
+      userId,
+      workspaceId,
+      signIn: { sessionId: `test:${match[1] ?? userId}`, clientKind: "desktop" as const },
+    };
   };
 }
 
 function createTestAccountSessionResolver(): ResolveAccountSession {
   const resolveActor = createTestActorResolver();
   return async (request) => {
-    const { userId } = await resolveActor(request, "");
+    const { userId, signIn } = resolveActor(request, "");
     return {
       userId,
-      sessionId: `test:${userId}`,
+      sessionId: signIn.sessionId,
       expiresAtMs: Number.MAX_SAFE_INTEGER,
       clientKind: "desktop",
     };

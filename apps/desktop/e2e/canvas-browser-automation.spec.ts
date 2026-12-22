@@ -125,7 +125,7 @@ test("@canvas-browser-automation an agent drives a canvas browser the person can
     const card = cards.first();
     await expect(cards).toHaveCount(1);
     await expect(card.getByLabel("Web address")).toHaveValue(site.base + "/");
-    await expect(card.getByText("Agent active")).toBeVisible();
+    await expect(card.getByText("Agent in control")).toBeVisible();
     const page1 = { ...agent, placementId: opened.placementId };
     const owner = async () =>
       (await ok<Status[]>("status", agent)).find((s) => s.placementId === opened.placementId)
@@ -184,7 +184,7 @@ test("@canvas-browser-automation an agent drives a canvas browser the person can
     await card.getByLabel("Web address").press("Enter");
     await expect.poll(files).toEqual(["/files"]);
     await expect.poll(guests).toContain(dohc.base + "/files");
-    await expect(card.getByText("Agent active")).toHaveCount(0);
+    await expect(card.getByText("Agent in control")).toHaveCount(0);
     expect(
       (await ok<Status[]>("status", agent)).filter((s) => s.placementId === opened.placementId),
     ).toEqual([]);

@@ -6,6 +6,7 @@ import { SecondaryButton } from "../ui/controls";
 import { readColorScheme } from "../useColorScheme";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { WidgetActions } from "./WidgetSettings";
 
 type Target = { workspaceId: string; placementId: string; reference: string };
 type Opened = Extract<AppViewResult, { kind: "opened" }>;
@@ -154,17 +155,18 @@ function AppSession({
         src={opened.url}
         partition={opened.partition}
       />
-      <div className="flex justify-end border-t border-line p-1">
-        <SecondaryButton
-          size="compact"
-          onClick={() => {
-            setViewId(null);
-            setOpened(null);
-          }}
-        >
-          Close app
-        </SecondaryButton>
-      </div>
+      <WidgetActions
+        items={[
+          {
+            id: "app-close",
+            label: "Close app",
+            onSelect: () => {
+              setViewId(null);
+              setOpened(null);
+            },
+          },
+        ]}
+      />
     </>
   );
 }
