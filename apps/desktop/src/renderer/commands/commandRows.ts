@@ -25,7 +25,6 @@ export const COMMAND_AVAILABILITY = {
     context.activeDocumentKind === "markdown" || context.activeDocumentKind === "html",
   activeShareable: (context: CommandContext) => context.activeDocumentShareable,
   localWorkspace: (context: CommandContext) => context.shareView === null,
-  joinedWorkspace: (context: CommandContext) => context.shareView?.membership === true,
   membersWorkspace: (context: CommandContext) =>
     context.shareView === null || context.shareView.membership === true,
   updateAvailable: (context: CommandContext) => context.updateStatus === "available",
@@ -271,14 +270,6 @@ export const COMMAND_ROWS = {
     group: "Views",
     icon: "share",
     keywords: ["shares", "links", "members"],
-  },
-  "personal-apps": {
-    label: "Personal apps…",
-    availability: "joinedWorkspace",
-    capabilityId: "app.personal.folder",
-    group: "Views",
-    icon: "app-window",
-    keywords: ["apps", "build", "private", "folder"],
   },
   "workspace-apps": {
     label: "Workspace apps…",

@@ -400,6 +400,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     {
       ...workspace,
       readOnly: workspace.readOnly === true,
+      personalApps: workspace.joined === true,
       signal: undefined,
       connected: undefined,
       run: undefined,

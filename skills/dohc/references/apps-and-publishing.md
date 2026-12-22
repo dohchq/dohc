@@ -128,7 +128,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Verifying an app frontend (`dohc_publish_app` `verifyFrontend`)
 
-`verifyFrontend` works in a workspace you own, and for a Personal app in a workspace you joined: pass its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions, against an empty copy built from the Collection rule files synced to your workspace. It fails with `collection_rules_unavailable` when those files are hidden from you, still syncing, or differ from the rules the owner approved. In a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication, or a workspace-audience app's served bundle; add `memberId` to run as one member's actions). Specify exactly one of `appRoot` or `publicationId`.
+`verifyFrontend` works in a workspace you own, and for a Personal app in a workspace you joined or on a canvas shared with you: pass `personal: true` and its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions, against an empty copy built from the Collection rule files synced to your workspace. In a joined workspace it fails with `collection_rules_unavailable` when those files are hidden from you, still syncing, or differ from the rules the owner approved. A canvas share never holds its lists' rule files, so there an app that uses a shared list fails with `collection_rules_unavailable` once the frontend compiles; go on to `prepareLocal` and `approve`. Without `personal`, `appRoot` names an app in the shared folder: in a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication, or a workspace-audience app's served bundle; add `memberId` to run as one member's actions). Specify exactly one of `appRoot` or `publicationId`.
 
 - Runs completely offline against a fresh, empty ephemeral Collection database (never reads or mutates live Collection rows, uploaded files, or workspace files).
 - Catches manifest/input errors, bundle compile errors, CSP violations (inline scripts, native form submission without `event.preventDefault()`), uncaught page/console errors, broken `dohc-app-channel` handshakes, malformed broker messages, and unapproved operations.
@@ -210,11 +210,19 @@ For an update whose access is unchanged, `deploy` does verify + prepare + approv
 
 A Room agent can only `deploy` what the owner already shares with unchanged access and no likely secrets, and it can never confirm a `deployReview`. `rollback` is unavailable to Room agents since every rollback needs owner review.
 
-## Personal apps (only in a workspace you joined)
+## Personal apps (in a workspace you joined or on a canvas shared with you)
 
-"Personal app" means a private local app inside a workspace someone else owns (`role: "joined"` in `dohc_workspace_status` or `dohc workspace status`). It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
+"Personal app" means a private local app on work someone else owns: a workspace you joined (`role: "joined"` in `dohc_workspace_status` or `dohc workspace status`), or a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-In a workspace you joined, you can open workspace apps published by the owner (`dohc_list_member_apps`) and build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+In a workspace you joined, you can open workspace apps published by the owner (`dohc_list_member_apps`). In either, you can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+
+In a joined workspace, name a Collection in `app.publish.json` by its `dataset.json` path. On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
+
+```json
+{ "dataset": { "kind": "dataset", "datasetId": "<datasetId>", "operations": ["listTrips"] } }
+```
+
+The share's level caps what the app does: changing records needs the share at Edit.
 
 ## Opening an app on another device and publishing to workspace members (`dohc_publish_app`)
 

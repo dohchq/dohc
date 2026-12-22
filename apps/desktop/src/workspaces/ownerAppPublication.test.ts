@@ -426,6 +426,16 @@ describe("owner dataset publication", () => {
     if (["source", "operations", "backend"].includes(kind)) expect(resolve).not.toHaveBeenCalled();
   });
 
+  it("asks the owner to name a list by its dataset.json path, not its id", async () => {
+    const resolve = vi.fn(async () => approved);
+    const h = harness(resolve);
+    h.sources.set("private/dataset.json", JSON.stringify(approved.definition));
+    h.setDeclaration({ ...declaration, dataset: { ...fields, datasetId: approved.datasetId } });
+    await expect(h.prepare()).rejects.toThrow(/names a Collection by datasetId/);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(h.compile).not.toHaveBeenCalled();
+  });
+
   it("fails closed when a co-located dataset.json is malformed or changes mid-capture", async () => {
     const h = harness(async () => approved);
     h.sources.clear();

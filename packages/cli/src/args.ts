@@ -2408,6 +2408,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       "Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.",
     notes: [
       "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app).",
+      "For a Personal app, from personalFolder in a joined workspace or a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve.",
       "For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved.",
       "Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated.",
       "Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click).",
@@ -2438,10 +2439,13 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
   },
   personalFolder: {
-    summary: "Show your Personal app folder for a joined workspace, and the apps in it.",
+    summary:
+      "Show your Personal app folder for a joined workspace or a canvas shared with you, and the apps in it.",
     notes: [
       "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
-      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, from the joined workspace's folder. launchLocal and withdraw take the publicationId that listLocal shows.",
+      "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",
+      "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows.",
+      'In a joined workspace, name a Collection by its datasetPath. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
       "Set open to true to show the folder in your file manager.",
     ],
   },

@@ -14,6 +14,8 @@ import { memberDatasetCapability, readCollectionRules } from "./personalApps";
 import { recordedShareSelector } from "./shareViewRecords";
 import { shareViewWriteLevel, shareViewWriteScopeOf } from "./shareWriteGate";
 
+const PERSONAL_HINT = 'To verify a Personal app, add "personal": true.';
+
 /** Verifies a received share's app offline, at the share's level, on empty Collections built from its rules files. */
 export function createSharedAppVerifier<
   Workspace extends { workspaceId: string; shareView?: unknown; rootPath?: string },
@@ -40,7 +42,9 @@ export function createSharedAppVerifier<
     );
     // A joined workspace verifies its Personal apps instead.
     if (!selector || selector.wholeWorkspace)
-      throw new Error("Only the original workspace can publish this app.");
+      throw new Error(
+        selector ? PERSONAL_HINT : "Only the original workspace can publish this app.",
+      );
     const versionId = selector.versionId ?? "main";
     if (input.versionId !== undefined && input.versionId !== versionId)
       throw new Error(`This share holds version ${versionId}. Verify that version.`);
@@ -48,6 +52,8 @@ export function createSharedAppVerifier<
       isShareablePath(path) &&
       !isSharedWithMePath(path) &&
       visibleSharePath(selector, path) === path;
+    if (!sharedPath(`${input.appRoot}/app.publish.json`))
+      throw new Error(`${input.appRoot} isn't in this share. ${PERSONAL_HINT}`);
     // The share's own write gate gives no level once it ended or its marker is damaged.
     const scope = shareViewWriteScopeOf(workspace.shareView, null)!;
     const access = shareViewWriteLevel(scope, "somewhere") ?? "view";
@@ -73,6 +79,7 @@ export function createSharedAppVerifier<
           sharedPath(folder) &&
           selector.paths.some((root) => folder === root || folder.startsWith(`${root}/`)),
         async sharedDatasetId(reference, adapter) {
+          if (reference.datasetPath === undefined) throw new CollectionRulesNotSharedError();
           const read = await readCollectionRules(adapter, {
             workspaceId: workspace.workspaceId,
             versionId: "main",

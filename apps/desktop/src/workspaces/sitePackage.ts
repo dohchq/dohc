@@ -153,8 +153,8 @@ async function declaredCollectionsForSite(
     const declared = parseAppPublicationDeclaration(bytes, root, { folder: sourceFiles });
     const datasetPaths = [
       ...new Set([
-        ...(declared.dataset ? [declared.dataset.datasetPath] : []),
-        ...(declared.datasets ?? []).map((entry) => entry.reference.datasetPath),
+        ...(declared.dataset?.datasetPath ? [declared.dataset.datasetPath] : []),
+        ...(declared.datasets ?? []).flatMap((entry) => entry.reference.datasetPath ?? []),
       ]),
     ]
       .filter((path) => !isSharedWithMePath(path))

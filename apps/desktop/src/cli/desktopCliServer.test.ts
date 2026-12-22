@@ -591,6 +591,27 @@ it("gives an unnamed agent the accounts you post as here", async () => {
   expect(joined.requesters).toEqual({ requesters: ["me"], unattributedCounts: false });
 });
 
+it("lets Personal apps run in a joined workspace or a named share, until it ends", async () => {
+  const f = fixture();
+  expect((await f.create().openCliWorkspace(f.workspace)).personalApps).toBe(false);
+  const canvas = { paths: ["canvas-1"], versionId: null, access: "view" };
+  const named = { grantedSelector: canvas, fromLink: false };
+  for (const [change, allowed] of [
+    // A joined member needs no word on links.
+    [{}, true],
+    [named, true],
+    [{ ...named, ended: true }, false],
+    [{ ...named, recipientUserId: undefined }, false],
+    [{ ...named, fromLink: true }, false],
+    // Until the server says whether the copy came from a link, it builds none.
+    [{ grantedSelector: canvas }, false],
+  ] as const) {
+    const j = joinedFixture("view");
+    Object.assign(j.joined.shareView!, change);
+    expect((await j.create().openCliWorkspace(j.joined)).personalApps).toBe(allowed);
+  }
+});
+
 describe("raw fileWrite socket requests", () => {
   async function setup() {
     const root = await createTestScratch("dohc-cli-file-write-");

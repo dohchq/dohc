@@ -472,10 +472,16 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
       }, `Keep "seed" under ${APP_VERIFY_SEED_BYTES} bytes of plain JSON.`)
       .optional(),
     exampleData: z.boolean().optional(),
+    // A Personal app in your Personal app folder, not an app in the shared folder.
+    personal: z.literal(true).optional(),
   })
     .refine(
       (value) => (value.appRoot !== undefined) !== (value.publicationId !== undefined),
       'Specify exactly one of "appRoot" or "publicationId" for verifyFrontend.',
+    )
+    .refine(
+      (value) => value.personal === undefined || value.appRoot !== undefined,
+      'Specify "personal" only with the "appRoot" of a Personal app.',
     )
     .refine(
       (value) => value.memberId === undefined || value.publicationId !== undefined,
@@ -670,6 +676,13 @@ export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["actio
   "verifyFrontend",
   "withdraw",
 ]);
+/** Whether a request is for a Personal app, which lives in the Personal app folder. */
+export function isPersonalAppRequest(request: OwnerAppPublicationRequest) {
+  return (
+    PERSONAL_APP_ACTIONS.has(request.action) &&
+    (request.action !== "verifyFrontend" || request.personal === true)
+  );
+}
 const collectionAccess = z.enum(["view", "comment", "edit"]);
 export const AppReadiness = z
   .object({

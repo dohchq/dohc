@@ -1749,6 +1749,26 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
   }
 });
 
+it("names a list by its id or its path, never both or neither", () => {
+  expect(
+    parseAppDatasetReference({ kind: "dataset", datasetId: id(1), operationIds: [id(5)] }),
+  ).toEqual({ kind: "dataset", datasetId: id(1), operationIds: [id(5)] });
+  for (const invalid of [
+    { kind: "dataset", operationIds: [id(5)] },
+    {
+      kind: "dataset",
+      datasetId: id(1),
+      datasetPath: "budget/dataset.json",
+      operationIds: [id(5)],
+    },
+  ]) {
+    expect(() => parseAppDatasetReference(invalid)).toThrow(/either datasetPath or datasetId/);
+  }
+  expect(() =>
+    parseAppDatasetReference({ kind: "dataset", datasetId: "not-an-id", operationIds: [id(5)] }),
+  ).toThrow();
+});
+
 describe("row rules", () => {
   // Orders each visitor places and sees for themselves, kept by the optional "placed_by" column.
   function orders(changes: (draft: Record<string, unknown>[]) => void = () => {}) {

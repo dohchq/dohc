@@ -156,6 +156,30 @@ describe("desktop relay helpers", () => {
     }
   });
 
+  it("reads whether this person opened the share from its link", async () => {
+    const read = (extra: Record<string, unknown>) =>
+      fetchShareViewInfo({
+        relay: relay(
+          vi.fn<typeof globalThis.fetch>(async () =>
+            Response.json({
+              shareId: "share-a",
+              granterUserId: "user-a",
+              genericChatWritable: false,
+              selector: { paths: ["canvas-1"], versionId: null },
+              access: "view",
+              ...extra,
+            }),
+          ),
+        ),
+        shareId: "share-a",
+      });
+    expect((await read({ fromLink: true })).fromLink).toBe(true);
+    expect((await read({ fromLink: false })).fromLink).toBe(false);
+    // A relay that doesn't say leaves it unknown.
+    for (const extra of [{}, { fromLink: "no" }])
+      expect(await read(extra)).not.toHaveProperty("fromLink");
+  });
+
   it("reads a group grant as its folder half, at the access the group states", async () => {
     const body = (access: string) =>
       Response.json({

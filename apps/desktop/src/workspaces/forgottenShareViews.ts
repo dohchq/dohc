@@ -48,6 +48,8 @@ interface ForgottenShareView {
   // listed reach with it, and rebuilds the copy if the visible items changed
   // while it was forgotten.
   reach?: ListedReach;
+  // Whether the copy was opened from a share link, as the server last said.
+  fromLink?: boolean;
 }
 
 const filled = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -101,6 +103,7 @@ function parseRecord(value: unknown): ForgottenShareView | null {
     ...(skippedOps !== undefined ? { skippedOps } : {}),
     ...(filled(raw.rebuildId) ? { rebuildId: raw.rebuildId } : {}),
     ...(reach ? { reach } : {}),
+    ...(typeof raw.fromLink === "boolean" ? { fromLink: raw.fromLink } : {}),
   };
 }
 
@@ -217,6 +220,7 @@ export function createForgottenShareViews(dependencies: {
       ...(skippedOps !== undefined ? { skippedOps } : {}),
       ...(filled(shareView.rebuild?.rebuildId) ? { rebuildId: shareView.rebuild.rebuildId } : {}),
       ...(reach ? { reach } : {}),
+      ...(typeof shareView.fromLink === "boolean" ? { fromLink: shareView.fromLink } : {}),
     };
   }
 
@@ -283,6 +287,7 @@ export function createForgottenShareViews(dependencies: {
             ...(record.skippedOps ? { skippedOps: record.skippedOps } : {}),
             ...(record.rebuildId ? { rebuild: { rebuildId: record.rebuildId } } : {}),
             ...(record.reach ? { reach: record.reach } : {}),
+            ...(record.fromLink !== undefined ? { fromLink: record.fromLink } : {}),
           },
         };
         register(entry);

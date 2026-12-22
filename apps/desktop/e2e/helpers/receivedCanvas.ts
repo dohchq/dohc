@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
+import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
@@ -53,6 +54,10 @@ export async function withReceivedCanvas(
   check: (share: {
     owner: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
+    // Closes the recipient's dohc and opens it again on the same profile.
+    reopenRecipient(): Promise<LaunchedDesktopApp>;
+    // The recipient's key in the owner's Collection grants, for removeGrant.
+    principalKey: string;
     ownerRoot: string;
     page: LaunchedDesktopApp["page"];
     title: string;
@@ -344,10 +349,10 @@ export async function withReceivedCanvas(
       userId: RECIPIENT,
       token: `test:${RECIPIENT}`,
     });
-    recipient = await launchDesktopApp({
-      workspace: recipientTemp,
-      env: options.handoff ? { ...env, ...(await installPrivateAgent(recipientTemp)) } : env,
-    });
+    const recipientEnv = options.handoff
+      ? { ...env, ...(await installPrivateAgent(recipientTemp)) }
+      : env;
+    recipient = await launchDesktopApp({ workspace: recipientTemp, env: recipientEnv });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
     await page.getByTestId("open-share-code").fill(shareCode);
@@ -365,7 +370,7 @@ export async function withReceivedCanvas(
       return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
     });
     const profile = async () => {
-      const config = await page.evaluate(
+      const config = await recipient!.page.evaluate(
         (workspaceId) => (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
         workspaceId,
       );
@@ -378,7 +383,7 @@ export async function withReceivedCanvas(
       profileAt: async (level) => {
         if ((await profile()).args.at(-1) !== level) {
           await cli("share", "level", shared.shareId, grantId, level);
-          await page.getByRole("button", { name: "Refresh", exact: true }).click();
+          await recipient!.page.getByRole("button", { name: "Refresh", exact: true }).click();
         }
         await expect
           .poll(async () => (await profile()).args.at(-1), { timeout: 30_000 })
@@ -395,6 +400,19 @@ export async function withReceivedCanvas(
         await waitForCliEndpoint(ownerTemp.homeDir);
         return owner;
       },
+      async reopenRecipient() {
+        await recipient!.close();
+        recipient = null;
+        recipient = await launchDesktopApp({ workspace: recipientTemp, env: recipientEnv });
+        await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+          "data-ready",
+          "true",
+          { timeout: 60_000 },
+        );
+        await waitForCliEndpoint(recipientTemp.homeDir);
+        return recipient;
+      },
+      principalKey: datasetPrincipalKey(OWNER_WS, grantId, RECIPIENT),
       page,
       title,
       folder,

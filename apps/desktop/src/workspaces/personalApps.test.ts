@@ -173,7 +173,21 @@ async function memberWorkspace() {
     token: "ana",
     email: "ana@example.test",
   };
-  const shareView = {
+  const shareView: {
+    shareId: string;
+    recipientUserId: string | undefined;
+    relayUrl: string;
+    grantedSelector: {
+      paths: string[];
+      versionId: string | null;
+      access: string;
+      wholeWorkspace: boolean | undefined;
+    };
+    role: string;
+    reach: unknown;
+    ended?: boolean;
+    fromLink?: boolean;
+  } = {
     shareId: "s",
     recipientUserId: "ana",
     relayUrl: origin,
@@ -258,8 +272,7 @@ async function memberWorkspace() {
     lifetime: lifetime.signal,
     data: async () => data(),
     edits: async (datasetId) =>
-      personalAppEdits(
-        shareView,
+      personalAppEdits(shareView, async () =>
         datasetId === id(1) ? "trips/dataset.json" : "budget/dataset.json",
       ),
   });
@@ -274,7 +287,20 @@ async function memberWorkspace() {
     assertCurrent() {},
   };
   const localPublication = vi.fn(async () => null);
+  // The owner's apps in the shared folder verify elsewhere (sharedAppVerifier).
+  const sharedVerifyFrontend = vi.fn(async () => {
+    throw new Error("Verified on the shared path.");
+  });
   const openFolder = vi.fn(async () => {});
+  const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
+    stateDir: () => directory,
+    hostFor: async () => ({ apps, launcher }),
+    data: async () => data(),
+    withAdapter: async (_workspace, work) => work(adapter),
+    compile: (request) => compileClosedApp(request),
+    openFolder,
+    verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
+  });
   const publish = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
     sharesChanged() {},
     callerKey: (caller) => caller,
@@ -290,15 +316,8 @@ async function memberWorkspace() {
     relayJsonOrUnavailable: vi.fn(),
     upload: vi.fn(),
     localPublication,
-    personalPublication: createPersonalAppPublication<typeof workspace, typeof operation>({
-      stateDir: () => directory,
-      hostFor: async () => ({ apps, launcher }),
-      data: async () => data(),
-      withAdapter: async (_workspace, work) => work(adapter),
-      compile: (request) => compileClosedApp(request),
-      openFolder,
-      verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
-    }),
+    personalPublication: personal,
+    sharedVerifyFrontend,
   });
   const invoke = async (request: Record<string, unknown>) =>
     OwnerAppPublicationResult.parse(
@@ -315,7 +334,11 @@ async function memberWorkspace() {
         entryPath: "main.ts",
         inputs: ["main.ts"],
         packageMap: {},
-        dataset: { kind: "dataset", datasetPath: "trips/dataset.json", ...dataset },
+        dataset: {
+          kind: "dataset",
+          ...("datasetId" in dataset ? {} : { datasetPath: "trips/dataset.json" }),
+          ...dataset,
+        },
       }),
     );
     await writeFile(join(folder.path, appRoot, "main.ts"), "document.body.textContent = 'trip';");
@@ -361,6 +384,9 @@ async function memberWorkspace() {
     approve,
     localPublication,
     openFolder,
+    personal,
+    operation,
+    sharedVerifyFrontend,
   };
 }
 
@@ -430,6 +456,11 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
       /cannot use linkReads/,
     ],
     ["hidden", { datasetPath: "budget/dataset.json", operations: ["read"] }, /not found/],
+    [
+      "by-id",
+      { datasetId: id(1), operations: ["read", "edit"] },
+      /edit changes records\. Name Trips by its dataset\.json path in app\.publish\.json to change records\./,
+    ],
   ] as const) {
     await m.writeApp(appRoot, dataset);
     await expect(m.invoke({ action: "prepareLocal", appRoot })).rejects.toThrow(refusal);
@@ -502,10 +533,122 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     access: "edit",
     wholeWorkspace: undefined,
   };
+  m.shareView.fromLink = false;
+  // A named share builds them too, until it ends. A copy that lost its recipient builds none.
+  expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
+  m.shareView.recipientUserId = undefined;
   await expect(m.invoke({ action: "personalFolder" })).rejects.toThrow(
     "Only the original workspace",
   );
+  m.shareView.recipientUserId = "ana";
+  // Nor does a share that ended or reads as ended, a copy opened from a share link or one the
+  // server hasn't said wasn't, or a saved version, since Personal apps run on Main.
+  const refused: Array<Partial<typeof m.shareView>> = [
+    { ended: true },
+    { ended: "yes" as unknown as boolean },
+    { fromLink: true },
+    { fromLink: undefined },
+    { grantedSelector: { ...m.shareView.grantedSelector, versionId: "v-1" } },
+  ];
+  const before = structuredClone(m.shareView);
+  for (const change of refused) {
+    Object.assign(m.shareView, change);
+    await expect(m.invoke({ action: "personalFolder" }), JSON.stringify(change)).rejects.toThrow(
+      "Only the original workspace",
+    );
+    // A Personal app check there isn't sent to the owner's apps instead.
+    await expect(
+      m.invoke({ action: "verifyFrontend", appRoot: "trip", personal: true }),
+      JSON.stringify(change),
+    ).rejects.toThrow("Only the original workspace");
+    Object.assign(m.shareView, structuredClone(before));
+    delete m.shareView.ended;
+  }
+  // The owner naming the person who opened the link lets them build again.
+  expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
   expect(m.localPublication).not.toHaveBeenCalled();
+  expect(m.sharedVerifyFrontend).not.toHaveBeenCalled();
+});
+
+it("builds a Personal app in a canvas share on a list the share includes, named by its id", async () => {
+  const m = await memberWorkspace();
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "view",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  for (const [appRoot, dataset, refusal] of [
+    ["writes", { datasetId: id(1), operations: ["read", "edit"] }, /you can only view Trips/],
+    ["ungranted", { datasetId: id(1), operations: ["remove"] }, /remove is not an action/],
+    ["excluded", { datasetId: id(21), operations: ["read"] }, /not found/],
+  ] as const) {
+    await m.writeApp(appRoot, dataset);
+    await expect(m.invoke({ action: "prepareLocal", appRoot })).rejects.toThrow(refusal);
+  }
+  // Named by id or by path, a shared list's rule files stay with its owner.
+  await m.writeApp("by-path", { operations: ["read"] });
+  await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  for (const appRoot of ["by-path", "trip"])
+    expect(await m.invoke({ action: "verifyFrontend", appRoot, personal: true })).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: "collection_rules_unavailable",
+          detail: expect.stringContaining("rules aren't available to people it's shared with"),
+        },
+      ],
+    });
+  // Without "personal", an app root names the owner's app in the shared folder, even where a
+  // Personal app has the same name.
+  for (const appRoot of ["canvas-1/board", "trip"])
+    await expect(m.invoke({ action: "verifyFrontend", appRoot })).rejects.toThrow(
+      "Verified on the shared path.",
+    );
+  expect(m.sharedVerifyFrontend).toHaveBeenCalledTimes(2);
+  // Sharing a Personal app with members needs a joined workspace.
+  await expect(m.personal.prepare(m.operation, "trip")).rejects.toThrow(
+    "Share Personal apps in a workspace you joined.",
+  );
+  const { prepared, publicationId } = await m.approve("trip");
+  expect(prepared.capabilities).toEqual([expect.objectContaining({ datasetId: id(1) })]);
+  const read = () =>
+    m.apps.backend.request(publicationId, "invoke", {
+      authorityRevision: 1,
+      operation: "read",
+      input: {},
+      idempotencyKey: crypto.randomUUID(),
+    });
+  await expect(read()).resolves.toMatchObject({ result: { count: 1 } });
+  m.shareView.ended = true;
+  await expect(read()).rejects.toThrow("Your access to this share ended");
+  expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);
+
+it("looks up a Collection's folder for its edit level only in a joined workspace", async () => {
+  const m = await memberWorkspace();
+  m.shareView.reach = {
+    signature: "s1",
+    visibilitySignature: "v1",
+    rootLevel: "edit",
+    folders: [{ path: "trips", level: "view" }],
+    groupDefault: "edit",
+    groups: [],
+  };
+  const path = vi.fn(async () => "trips/dataset.json");
+  expect(await personalAppEdits(m.shareView, path)).toBe(false);
+  expect(path).toHaveBeenCalledOnce();
+  path.mockClear();
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "edit",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  expect(await personalAppEdits(m.shareView, path)).toBe(true);
+  expect(path).not.toHaveBeenCalled();
 });
 
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
@@ -523,18 +666,14 @@ it("refuses to verify a Personal app's view-only writes, owner actions, or anyth
     ["owner", ["audit"], /audit is not an action you can use in Trips/],
   ] as const) {
     await m.writeApp(appRoot, { operations });
-    expect(await m.invoke({ action: "verifyFrontend", appRoot })).toMatchObject({
+    expect(await m.invoke({ action: "verifyFrontend", appRoot, personal: true })).toMatchObject({
       ok: false,
       diagnostics: [{ detail: expect.stringMatching(refusal) }],
     });
   }
-  const hash = "a".repeat(64);
-  for (const request of [
-    { action: "verifyFrontend", publicationId: hash },
-    { action: "verifyFrontend", publicationId: hash, memberId: "member" },
-    { action: "verifyFrontend", appRoot: "writes", versionId: "draft" },
-  ])
-    await expect(m.invoke(request)).rejects.toThrow(/appRoot on Main|on Main only/);
+  await expect(
+    m.invoke({ action: "verifyFrontend", appRoot: "writes", versionId: "draft", personal: true }),
+  ).rejects.toThrow(/appRoot on Main|on Main only/);
   expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);
 
@@ -585,6 +724,8 @@ it("runs a Comment member's Personal app actions at Comment access", async () =>
       externalRequestsBlocked: 0,
     };
   });
-  expect(await m.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({ ok: true });
+  expect(
+    await m.invoke({ action: "verifyFrontend", appRoot: "trip", personal: true }),
+  ).toMatchObject({ ok: true });
   expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
 }, 60_000);

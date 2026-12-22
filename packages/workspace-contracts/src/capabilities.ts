@@ -954,7 +954,7 @@ const LISTED_CAPABILITIES = {
   ),
   "app.link.create": capability("Create a share link for an app.", { mcp: publishAppTool }),
   "app.personal.folder": capability(
-    "Show a joined workspace's Personal app folder on this computer, and the apps in it.",
+    "Show your Personal app folder on this computer for a joined workspace or a canvas shared with you, and the apps in it.",
     { mcp: publishAppTool },
   ),
   "app.local.list": capability("List an app's publications on this computer.", {
