@@ -53,7 +53,10 @@ function renderStorage(initial: SyncStatusResult | null) {
       return { usage, rows };
     },
     {
-      initialProps: { status: initial },
+      initialProps: { status: initial } as {
+        status: SyncStatusResult | null;
+        session?: string | null;
+      },
       wrapper: ({ children }) => (
         <WorkspaceSessionProvider workspaceId="ws-1">{children}</WorkspaceSessionProvider>
       ),
@@ -152,7 +155,7 @@ describe("the storage warning", () => {
     answer(use(10 * GB));
     const view = renderStorage(synced(1));
     await waitFor(() => expect(view.result.current.rows).toHaveLength(1));
-    const syncPause = { atMs: 2, author: { kind: "person", self: true } } as const;
+    const syncPause = { atMs: 2, author: { kind: "person", personId: "p-1", self: true } } as const;
     view.rerender({ status: synced(1, { syncPause }) });
     expect(view.result.current.rows).toEqual([]);
     view.rerender({ status: synced(1), session: null });
