@@ -46,26 +46,6 @@ it("gives cards in different folders links that read from their own folder", () 
   expect(wikilinkTargets).toHaveBeenCalledTimes(1);
 });
 
-it("follows a note that is added, renamed, moved or deleted", () => {
-  const read = (paths: string[]) =>
-    canvasPages(
-      paths.map((path) => ({ path, kind: "file" as const })),
-      [fair],
-      `${fair}/Notes.md`,
-      titles,
-    ).map((page) => page.link);
-  const notes = `${fair}/Notes.md`;
-  expect(read([notes])).toEqual(["Notes"]);
-  expect(read([notes, `${fair}/Packing.md`])).toEqual(["Notes", "Packing"]);
-  expect(read([notes, `${fair}/Boxes.md`])).toEqual(["Notes", "Boxes"]);
-  expect(read([notes, `${fair}/Notes/Boxes.md`, "Boxes.md"])).toEqual([
-    "Notes",
-    `${fair}/Notes/Boxes`,
-    "/Boxes",
-  ]);
-  expect(read([notes])).toEqual(["Notes"]);
-});
-
 it("rebuilds for a new file list, other folders or other canvas titles", () => {
   const files = entries();
   const first = canvasPages(files, [fair], `${fair}/Notes.md`, titles);

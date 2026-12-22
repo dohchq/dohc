@@ -17,6 +17,7 @@ vi.mock("../FileInspector", () => ({
     headingTarget,
     scrollTarget,
     onScrollConsumed,
+    knownMarkdownFiles,
   }: {
     path: string;
     onOpenPath: (path: string, heading?: { anchor: string; nonce: number }) => void;
@@ -26,6 +27,7 @@ vi.mock("../FileInspector", () => ({
     refreshCauses: { history: number };
     appLookup?: string;
     inAppFolder?: boolean;
+    knownMarkdownFiles?: readonly { link?: string }[];
   }) => {
     inspector.renders++;
     return (
@@ -34,6 +36,7 @@ vi.mock("../FileInspector", () => ({
         data-in-app={String(Boolean(inAppFolder))}
         data-heading={headingTarget?.anchor ?? ""}
         data-line={scrollTarget?.line ?? ""}
+        data-links={knownMarkdownFiles?.map((page) => page.link).join(" ")}
         onClick={() => onOpenPath("More.md", { anchor: "Plan", nonce: 7 })}
         onDoubleClick={() => scrollTarget && onScrollConsumed?.(scrollTarget.nonce)}
       >
@@ -194,4 +197,29 @@ it("lands a file on a Search match and says when it has landed", () => {
   expect(page.getAttribute("data-line")).toBe("12");
   fireEvent.doubleClick(page);
   expect(landed).toHaveBeenCalledWith(4);
+});
+
+it("updates every open note's links when a note is added, renamed, moved or deleted", () => {
+  const ctx = context();
+  const cards = (paths: string[]) => {
+    const files = paths.map((path) => ({ path, kind: "file" as const }));
+    return ["Fair/Plan.md", "Fair/Trip.md", "Shop/Stock.md"].map((path) => (
+      <CanvasFile key={path} ctx={{ ...ctx, files }} path={path} revision={0} />
+    ));
+  };
+  const view = render(cards(["Fair/Plan.md"]));
+  const links = (...paths: string[]) => {
+    view.rerender(cards(["Fair/Plan.md", ...paths]));
+    return screen.getAllByRole("button").map((card) => card.getAttribute("data-links"));
+  };
+  expect(links("Fair/Packing.md")).toEqual(["Plan Packing", "Plan Packing", "Plan Packing"]);
+  expect(links("Fair/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
+  // Two notes share a name, so each card's short link means the one beside it.
+  expect(links("Fair/Boxes.md", "Shop/Boxes.md")).toEqual([
+    "Plan Boxes Shop/Boxes",
+    "Plan Boxes Shop/Boxes",
+    "Plan Fair/Boxes Boxes",
+  ]);
+  expect(links("Shop/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
+  expect(links()).toEqual(["Plan", "Plan", "Plan"]);
 });
