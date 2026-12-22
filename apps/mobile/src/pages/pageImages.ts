@@ -64,7 +64,7 @@ const decodedBytes = (base64: string) =>
 /**
  * Loads the images one page asks for, while its screen shows one workspace. The page asks with its token; a reply
  * reaches only the web view that asked (`reply` checks), and none once the store or sign-in has gone or `close` ran.
- * `read` gives a workspace file's bytes as base64 (`createPictureCache`, which queues, aborts and removes its files).
+ * `read` gives a workspace file's bytes as base64 (`createPictureCache`, which queues, aborts and keeps its files).
  */
 export function createPageImages(input: {
   readonly path: string;

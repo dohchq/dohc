@@ -4,6 +4,7 @@ import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
 import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
 import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
+import type { PictureFiles } from "./pictureFiles";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
 import { appOperations, PhoneApp } from "./phoneApps";
@@ -614,7 +615,8 @@ export interface LazyCached {
 /**
  * Views read for each server, account and workspace, in memory and, given `files`, in cache.db (cacheRows.ts), with
  * each account's workspace list there too. It empties whenever the sign-in changes or ends, deleting cache.db. Each
- * change is saved soon after; dropping a scope deletes its row.
+ * change is saved soon after; dropping a scope deletes its row. The workspaces' pictures (pictureFiles.ts) are deleted
+ * with it.
  */
 export interface ReadCache {
   entries(scope: string): readonly Cached[];
@@ -632,6 +634,8 @@ export interface ReadCache {
   /** Hydrates one non-listing view from disk by primary key, returning null if absent or overtaken. */
   hydrate?(scope: string, viewId: string): Promise<Cached | null> | null;
   drop(scope: string): void;
+  /** Drops a scope that left the phone, with its pictures. Pictures outlast a `drop`: each open checks its own. */
+  leave(scope: string): void;
   clear(): void;
   /**
    * Reads the scope's listing views (and metadata for non-listing views) into memory, unless a drop or clear
@@ -672,7 +676,10 @@ const listScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
 const choiceScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify([signIn.origin, signIn.userId, "chosen"]);
 
-export function createReadCache(files?: CacheRows): ReadCache {
+export function createReadCache(
+  files?: CacheRows,
+  pictures?: Pick<PictureFiles, "drop" | "keep" | "clear" | "flush">,
+): ReadCache {
   const scopes = new Map<string, Map<string, Cached>>();
   const lazyScopes = new Map<string, Map<string, LazyCached>>();
   const watermarks = new Map<string, string>();
@@ -909,7 +916,12 @@ export function createReadCache(files?: CacheRows): ReadCache {
         }
       });
     },
+    leave(scope) {
+      cache.drop(scope);
+      pictures?.drop(scope);
+    },
     clear() {
+      pictures?.clear();
       epoch += 1;
       scopes.clear();
       lazyScopes.clear();
@@ -1042,6 +1054,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
           ]))
             if (!kept.has(known)) forget(known);
           void files.keep([...kept]);
+          pictures?.keep(kept);
           return saved;
         },
         loadChosen() {
@@ -1053,7 +1066,10 @@ export function createReadCache(files?: CacheRows): ReadCache {
         chose: (workspaceId) => void files.writeList(choiceScope(signIn), workspaceId),
       };
     },
-    flush: () => void files?.flush(),
+    flush() {
+      pictures?.flush();
+      void files?.flush();
+    },
     follow(account) {
       const signInOf = (state: AccountState) =>
         state.status === "signed-in" ? state.signIn : null;
@@ -1572,7 +1588,7 @@ export function createWorkspaceData(options: {
    */
   function gone() {
     hasGone = true;
-    cache.drop(scope);
+    cache.leave(scope);
     store.stop();
     for (const target of entries.values()) {
       target.onDisk = false;

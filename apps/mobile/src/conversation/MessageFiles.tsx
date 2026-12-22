@@ -12,7 +12,7 @@ import {
 } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
-import { createPictureCache, type PictureCache } from "../server/binaryFiles";
+import { createPictureCache, type PictureCache } from "../server/pictureFiles";
 import { views } from "../server/workspaceData";
 import { useView } from "../workspace/useView";
 import type { Theme } from "../theme";
@@ -35,17 +35,16 @@ const FilePaths = createContext<{
 
 export function PicturesProvider({ children }: { children: ReactNode }) {
   const { signIn, data } = useAccountStores();
-  const client = signIn?.client ?? null;
   const [cache, setCache] = useState<PictureCache | null>(null);
   useEffect(() => {
-    if (!client || !data) return;
-    const next = createPictureCache(client, data.workspaceId);
+    if (!signIn || !data) return;
+    const next = createPictureCache(signIn, data);
     setCache(next);
     return () => {
       next.close();
       setCache(null);
     };
-  }, [client, data]);
+  }, [signIn, data]);
   const instance = data?.instance ?? null;
   const [neededFor, setNeededFor] = useState<number | null>(null);
   const needed = instance !== null && neededFor === instance;
