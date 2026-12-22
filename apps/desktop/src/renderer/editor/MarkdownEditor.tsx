@@ -92,6 +92,7 @@ import {
 import type { WorkspaceLinkTarget } from "../linkActivation";
 import {
   makeWikilinkPlugin,
+  wikilinkLookup,
   wikilinkPluginKey,
   type AutocompleteState,
   type WikilinkFile,
@@ -718,29 +719,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const slashCommandRunnerRef = useRef<(id: SlashCommandId) => void>(() => {});
     const blockInsertRef = useRef<(pos: number) => void>(() => {});
     const blockMenuOpenRef = useRef<(pos: number, handle: HTMLElement) => void>(() => {});
-    const knownFilesMap = useMemo(() => {
-      const map = new Map<string, WikilinkFile>();
-      const stemCounts = new Map<string, number>();
-      for (const file of knownFiles) {
-        const stem = file.path
-          .replace(/\.(md|markdown)$/i, "")
-          .split("/")
-          .pop();
-        if (stem) stemCounts.set(stem, (stemCounts.get(stem) ?? 0) + 1);
-      }
-      for (const file of knownFiles) {
-        map.set(file.path, file);
-        const withoutExt = file.path.replace(/\.(md|markdown)$/i, "");
-        map.set(withoutExt, file);
-        const stem = withoutExt.split("/").pop();
-        if (stem && stemCounts.get(stem) === 1 && !map.has(stem)) {
-          map.set(stem, file);
-        }
-      }
-      // The link the picker writes names its file, over any other file's path.
-      for (const file of knownFiles) if (file.link) map.set(file.link, file);
-      return map;
-    }, [knownFiles]);
+    const knownFilesMap = wikilinkLookup(knownFiles);
     const knownFilesRef = useRef<ReadonlyMap<string, WikilinkFile>>(knownFilesMap);
     knownFilesRef.current = knownFilesMap;
     const includePlaceholdersRef = useRef(value.length <= LARGE_DOCUMENT_PLACEHOLDER_LIMIT_CHARS);
