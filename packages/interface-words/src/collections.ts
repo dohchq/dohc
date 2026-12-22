@@ -85,6 +85,8 @@ export const collectionWords = {
   /** Above a filter that read only some of the records. */
   filteredFirst: (count: number, limit: number) =>
     `Filtered only the ${count} records read, and there are more. The phone reads ${limit} records to filter, or more if you scrolled further.`,
+  /** Below records the phone sorted, grouped or filtered while more are unread: reads the next page of them. */
+  readMore: (count: number) => `Read ${count} more`,
   /** Above a search that read only the first records. */
   searchedFirst: (limit: number) => `Searched only the first ${limit} records, and there are more.`,
   openRecord: (name: string) => `Open ${name}`,

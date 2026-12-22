@@ -71,6 +71,40 @@ export function sampleNotice(read: {
     : collectionWords.firstRecords(read.count, SORT_SCAN_LIMIT);
 }
 
+/**
+ * The page that reaching the end of the records reads: the next one, unless no page is left or a read is on its way.
+ * A sort, a filter, a board or a calendar reads it too, past its first SORT_SCAN_LIMIT records, and places what it
+ * finds, as its sample notice says, but only once someone has scrolled since its last read: a filter that matches few
+ * records keeps its end in reach, and would otherwise read every page by itself. Below its records it offers the next
+ * page instead (`pageOffered`).
+ */
+export function pageAtEnd(state: {
+  readonly nextPath: string | null;
+  readonly reading: string | null;
+  readonly readsAll: boolean;
+  readonly scrolled: boolean;
+}): string | null {
+  if (state.reading !== null || (state.readsAll && !state.scrolled)) return null;
+  return state.nextPath;
+}
+
+/** How many records the relay sends in a page (its PHONE_DOC_COLLECTION_PAGE). */
+export const RECORD_PAGE = 50;
+
+/**
+ * The page a sort, a filter, a board or a calendar offers to read below its records while more are unread. Records
+ * that fit the screen cannot be scrolled to their end, so this keeps the rest in reach. Null for a plain list, which
+ * reads on at its end by itself, when no page is left, or while a read is on its way.
+ */
+export function pageOffered(state: {
+  readonly nextPath: string | null;
+  readonly reading: string | null;
+  readonly readsAll: boolean;
+}): string | null {
+  if (!state.readsAll || state.reading !== null) return null;
+  return state.nextPath;
+}
+
 /** A sort the phone applies to the records it has read: by title when `field` is null. */
 export type RecordSort = { readonly field: string | null; readonly ascending: boolean };
 

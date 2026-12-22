@@ -15,6 +15,8 @@ import {
   sortRecords,
   sortViewRecords,
   viewReadsAll,
+  pageAtEnd,
+  pageOffered,
 } from "./documentViews";
 
 const status: FieldDefinition = {
@@ -268,5 +270,44 @@ describe("recordsChanged", () => {
     expect(recordsChanged({ files: ["object-t"] }, listing, "tasks")).toBe(false);
     expect(recordsChanged({ chats: ["thread-1"] }, listing, "tasks")).toBe(false);
     expect(recordsChanged({ chats: ["thread-1"] }, null, "tasks")).toBe(false);
+  });
+});
+
+describe("the end of the records", () => {
+  const next = "Stops/Stop 050.md";
+  it("reads the next page of a plain list", () => {
+    expect(pageAtEnd({ nextPath: next, reading: null, readsAll: false, scrolled: false })).toBe(
+      next,
+    );
+  });
+
+  it("reads the next page of a sort, a filter, a board or a calendar once someone scrolls to it", () => {
+    expect(pageAtEnd({ nextPath: next, reading: null, readsAll: true, scrolled: true })).toBe(next);
+    // A filter that matches few records shows its end without scrolling, and reads no more by itself.
+    expect(
+      pageAtEnd({ nextPath: next, reading: null, readsAll: true, scrolled: false }),
+    ).toBeNull();
+  });
+
+  it("reads nothing once every page is read, or while a read is on its way", () => {
+    expect(
+      pageAtEnd({ nextPath: null, reading: null, readsAll: false, scrolled: true }),
+    ).toBeNull();
+    expect(
+      pageAtEnd({ nextPath: next, reading: "more", readsAll: true, scrolled: true }),
+    ).toBeNull();
+    expect(
+      pageAtEnd({ nextPath: next, reading: "changed", readsAll: false, scrolled: true }),
+    ).toBeNull();
+  });
+
+  it("offers the next page below a sort, a filter, a board or a calendar, which may not scroll", () => {
+    expect(pageOffered({ nextPath: next, reading: null, readsAll: true })).toBe(next);
+    // A plain list reads on at its end by itself.
+    expect(pageOffered({ nextPath: next, reading: null, readsAll: false })).toBeNull();
+    expect(pageOffered({ nextPath: null, reading: null, readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "more", readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "changed", readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "refresh", readsAll: true })).toBeNull();
   });
 });
