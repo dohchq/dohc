@@ -4,10 +4,7 @@ import { lstat, mkdir, open, readdir, realpath, utimes } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path";
 import { AUTOMATIONS_FILE_NAME } from "@dohc/automation-executor/collection-automations";
 import { parseAutomationsFile, writeAutomationsFile } from "@dohc/workspace-contracts/automations";
-import {
-  hasEngineIgnoredSegment,
-  isReservedPath,
-} from "@dohc/workspace-contracts/workspace-paths";
+import { hasEngineIgnoredSegment, isReservedPath } from "@dohc/workspace-contracts/workspace-paths";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { resolveEffectivePolicy } from "@dohc/security-contract/effective-policy";
 import { isCanvasLayoutPath } from "../canvasFolder";
@@ -70,7 +67,14 @@ export async function readCopySource(rootPath: string, options: ReadOptions): Pr
     emptyFolders: [],
     canvases: [],
     automations: [],
-    leftOut: { secrets: [], untracked: [], ignoredFolders: [], links: [], folderRules: [], other: [] },
+    leftOut: {
+      secrets: [],
+      untracked: [],
+      ignoredFolders: [],
+      links: [],
+      folderRules: [],
+      other: [],
+    },
   };
   const walk = async (prefix: string): Promise<void> => {
     options.signal?.throwIfAborted();
@@ -120,7 +124,7 @@ async function hashFile(path: string, signal?: AbortSignal, to?: string): Promis
         const { bytesRead } = await from.read(buffer, 0, buffer.byteLength, null);
         if (bytesRead === 0) break;
         hash.update(buffer.subarray(0, bytesRead));
-        for (let written = 0; target && written < bytesRead; )
+        for (let written = 0; target && written < bytesRead;)
           written += (await target.write(buffer, written, bytesRead - written)).bytesWritten;
       }
       await target?.sync();
@@ -173,7 +177,8 @@ export async function copySourceFiles(
           throw error;
         });
   // First, so nothing in the new folder is ever judged without them.
-  for (const name of POLICY_FILES) hashes.set(name, await policyHash(name, join(newMetadata, name)));
+  for (const name of POLICY_FILES)
+    hashes.set(name, await policyHash(name, join(newMetadata, name)));
   signal?.throwIfAborted();
   for (const folder of source.emptyFolders)
     await mkdir(join(destination, folder), { recursive: true });
@@ -276,8 +281,9 @@ export async function assertSeparateDestination(
     )
       throw refuse();
   }
-  for (let at = real; ; at = dirname(at)) {
+  // The new folder's own record is not another workspace's.
+  for (let at = real; dirname(at) !== at;) {
+    at = dirname(at);
     if (await exists(join(at, ".dohc", "manifest.json"))) throw refuse();
-    if (dirname(at) === at) return;
   }
 }

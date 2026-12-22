@@ -716,6 +716,44 @@ it("settles live edits into Markdown before stopping sync and permits local edit
   editor.destroy();
   localEditor.destroy();
 });
+it("saves open notes before a copy, keeps them from opening meanwhile and opens them after", async () => {
+  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  const editor = mirrorEditor(session);
+  typeIntoBody(editor, "Typed just before the copy.");
+
+  const release = await capture.holdLiveSessionsForCopy();
+  expect(await readFile(join(root, PATH), "utf8")).toContain("Typed just before the copy.");
+  expect(daemon.leases.size).toBe(0);
+  await expect(
+    capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined }),
+  ).rejects.toThrow();
+
+  release();
+  const again = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  const editorAgain = mirrorEditor(again);
+  typeIntoBody(editorAgain, "Typed after the copy.");
+  await again.settleNow();
+  expect(await readFile(join(root, PATH), "utf8")).toContain("Typed after the copy.");
+  await again.close();
+  editor.destroy();
+  editorAgain.destroy();
+});
+
+it("stops a copy when a note's last edits can't reach its file, and opens notes again", async () => {
+  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  const editor = mirrorEditor(session);
+  typeIntoBody(editor, "Typed while another program holds the file.");
+  // The engine keeps the text and couldn't replace the file.
+  settleRefusal = wireRefusal("file-locked", "OVERLOADED");
+
+  await expect(capture.holdLiveSessionsForCopy()).rejects.toThrow(PATH);
+
+  settleRefusal = null;
+  const again = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  await again.close();
+  editor.destroy();
+});
+
 it("refuses a live session for a path the entered version does not have", async () => {
   const DRAFT_ONLY = "notes/draftOnly.md";
 
