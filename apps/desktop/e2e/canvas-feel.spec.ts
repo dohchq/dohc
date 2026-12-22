@@ -1,9 +1,14 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  placeCanvasApp,
   placeCanvasFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -72,5 +77,112 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
     expect(await placed(shed)).toEqual(before);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
+  test.setTimeout(120_000);
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end("<!doctype html><title>Seeds</title><p>Seed list</p>");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "Garden.md", contents: "# Garden plan\n" },
+      { path: "demo/index.html", contents: "<!doctype html><title>Demo</title><main>Demo</main>" },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("New canvas").click();
+    await placeCanvasFile(page, "Garden.md");
+    const demo = await placeCanvasApp(page, "demo");
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await button("Add").hover();
+    await button("Browser").click();
+    await page
+      .getByLabel("Web address")
+      .fill(`127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await button("Open").click();
+    const web = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
+    await expect(web.getByTestId("browser-view-webview")).toBeVisible();
+    const guests = [demo, web];
+    const ids = () =>
+      Promise.all(
+        guests.map((widget) =>
+          widget
+            .locator("webview")
+            .evaluate((view) =>
+              (view as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+            ),
+        ),
+      );
+    const views = await ids();
+    // A guest that reloads or restarts loses this.
+    const inGuests = (script: string) =>
+      app.evaluate(
+        ({ webContents }, { views, script }) =>
+          Promise.all(views.map((id) => webContents.fromId(id)?.executeJavaScript(script))),
+        { views, script },
+      );
+    await expect.poll(() => inGuests("document.readyState")).toEqual(["complete", "complete"]);
+    await inGuests("window.kept = true");
+    const kept = async () => {
+      expect(await ids()).toEqual(views);
+      expect(await inGuests("window.kept")).toEqual([true, true]);
+    };
+    const still = async () => {
+      await expect(page.locator(".cv-desk[data-cv-moving]")).toHaveCount(0);
+      await waitForVisibleAnimations(page);
+    };
+
+    await button("Fit to canvas").click();
+    // Put both out of line, then follow the web page across Tidy's frames.
+    for (const widget of guests) {
+      await widget.locator(".cv-grip").focus();
+      for (let i = 0; i < 9; i++) await page.keyboard.press("ArrowDown");
+    }
+    await still();
+    const before = await Promise.all(guests.map(placed));
+    const places = await web.evaluateHandle((element: HTMLElement) => {
+      const seen = new Set<string>();
+      const look = () => {
+        seen.add(element.style.transform);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+      return seen;
+    });
+    const seen = () => places.evaluate((set) => set.size);
+    await button("Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    await expect
+      .poll(() => web.evaluate((el: HTMLElement) => el.style.transform))
+      .not.toBe(`translate(${before[1]!.x}px, ${before[1]!.y}px)`);
+    await still();
+    expect(await seen()).toBeGreaterThan(3);
+    await kept();
+    await button("Undo").click();
+    await still();
+    expect(await Promise.all(guests.map(placed))).toEqual(before);
+    await kept();
+    for (const widget of guests) {
+      await widget.locator(".cv-grip").dblclick();
+      await expect(widget).toHaveAttribute("data-cv-expanded", "");
+      // Turn around before it has finished growing.
+      await widget.getByRole("button", { name: "Restore", exact: true }).click();
+      await expect(widget).not.toHaveAttribute("data-cv-expanded");
+      await still();
+    }
+    expect(await Promise.all(guests.map(placed))).toEqual(before);
+    await kept();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+    server.close();
   }
 });
