@@ -75,6 +75,7 @@ function filterFits(
     case "relation": {
       if (field.relation?.many && !Array.isArray(value)) return false;
       const target = relationTarget(field, dataset);
+      if (value === "") return target?.type === "text";
       const keys = Array.isArray(value) ? value : [value];
       return (
         !target || keys.every((key) => (typeof key === "number") === (target.type === "number"))
