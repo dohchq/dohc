@@ -11,10 +11,6 @@ import {
   type AccessibilityActionEvent,
   type ViewInstance,
 } from "react-native";
-import ReanimatedSwipeable, {
-  SwipeDirection,
-  type SwipeableMethods,
-} from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useAccessibilityTextSize, useLineClamp } from "../textScale";
 import { useTheme } from "../theme";
 import type { PhoneNotice } from "./phoneNotice";
@@ -37,18 +33,21 @@ import {
 } from "./rowAccessibility";
 import { SenderMark } from "./SenderMark";
 import { TitleControls } from "./TitleControls";
-import { SWIPE_ARMS_AT, SwipeBeat } from "./swipeBeat";
+import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
+import type { NoticeRowMotion } from "./useNoticeRows";
 
 export const NoticeRow = memo(function NoticeRow({
   notice,
   onDismiss,
   onSetRead,
+  motion,
 }: {
   notice: PhoneNotice;
   /** Done for a Notice from the server; Dismiss for a failure held on this phone. */
   onDismiss(id: string): void;
   /** Mark read or Mark unread, for a Notice from the server. */
   onSetRead?(id: string, read: boolean): void;
+  motion: NoticeRowMotion;
 }) {
   const theme = useTheme();
   const titleLines = useLineClamp(3);
@@ -58,16 +57,11 @@ export const NoticeRow = memo(function NoticeRow({
   const [open, setOpen] = useState(false);
   const toggle = () => setOpen((value) => !value);
   // Design review only: "swipe-open" holds the first row's swipe action open, so its × inset can be shot.
-  const swipeable = useRef<SwipeableMethods>(null);
   const swipeOpen = demoMode === "swipe-open" && notice.id === "relay:n1";
-  useEffect(() => {
-    if (!swipeOpen) return;
-    const timer = setTimeout(() => swipeable.current?.openRight(), 900);
-    return () => clearTimeout(timer);
-  }, [swipeOpen]);
+  const swipe = useRef<SwipeRowMethods>(null);
   const dismiss = () => {
     haptics.tick();
-    onDismiss(notice.id);
+    swipe.current?.dismiss();
   };
   const setRead = (read: boolean) => {
     haptics.tick();
@@ -208,49 +202,29 @@ export const NoticeRow = memo(function NoticeRow({
   // server unread, then springs back; an unread one offers no swipe right. A wake, which the phone's scope leaves out,
   // isn't dismissible, so it has no swipe at all.
   return (
-    <ReanimatedSwipeable
-      ref={swipeable}
-      friction={2}
-      leftThreshold={SWIPE_ARMS_AT}
-      rightThreshold={SWIPE_ARMS_AT}
-      overshootLeft={false}
-      overshootRight={false}
-      animationOptions={SWIPE_SPRING}
-      onSwipeableOpen={
-        swipeOpen
-          ? undefined
-          : (direction) => {
-              if (direction === SwipeDirection.LEFT) return onDismiss(notice.id);
-              swipeable.current?.close();
-              onSetRead?.(notice.id, false);
-            }
+    <SwipeRow
+      ref={swipe}
+      onDismiss={(height, travels) => {
+        motion.leave(notice.id, height, travels);
+        onDismiss(notice.id);
+      }}
+      onGone={() => motion.gone(notice.id)}
+      onRight={readToggle && swipesUnread(notice) ? () => onSetRead?.(notice.id, false) : undefined}
+      returning={motion.returns(notice.id)}
+      heldOpen={swipeOpen}
+      leftIcon={<Mail size={22} color={theme.ink} strokeWidth={2} />}
+      rightIcon={
+        done ? (
+          <CircleCheck size={22} color={theme.ink} strokeWidth={2} />
+        ) : (
+          <X size={22} color={theme.ink} strokeWidth={2} />
+        )
       }
-      renderLeftActions={
-        readToggle && swipesUnread(notice)
-          ? () => (
-              <View style={[styles.swipe, { backgroundColor: theme.panel2 }]}>
-                <Mail size={22} color={theme.ink} strokeWidth={2} />
-              </View>
-            )
-          : undefined
-      }
-      renderRightActions={(_progress, translation) => (
-        <View style={[styles.swipe, { backgroundColor: theme.panel2 }]}>
-          {swipeOpen ? null : <SwipeBeat translation={translation} />}
-          {done ? (
-            <CircleCheck size={22} color={theme.ink} strokeWidth={2} />
-          ) : (
-            <X size={22} color={theme.ink} strokeWidth={2} />
-          )}
-        </View>
-      )}
     >
       {row}
-    </ReanimatedSwipeable>
+    </SwipeRow>
   );
 });
-
-const SWIPE_SPRING = { overshootClamping: true };
 
 const styles = StyleSheet.create({
   // The mark sits on the 16pt inset like the title above it; the unread dot is centred in that gutter, as in Mail.
@@ -271,5 +245,4 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
   actionControls: { marginLeft: 12 },
   meta: { fontSize: 13, marginTop: 2, fontVariant: ["tabular-nums"] },
-  swipe: { width: 88, alignItems: "center", justifyContent: "center" },
 });
