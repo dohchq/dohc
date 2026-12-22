@@ -1,0 +1,25 @@
+/** Expo decodes query values again in useLocalSearchParams. */
+export const routeParam = (value: string) => value.replaceAll("%", "%25");
+
+export type FileScreen = "page" | "sketch" | "file" | "document-collection";
+
+/**
+ * Opens the file or Document Collection at `path` in `workspaceId`, the workspace the link was made in. Another
+ * workspace can hold the same path, so the screen refuses once the phone has switched.
+ */
+export function fileRoute<S extends FileScreen>(
+  screen: S,
+  workspaceId: string,
+  path: string,
+  to: { readonly objectId?: string; readonly heading?: string } = {},
+) {
+  const params: Record<string, string> = {
+    workspace: routeParam(workspaceId),
+    path: routeParam(path),
+  };
+  if (to.objectId) params.objectId = routeParam(to.objectId);
+  if (to.heading) params.heading = routeParam(to.heading);
+  // When it was tapped, for the page's timings.
+  if (screen === "page") params.t0 = String(Date.now());
+  return { pathname: `/${screen}` as const, params };
+}
