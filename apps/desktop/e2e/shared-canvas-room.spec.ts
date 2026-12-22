@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -261,6 +262,36 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
         { timeout: 60_000, intervals: [2_000] },
       )
       .toContain("Thanks, I'll make room.");
+
+    // An agent on the recipient's computer gets nothing from the Room: neither
+    // the owner's mention of it nor the recipient's own.
+    await post(ownerRoom, "@agent count the chairs.");
+    await expect
+      .poll(
+        async () => {
+          await page.getByRole("button", { name: "Refresh" }).click();
+          return room(page).textContent();
+        },
+        { timeout: 60_000, intervals: [2_000] },
+      )
+      .toContain("@agent count the chairs.");
+    await post(room(page), "@agent check the till.");
+    const config = await page.evaluate(
+      async (workspaceId) => {
+        const api = (window as unknown as ApiWindow).dohcDesktop;
+        return await api.getMcpConfig({ workspaceId });
+      },
+      await viewWorkspaceId(page),
+    );
+    if ("unavailable" in config) throw new Error(config.message);
+    await waitForCliEndpoint(config.home);
+    const inbox = await runDohcCli({ homeDir: config.home, rootPath: config.workspacePath }, [
+      "--json",
+      "chat",
+      "inbox",
+      "--as-agent",
+    ]);
+    expect(JSON.parse(inbox.stdout)).toMatchObject({ threads: [], mentions: [] });
 
     // At Edit, the received canvas reopens with its Room after a restart.
     await d.setLevel("edit", "Can edit");

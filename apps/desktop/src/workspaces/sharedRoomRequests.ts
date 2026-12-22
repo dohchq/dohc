@@ -7,8 +7,7 @@
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import {
   agentRoomStanding,
-  roomChannel,
-  roomOf as roomOfChannel,
+  homeRoom,
   roomListingMaySettle,
   roomSessionKey,
   type Room,
@@ -58,20 +57,21 @@ export function agentRooms(
     relist?(): void;
   } = {},
 ): AgentRooms {
-  // Each Group's Room or null, by its id. A Group's place and its wire id
-  // never change, so only a Group not met yet reads the home's again.
-  const rooms = new Map<string, Room | null>();
+  // Each Group's Room or null, by its id, or undefined when dohc can't tell.
+  // A Group's place and its wire id never change, so only a Group not met
+  // yet reads the home's again.
+  const rooms = new Map<string, Room | null | undefined>();
   let reading: Promise<void> | undefined;
   const read = () =>
     (reading ??= (async () => {
       for (const channel of await lookup.listChannels({ workspaceId })) {
         if (rooms.has(channel.id)) continue;
-        const place = roomChannel({ thread: { lane: "chat" }, channel });
-        const wireId =
-          place &&
-          (channel.wireId ??
-            (await lookup.getChannelWireId({ workspaceId, channelId: channel.id })));
-        rooms.set(channel.id, place && roomOfChannel(place, wireId ?? null));
+        const room = await homeRoom(
+          home(),
+          { thread: { lane: "chat" }, channel },
+          () => channel.wireId ?? lookup.getChannelWireId({ workspaceId, channelId: channel.id }),
+        );
+        rooms.set(channel.id, room);
       }
     })().finally(() => {
       reading = undefined;

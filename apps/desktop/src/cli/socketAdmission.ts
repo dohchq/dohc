@@ -803,8 +803,12 @@ async function openForCaller(
   let own: ReturnType<NonNullable<CliServerOptions["ownRoomMessage"]>> | undefined;
   const roomReads =
     options.anyRoomRun() &&
-    roomRunReads(opened.store, workspace.workspaceId, (message) =>
-      (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
+    roomRunReads(
+      opened.store,
+      workspace.workspaceId,
+      (message) =>
+        (own ??= options.ownRoomMessage?.(workspace.workspaceId) ?? (() => false))(message),
+      () => options.roomHome?.(workspace.workspaceId) ?? null,
     );
   const readStore = roomReads ? roomReads.store : opened.store;
   // An agent takes part in a Room only while it is private.

@@ -18,6 +18,7 @@ import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispat
 import type { RosterObservation } from "../automations/shareRoster";
 import { isCanvasFolder } from "../canvasFolder";
 import { joinedSharedChannelForWireId } from "./sharedChannels";
+import { recordedShareSelector } from "./shareViewRecords";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RegistryEntry } from "./registryStore";
 import { awaitingTitle, readRoomLayout } from "./roomLayout";
@@ -60,6 +61,42 @@ export function roomChannel({ thread, channel }: RoomSource): RoomChannel | null
 // The Room, once the channel's wire id shows it is a Workspace Group.
 export function roomOf(channel: RoomChannel | null, wireId: string | null): Room | null {
   return channel && isWorkspaceGroup(wireId, "channel") ? { wireId, folder: channel.folder } : null;
+}
+
+// The canvas a received canvas's view pins, or null when its pin can't be
+// read. Undefined for any other home, a joined one included.
+function receivedCanvas(workspace: RoomWorkspace | null): { folder: string | null } | undefined {
+  if (!workspace?.shareView) return undefined;
+  const pin = recordedShareSelector(workspace.shareView.grantedSelector);
+  if (!pin) return { folder: null };
+  const [folder] = pin.paths;
+  return pin.paths.length === 1 && isCanvasFolder(folder!) ? { folder: folder! } : undefined;
+}
+
+/**
+ * The Room a thread of a home's copy is in: null when none, undefined when
+ * dohc can't tell. `wireIdOf` gives its channel's wire id; for a received
+ * canvas's Room, the one its grant names. The copy of a received canvas's
+ * Room records no folder for its channel, so in that view each Group chat is
+ * taken for the Room, in the canvas the view pins. Every other home goes by
+ * the folder its copy records.
+ */
+export async function homeRoom(
+  workspace: RoomWorkspace | null,
+  source: RoomSource,
+  wireIdOf: () => Promise<string | null | undefined> | string | null | undefined,
+): Promise<Room | null | undefined> {
+  const canvas = receivedCanvas(workspace);
+  if (!canvas) {
+    const place = roomChannel(source);
+    return place && roomOf(place, (await wireIdOf()) ?? null);
+  }
+  const { thread, channel } = source;
+  if (thread.lane !== "chat" || channel?.kind !== "channel" || channel.type !== "chat") return null;
+  const wireId = await wireIdOf();
+  if (!wireId) return undefined;
+  if (!isWorkspaceGroup(wireId, "channel")) return null;
+  return { wireId, folder: canvas.folder ?? channel.folderPath ?? "" };
 }
 
 function isLocalRoomHome(workspace: RoomWorkspace | null): workspace is RoomWorkspace {

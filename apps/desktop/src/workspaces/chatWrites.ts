@@ -42,6 +42,7 @@ import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatF
 import {
   agentOutOfRoom,
   agentRoomStanding,
+  homeRoom,
   assertPrivateRoom,
   ROOM_UNCHECKED,
   roomChannel,
@@ -145,7 +146,7 @@ interface Admission {
   target: ChatRelayIdentityTarget;
   room?: Room;
   // The Room an agent writes in, and the agent's name.
-  agentRoom?: { room: Room; name: string };
+  agentRoom?: { room: Room | undefined; name: string };
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -672,7 +673,9 @@ export function createChatWrites(dependencies: {
     if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
     const agent = admission.agentRoom;
     if (agent) {
-      const standing = agentRoomStanding(dependencies.roomHome(place.workspaceId), agent.room);
+      const standing = agent.room
+        ? agentRoomStanding(dependencies.roomHome(place.workspaceId), agent.room)
+        : "unchecked";
       if (standing !== "open") throw new Error(agentOutOfRoom(agent.name, standing));
     }
     return write();
@@ -739,6 +742,23 @@ export function createChatWrites(dependencies: {
     }
   }
 
+  // The thread a message is posted in, with its channel.
+  async function postedIn(
+    place: ChatWritePlace,
+    target: ChatRelayIdentityTarget,
+    input: { lane?: ChatThreadLane },
+  ) {
+    const { store, workspaceId } = place;
+    return "threadId" in target
+      ? await store.getThread({ workspaceId, threadId: target.threadId })
+      : {
+          channel: (await store.listChannels({ workspaceId })).find(
+            (entry) => entry.id === target.channelId,
+          ),
+          thread: input,
+        };
+  }
+
   // The Room a message is posted in, or null when its thread isn't one.
   async function roomAt(
     place: ChatWritePlace,
@@ -746,42 +766,35 @@ export function createChatWrites(dependencies: {
     target: ChatRelayIdentityTarget,
     input: { lane?: ChatThreadLane },
   ): Promise<Room | null> {
-    const { store, workspaceId } = place;
     admission.channelWireId ??= await lookUpWireId(place, target);
-    const { channel, thread } =
-      "threadId" in target
-        ? await store.getThread({ workspaceId, threadId: target.threadId })
-        : {
-            channel: (await store.listChannels({ workspaceId })).find(
-              (entry) => entry.id === target.channelId,
-            ),
-            thread: input,
-          };
-    return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
+    return roomOf(
+      roomChannel(await postedIn(place, target, input)),
+      admission.channelWireId ?? null,
+    );
   }
 
   // The Room an agent writes in, other than its own run's, with its shares
   // listed as for a Room post. Its commit checks the agent takes part there.
+  // A Room dohc can't place is one the agent takes no part in.
   async function agentRoomAt(
     place: ChatWritePlace,
     admission: Admission,
     target: ChatRelayIdentityTarget,
     writer: ChatWriter,
     input: { lane?: ChatThreadLane; signal?: AbortSignal } = {},
-  ) {
+  ): Promise<{ room: Room | undefined } | undefined> {
     if (writer.via !== "cli" || writer.actor !== "agent") return undefined;
-    // A received canvas's Room is shared by its nature. It is found by its
-    // grant, not by the folder this device's copy records for its channel.
-    const linked = admission.linkedRoom;
-    if (linked) {
-      const pin = recordedShareSelector(
-        findWorkspace(place.workspaceId)?.shareView?.grantedSelector,
-      );
-      return { room: { wireId: linked.channelWireId, folder: pin!.paths[0]! } };
-    }
-    const room = await roomAt(place, admission, target, input);
-    if (!room || writer.ownRoom?.wireId === room.wireId) return undefined;
-    await roomChecked(place.workspaceId, input.signal);
+    // A received canvas's Room goes by the channel its grant names.
+    admission.channelWireId ??= await lookUpWireId(place, target);
+    const room = await homeRoom(
+      dependencies.roomHome(place.workspaceId),
+      await postedIn(place, target, input),
+      () => admission.channelWireId,
+    );
+    if (room === null || (room && writer.ownRoom?.wireId === room.wireId)) return undefined;
+    // A received canvas's Room is shared by its nature: no listing of this
+    // home's shares says otherwise.
+    if (room && !admission.linkedRoom) await roomChecked(place.workspaceId, input.signal);
     return { room };
   }
 

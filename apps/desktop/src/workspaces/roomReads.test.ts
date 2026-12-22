@@ -5,6 +5,7 @@ import type {
 } from "@dohc/workspace-contracts/engine";
 import { describe, expect, it, vi } from "vitest";
 import { readChat } from "@dohc/workspace-operations/chats";
+import type { RoomWorkspace } from "./room";
 import { ROOM_REQUEST_PAGES, roomRunReads } from "./roomReads";
 
 const UNNAMED: ChatAgentReader = {
@@ -48,7 +49,7 @@ const row = (threadId: string, messageId: string) => ({ threadId, messageId });
 const NOTE = "(only the owner's messages show while a Room's run works here)";
 const HEADING = `2026-12-21 08:30:00 UTC ${NOTE}`;
 
-function fixture() {
+function fixture(home: RoomWorkspace | null = null) {
   const store = {
     listChannels: vi.fn(async () => [
       {
@@ -158,7 +159,10 @@ function fixture() {
     close: async () => undefined,
   };
   const owner = (m: Pick<ChatMessage, "authorUserId">) => m.authorUserId === "owner";
-  return { raw: store, ...roomRunReads(store as unknown as LinkedChatStore, W, owner) };
+  return {
+    raw: store,
+    ...roomRunReads(store as unknown as LinkedChatStore, W, owner, () => home),
+  };
 }
 
 const at = (threadId: string) => ({ workspaceId: W, threadId });
@@ -227,6 +231,31 @@ describe("a Room run's chat reads", () => {
     expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
     expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
     expect((await store.listAgentUnreadThreads(W, UNNAMED))[0]!.title).toBe(`Fair · ${HEADING}`);
+  });
+
+  it("reads a received canvas's Room that way, though the view's copy records no folder for it", async () => {
+    const view = {
+      shareView: {
+        shareId: "share-canvas",
+        grantedSelector: {
+          paths: ["canvas-22222222-2222-4222-8222-222222222222"],
+          versionId: null,
+          access: "comment",
+        },
+      },
+      roster: null,
+    } as unknown as RoomWorkspace;
+    const { raw, store, visible } = fixture(view);
+    const listed = await raw.listChannels();
+    raw.listChannels.mockResolvedValue(
+      listed.map(({ folderPath: _, ...channel }) => channel) as typeof listed,
+    );
+    expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
+    expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
+    expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
+    expect(await visible("fair", "f1")).toBe(false);
+    // A Group chat there whose wire id dohc can't find reads as the Room too.
+    expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
   });
 
   it("heads each Room thread with the Room's name and when it started, and says the thread is cut", async () => {
@@ -386,6 +415,7 @@ describe("a Room run's chat reads", () => {
         raw as unknown as LinkedChatStore,
         W,
         (m) => m.authorUserId === "owner",
+        () => null,
       );
       const getThread: LinkedChatStore["getThread"] = exact
         ? (input) => reads.store.getThread(input)
