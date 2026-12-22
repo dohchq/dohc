@@ -1449,6 +1449,18 @@ describe("a Member's phone reads in a workspace they joined", () => {
       );
       expect(bytes.status).toBe(200);
       expect.soft(await bytes.text()).toBe(expected);
+      const conditional = new Headers(headers);
+      conditional.set("if-none-match", bytes.headers.get("etag")!);
+      expect(
+        (
+          await h(
+            new Request(
+              "http://relay.test/sync/trip/ops/fileBytes?path=" + encodeURIComponent(path),
+              { headers: conditional },
+            ),
+          )
+        ).status,
+      ).toBe(304);
       const text = await answer(await h(op("trip", "readText", { path }, headers)), "readText");
       expect.soft(text).toMatchObject({ text: expected });
     }

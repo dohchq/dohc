@@ -390,7 +390,7 @@ async function answer(
   member: PhoneMember | null,
 ): Promise<AccountOperationResult> {
   const chats = serverChats(storage, replica, workspaceId, member);
-  const files = () => serverFiles(replica, workspaceId, member);
+  const files = () => serverFiles(storage, replica, workspaceId, member);
   try {
     switch (request.operation) {
       case "listFiles":
@@ -835,6 +835,8 @@ function serverDocuments(
       )
         throw new PageTooLarge();
       if (file?.contentKind !== "text" || typeof file.text !== "string") throw missing;
+      if (member && version && storage.movedLayout(workspaceId, version.id, path, file.blobSha256))
+        throw missing;
       onObjectId?.(file.objectId);
       if (isLossyMarkdown(file.text)) return { path, markdown: file.text };
       const live =
@@ -862,6 +864,7 @@ function serverDocuments(
  * body is fetched.
  */
 function serverFiles(
+  storage: SyncRelayStorage,
   replica: AutomationReplica,
   workspaceId: string,
   member: PhoneMember | null,
@@ -897,7 +900,10 @@ function serverFiles(
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
       const text =
-        member && isCanvasLayoutPath(path)
+        member &&
+        version &&
+        (isCanvasLayoutPath(path) ||
+          storage.movedLayout(workspaceId, version.id, path, file.blobSha256))
           ? sharedLayout(Buffer.from(file.text)).toString("utf8")
           : file.text;
       return { kind: "text", text };

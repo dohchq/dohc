@@ -1622,6 +1622,46 @@ const BOTH_COMMENT: Reach = [
 ];
 
 describe("a personal agent in a workspace its person joined", () => {
+  it("trims a joined canvas layout for a personal agent and keeps its owner’s copy intact", async () => {
+    const f = await fixture();
+    joinCommunity(f, { level: "view" });
+    const agent = await signIn(f, { reach: BOTH_COMMENT });
+    const path = CANVAS + "/canvas.dohc.json";
+    const raw = JSON.stringify({
+      id: CANVAS.slice(7),
+      title: "Shop",
+      version: 1,
+      roomId: "room",
+      channelName: "Shop",
+      cards: [
+        {
+          id: CANVAS.slice(7),
+          reference: "r".repeat(43),
+          bounds: { x: 0, y: 0, width: 440, height: 320 },
+          z: 0,
+          view: { kind: "table", search: "private name" },
+        },
+      ],
+    });
+    const sha = await communityWrite(f, path, raw);
+    await putBlob(f.h, OWNER, WS_A, raw);
+    await appendLog(f.h, OWNER, WS_A, [moment(path, raw, { originSeq: 0 })]);
+    for (const workspaceId of [WS_A, COMMUNITY]) {
+      const read = (action: string, data: Record<string, unknown>) =>
+        tool(f, agent, action, { workspaceId, ...data });
+      const listed = await ok(await read("files", {}));
+      const [{ blobSha256 }] = listed.files as [{ blobSha256: string }];
+      expect.soft(blobSha256 === sha).toBe(workspaceId === WS_A);
+      const direct = await (await read("file", { path })).text();
+      expect.soft(direct.includes("private name")).toBe(workspaceId === WS_A);
+      expect.soft(JSON.parse(direct).title).toBe("Shop");
+      expect.soft(await (await read("blob", { sha256: blobSha256 })).text()).toBe(direct);
+      const original = await read("blob", { sha256: sha });
+      if (workspaceId === WS_A) expect(await original.text()).toBe(raw);
+      else await expectRefused(original);
+    }
+  });
+
   it("signs in at a joined workspace for a member who owns none, again once signed out, and never once the membership ends", async () => {
     const f = await fixture();
     expect(

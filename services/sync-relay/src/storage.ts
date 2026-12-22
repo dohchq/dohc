@@ -1,3 +1,4 @@
+import { isCanvasLayoutPath } from "./canvasPaths";
 import type { MemberFolders } from "./shareFilter";
 import { memberReach } from "./storage/memberReach";
 import { readCanvasListFolders } from "./storage/canvasListFolders";
@@ -134,7 +135,6 @@ import {
   DISCUSSION_MESSAGE_RATE_LIMIT,
   DISCUSSION_LIFETIME_MESSAGE_LIMIT,
   DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
-  SHARED_BLOB_CANDIDATE_LIMIT,
   SYNC_RELAY_BUSY_TIMEOUT_MS,
 } from "./storage/limits";
 import { LINK_SESSIONS_PER_GRANT_LIMIT } from "./linkSecurity";
@@ -455,10 +455,26 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   ) {
     return workReferenceStorage.prepareWorkReferenceRegistration(this, input);
   }
+  // A rename keeps the object and content. A separate file containing the
+  // same bytes has a different object, so it stays independently shareable.
+  movedLayout(workspaceId: string, versionId: string, path: string, sha256: string) {
+    const otherPaths = this.db
+      .prepare(
+        `WITH objects AS (
+        SELECT DISTINCT object_id FROM sync_relay_object_moments
+        WHERE workspace_id=? AND version_id=? AND path=? AND blob_sha256=?
+      )
+      SELECT DISTINCT path FROM sync_relay_object_moments
+      WHERE workspace_id=? AND object_id IN (SELECT object_id FROM objects)
+        AND blob_sha256=? AND path<>?`,
+      )
+      .all(workspaceId, versionId, path, sha256, workspaceId, sha256, path);
+    return otherPaths.some((row) => isCanvasLayoutPath(String(row.path)));
+  }
   sharedLayoutHash(workspaceId: string, original: string) {
     const row = this.db
       .prepare(
-        "SELECT projected FROM sync_relay_shared_layouts WHERE workspace_id=? AND original=?",
+        "SELECT projected FROM sync_relay_shared_layouts_v1 WHERE workspace_id=? AND original=?",
       )
       .get(workspaceId, original);
     return row ? String(row.projected) : null;
@@ -470,38 +486,32 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     if (!layouts.size) return;
     this.tx(() => {
       const insert = this.db
-        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts (workspace_id,original,projected,byte_length)
+        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
         SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
       for (const [original, layout] of layouts)
         insert.run(layout.sha256, layout.byteLength, workspaceId, original);
     });
   }
-  *sharedLayoutSources(workspaceId: string, projected: string, versionId: string) {
+  *sharedLayoutSources(
+    workspaceId: string,
+    projected: string,
+    versionId: string,
+    history: boolean,
+  ) {
+    // Private changes can all produce the same public bytes. Walk matching
+    // sources lazily until the reader is authorized for a revision.
+    const condition = history
+      ? `EXISTS (SELECT 1 FROM sync_relay_object_moments m WHERE m.workspace_id=layout.workspace_id
+          AND m.version_id=? AND m.blob_sha256=layout.original)
+        OR EXISTS (SELECT 1 FROM sync_relay_version_snapshot_blobs s WHERE s.workspace_id=layout.workspace_id
+          AND s.version_id=? AND s.blob_sha256=layout.original)`
+      : `EXISTS (SELECT 1 FROM sync_relay_current_files f WHERE f.workspace_id = layout.workspace_id
+          AND f.version_id = ? AND f.blob_sha256 = layout.original)`;
     for (const row of this.db
-      .prepare(
-        // Many private search edits can produce one recipient hash. A current
-        // file must still be found after the owner reverts to an old search.
-        `WITH recent AS (
-           SELECT original, byte_length FROM sync_relay_shared_layouts
-           WHERE workspace_id = ? AND projected = ? ORDER BY rowid DESC LIMIT ?
-         )
-         SELECT original, byte_length FROM recent
-         UNION ALL
-         SELECT layout.original, layout.byte_length FROM sync_relay_shared_layouts layout
-         WHERE layout.workspace_id = ? AND layout.projected = ?
-           AND layout.original NOT IN (SELECT original FROM recent)
-           AND EXISTS (SELECT 1 FROM sync_relay_current_files f
-             WHERE f.workspace_id = layout.workspace_id AND f.version_id = ?
-               AND f.blob_sha256 = layout.original)`,
-      )
-      .iterate(
-        workspaceId,
-        projected,
-        SHARED_BLOB_CANDIDATE_LIMIT,
-        workspaceId,
-        projected,
-        versionId,
-      ))
+      .prepare(`SELECT original, byte_length FROM sync_relay_shared_layouts_v1 layout
+        WHERE layout.workspace_id = ? AND layout.projected = ? AND (${condition})
+        ORDER BY rowid DESC`)
+      .iterate(workspaceId, projected, versionId, ...(history ? [versionId] : [])))
       yield { sha256: String(row.original), byteLength: Number(row.byte_length) };
   }
 

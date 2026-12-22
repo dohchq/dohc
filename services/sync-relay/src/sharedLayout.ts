@@ -7,9 +7,18 @@ import { MAX_BLOB_BYTES } from "./wireLimits";
 // A hash alone cannot tell us which file authorized the bytes. The same
 // content may occur in a layout and an independently shared ordinary file.
 export type BlobSource = "owner" | "layout" | "ordinary";
-export const matchesSource = (path: unknown, source: BlobSource) =>
+export const matchesSource = (
+  storage: Pick<SyncRelayStorage, "movedLayout">,
+  workspaceId: string,
+  versionId: string,
+  sha256: string,
+  path: unknown,
+  source: BlobSource,
+) =>
   typeof path === "string" &&
-  (source === "owner" || isCanvasLayoutPath(path) === (source === "layout"));
+  (source === "owner" ||
+    (isCanvasLayoutPath(path) || storage.movedLayout(workspaceId, versionId, path, sha256)) ===
+      (source === "layout"));
 
 // Only the owner's copy carries browser cards, future widget data, and private
 // list queries. Keep the same representation across grants and list changes.
@@ -33,15 +42,19 @@ export function sharedLayout(bytes: Uint8Array) {
 }
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-type Store = Pick<SyncRelayStorage, "getBlob" | "sharedLayoutHash" | "indexSharedLayouts">;
+type Store = Pick<
+  SyncRelayStorage,
+  "movedLayout" | "getBlob" | "sharedLayoutHash" | "indexSharedLayouts"
+>;
 
 // Remember the correspondence only, never a second copy of the file or a
 // permission. Every download must still authorize a source revision. Discover
 // old layouts on first delivery, avoiding a full history scan at startup.
 export function projectLayouts(storage: Store, workspaceId: string, owner = false) {
   const pending = new Map<string, { sha256: string; byteLength: number }>();
-  function project(path: string, original: string) {
-    if (owner || !isCanvasLayoutPath(path)) return original;
+  function project(path: string, original: string, versionId: string) {
+    if (owner || matchesSource(storage, workspaceId, versionId, original, path, "ordinary"))
+      return original;
     const cached = pending.get(original)?.sha256 ?? storage.sharedLayoutHash(workspaceId, original);
     if (cached) return cached;
     const source = storage.getBlob(workspaceId, original);
@@ -59,16 +72,17 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       payloadAfterBlobSha256: next,
     } = payload;
     if (typeof before === "string" && typeof old === "string")
-      payload.payloadBeforeBlobSha256 = project(before, old);
+      payload.payloadBeforeBlobSha256 = project(before, old, String(payload.versionId));
     if (
       payload.operation === "delete" &&
       typeof before === "string" &&
-      isCanvasLayoutPath(before)
+      (isCanvasLayoutPath(before) ||
+        (typeof old === "string" && payload.payloadBeforeBlobSha256 !== old))
     ) {
       delete payload.payloadAfterBlobSha256;
       delete payload.payloadAfterContentKind;
     } else if (typeof next === "string" && typeof after === "string") {
-      const sha = project(after, next);
+      const sha = project(after, next, String(payload.versionId));
       if (!sha) return false;
       payload.payloadAfterBlobSha256 = sha;
     }
@@ -79,7 +93,7 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       payload.forkSnapshots = payload.forkSnapshots.filter(
         (file: { path: string; blobSha256?: string }) => {
           if (!file.blobSha256) return true;
-          const sha = project(file.path, file.blobSha256);
+          const sha = project(file.path, file.blobSha256, String(payload.versionId));
           if (!sha) return false;
           file.blobSha256 = sha;
           return true;

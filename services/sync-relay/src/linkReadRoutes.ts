@@ -55,6 +55,7 @@ export function createLinkReadRoutes(
     | "getBlob"
     | "indexSharedLayouts"
     | "sharedLayoutHash"
+    | "movedLayout"
     | "sharedLayoutSources"
     | "automationSwitchableFolder"
     | "currentFileObjectId"
@@ -261,7 +262,11 @@ export function createLinkReadRoutes(
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
         const files = visible.map((file) => {
           const path = presentation.projectPath(file.path);
-          const blobSha256 = layouts.project(file.path, file.blobSha256);
+          const blobSha256 = layouts.project(
+            file.path,
+            file.blobSha256,
+            targetVersionId(fresh.effectiveSelector),
+          );
           if (path === null || !blobSha256) throw notFound();
           return {
             path,
@@ -492,9 +497,16 @@ export function createLinkReadRoutes(
       sha256,
       epochLogFloor,
       visible: (path: string) =>
-        matchesSource(path, source) && visibleSharePath(selector, path) !== null,
-      // A share that leaves folders out pages past their files.
-      ...(selector.levelAt ? { pastHidden: true as const } : {}),
+        matchesSource(
+          storage,
+          share.workspaceId,
+          targetVersionId(selector),
+          sha256,
+          path,
+          source,
+        ) && visibleSharePath(selector, path) !== null,
+      // Page past hidden folders and files of the other source kind.
+      pastHidden: true as const,
     });
     const permitted = (sha: string, source: BlobSource) => {
       const current = storage.currentFileBlobByteLength(
@@ -519,6 +531,7 @@ export function createLinkReadRoutes(
           share.workspaceId,
           route.sha256,
           targetVersionId(capability.effectiveSelector),
+          readsAsAccount(capability.credential) || capability.access === "edit",
         )) {
           const layout = permitted(source.sha256, "layout");
           if (layout)
@@ -526,7 +539,7 @@ export function createLinkReadRoutes(
         }
       return null;
     };
-    const allowed = findBlob();
+    const allowed = storage.readShareTx(findBlob);
     if (!allowed) throw notFound();
     const { length: byteLength, current, source } = allowed;
     if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > MAX_BLOB_BYTES) {

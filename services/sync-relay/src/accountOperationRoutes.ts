@@ -506,16 +506,19 @@ export function createAccountOperationRoute(options: {
           byteLength > MAX_BLOB_BYTES
         )
           throw notFound();
-        return { found, byteLength };
+        const project =
+          member !== null &&
+          (isCanvasLayoutPath(rawPath) ||
+            storage.movedLayout(route.workspaceId, "main", rawPath, found.blobSha256));
+        return { found, byteLength, project };
       };
-      const project = member !== null && isCanvasLayoutPath(rawPath);
-      let { found, byteLength } = lookup();
+      let { found, byteLength, project } = lookup();
       let etag = `"${found.blobSha256}"`;
       if (!project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
         await authorize();
-        ({ found, byteLength } = lookup());
+        ({ found, byteLength, project } = lookup());
         etag = `"${found.blobSha256}"`;
-        if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        if (!project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
           return new Response(null, {
             status: 304,
             headers: { etag, "cache-control": "private, no-cache" },
@@ -537,6 +540,14 @@ export function createAccountOperationRoute(options: {
         if (!original || original.byteLength !== byteLength) throw notFound();
         const bytes = project ? sharedLayout(original) : original;
         if (project) etag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
+        if (project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+          await authorize();
+          if (lookup().found.blobSha256 !== found.blobSha256) throw notFound();
+          return new Response(null, {
+            status: 304,
+            headers: { etag, "cache-control": "private, no-cache" },
+          });
+        }
         const response = guardedStreamResponse(
           bytes,
           {
@@ -552,7 +563,9 @@ export function createAccountOperationRoute(options: {
             terminatedMessage: "account file access changed during stream",
             refresh: authorize,
             guard: () => {
-              if (lookup().found.blobSha256 !== found.blobSha256) throw notFound();
+              const fresh = lookup();
+              if (fresh.project !== project || fresh.found.blobSha256 !== found.blobSha256)
+                throw notFound();
             },
             signal: request.signal,
           },

@@ -241,7 +241,140 @@ async function canvasLink(h: SyncRelayHandler, access = "view"): Promise<string>
   return String(exchange.capabilityToken);
 }
 
+async function changeSearch(h: SyncRelayHandler) {
+  const edits = Array.from({ length: 65 }, (_, i) =>
+    original.replace("private name", "private " + i),
+  );
+  for (const bytes of edits) await putBlob(h, OWNER, WORKSPACE, bytes);
+  await appendLog(
+    h,
+    OWNER,
+    WORKSPACE,
+    edits.map((bytes, i) =>
+      moment(LAYOUT, bytes, {
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: edits[i - 1] ?? original,
+      }),
+    ),
+  );
+  return edits;
+}
+
 describe("recipient canvas layouts", () => {
+  it("keeps Edit history available after private changes in another version", async () => {
+    const { h } = await seedCanvas();
+    const versionId = "version-1";
+    const newer = example("new title").raw;
+    await putBlob(h, OWNER, WORKSPACE, newer);
+    await appendLog(h, OWNER, WORKSPACE, [
+      logOp("version.create", {
+        versionId,
+        name: "Copy",
+        kind: "named",
+        createdAtMs: 1,
+        forkSnapshots: [
+          {
+            path: LAYOUT,
+            objectId: "object-layout",
+            blobSha256: sha256(original),
+            updatedAtMs: 1,
+            latestMomentId: "m1",
+            metadata: {},
+          },
+        ],
+      }),
+      moment(LAYOUT, newer, {
+        versionId,
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+    ]);
+    const versionShare = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [LAYOUT],
+      access: "edit",
+      versionId,
+    });
+    const { clean } = example("Shop");
+    expect((await readLog(h, versionShare)).text).toContain(sha256(clean));
+    expect(await blobStatus(h, versionShare, clean)).toBe(200);
+    await changeSearch(h);
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    expect((await readLog(h, id)).text).toContain(sha256(clean));
+    expect((await readLog(h, versionShare)).text).toContain(sha256(clean));
+    expect(await blobStatus(h, versionShare, clean)).toBe(200);
+  });
+  it("keeps a renamed layout private and its prior arrangement readable", async () => {
+    const { storage } = await seedCanvas();
+    const h = editHandler(storage);
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(CANVAS + "/backup.json", original, {
+        operation: "rename",
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+    ]);
+    const result = await readLog(h, id);
+    const token = await canvasLink(h, "edit");
+    const clean = example("Shop").clean;
+    const linked = (route: string) => h(linkRequest(token, "/sync/link" + route));
+    expect.soft(await (await linked("/log?since=0&limit=500")).text()).toContain(sha256(clean));
+    expect.soft(await blobStatus(h, id, clean), "trimmed history by name").toBe(200);
+    expect
+      .soft((await linked("/blobs/" + sha256(clean))).status, "trimmed history by link")
+      .toBe(200);
+    expect.soft(result.text).not.toContain(sha256(original));
+    expect((await linked("/blobs/" + sha256(original))).status).toBe(404);
+    const current = await (await linked("/current")).text();
+    expect(current).toContain(sha256(clean));
+    expect(current).not.toContain(sha256(original));
+    expect(await blobStatus(h, id, original)).toBe(404);
+  });
+
+  it("serves an earlier arrangement of a recreated layout through its Edit link", async () => {
+    const { storage } = await seedCanvas();
+    const h = editHandler(storage);
+    const token = await canvasLink(h, "edit");
+    const clean = example("Shop").clean;
+    const linked = (route: string) => h(linkRequest(token, "/sync/link" + route));
+    const log = async () => await (await linked("/log?since=0&limit=500")).text();
+    expect(await log()).toContain(sha256(clean));
+    const updated = example("Updated").raw;
+    await putBlob(h, OWNER, WORKSPACE, updated);
+    const edits = await changeSearch(h);
+    expect(await log()).toContain(sha256(clean));
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, edits.at(-1)!, {
+        objectId: "object-layout",
+        operation: "delete",
+        beforePath: LAYOUT,
+        beforeContent: edits.at(-1)!,
+        afterPath: null,
+        afterContent: null,
+      }),
+      moment(LAYOUT, original, { objectId: "replacement" }),
+      moment(LAYOUT, updated, {
+        objectId: "replacement",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+    ]);
+    expect(await log()).toContain(sha256(clean));
+    expect((await linked("/blobs/" + sha256(clean))).status, "restored arrangement").toBe(200);
+  });
+
   it("leaves the owner's own browser reads and history unchanged", async () => {
     const { storage, h } = await seedCanvas();
     const latest = example("New").raw;
@@ -286,22 +419,14 @@ describe("recipient canvas layouts", () => {
     });
     const { clean } = example("Shop");
     expect((await readLog(h, id)).text).toContain(sha256(clean));
-    const edits = Array.from({ length: 65 }, (_, i) =>
-      original.replace("private name", "private " + i),
-    );
-    for (const bytes of edits) await putBlob(h, OWNER, WORKSPACE, bytes);
-    await appendLog(
-      h,
-      OWNER,
-      WORKSPACE,
-      [...edits, original].map((bytes, i) =>
-        moment(LAYOUT, bytes, {
-          objectId: "object-layout",
-          beforePath: LAYOUT,
-          beforeContent: edits[i - 1] ?? original,
-        }),
-      ),
-    );
+    const edits = await changeSearch(h);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, original, {
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: edits.at(-1)!,
+      }),
+    ]);
     expect((await readLog(h, id)).text).toContain(sha256(clean));
     expect(await blobStatus(h, id, clean)).toBe(200);
     expect(await blobStatus(h, id, original)).toBe(404);

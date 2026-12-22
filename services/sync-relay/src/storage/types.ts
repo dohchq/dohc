@@ -751,6 +751,7 @@ export type CommittedLiveUpdateResult =
   | { readonly kind: "retry"; readonly reason: "host-unavailable" };
 
 export interface SyncRelayStorage {
+  movedLayout(workspaceId: string, versionId: string, path: string, sha256: string): boolean;
   sharedLayoutHash(workspaceId: string, original: string): string | null;
   indexSharedLayouts(
     workspaceId: string,
@@ -760,6 +761,7 @@ export interface SyncRelayStorage {
     workspaceId: string,
     projected: string,
     versionId: string,
+    history: boolean,
   ): Iterable<{ sha256: string; byteLength: number }>;
   indexReceivedWorkTargets(
     rows: Parameters<typeof import("./workReferences").indexReceivedWorkTargets>[1],
