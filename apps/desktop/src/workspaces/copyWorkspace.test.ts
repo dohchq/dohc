@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Layout, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
@@ -19,6 +19,15 @@ let to: string;
 async function put(root: string, path: string, text: string) {
   await mkdir(dirname(join(root, path)), { recursive: true });
   await writeFile(join(root, path), text);
+}
+async function contents(root: string): Promise<Record<string, string>> {
+  const files = (await readdir(root, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+  return Object.fromEntries(
+    await Promise.all(files.map(async (file) => [file, await readFile(file, "utf8")] as const)),
+  );
 }
 const card = (id: number, ref: string, extra: object = {}) => ({
   id: `00000000-0000-4000-8000-00000000000${id}`,
@@ -281,6 +290,59 @@ describe("copyWorkspace", () => {
     await expect(copy(switched.value)).rejects.toThrow("Switch to Main first.");
     expect(switched.value.register).not.toHaveBeenCalled();
   });
+
+  it.each(["folder", "open", "start", "index", "make", "room", "close"] as const)(
+    "lists nothing and changes nothing when it stops at %s, and copies into another folder next",
+    async (at) => {
+      const orders = collectionFiles("Orders", 1);
+      for (const [path, text] of Object.entries(orders.files)) await put(from, path, text);
+      const layout = { ...newCanvas("Plan", CANVAS), cards: [card(1, reference("a"))] };
+      await put(from, layoutPath, JSON.stringify(Layout.parse(layout)));
+      const before = await contents(from);
+      const setUp = () => {
+        const made = host({ [reference("a")]: found("notes/a.md") });
+        made.value.collections.kept.mockImplementation(async () => ({
+          revision: orders.revision,
+          savedAtMs: 5,
+          archived: false,
+          unsent: 0,
+          records: async () => new Uint8Array([1]),
+        }));
+        return made;
+      };
+      const stopped = setUp();
+      const stop = new AbortController();
+      const steps = {
+        folder: stopped.value.createFolder,
+        open: stopped.value.open,
+        start: stopped.engine.startCollection,
+        index: stopped.engine.index,
+        make: stopped.engine.makeReference,
+        room: stopped.engine.createRoom,
+        close: stopped.engine.close,
+      };
+      // As a real step does when dohc cancels it.
+      (steps[at] as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        stop.abort(new Error("Stopped."));
+        throw stop.signal.reason;
+      });
+      await expect(
+        copyWorkspace(stopped.value, { rootPath: from, destination: to, signal: stop.signal }),
+      ).rejects.toThrow("Stopped.");
+      expect(stopped.value.register).not.toHaveBeenCalled();
+      expect(stopped.release).toHaveBeenCalledTimes(stopped.order.includes("hold") ? 1 : 0);
+      expect(await contents(from)).toEqual(before);
+
+      const next = setUp();
+      const report = await copyWorkspace(next.value, {
+        rootPath: from,
+        destination: join(scratch, "next"),
+      });
+      expect(report).toMatchObject({ canvases: 1, widgetsLeft: 0, collectionsLeft: [] });
+      expect(next.value.register).toHaveBeenCalledTimes(1);
+      expect(await contents(from)).toEqual(before);
+    },
+  );
 
   it("closes no note and makes no folder when it can't start", async () => {
     await put(from, ".dohc/files.toml", "[[[");
