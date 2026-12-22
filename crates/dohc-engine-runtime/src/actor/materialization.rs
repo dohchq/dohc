@@ -189,24 +189,43 @@ impl ActorHandle {
         workspace_id: String,
         self_writes: Arc<dyn SelfWriteRecorder>,
         now_ms: i64,
-    ) -> Result<Vec<BlockedFile>, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         self.run(move |store, _cache| {
-            let replay = replay_pending_materializations(
+            let failed_jobs = replay_for_fence(
                 store,
                 &root_dir,
-                MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: &workspace_id,
-                    self_writes: Some(self_writes.as_ref()),
-                    progress: None,
-                    file_outcomes_settled: false,
-                    released_hold_paths: None,
-                    planned_against_active_heads: false,
-                },
+                &workspace_id,
+                self_writes.as_ref(),
                 now_ms,
-                &NoFaults,
                 None,
-                false,
+            )?
+            .failed;
+            if failed_jobs == 0 {
+                Ok(())
+            } else {
+                Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs })
+            }
+        })
+        .await
+    }
+
+    /// The same replay before a version change, which names each file whose
+    /// write still waits instead of failing.
+    pub async fn replay_waiting_writes(
+        &self,
+        root_dir: PathBuf,
+        workspace_id: String,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+    ) -> Result<Vec<BlockedFile>, RuntimeError> {
+        self.run(move |store, _cache| {
+            let replay = replay_for_fence(
+                store,
+                &root_dir,
+                &workspace_id,
+                self_writes.as_ref(),
+                now_ms,
+                None,
             )?;
             waiting_write_blocks(store, &root_dir, &replay.failed_jobs)
         })
@@ -225,22 +244,13 @@ impl ActorHandle {
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _cache| {
             let selected: HashSet<String> = materialization_job_ids.into_iter().collect();
-            replay_pending_materializations(
+            replay_for_fence(
                 store,
                 &root_dir,
-                MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: &workspace_id,
-                    self_writes: Some(self_writes.as_ref()),
-                    progress: None,
-                    file_outcomes_settled: false,
-                    released_hold_paths: None,
-                    planned_against_active_heads: false,
-                },
+                &workspace_id,
+                self_writes.as_ref(),
                 now_ms,
-                &NoFaults,
                 Some(&selected),
-                false,
             )
             .and_then(|summary| {
                 let failed_jobs =
@@ -254,6 +264,35 @@ impl ActorHandle {
         })
         .await
     }
+}
+
+/// Replay pending writes, or the `selected` ones, with this workspace's own
+/// holds and no fault injection.
+pub(super) fn replay_for_fence(
+    store: &mut EngineStore,
+    root_dir: &std::path::Path,
+    workspace_id: &str,
+    self_writes: &dyn SelfWriteRecorder,
+    now_ms: i64,
+    selected: Option<&HashSet<String>>,
+) -> Result<MaterializationReplaySummary, RuntimeError> {
+    replay_pending_materializations(
+        store,
+        root_dir,
+        MaterializationReplayScope {
+            holds: None,
+            workspace_id,
+            self_writes: Some(self_writes),
+            progress: None,
+            file_outcomes_settled: false,
+            released_hold_paths: None,
+            planned_against_active_heads: false,
+        },
+        now_ms,
+        &NoFaults,
+        selected,
+        false,
+    )
 }
 
 struct SecretJobCoordinates {
@@ -548,6 +587,8 @@ pub(super) struct MaterializationReplaySummary {
     pub(super) hard_errors: Vec<(String, String)>,
     /// Each job `failed` counts, in replay order.
     pub(super) failed_jobs: Vec<MaterializationJob>,
+    /// Each parked write that waits for a folder to clear, not for a hold.
+    pub(super) kept_out: Vec<MaterializationJob>,
 }
 
 impl MaterializationReplaySummary {
@@ -821,12 +862,16 @@ fn switch_folder_stays(
         return false;
     }
     let folder = job.target_path.as_str();
-    holds.is_some_and(|holds| {
-        holds
-            .entries()
-            .any(|(held, _)| dohc_engine_files::path_is_held(folder, held))
-    }) || !(folder_tree_clears(store, root_dir, folder, &|_| false, false)
-        && folder_tree_clears(store, root_dir, folder, &|_| false, true))
+    holds.is_some_and(|holds| holds_inside(holds, folder))
+        || !(folder_tree_clears(store, root_dir, folder, &|_| false, false)
+            && folder_tree_clears(store, root_dir, folder, &|_| false, true))
+}
+
+/// Whether a path `holds` holds lies inside `folder`.
+fn holds_inside(holds: &dohc_engine_files::PlacementHolds, folder: &str) -> bool {
+    holds
+        .entries()
+        .any(|(held, _)| dohc_engine_files::path_is_held(folder, held))
 }
 
 /// Whether the folder removal deletes the file named `name` itself.
@@ -1091,6 +1136,7 @@ fn replay_materializations(
             blocked: 0,
             hard_errors: Vec::new(),
             failed_jobs: Vec::new(),
+            kept_out: Vec::new(),
         });
     }
     let loaded_holds;
@@ -1162,6 +1208,7 @@ fn replay_materializations(
             blocked: 0,
             hard_errors: Vec::new(),
             failed_jobs: Vec::new(),
+            kept_out: Vec::new(),
         };
         let mut secret_key: Option<SecretDataKey> = None;
         // Writes this replay cancelled as superseded, before it reached them.
@@ -1500,6 +1547,9 @@ fn replay_materializations(
                 && switch_folder_stays(store, root_dir, Some(holds), job)
             {
                 summary.parked += 1;
+                if !holds_inside(holds, &job.target_path) {
+                    summary.kept_out.push(job.clone());
+                }
                 continue;
             }
             if matches!(

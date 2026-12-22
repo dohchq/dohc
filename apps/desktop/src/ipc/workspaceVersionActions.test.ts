@@ -14,6 +14,9 @@ const MERGED = {
   skippedProtectedPaths: [],
 };
 
+// The version that is active in these tests.
+const ON_MAIN = { activeVersionId: "main", changedFileCount: 0 };
+
 function setup(options: { fails?: Error; current?: () => void } = {}) {
   const steps: string[] = [];
   const write =
@@ -26,6 +29,8 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
   const capture = {
     createVersion: write("create", { versions: [], activeVersionId: "draft" }),
     switchVersion: write("switch", { activeVersionId: "draft", changedFileCount: 2 }),
+    finishVersionSwitch: async (versionId: string) =>
+      versionId === "main" ? await write("finish", ON_MAIN)() : null,
     mergeVersionIntoMain: write("merge", MERGED),
     updateVersionFromMain: write("update", MERGED),
     setVersionArchived: write("archive", undefined),
@@ -80,12 +85,42 @@ describe("workspace version actions", () => {
     },
   );
 
-  it("repaints the window after a switch that left files unwritten", async () => {
-    const files = [{ reason: "old-text" as const, count: 1, files: [{ path: "a.md" }] }];
-    const h = setup({ fails: new VersionFilesError({ kind: "unwritten", files }) });
-    await expect(
-      h.actions.switch(h.operation, { versionId: "draft" }, "agent"),
-    ).rejects.toBeInstanceOf(VersionFilesError);
-    expect(h.steps).toEqual(["round", "switch", "repaint ws-1", "told {}", "pending ws-1"]);
+  it("finishes the active version without asking the windows to save and reopen", async () => {
+    const h = setup();
+    await expect(h.actions.switch(h.operation, { versionId: "main" }, "agent")).resolves.toEqual(
+      ON_MAIN,
+    );
+    expect(h.steps).toEqual(["finish", "repaint ws-1", "pending ws-1"]);
+    h.steps.length = 0;
+    await h.actions.switch(h.operation, { versionId: "draft" }, "agent");
+    expect(h.steps.filter((step) => step !== "pending ws-1")).toEqual([
+      "round",
+      "switch",
+      "repaint ws-1",
+      'told {"activeVersionId":"draft"}',
+    ]);
+  });
+
+  it("repaints the window only when files stopped a change part way", async () => {
+    const files = [{ path: "a.md" }];
+    const left = new VersionFilesError({
+      kind: "unwritten",
+      files: [{ reason: "old-text", count: 1, files }],
+    });
+    const refused = new VersionFilesError({
+      kind: "blocked",
+      files: [{ reason: "open", count: 1, files }],
+    });
+    const made = new VersionFilesError(refused.outcome);
+    made.versionMade = true;
+    for (const [fails, repaints] of [
+      [left, true],
+      [made, true],
+      [refused, false],
+    ] as const) {
+      const h = setup({ fails });
+      await expect(h.actions.create(h.operation, { name: "Draft" }, "agent")).rejects.toBe(fails);
+      expect(h.steps.includes("repaint ws-1")).toBe(repaints);
+    }
   });
 });

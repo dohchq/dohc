@@ -399,6 +399,75 @@ async fn a_crash_between_the_folder_deletes_and_the_write_finishes_at_the_next_s
     assert_eq!(pending_switch_jobs(&fixture.database, "plans"), 0);
 }
 
+/// Saves a file into the folder as the switch starts to empty it.
+struct SavesInto(PathBuf);
+
+impl FaultInjector for SavesInto {
+    fn poll(&self, point: FaultPoint) -> FaultAction {
+        if point == FaultPoint::MaterializeAfterJobCommit && !self.0.exists() {
+            std::fs::write(&self.0, "came in\n").expect("save into the folder");
+        }
+        FaultAction::Continue
+    }
+}
+
+impl FolderToFile {
+    /// The folder stayed, so its file is missing, however often one asks.
+    async fn assert_folder_stays(&self, switched: VersionSwitch) {
+        let missing = [UnwrittenFile {
+            path: "plans".into(),
+            holds: LeftHolding::Nothing,
+        }];
+        for switched in [switched, self.switch(Arc::new(NoFaults)).await] {
+            let VersionSwitch::Active { version, unwritten } = switched else {
+                panic!("nothing stops the switch before it starts");
+            };
+            assert_eq!(version.version_id, "later");
+            assert_eq!(unwritten, missing);
+        }
+        assert!(self.plans().is_dir());
+    }
+
+    async fn assert_finishes(&self) {
+        let switched = self.switch(Arc::new(NoFaults)).await;
+        assert!(switched.complete().is_some(), "the folder can go now");
+        let plans = std::fs::read_to_string(self.plans()).expect("plans");
+        assert_eq!(plans, "target\n");
+        self.close();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_fills_during_the_switch_leaves_its_file_missing() {
+    let fixture = folder_to_file("ws-folder-fills").await;
+    let came_in = fixture.plans().join("new.md");
+    let switched = fixture.switch(Arc::new(SavesInto(came_in.clone()))).await;
+    fixture.assert_folder_stays(switched).await;
+    assert!(came_in.is_file(), "the new file stays");
+    std::fs::remove_file(&came_in).expect("move it out");
+    fixture.assert_finishes().await;
+}
+
+/// As a terminal keeps the folder it is in.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_another_program_is_in_leaves_its_file_missing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let fixture = folder_to_file("ws-folder-in-use").await;
+    let inside = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(fixture.plans())
+        .expect("sit in the folder");
+    let switched = fixture.switch(Arc::new(NoFaults)).await;
+    fixture.assert_folder_stays(switched).await;
+    drop(inside);
+    fixture.assert_finishes().await;
+}
+
 // A link never clears a folder. Windows gets a junction, which needs no
 // privilege to make.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

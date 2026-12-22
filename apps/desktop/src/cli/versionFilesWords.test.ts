@@ -14,10 +14,14 @@ const blocked = (group: Partial<Blocked> & Pick<Blocked, "reason">, change?: Ver
     "Main",
     "Draft",
   );
-const unwritten = (reason: Unwritten["reason"], from: string | null = "Draft") =>
+const unwritten = (
+  reason: Unwritten["reason"],
+  from: string | null = "Draft",
+  change: VersionFilesChange = "switch",
+) =>
   versionFilesWords(
     { kind: "unwritten", files: [{ reason, count: 1, files: held }] },
-    "switch",
+    change,
     "Main",
     from,
   );
@@ -37,7 +41,7 @@ describe("versionFilesWords", () => {
       "dohc didn't switch to Main because it can't save held.md in History. It is a link, a folder or not text. You're still on Draft. Move it out of the folder, then switch again.",
     );
     expect(blocked({ reason: "held-change" })).toBe(
-      "dohc didn't switch to Main because held.md changed outside dohc and History does not have that change. You're still on Draft. Keep a copy of that change, then switch again.",
+      "dohc didn't switch to Main because held.md changed outside dohc and History does not have that change. You're still on Draft. Run dohc document keep-outside-change to keep it as a copy, then switch again.",
     );
     expect(blocked({ reason: "unwritten" })).toBe(
       "dohc didn't switch to Main because it couldn't write held.md. You're still on Draft. Check the disk and the folder's access, then switch again.",
@@ -104,10 +108,13 @@ describe("versionFilesWords", () => {
       "dohc switched to Main, but held.md was saved during the switch. It still has Draft's text with that edit, and dohc may record it in Main. To keep the edit in Draft, copy it there.",
     );
     expect(unwritten("missing")).toBe(
-      "dohc switched to Main, but couldn't write held.md. Check the disk and the folder's access, then switch to Main again to finish.",
+      "dohc switched to Main, but couldn't write held.md. Look for a folder in its place, a full disk or missing access, then switch to Main again to finish.",
     );
     expect(unwritten("old-text", null)).toBe(
       "You're on Main, but dohc couldn't replace held.md, which still has the old text. Close any program using it, then switch to Main again to finish.",
+    );
+    expect(unwritten("old-text", null, "created")).toBe(
+      "Created Main. You're on Main, but dohc couldn't replace held.md, which still has the old text. Close any program using it, then switch to Main again to finish.",
     );
   });
 });

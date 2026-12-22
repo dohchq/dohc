@@ -689,6 +689,9 @@ export interface WorkspaceEngineCapture {
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
   switchVersion(versionId: string): Promise<WorkspaceVersionSwitchResult>;
+  // Writes the files the last switch to the active version could not. Null
+  // when versionId is not active.
+  finishVersionSwitch(versionId: string): Promise<WorkspaceVersionSwitchResult | null>;
   // One page of changed files between a version and a target (default Main),
   // with text sides hydrated for diffing. The first page (no afterPath)
   // captures the latest disk edits first so the answer is never stale; later
@@ -2723,6 +2726,16 @@ export function createWorkspaceEngineCapture(
   ): Promise<string> {
     const active = await engine.getActiveVersion({ workspaceId });
     return active?.id ?? ENGINE_MAIN_VERSION_ID;
+  }
+
+  // The engine writes what the last switch to the active version could not,
+  // and names each file that still does not show it.
+  async function finishSwitchTo(
+    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    versionId: string,
+  ): Promise<WorkspaceVersionSwitchResult> {
+    await engine.setActiveVersion({ workspaceId, versionId });
+    return { activeVersionId: versionId, changedFileCount: 0 };
   }
 
   async function listTextFileMetadata(
@@ -7610,15 +7623,20 @@ export function createWorkspaceEngineCapture(
       });
     },
 
+    finishVersionSwitch(versionId) {
+      return enqueueResult("finish version switch", async () => {
+        const engine = await engineStore();
+        return versionId === (await activeVersionIdOf(engine))
+          ? await finishSwitchTo(engine, versionId)
+          : null;
+      });
+    },
+
     switchVersion(versionId) {
       return enqueueResult("switch version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
-        if (versionId === fromVersionId) {
-          // The last switch to it may have left files unwritten.
-          await engine.setActiveVersion({ workspaceId, versionId });
-          return { activeVersionId: fromVersionId, changedFileCount: 0 };
-        }
+        if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
         // Fail closed before any mutation: an unknown target throws here.
         await listTextFileMetadata(engine, versionId);
         const target = (await engine.listVersions({ workspaceId, includeArchived: true })).find(

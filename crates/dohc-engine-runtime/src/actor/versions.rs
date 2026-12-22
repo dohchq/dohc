@@ -524,7 +524,7 @@ fn relay_delete_precedes_write(path: &[String], writes: &[Vec<String>]) -> bool 
 }
 
 /// Whether a real folder, not a link to one, stands at `path`.
-fn is_folder(root_dir: &std::path::Path, path: &str) -> bool {
+pub(super) fn is_folder(root_dir: &std::path::Path, path: &str) -> bool {
     std::fs::symlink_metadata(root_dir.join(path)).is_ok_and(|metadata| metadata.is_dir())
 }
 
@@ -1639,6 +1639,7 @@ pub(super) fn switch_active_version_on_store(
         });
     }
     let mut failed = replay.failed_jobs;
+    failed.extend(replay.kept_out);
 
     // Rollbacks against inactive versions intentionally leave their inverse
     // disk intents pending. Once that version becomes active, drain every

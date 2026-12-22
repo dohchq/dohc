@@ -664,6 +664,10 @@ impl ProjectionProbe {
     pub fn stored_under_other_spelling(&self, rel: &str) -> bool {
         crate::reconcile::stored_spelling_in(&self.root, rel).is_some()
     }
+    /// [`crate::may_share_entry`] below this root.
+    pub fn may_share_entry(&self, a: &str, b: &str) -> bool {
+        crate::reconcile::may_share_entry_in(&self.root, &self.root.join(a), &self.root.join(b))
+    }
 }
 
 pub fn projection_target_stamp(root: &Path, rel: &str) -> ProjectionTargetStamp {

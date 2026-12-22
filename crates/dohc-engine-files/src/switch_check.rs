@@ -143,8 +143,12 @@ fn try_replace(target: &Path, operation: MaterializationOperation) -> std::io::R
         .share_mode(SHARE_READ_DELETE)
         .open(target)?;
     // A write refuses a read-only file. A delete does not.
-    if operation == MaterializationOperation::Write && file.metadata()?.permissions().readonly() {
-        return Err(ErrorKind::PermissionDenied.into());
+    if operation == MaterializationOperation::Write {
+        if file.metadata()?.permissions().readonly() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        // It puts a new file in place of the old one.
+        try_create(target)?;
     }
     Ok(())
 }
@@ -153,6 +157,11 @@ fn try_replace(target: &Path, operation: MaterializationOperation) -> std::io::R
 #[cfg(unix)]
 fn try_replace(target: &Path, _operation: MaterializationOperation) -> std::io::Result<()> {
     std::fs::File::open(target)?;
+    // Finder's Locked keeps even a file in a writable folder where it is.
+    #[cfg(target_os = "macos")]
+    if crate::error::locked(target) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
     try_create(target)
 }
 

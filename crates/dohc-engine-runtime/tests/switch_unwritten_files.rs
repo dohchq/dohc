@@ -1,6 +1,10 @@
 //! A version change checks every file it touches first, and names the ones
 //! that cannot change. After it starts, it names the ones it left unwritten.
-use dohc_engine_domain::{CaptureIngest, CreateNamedVersion, VersionedTextStore};
+use dohc_engine_crypto::create_key_file;
+use dohc_engine_domain::{
+    CaptureIngest, CreateNamedVersion, SecretDiskIntent, SecretFileStore, SecretWrite,
+    VersionedTextStore,
+};
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, BlockedFile, CancellationToken, LeftHolding, NoFaults,
     SelfWriteRecorder, SwitchBlock, UnwrittenFile, VersionSwitch, WorkspaceSupervisor,
@@ -114,8 +118,62 @@ impl Fixture {
         }
     }
 
+    /// Give each version its own text for a protected file, and put main's on
+    /// disk.
+    fn with_secret(self, main: &str, target: &str) -> Self {
+        self.with_store(|store, root| {
+            let key = create_key_file(&root.join(".dohc/engine")).unwrap();
+            for (version, path) in [("main", main), ("target", target)] {
+                SecretFileStore::new(store, &key)
+                    .write_secret_file(
+                        &SecretWrite {
+                            workspace_id: WS.into(),
+                            version_id: version.into(),
+                            path: path.into(),
+                            text: format!("KEY={version}\n"),
+                            moment_id: format!("secret-{version}"),
+                            metadata_origin: "api".into(),
+                            metadata_summary: None,
+                            metadata_correlation_id: None,
+                            now_ms: 5,
+                        },
+                        SecretDiskIntent::AlreadyOnDisk,
+                        &NoFaults,
+                    )
+                    .unwrap();
+            }
+            std::fs::write(root.join(main), "KEY=main\n").unwrap();
+        })
+    }
+
+    /// Change the store while the workspace is closed.
+    fn with_store(self, change: impl FnOnce(&mut EngineStore, &Path)) -> Self {
+        self.close();
+        let database = engine_db_path(&self.scratch).unwrap();
+        let mut store = EngineStore::open(&database, 5).unwrap();
+        change(&mut store, self.scratch.path());
+        drop(store);
+        Self {
+            actor: self.supervisor.open(&database, 5).unwrap().actor,
+            ..self
+        }
+    }
+
     fn file(&self, path: &str) -> PathBuf {
         self.scratch.path().join(path)
+    }
+
+    /// The files whose earlier writes still wait, after one more try.
+    async fn waiting(&self) -> Vec<BlockedFile> {
+        self.actor
+            .replay_waiting_writes(
+                self.scratch.path().to_path_buf(),
+                WS.into(),
+                Arc::new(()),
+                7,
+            )
+            .await
+            .unwrap()
     }
 
     async fn switch_with(&self, self_writes: Arc<dyn SelfWriteRecorder>) -> VersionSwitch {
@@ -258,33 +316,28 @@ async fn text_no_history_holds_refuses_the_switch() {
 async fn a_held_outside_change_refuses_the_switch_as_one() {
     const OUTSIDE: &str = "changed outside\n";
     let home = Fixture::new();
-    home.close();
-    let database = engine_db_path(&home.scratch).unwrap();
-    let mut store = EngineStore::open(&database, 5).unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            held_outside_changes::record_in(
-                tx,
-                &HeldOutsideChange {
-                    workspace_id: WS.into(),
-                    version_id: "main".into(),
-                    object_id: home.both_object.clone(),
-                    path: "both.md".into(),
-                    observed_sha256: hex_sha256(OUTSIDE.as_bytes()),
-                    observed_size: OUTSIDE.len() as u64,
-                    first_observed_at_ms: 5,
-                    observed_at_ms: 5,
-                    taken_sha256: None,
-                },
-            )
-        })
-        .unwrap();
-    drop(store);
+    let object_id = home.both_object.clone();
+    let home = home.with_store(|store, _| {
+        store
+            .write_with(&NoFaults, |tx| {
+                held_outside_changes::record_in(
+                    tx,
+                    &HeldOutsideChange {
+                        workspace_id: WS.into(),
+                        version_id: "main".into(),
+                        object_id,
+                        path: "both.md".into(),
+                        observed_sha256: hex_sha256(OUTSIDE.as_bytes()),
+                        observed_size: OUTSIDE.len() as u64,
+                        first_observed_at_ms: 5,
+                        observed_at_ms: 5,
+                        taken_sha256: None,
+                    },
+                )
+            })
+            .unwrap();
+    });
     std::fs::write(home.file("both.md"), OUTSIDE).unwrap();
-    let home = Fixture {
-        actor: home.supervisor.open(&database, 5).unwrap().actor,
-        ..home
-    };
     home.assert_refused("both.md", SwitchBlock::HeldChange)
         .await;
     // A later save is not the change it holds.
@@ -328,7 +381,77 @@ async fn a_folder_it_cannot_change_refuses_the_switch() {
     home.assert_refused("new/made.md", SwitchBlock::Denied)
         .await;
     drop(lock);
+
+    // A write puts a new file in the place of one that is there already.
+    std::fs::write(home.file("new/made.md"), "same\n").unwrap();
+    let lock = LockedFolder::new(&home.file("new"));
+    home.assert_refused("new/made.md", SwitchBlock::Denied)
+        .await;
+    drop(lock);
     home.assert_switches().await;
+    home.close();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_locked_in_finder_refuses_the_switch() {
+    let home = Fixture::new();
+    for path in ["both.md", "gone.md"] {
+        let flag = |flag: &str| {
+            let mut chflags = std::process::Command::new("chflags");
+            let set = chflags.arg(flag).arg(home.file(path)).status().unwrap();
+            assert!(set.success());
+        };
+        flag("uchg");
+        home.assert_refused(path, SwitchBlock::Denied).await;
+        flag("nouchg");
+    }
+    home.assert_switches().await;
+    home.close();
+}
+
+/// Main's text is in History under main's spelling only. The disk has one
+/// file for both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_file_renamed_only_by_case_switches() {
+    let home = Fixture::new().with_secret("foo.env", "Foo.env");
+    if !home.file("Foo.env").exists() {
+        return; // This disk keeps the two apart.
+    }
+    std::fs::write(home.file("foo.env"), "KEY=typed after the scan\n").unwrap();
+    home.assert_refused("Foo.env", SwitchBlock::JustSaved).await;
+    std::fs::write(home.file("foo.env"), "KEY=main\n").unwrap();
+    home.assert_switches().await;
+    let secret = std::fs::read_to_string(home.file("Foo.env")).unwrap();
+    assert_eq!(secret, "KEY=target\n");
+    home.close();
+}
+
+/// An ordinary file whose write failed for a reason of dohc's own, here a
+/// missing key, is not one that History cannot keep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_protected_write_does_not_blame_its_file() {
+    let home = Fixture::new().with_secret(".env", ".env");
+    home.assert_switches().await;
+    let home = home.with_store(|store, root| {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE materialization_jobs SET status = 'pending' \
+                     WHERE target_path = '.env'",
+                    [],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+        std::fs::write(root.join(".env"), "KEY=main\n").unwrap();
+        std::fs::remove_file(root.join(".dohc/engine/secret.key")).unwrap();
+    });
+    let waits = [BlockedFile {
+        path: ".env".into(),
+        block: SwitchBlock::Unwritten,
+    }];
+    assert_eq!(home.waiting().await, waits);
     home.close();
 }
 
@@ -485,23 +608,15 @@ mod held_open {
             },
         };
         let _ = home.switch_with(Arc::new(opens)).await;
-        let waiting = || {
-            home.actor.materialize_replay_pending_for_fence(
-                home.scratch.path().to_path_buf(),
-                WS.into(),
-                Arc::new(()),
-                7,
-            )
-        };
         assert_eq!(
-            waiting().await.unwrap(),
+            home.waiting().await,
             [BlockedFile {
                 path: "both.md".into(),
                 block: SwitchBlock::Open,
             }]
         );
         held.lock().unwrap().take();
-        assert_eq!(waiting().await.unwrap(), []);
+        assert_eq!(home.waiting().await, []);
         assert_eq!(home.on_disk(), files(&TARGET));
         home.close();
     }

@@ -277,7 +277,7 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
     );
 
     std::fs::write(root_b.path().join("shared.bin"), UPDATED_BYTES).expect("workspace B file");
-    let blocked = actor
+    actor
         .materialize_replay_pending_for_fence(
             root_b.path().to_path_buf(),
             WORKSPACE_B.to_owned(),
@@ -286,7 +286,6 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
         )
         .await
         .expect("workspace B replay");
-    assert_eq!(blocked, []);
     assert_eq!(
         std::fs::read(root_b.path().join("shared.bin")).expect("workspace B file survives"),
         UPDATED_BYTES

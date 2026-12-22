@@ -293,7 +293,7 @@ async fn fence_settles_a_conflict(delete: bool) {
     }
     std::fs::write(workspace.root.join(".env"), "VALUE=edited\n").unwrap();
 
-    let blocked = actor
+    actor
         .materialize_replay_pending_for_fence(
             workspace.root.path().into(),
             WS.into(),
@@ -302,7 +302,6 @@ async fn fence_settles_a_conflict(delete: bool) {
         )
         .await
         .unwrap();
-    assert_eq!(blocked, []);
     workspace.close();
 
     assert_eq!(workspace.file(".env").as_deref(), Some("VALUE=edited\n"));

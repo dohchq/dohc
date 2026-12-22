@@ -65,10 +65,9 @@ it.skipIf(engine.missing || process.platform !== "win32")(
       await capture.switchVersion("main");
       expect(await readFile(file("plan.md"), "utf8")).toBe("Main plan\n");
       expect(await readFile(file("note.md"), "utf8")).toBe("Main note\n");
-      expect(await capture.switchVersion("main")).toEqual({
-        activeVersionId: "main",
-        changedFileCount: 0,
-      });
+      const finished = { activeVersionId: "main", changedFileCount: 0 };
+      expect(await capture.finishVersionSwitch("main")).toEqual(finished);
+      expect(await capture.finishVersionSwitch(draft)).toBeNull();
       await capture.switchVersion(draft);
       expect(await readFile(file("plan.md"), "utf8")).toBe("Draft plan\n");
       expect(await readFile(file("note.md"), "utf8")).toBe("Typed in Draft\nMain note\n");

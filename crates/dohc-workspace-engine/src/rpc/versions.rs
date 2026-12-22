@@ -159,7 +159,7 @@ async fn waiting_writes(
     self_writes: &SelfWriteSuppression,
 ) -> Result<Vec<BlockedFile>, WireError> {
     open.actor
-        .materialize_replay_pending_for_fence(
+        .replay_waiting_writes(
             open.root.clone(),
             open.workspace_id.clone(),
             Arc::new(self_writes.scoped(&open.root)),

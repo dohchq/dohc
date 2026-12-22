@@ -717,6 +717,12 @@ describe("switchVersion", () => {
     });
     expect(await names()).toContain("Draft");
     expect((await engine.listVersions()).activeVersionId).toBe("main");
+
+    // Only the active version has files to finish.
+    await expect(engine.finishVersionSwitch("main")).rejects.toMatchObject({
+      outcome: { kind: "blocked", files: blocked },
+    });
+    expect(await engine.finishVersionSwitch(await versionIdByName(engine, "Draft"))).toBeNull();
     await engine.stop();
   });
 });

@@ -9,6 +9,7 @@ type VersionCapture = Pick<
   WorkspaceEngineCapture,
   | "createVersion"
   | "switchVersion"
+  | "finishVersionSwitch"
   | "mergeVersionIntoMain"
   | "updateVersionFromMain"
   | "setVersionArchived"
@@ -57,11 +58,16 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
       operation.assertCurrent();
       try {
         const result = await write(capture);
-        deps.notifyRenderer({ workspaceId });
+        // Null is a change that did not apply.
+        if (result !== null) deps.notifyRenderer({ workspaceId });
         return result;
       } catch (error) {
-        // It can have changed the version and still left files unwritten.
-        if (error instanceof VersionFilesError) deps.notifyRenderer({ workspaceId });
+        // Files can stop a change after it made or switched the version.
+        if (
+          error instanceof VersionFilesError &&
+          (error.versionMade || error.outcome.kind === "unwritten")
+        )
+          deps.notifyRenderer({ workspaceId });
         throw error;
       }
     };
@@ -84,11 +90,21 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         done: (snapshot) => ({ activeVersionId: snapshot.activeVersionId }),
         failed: {},
       }),
-    switch: (operation: VersionOperation, input: { versionId: string }, door: VersionDoor) =>
-      change(operation, door, (capture) => capture.switchVersion(input.versionId), {
+    async switch(operation: VersionOperation, input: { versionId: string }, door: VersionDoor) {
+      // The active version can only have files left to write, so no window has
+      // to save and reopen its editors.
+      const finished = await change(
+        operation,
+        door,
+        (capture) => capture.finishVersionSwitch(input.versionId),
+        null,
+      );
+      if (finished) return finished;
+      return change(operation, door, (capture) => capture.switchVersion(input.versionId), {
         done: (switched) => ({ activeVersionId: switched.activeVersionId }),
         failed: {},
-      }),
+      });
+    },
     merge: (operation: VersionOperation, input: { versionId: string }, door: VersionDoor) =>
       change(
         operation,

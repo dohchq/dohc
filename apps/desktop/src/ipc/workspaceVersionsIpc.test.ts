@@ -12,7 +12,7 @@ type Operations = Awaited<ReturnType<Dependencies["requireEngineCapture"]>>["cap
 type ActionOperations = Operations &
   Pick<
     WorkspaceEngineCapture,
-    "mergeVersionIntoMain" | "updateVersionFromMain" | "setVersionArchived"
+    "finishVersionSwitch" | "mergeVersionIntoMain" | "updateVersionFromMain" | "setVersionArchived"
   >;
 
 const workspaceId = "workspace";
@@ -97,6 +97,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       steps.push("switch");
       return { activeVersionId: versionId, changedFileCount: 2 };
     }),
+    finishVersionSwitch: vi.fn<ActionOperations["finishVersionSwitch"]>(async () => null),
     mergeVersionIntoMain: vi.fn<ActionOperations["mergeVersionIntoMain"]>(async () => {
       steps.push("merge");
       return {

@@ -63,7 +63,7 @@ function blockedWords(group: Files<"blocked">, dohc: string) {
     case "held-change":
       return {
         why: `${names} changed outside dohc and History does not have ${one ? "that change" : "those changes"}`,
-        fix: `Keep a copy of ${one ? "that change" : "each change"}`,
+        fix: `Run dohc document keep-outside-change to keep ${one ? "it" : "each"} as a copy`,
       };
     case "just-saved":
       return { why: `${names} ${one ? "was" : "were"} just saved` };
@@ -88,7 +88,7 @@ function unwrittenWords(group: Files<"unwritten">, to: string, from: string | nu
     case "old-text":
       return `couldn't replace ${names}, which still ${one ? "has" : "have"} ${old}. Close any program using ${them}, then ${again}`;
     case "missing":
-      return `couldn't write ${names}. Check the disk and the folder's access, then ${again}`;
+      return `couldn't write ${names}. Look for a folder in ${one ? "its" : "their"} place, a full disk or missing access, then ${again}`;
     case "new-edit": {
       const edit = one ? "edit" : "edits";
       return `${names} ${one ? "was" : "were"} saved during the switch. ${one ? "It still has" : "They still have"} ${old} with ${one ? "that" : "those"} ${edit}, and dohc may record ${them} in ${to}. To keep the ${edit} in ${from ?? "another version"}, copy ${them} there.`;

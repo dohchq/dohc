@@ -1,22 +1,20 @@
 //! The files that stop a version change, and the ones a change left unwritten.
 
 use super::ActorHandle;
-use super::materialization::{
-    MaterializationReplayScope, SelfWriteRecorder, replay_pending_materializations,
-    switch_job_matches_active,
-};
-use super::versions::{SwitchProjection, load_projection_secret_key};
+use super::materialization::{SelfWriteRecorder, replay_for_fence, switch_job_matches_active};
+use super::versions::{SwitchProjection, is_folder, load_projection_secret_key};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{MAX_SECRET_FILE_BYTES, SecretFileStore, VersionRecord};
+use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::policy::names_env_template;
 use dohc_engine_files::{
     ChangeBlock, NoBackoff, PlacementHolds, PlannedChange, ProjectionProbe, ProjectionTargetKind,
     ProjectionTargetStamp, ProjectionTargetState, StdBackoff, Unsaveable,
 };
 use dohc_engine_storage::{
-    EngineStore, JobStatus, MaterializationJob, MaterializationOperation, NoFaults, Preimage,
-    StorageError, hex_sha256,
+    EngineStore, JobStatus, MaterializationJob, MaterializationOperation, Preimage, StorageError,
+    hex_sha256,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -54,7 +52,7 @@ pub enum LeftHolding {
     OldText,
     /// Text no History holds: it was saved during the change.
     NewEdit,
-    /// Nothing. The file is missing.
+    /// Nothing. The file is missing, or a folder stands in its place.
     Nothing,
 }
 
@@ -98,7 +96,7 @@ pub(super) struct SkippedFile {
 }
 
 /// Compares the file at a path with what History holds. A protected file is
-/// compared with its own path's History only.
+/// compared with its own History only, under each spelling of its path.
 #[derive(Default)]
 struct FileHistory {
     key: Option<SecretDataKey>,
@@ -132,12 +130,24 @@ impl FileHistory {
         let ProjectionTargetStamp::File { byte_length, .. } = probe.stamp(path) else {
             return Ok(false);
         };
-        Ok(self.secrets(store)?.secret_sha256_recorded(
-            workspace_id,
-            path,
-            usize::try_from(byte_length).unwrap_or(usize::MAX),
-            sha256,
-        )?)
+        let byte_length = usize::try_from(byte_length).unwrap_or(usize::MAX);
+        let mut recorded = |store: &mut EngineStore, path: &str| {
+            Ok::<_, RuntimeError>(self.secrets(store)?.secret_sha256_recorded(
+                workspace_id,
+                path,
+                byte_length,
+                sha256,
+            )?)
+        };
+        if recorded(store, path)? {
+            return Ok(true);
+        }
+        for spelling in other_secret_spellings(store, workspace_id, probe, path)? {
+            if recorded(store, &spelling)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the disk already shows what `job` writes for `version_id`.
@@ -167,6 +177,31 @@ impl FileHistory {
     }
 }
 
+/// The other spellings of `path` that protected History has for the same disk
+/// entry, as when two versions differ only in the case of its name.
+fn other_secret_spellings(
+    store: &EngineStore,
+    workspace_id: &str,
+    probe: &ProjectionProbe,
+    path: &str,
+) -> Result<Vec<String>, RuntimeError> {
+    let mut paths: Vec<String> = store.read_with(|connection| {
+        connection
+            .prepare_cached("SELECT DISTINCT path FROM secret_moments WHERE workspace_id = ?1")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([workspace_id], |row| row.get(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(StorageError::corrupt_public)
+    })?;
+    let entry = path_collision_key(path);
+    paths.retain(|other| {
+        other != path && path_collision_key(other) == entry && probe.may_share_entry(other, path)
+    });
+    Ok(paths)
+}
+
 pub(super) fn is_secret_switch_job(job_id: &str) -> bool {
     job_id.starts_with("version-switch-secret-mat_")
 }
@@ -188,6 +223,18 @@ fn change_block(block: ChangeBlock) -> SwitchBlock {
         ChangeBlock::Open => SwitchBlock::Open,
         ChangeBlock::Denied => SwitchBlock::Denied,
     }
+}
+
+/// Why History cannot keep what is at `path`, if it cannot.
+fn unsaveable_block(probe: &ProjectionProbe, path: &str, secret: bool) -> Option<SwitchBlock> {
+    Some(match probe.unsaveable(path, target_kind(secret))? {
+        Unsaveable::TooLarge { bytes, .. } if secret => SwitchBlock::TooLarge {
+            bytes,
+            limit: MAX_SECRET_FILE_BYTES as u64,
+        },
+        Unsaveable::TooLarge { bytes, limit } => SwitchBlock::TooLarge { bytes, limit },
+        Unsaveable::NotAFile => SwitchBlock::Unsaveable,
+    })
 }
 
 /// Bytes no History holds. A person decides about ones the scan held back, so
@@ -224,19 +271,12 @@ pub(super) fn switch_blocks(
 ) -> Result<Vec<BlockedFile>, RuntimeError> {
     let mut blocked = Vec::new();
     for file in skipped.iter().filter(|file| !file.unreadable) {
-        let block = match probe.unsaveable(&file.path, target_kind(file.secret)) {
-            Some(Unsaveable::TooLarge { bytes, .. }) if file.secret => SwitchBlock::TooLarge {
-                bytes,
-                limit: MAX_SECRET_FILE_BYTES as u64,
-            },
-            Some(Unsaveable::TooLarge { bytes, limit }) => SwitchBlock::TooLarge { bytes, limit },
-            Some(Unsaveable::NotAFile) => SwitchBlock::Unsaveable,
-            None => continue,
-        };
-        blocked.push(BlockedFile {
-            path: file.path.clone(),
-            block,
-        });
+        if let Some(block) = unsaveable_block(probe, &file.path, file.secret) {
+            blocked.push(BlockedFile {
+                path: file.path.clone(),
+                block,
+            });
+        }
     }
 
     let unreadable: Vec<&SkippedFile> = skipped.iter().filter(|file| file.unreadable).collect();
@@ -322,6 +362,9 @@ pub(super) fn unwritten_files(
             }
             holds = match &state {
                 ProjectionTargetState::Absent => LeftHolding::Nothing,
+                ProjectionTargetState::UntrackedContent if is_folder(root_dir, path) => {
+                    LeftHolding::Nothing
+                }
                 ProjectionTargetState::Unreadable => LeftHolding::OldText,
                 ProjectionTargetState::Text { sha256 }
                 | ProjectionTargetState::Binary { sha256 }
@@ -357,19 +400,21 @@ pub(super) fn waiting_write_blocks(
         if !waits || files.iter().any(|file| &file.path == path) {
             continue;
         }
-        let kind = target_kind(is_secret_job(&job.job_id));
+        let secret = is_secret_job(&job.job_id);
         let block = probe.as_ref().and_then(|probe| {
+            let state = probe.probe(path, target_kind(secret));
             let change = PlannedChange {
                 path,
                 operation: job.operation,
-                exists: probe.probe(path, kind) != ProjectionTargetState::Absent,
+                exists: state != ProjectionTargetState::Absent,
             };
             // Its write has just retried.
             match probe.blocked_changes(&[change], &NoBackoff).pop() {
                 Some((_, block)) => Some(change_block(block)),
-                None => probe
-                    .unsaveable(path, kind)
-                    .map(|_| SwitchBlock::Unsaveable),
+                None if state == ProjectionTargetState::UntrackedContent => {
+                    unsaveable_block(probe, path, secret)
+                }
+                None => None,
             }
         });
         files.push(BlockedFile {
@@ -443,24 +488,16 @@ pub(super) fn finish_active_version_on_store(
             .collect();
     let mut failed = Vec::new();
     if !waiting.is_empty() {
-        failed = replay_pending_materializations(
+        let replay = replay_for_fence(
             store,
             root_dir,
-            MaterializationReplayScope {
-                holds: None,
-                workspace_id,
-                self_writes: Some(self_writes),
-                progress: None,
-                file_outcomes_settled: false,
-                released_hold_paths: None,
-                planned_against_active_heads: false,
-            },
+            workspace_id,
+            self_writes,
             now_ms,
-            &NoFaults,
             Some(&waiting),
-            false,
-        )?
-        .failed_jobs;
+        )?;
+        failed = replay.failed_jobs;
+        failed.extend(replay.kept_out);
     }
     failed.extend(conflicted_switch_jobs(store, workspace_id)?);
     unwritten_files(store, workspace_id, version_id, root_dir, &failed)

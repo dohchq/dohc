@@ -54,6 +54,7 @@ import {
 } from "../ipc/workspaceVersionActions";
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
+import { versionFilesWords } from "./versionFilesWords";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { JoinedSharedChannel, RegistryEntry } from "../workspaces/registryStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
@@ -77,6 +78,7 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
     | "undoAgentRun"
     | "createVersion"
     | "switchVersion"
+    | "finishVersionSwitch"
     | "mergeVersionIntoMain"
     | "updateVersionFromMain"
     | "setVersionArchived"
@@ -169,6 +171,7 @@ function fixture(
       activeVersionId: versionId,
       changedFileCount: 2,
     })),
+    finishVersionSwitch: vi.fn<Capture["finishVersionSwitch"]>(async () => null),
     mergeVersionIntoMain: vi.fn<Capture["mergeVersionIntoMain"]>(async () => ({
       mergedFileCount: 3,
       unchangedFileCount: 1,
@@ -1784,29 +1787,28 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   });
 
   f.capture.switchVersion.mockRejectedValue(open);
-  const refused = `dohc didn't switch to Main because another program has ${path} open. You're still on Draft. Close the file there, then switch again.`;
+  const refused = versionFilesWords(open.outcome, "switch", "Main", "Draft");
+  expect(refused).toContain(path);
   expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused });
   const printed = await cli("switch", "Main");
   expect(printed.exitCode).not.toBe(0);
   expect(printed.stdout + printed.stderr).toContain(refused);
 
   // The active version is asked for too: its last switch may owe files.
-  f.capture.switchVersion.mockRejectedValue(left);
+  f.capture.finishVersionSwitch.mockRejectedValue(left);
   expect(await agentSwitch("Draft")).toEqual({
     ok: false,
-    reason: `You're on Draft, but dohc couldn't replace ${path}, which still has the old text. Close any program using it, then switch to Draft again to finish.`,
+    reason: versionFilesWords(left.outcome, "switch", "Draft", null),
   });
-  expect(f.capture.switchVersion).toHaveBeenLastCalledWith("draft");
+  expect(f.capture.finishVersionSwitch).toHaveBeenLastCalledWith("draft");
 
   f.capture.createVersion.mockRejectedValue(open);
   const create = async () => JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason;
-  const notCreated = `dohc didn't create Ideas because another program has ${path} open. You're still on Draft. Close the file there, then create it again.`;
+  const notCreated = versionFilesWords(open.outcome, "create", "Ideas", "Draft");
   expect(await create()).toBe(notCreated);
   // An open note can stop it before the engine finds the name taken.
   versions.push(version("ideas", "Ideas"));
   expect(await create()).toBe(notCreated);
   open.versionMade = true;
-  expect(await create()).toBe(
-    `Created Ideas, but didn't switch to it because another program has ${path} open. You're still on Draft. Close the file there, then switch to it.`,
-  );
+  expect(await create()).toBe(versionFilesWords(open.outcome, "created", "Ideas", "Draft"));
 });
