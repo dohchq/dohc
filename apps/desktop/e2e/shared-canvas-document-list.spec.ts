@@ -168,6 +168,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
       const { workspaces } = await api.getWorkspaceRegistry();
       return api.getMcpConfig({ workspaceId: workspaces.find((w) => w.shareView)!.workspaceId });
     });
+    if ("unavailable" in config) throw new Error(config.message);
     const agent = await connectDesktopMcp(config);
     try {
       const read = (path: string) =>

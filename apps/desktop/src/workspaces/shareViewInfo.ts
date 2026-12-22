@@ -5,7 +5,6 @@ import {
   isShareAccessValue,
   isShareablePathList,
   isValidShareVersionId,
-  MAX_CANVAS_SHARE_LISTS,
 } from "@dohc/security-contract/share-selector";
 import {
   ShareUnavailableError,
@@ -15,6 +14,7 @@ import {
 import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
 import { parseListedReach, type ListedReach } from "@dohc/security-contract/listed-reach";
 import { relayRequest } from "./relayRequest";
+import { isSharedCollectionFolders } from "./shareViewRecords";
 import { isRecord } from "@dohc/workspace-core/records";
 
 export interface ShareViewSelector {
@@ -181,16 +181,6 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
     access,
     ...(record.collections === undefined ? {} : { collectionFolders: record.collections }),
   };
-}
-
-/** Whether `value` is a list of folders the relay could have stated as a canvas share's Document Collections. */
-export function isSharedCollectionFolders(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.length <= MAX_CANVAS_SHARE_LISTS &&
-    isShareablePathList(value)
-  );
 }
 
 function readWorkspaceRole(selector: unknown): WorkspaceRole | null {

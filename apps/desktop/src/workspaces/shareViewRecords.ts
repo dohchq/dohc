@@ -2,6 +2,7 @@ import {
   isShareAccessValue,
   isShareablePathList,
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   type ShareAccess,
 } from "@dohc/security-contract/share-selector";
 import {
@@ -9,7 +10,7 @@ import {
   parseListedReach,
   type ListedReach,
 } from "@dohc/security-contract/listed-reach";
-import { isSharedCollectionFolders, type ShareViewSelector } from "./shareViewInfo";
+import type { ShareViewSelector } from "./shareViewInfo";
 import {
   formatSize,
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
@@ -138,6 +139,16 @@ export class SharePinInvalidError extends Error {
     );
     this.name = "SharePinInvalidError";
   }
+}
+
+/** Whether `value` is a list of folders the relay could have stated as a canvas share's Document Collections. */
+export function isSharedCollectionFolders(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_CANVAS_SHARE_LISTS &&
+    isShareablePathList(value)
+  );
 }
 
 export function recordedShareSelector(value: unknown): ShareViewSelector | null {
