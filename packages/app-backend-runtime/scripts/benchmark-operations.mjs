@@ -346,6 +346,10 @@ async function run(directory, checkpointPath) {
       expectedRead = await invoke("read", i);
       assert.equal(expectedRead, 500500);
     }
+    assert.equal(await invoke("read", 10, "first-readCompare"), expectedRead);
+    for (let i = 0; i < 10; i++) {
+      assert.equal(await invoke("read", 10, "readCompare"), expectedRead);
+    }
     expectedQueryAndCompute = await invoke(
       "queryAndCompute",
       computeRecords,
@@ -359,14 +363,25 @@ async function run(directory, checkpointPath) {
     await worker.close();
   }
 
-  // Native Node V8 comparisons against the exact same JS functions and SQLite DB state.
+  // Native Node V8 comparisons against the exact same JS functions and final SQLite DB state.
+  // SQL workloads wrap each call in one read transaction to match persistent-child.ts.
   const v8Db = new DatabaseSync(join(directory, "app.sqlite"));
   try {
     v8Db.exec("PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;");
     const v8Ctx = createV8Context(v8Db);
-    function invokeV8(fn, input, label) {
+    function invokeV8(fn, input, label, { transaction = false } = {}) {
       const before = performance.now();
-      const result = fn(v8Ctx, input);
+      let result;
+      if (transaction) {
+        v8Db.exec("BEGIN");
+        try {
+          result = fn(v8Ctx, input);
+        } finally {
+          v8Db.exec("ROLLBACK");
+        }
+      } else {
+        result = fn(v8Ctx, input);
+      }
       record(label, performance.now() - before);
       return result;
     }
@@ -381,25 +396,30 @@ async function run(directory, checkpointPath) {
       );
     }
     assert.deepEqual(
-      invokeV8(queryAndComputeOp, computeRecords, "first-queryAndComputeV8"),
+      invokeV8(queryAndComputeOp, computeRecords, "first-queryAndComputeV8", {
+        transaction: true,
+      }),
       expectedQueryAndCompute,
     );
     for (let i = 0; i < computeIterations; i++) {
       assert.deepEqual(
-        invokeV8(queryAndComputeOp, computeRecords, "queryAndComputeV8"),
+        invokeV8(queryAndComputeOp, computeRecords, "queryAndComputeV8", { transaction: true }),
         expectedQueryAndCompute,
       );
     }
-    assert.deepEqual(invokeV8(readOp, 10, "first-readV8"), expectedRead);
+    assert.deepEqual(
+      invokeV8(readOp, 10, "first-readCompareV8", { transaction: true }),
+      expectedRead,
+    );
     for (let i = 0; i < 10; i++) {
-      assert.deepEqual(invokeV8(readOp, 10, "readV8"), expectedRead);
+      assert.deepEqual(invokeV8(readOp, 10, "readCompareV8", { transaction: true }), expectedRead);
     }
   } finally {
     v8Db.close();
   }
 }
 
-const root = await realpath(await mkdtemp(join(tmpdir(), "dohc-operations-")));
+const root = await mkdtemp(join(await realpath(tmpdir()), "dohc-operations-"));
 try {
   const checkpoint = join(root, "seed.sqlite");
   seed(checkpoint);
@@ -438,7 +458,7 @@ try {
   const v8Comparison = {
     computePure: compare("computePure", "computePureV8"),
     queryAndCompute: compare("queryAndCompute", "queryAndComputeV8"),
-    read: compare("read", "readV8"),
+    read: compare("readCompare", "readCompareV8"),
   };
   console.log(
     JSON.stringify(
