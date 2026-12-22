@@ -452,10 +452,10 @@ it("asks only the person to sign in, and shows when an agent is using the page",
   render(browser(context(), { running: true }));
   await act(async () => {});
   act(() => state("https://example.com/", { control: "agent" }));
-  expect(screen.getByRole("status").textContent).toBe("Agent active");
+  expect(screen.getByRole("status").textContent).toBe("Agent in control");
   const auth = { challengeId: "c1", host: "intranet.example:8080", realm: "Staff" };
   act(() => state("https://example.com/", { auth }));
-  expect(screen.queryByText("Agent active")).toBeNull();
+  expect(screen.queryByText("Agent in control")).toBeNull();
   const prompt = screen.getByRole("form", { name: "Sign in to intranet.example:8080" });
   expect(prompt.textContent).toContain("The site says: “Staff”");
   const password = screen.getByLabelText<HTMLInputElement>("Password");

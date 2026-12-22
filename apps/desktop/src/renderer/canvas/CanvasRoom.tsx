@@ -427,9 +427,9 @@ const Room = memo(function Room({
 
   return (
     <div className="cv-room" data-canvas-room>
-      <div className="cv-room-audience">
-        Canvas chat · Everyone invited to this canvas can read its history
-      </div>
+      {shared && (
+        <p className="cv-room-audience">Everyone invited to this canvas can read its history.</p>
+      )}
       <WorkReferences.Provider value={links}>
         <ChatLane
           asking={!!question.panel}
@@ -453,9 +453,6 @@ const Room = memo(function Room({
             canvasTitles: ctx.canvasTitles,
             picker,
             replyDraft,
-            emptyAction: (
-              <p className="cv-room-intro">Share updates, questions and decisions here.</p>
-            ),
             picture: (
               <svg
                 className="cv-room-mark"
@@ -476,8 +473,7 @@ const Room = memo(function Room({
           notice={
             shared ? (
               <p className="cv-room-notice">
-                Your agent is off in this Room while the canvas is shared, or while dohc can't check
-                its sharing.
+                Your agent is off because this canvas is shared or dohc can’t check who has access.
               </p>
             ) : undefined
           }

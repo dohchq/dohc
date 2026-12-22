@@ -2625,13 +2625,6 @@ function Desk({
       {!current && !starting && (
         <div className="cv-empty cv-start">
           <h1>{allRecords.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
-          <p>
-            {settledCount
-              ? "Reopen a settled canvas or start fresh."
-              : deleted.length
-                ? "Restore a deleted canvas or start fresh."
-                : "Bring your apps, files and conversations together."}
-          </p>
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}
@@ -2846,7 +2839,7 @@ function Desk({
             </Panel>
           )}
           {(sheet === "records" || sheet === "connections") && ctx && current && (
-            <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
+            <Panel title={sheet === "records" ? "Connected lists" : "Connections"} close={close}>
               <LazyCanvasData
                 ctx={ctx}
                 alsoOn={
@@ -4063,11 +4056,6 @@ const CanvasLayer = memo(function CanvasLayer({
       {!placements.length && !threadsPending && !drawingHere && (
         <div className="cv-welcome">
           <h2>{record.layout.title}</h2>
-          <p>
-            {offerThreads
-              ? "Work privately in T3 Code or open Room for group chat."
-              : "Open Room for group chat, or double-click for a note."}
-          </p>
           <div className="cv-welcome-actions">
             {offerThreads && (
               <>

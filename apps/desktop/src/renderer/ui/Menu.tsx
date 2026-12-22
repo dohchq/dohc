@@ -1,4 +1,4 @@
-import { Check, MoreHorizontal } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, MoreHorizontal } from "lucide-react";
 import {
   useContext,
   useId,
@@ -36,11 +36,13 @@ export type MenuItem = {
   title?: string;
   testId?: string;
   data?: Readonly<Record<`data-${string}`, string>>;
+  /** Rows this row opens in place of the list, under a row that goes back. Picking it closes nothing. */
+  items?: readonly MenuEntry[];
 };
 
 /** A line between two groups of rows. */
 export const MENU_SEPARATOR = "separator";
-/** A label over the rows that follow it, up to the next label. The rows are its group. */
+/** A label over the rows that follow it, up to the next label or line. The rows are its group. */
 export type MenuSectionLabel = { section: string };
 export type MenuEntry = MenuItem | typeof MENU_SEPARATOR | MenuSectionLabel;
 const isSectionLabel = (entry: MenuEntry): entry is MenuSectionLabel =>
@@ -253,14 +255,38 @@ export function Menu(props: {
   const [marked, setMarked] = useState(false);
   useDismiss({ open, container, trigger, onClose: () => onOpenChange(false) });
 
-  const rows = props.items.filter(
+  // The row whose own rows show in place of the list. A pick by key marks the first of them.
+  const [parentId, setParentId] = useState<string | null>(null);
+  const turnedByKey = useRef(false);
+  const parent = props.items.find(
+    (entry): entry is MenuItem =>
+      entry !== MENU_SEPARATOR && !isSectionLabel(entry) && entry.id === parentId,
+  );
+  const items: readonly MenuEntry[] = parent?.items
+    ? [
+        {
+          id: `back:${parent.id}`,
+          label: "Back",
+          icon: <ChevronLeft size={14} aria-hidden />,
+          onSelect: () => {},
+        },
+        MENU_SEPARATOR,
+        ...parent.items,
+      ]
+    : props.items;
+  const shownParent = parent?.items ? parent.id : null;
+  if (parentId !== shownParent) setParentId(shownParent);
+  const rows = items.filter(
     (entry): entry is MenuItem => entry !== MENU_SEPARATOR && !isSectionLabel(entry),
   );
   const count = rows.length;
   // The row focus starts on: the checked one, where Enter keeps things as they are.
   const checkedRow = rows.findIndex((row) => row.checked === true);
   const openRow = useRef(0);
-  openRow.current = Math.max(0, checkedRow);
+  // Under a Back row, on the first row it leads to. After going back, on the row that led there.
+  const leftParent = useRef<string | null>(null);
+  const leftRow = rows.findIndex((row) => row.id === leftParent.current);
+  openRow.current = leftRow >= 0 ? leftRow : Math.max(shownParent === null ? 0 : 1, checkedRow);
   const focusedOnOpen = useRef(false);
   const descriptionId = useId();
   // One leading column for every row when any row needs it, so labels line up.
@@ -273,8 +299,16 @@ export function Menu(props: {
   const fromKeyboard = props.fromKeyboard === true;
   useLayoutEffect(() => {
     if (!open) return;
-    if (fromKeyboard) setMarked(true);
     if (topLayer) list.current?.showPopover?.();
+    return () => {
+      setParentId(null);
+      leftParent.current = null;
+    };
+  }, [open, topLayer]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (fromKeyboard || turnedByKey.current) setMarked(true);
+    turnedByKey.current = false;
     const computePlace = () => {
       const box = at
         ? { left: at.x, right: at.x, top: at.y, bottom: at.y }
@@ -329,7 +363,7 @@ export function Menu(props: {
       setPointerMoved(false);
       setMarked(false);
     };
-  }, [open, width, at?.x, at?.y, fromKeyboard, props.align, props.anchor, topLayer]);
+  }, [open, width, at?.x, at?.y, fromKeyboard, props.align, props.anchor, topLayer, shownParent]);
 
   // Focus waits until placement clears `invisible`, because Chromium ignores
   // `.focus()` on `visibility: hidden` elements. Once placed, a list shorter
@@ -342,14 +376,23 @@ export function Menu(props: {
       row?.focus({ preventScroll: true });
     }
     if (list.current && row === document.activeElement) revealMenuRow(list.current, row);
-  }, [open, place]);
+  }, [open, place, shownParent]);
 
   const close = () => {
     onOpenChange(false);
     trigger.current?.focus();
   };
-  const pick = (item: MenuItem) => {
+  const pick = (item: MenuItem, byKey: boolean) => {
     if (item.disabled) return;
+    const back = item === items[0] && shownParent !== null;
+    if (item.items || back) {
+      // The picked row goes away, so focus waits on the list and the menu stays open.
+      list.current?.focus({ preventScroll: true });
+      turnedByKey.current = byKey;
+      leftParent.current = back ? shownParent : null;
+      setParentId(item.items ? item.id : null);
+      return;
+    }
     if (props.closeOnPick !== false) close();
     item.onSelect();
   };
@@ -386,6 +429,12 @@ export function Menu(props: {
       if (!letter) event.preventDefault();
       setMarked(true);
       rowElements.current[next]?.focus();
+    } else if (event.key === "ArrowRight" && marked && rows[current()]?.items) {
+      event.preventDefault();
+      pick(rows[current()]!, true);
+    } else if (event.key === "ArrowLeft" && shownParent !== null) {
+      event.preventDefault();
+      pick(rows[0]!, true);
     } else if (event.key === "Escape") {
       // useDismiss already closed it; one Escape closes one surface.
       event.stopPropagation();
@@ -415,15 +464,16 @@ export function Menu(props: {
     },
   };
 
-  // Rows under a label are its group; rows before the first label stand alone.
+  // Rows under a label are its group, up to a line; rows with no label over them stand alone.
   const sections: Array<{
     label: string | null;
     entries: Array<{ entry: MenuItem | typeof MENU_SEPARATOR; entryIndex: number }>;
   }> = [];
-  props.items.forEach((entry, entryIndex) => {
+  items.forEach((entry, entryIndex) => {
     if (isSectionLabel(entry)) sections.push({ label: entry.section, entries: [] });
     else {
-      if (sections.length === 0) sections.push({ label: null, entries: [] });
+      if (sections.length === 0 || (entry === MENU_SEPARATOR && sections.at(-1)!.label !== null))
+        sections.push({ label: null, entries: [] });
       sections.at(-1)!.entries.push({ entry, entryIndex });
     }
   });
@@ -450,6 +500,7 @@ export function Menu(props: {
           ref={list}
           popover={topLayer ? "manual" : undefined}
           role="menu"
+          tabIndex={-1}
           aria-label={props.label}
           data-testid={props.menuTestId}
           onKeyDown={onKeyDown}
@@ -479,7 +530,7 @@ export function Menu(props: {
                 : { left: 0, top: 0 }),
             } as CSSProperties
           }
-          className={`${MENU_FRAME} fixed z-40 ${place ? MENU_ENTER : "invisible"}`}
+          className={`${MENU_FRAME} fixed z-40 outline-none ${place ? MENU_ENTER : "invisible"}`}
         >
           {sections.map((section, sectionIndex) => {
             const sectionRows = section.entries.map(({ entry, entryIndex }) => {
@@ -514,6 +565,7 @@ export function Menu(props: {
                   aria-checked={entry.checked}
                   aria-current={entry.current || undefined}
                   aria-disabled={entry.disabled || undefined}
+                  aria-haspopup={entry.items ? "menu" : undefined}
                   aria-keyshortcuts={entry.shortcut?.keys}
                   aria-describedby={describedBy}
                   title={entry.title}
@@ -528,7 +580,7 @@ export function Menu(props: {
                       event.currentTarget.focus();
                     }
                   }}
-                  onClick={() => pick(entry)}
+                  onClick={(event) => pick(entry, event.detail === 0)}
                   className={`${MENU_ROW} ${tone.base} ${marked ? `${MARKED} ${tone.marked}` : "outline-none"} ${hover} ${describedBy ? "py-1" : ""}`}
                 >
                   {lead ? (
@@ -558,6 +610,9 @@ export function Menu(props: {
                   ) : (
                     <span className={`${MENU_LABEL} ${dim}`}>{entry.label}</span>
                   )}
+                  {entry.items ? (
+                    <ChevronRight size={14} aria-hidden className="shrink-0 text-subtle" />
+                  ) : null}
                   {entry.shortcut ? (
                     <kbd aria-hidden className={`${MENU_SHORTCUT} ${dim}`}>
                       {entry.shortcut.label}

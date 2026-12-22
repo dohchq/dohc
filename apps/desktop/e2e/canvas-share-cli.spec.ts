@@ -21,6 +21,7 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   showReceivedShares,
+  widgetMenu,
 } from "./helpers/workspace";
 
 type ApiWindow = { dohcDesktop: DohcDesktopBridge };
@@ -86,6 +87,7 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
 
     const title = await createCanvas(owner.page);
     const widget = await createCanvasList(owner.page, "Stock");
+    await widgetMenu(widget, "Search and filter");
     await widget.getByRole("searchbox", { name: "Search records" }).fill("Only for the owner");
     const folder = `canvas-${await owner.page.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
     const layoutPath = join(ownerTemp.rootPath, folder, "canvas.dohc.json");

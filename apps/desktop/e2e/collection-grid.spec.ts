@@ -12,6 +12,7 @@ import {
   createTempWorkspace,
   openHomeFile,
   openWorkspaceFromFirstRun,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -27,7 +28,7 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     const list = await createCanvasList(page, "Volunteers");
     const grid = list.getByRole("grid");
     const action = (name: string) => grid.getByRole("button", { name, exact: true });
-    await action("Add field").click();
+    await widgetMenu(list, "Fields and names");
     const fields = page.getByRole("dialog", { name: "Fields and names" });
     await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Role");
     await fields.getByRole("button", { name: "Add field", exact: true }).click();

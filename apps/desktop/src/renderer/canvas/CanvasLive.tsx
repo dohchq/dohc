@@ -1,12 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
+import { Clock, RefreshCw } from "lucide-react";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
-import { AppAccessSummary } from "../AppPermissionsCard";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
@@ -103,14 +104,45 @@ export async function openStandaloneApp(
     await openCandidate(workspaceId, appRoot, checked.candidateDigest, current, true);
 }
 
+const uses = {
+  read: "Read records from",
+  create: "Add records to",
+  edit: "Edit records in",
+  delete: "Delete records from",
+};
+
+// Every action the app asks for, changes first. Custom code can do more than its fields say, so it shows its label.
+function appUses(lists: readonly AppDatasetCapability[]) {
+  const lines = new Map<string, { text: string; detail: string; readOnly: boolean }>();
+  for (const { datasetId, name, alias, operations } of lists) {
+    const twin = lists.some((other) => other.datasetId !== datasetId && other.name === name);
+    for (const { display, readOnly, name: operation } of operations) {
+      const list =
+        name + (twin && alias ? ` (${alias})` : "") + (display?.table ? " · " + display.table : "");
+      const line =
+        !display || display.kind === "action"
+          ? {
+              text: `Run "${display?.label ?? operation}" in ${list}`,
+              detail: readOnly ? "Reads only" : "Changes data",
+              readOnly,
+            }
+          : { text: `${uses[display.kind]} ${list}`, detail: display.fields.join(", "), readOnly };
+      lines.set(JSON.stringify([datasetId, line]), line);
+    }
+  }
+  return [...lines].toSorted(([, a], [, b]) => Number(a.readOnly) - Number(b.readOnly));
+}
+
 function OpenApp({
   ctx,
   appRoot,
+  title,
   details,
   opened,
 }: {
   ctx: CanvasContext;
   appRoot: string;
+  title: string;
   details: () => void;
   opened: () => void;
 }) {
@@ -138,7 +170,10 @@ function OpenApp({
           throw new AppInspectionError("The page changed or couldn’t be read. Check it again.");
         return { ...result, text: read.text };
       }
-      return result.kind === "openingAccess" ? result : null;
+      if (result.kind !== "openingAccess") return null;
+      const lists = result.capabilities.filter((value) => value.kind === "dataset");
+      // Anything this widget can't list goes through App access.
+      return lists.length === result.capabilities.length ? { ...result, lists } : null;
     },
   });
   useLayoutEffect(() => {
@@ -222,12 +257,7 @@ function OpenApp({
   const problem = repair
     ? `To open this page, add <!doctype html> as the first line of ${relativePath}.`
     : readAppInspectionError(error);
-  const single = value?.capabilities.length === 1 ? value.capabilities[0] : null;
-  const operation =
-    single?.kind === "dataset" && single.operations.length === 1
-      ? single.operations[0]?.display
-      : undefined;
-  const add = operation?.kind === "create";
+  const lines = value && appUses(value.lists);
   return (
     <div className="min-h-0 flex-1 overflow-auto p-5" data-testid="app-view-unapproved">
       {pending ? (
@@ -238,57 +268,56 @@ function OpenApp({
             <p role="alert" className="text-sm break-words">
               {problem}
             </p>
-          ) : single?.kind === "dataset" && operation && (add || operation.kind === "read") ? (
-            <div data-testid="app-access" className="flex flex-col gap-2">
-              <h3 className="m-0 text-base font-medium text-ink">
-                Allow this app to {add ? "add records to" : "read records from"} {single.name}
-                {operation.table ? " · " + operation.table : ""}?
-              </h3>
-              {operation.fields.length > 0 && (
-                <p className="m-0 text-sm text-muted">{operation.fields.join(", ")}</p>
-              )}
-              <p className="m-0 text-sm text-muted">
-                It can send what it receives to other websites.
-              </p>
-            </div>
-          ) : value?.capabilities.length ? (
-            <AppAccessSummary
-              capabilities={value.capabilities}
-              approved={null}
-              failed={false}
-              onRetry={details}
-            />
           ) : (
-            <p className="text-sm">
-              {value
-                ? "This app can use the internet. It has no access to your workspace data."
-                : "Choose what this app can use before it opens."}
-            </p>
+            <>
+              <h3 className="m-0 truncate text-base font-medium text-ink" title={title}>
+                {title}
+              </h3>
+              {lines ? (
+                <ul
+                  data-testid="app-access"
+                  className="m-0 mt-2 flex list-none flex-col gap-2 p-0 text-sm text-ink"
+                >
+                  {lines.map(([key, { text, detail }]) => (
+                    <li key={key} className="wrap-anywhere">
+                      {text}
+                      {detail && <span className="block text-muted">{detail}</span>}
+                    </li>
+                  ))}
+                  <li>
+                    {lines.length
+                      ? "It can send what it receives to other websites."
+                      : "This app can use the internet."}
+                  </li>
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm">Choose what this app can use before it opens.</p>
+              )}
+            </>
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {repair && (
-              <PrimaryButton disabled={busy} onClick={addDoctype}>
-                Add missing line
-              </PrimaryButton>
-            )}
             {repair ? (
-              <SecondaryButton disabled={busy} onClick={() => void retry()}>
-                Try again
-              </SecondaryButton>
+              <>
+                <PrimaryButton disabled={busy} onClick={addDoctype}>
+                  Add missing line
+                </PrimaryButton>
+                <SecondaryButton disabled={busy} onClick={() => void retry()}>
+                  Try again
+                </SecondaryButton>
+              </>
             ) : problem ? (
               <PrimaryButton disabled={busy} onClick={() => void retry()}>
                 Try again
               </PrimaryButton>
+            ) : lines ? (
+              <PrimaryButton onClick={() => void open()} disabled={busy}>
+                {opening ? "Opening…" : lines.length ? "Allow and open" : "Open app"}
+              </PrimaryButton>
             ) : (
-              value && (
-                <PrimaryButton onClick={() => void open()} disabled={busy}>
-                  {opening ? "Opening…" : value.capabilities.length ? "Allow and open" : "Open app"}
-                </PrimaryButton>
-              )
+              <PrimaryButton disabled={busy} data-testid="app-view-review" onClick={details}>
+                App access
+              </PrimaryButton>
             )}
-            <SecondaryButton disabled={busy} data-testid="app-view-review" onClick={details}>
-              App access
-            </SecondaryButton>
           </div>
         </>
       )}
@@ -400,6 +429,7 @@ function CanvasApp({
   const canVisitors = view.state.status === "open" && view.state.visitors;
   const menuEntries = useMemo<MenuEntry[]>(() => {
     const entries: MenuEntry[] = [];
+    if (temporary) entries.push({ id: "app-close", label: "Close app", onSelect: view.relaunch });
     if (canLiveReload) {
       entries.push({
         id: "app-live-reload",
@@ -428,6 +458,8 @@ function CanvasApp({
     }
     return entries;
   }, [
+    temporary,
+    view.relaunch,
     canLiveReload,
     canVisitors,
     view.liveReload,
@@ -444,47 +476,49 @@ function CanvasApp({
           ? "Visitor B"
           : null;
   // A paused reload already shows as the app's own banner below.
-  const reloadWords =
-    view.liveReload && view.liveIssue?.kind !== "review" ? "Live reload on" : null;
+  const mark = temporary
+    ? { label: "This session only", Icon: Clock }
+    : view.liveReload && !automatic && view.liveIssue?.kind !== "review"
+      ? { label: "Live reload on", Icon: RefreshCw }
+      : null;
+  // The mark sits in the widget's head, clear of the app and outside the title that names the widget.
+  const root = useRef<HTMLDivElement>(null);
+  const [head, setHead] = useState<Element | null>(null);
+  useLayoutEffect(
+    () => setHead(root.current?.closest(".cv-card")?.querySelector(".cv-grip") ?? null),
+    [],
+  );
   return (
-    <div className="cv-live">
+    <div className="cv-live" ref={root}>
       <WidgetMenuItems entries={menuEntries} />
-      {temporary && (
-        <div className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]">
-          <span>This session only</span>
-          <button type="button" onClick={view.relaunch}>
-            Close app
-          </button>
-        </div>
-      )}
-      {((reloadWords && !automatic) || visitorLabel) && (
+      {mark &&
+        head &&
+        createPortal(
+          <span
+            role="img"
+            aria-label={mark.label}
+            title={mark.label}
+            className="ml-1.5 shrink-0 opacity-60"
+          >
+            <mark.Icon size={13} aria-hidden />
+          </span>,
+          head,
+        )}
+      {visitorLabel && (
         <div
           role="status"
           data-testid="canvas-app-mode-bar"
           className="cv-app-ended justify-between border-b border-line px-3 py-1.5 text-[12px]"
         >
-          <span className="truncate text-muted">
-            {[visitorLabel && `Viewing as ${visitorLabel}`, reloadWords]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            {visitorLabel && (
-              <button type="button" onClick={() => view.viewAs(undefined)}>
-                Exit preview
-              </button>
-            )}
-            {view.liveReload && (
-              <button type="button" onClick={view.toggleLiveReload}>
-                Turn off
-              </button>
-            )}
-          </span>
+          <span className="truncate text-muted">Viewing as {visitorLabel}</span>
+          <button type="button" onClick={() => view.viewAs(undefined)}>
+            Exit preview
+          </button>
         </div>
       )}
       {view.state.status === "open" && !view.liveReload && source?.status === "changed" && (
         <button type="button" className="cv-row justify-center" onClick={showReview}>
-          Update app
+          Review update
         </button>
       )}
       {view.ended && (
@@ -502,6 +536,7 @@ function CanvasApp({
           <OpenApp
             ctx={ctx}
             appRoot={appRoot}
+            title={title}
             details={showReview}
             opened={() => changed((count) => count + 1)}
           />
@@ -602,7 +637,7 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">
-      <PreloadableFallback fallback={<p role="status">Opening table…</p>}>
+      <PreloadableFallback fallback={<p role="status">Loading…</p>}>
         <LazyTransactionalCollection
           workspaceId={ctx.workspaceId}
           datasetPath={source.path}

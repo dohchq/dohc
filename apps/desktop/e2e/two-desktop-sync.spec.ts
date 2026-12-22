@@ -766,7 +766,7 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     left = null;
 
     relay = await spawnSyncRelay({ dbPath, port });
-    await expect(other).toContainText(/saved on this device/i, { timeout: 60_000 });
+    await expect(other).not.toContainText("Offline", { timeout: 60_000 });
     const otherNames = await fieldCells(other, "Name");
     await editCell(other, otherNames.first(), "Newer value");
     await expect(other.getByRole("button", { name: "Undo last edit" })).toBeEnabled({

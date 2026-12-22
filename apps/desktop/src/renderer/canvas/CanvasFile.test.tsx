@@ -148,7 +148,6 @@ it("locates the original opaque file through the admitted workspace operation", 
   const path = "Files.v2/Maps/site.abc";
   render(<CanvasFile ctx={context()} path={path} revision={0} />);
   expect(screen.getByText("site.abc")).toBeTruthy();
-  expect(screen.getByText("ABC file")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
   expect(revealExplorerPath).toHaveBeenCalledWith({ workspaceId: "private", path });
 });

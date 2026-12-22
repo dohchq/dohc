@@ -1,4 +1,4 @@
-import { Bot, FilePlus2, Globe, RotateCcw, Scan, ShieldCheck, Table2, X } from "lucide-react";
+import { Bot, FilePlus2, Globe, RotateCcw, ShieldCheck, Table2, X } from "lucide-react";
 import {
   memo,
   type Ref,
@@ -850,7 +850,7 @@ function CanvasStageInner(props: Props) {
           if (p.source?.kind === "app" && props.onShowRecords)
             actions.push({
               id: "tables",
-              label: "Connected tables",
+              label: "Connected lists",
               icon: <Table2 size={15} />,
               onSelect: () => props.onShowRecords?.(p.id),
             });
@@ -862,21 +862,15 @@ function CanvasStageInner(props: Props) {
               onSelect: props.onRoomSettings,
             });
           const source = p.source;
-          if (!expanded)
-            actions.push({
-              id: "fit",
-              label: "Zoom to widget",
-              icon: <Scan size={15} />,
-              onSelect: () => fitWidget(p),
-            });
           // An unavailable widget has no kind to size to until its source opens again.
           const { onMove, onRemove } = props;
-          if (!expanded && source && onMove)
+          const size = source && widgetSize(source);
+          if (!expanded && size && onMove && (b.width !== size.width || b.height !== size.height))
             actions.push({
               id: "reset",
               label: "Reset size",
               icon: <RotateCcw size={15} />,
-              onSelect: () => onMove(p.id, { ...p.bounds, ...widgetSize(source) }),
+              onSelect: () => onMove(p.id, { ...b, ...size }),
             });
           if (onRemove && actions.length) actions.push("separator");
           if (onRemove)
@@ -924,11 +918,12 @@ function CanvasStageInner(props: Props) {
                     tabIndex={0}
                     role="group"
                     aria-labelledby={`cv-title-${p.id}`}
-                    title={
+                    title={expanded ? "Double-click to restore" : "Double-click to expand"}
+                    aria-description={
                       expanded
                         ? "Double-click or press Enter to restore"
                         : props.onMove
-                          ? "Drag or use arrows to move · Alt + arrows to resize · Double-click or press Enter to expand"
+                          ? "Drag or use arrow keys to move. Alt plus arrow keys to resize. Double-click or press Enter to expand."
                           : "Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => {

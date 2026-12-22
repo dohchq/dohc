@@ -59,7 +59,10 @@ test("@canvas-cutover Markdown opens ready to type and reopens as an ordinary fi
     await expect(card.getByTestId("page-title")).toBeVisible();
     await button("Back to canvas").click();
     await button("Add").click();
-    await page.getByRole("button", { name: "Note New file" }).click();
+    await page
+      .getByRole("dialog", { name: "Add to canvas" })
+      .getByRole("button", { name: "Note", exact: true })
+      .click();
     const secondCard = card.filter({ hasText: "Untitled 2" });
     const second = secondCard.getByTestId("markdown-editor");
     await secondCard.waitFor({ state: "attached" });
