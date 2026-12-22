@@ -229,7 +229,8 @@ export function createDatasetAutomations(input: {
         if (
           error instanceof DatasetHostError ||
           error instanceof RelayError ||
-          (error instanceof JournalError && error.code === "conflict")
+          (error instanceof JournalError &&
+            (error.code === "conflict" || error.code === "inactive"))
         )
           return null;
         throw error;
@@ -344,6 +345,10 @@ export function createDatasetAutomations(input: {
             if (error instanceof DatasetHostError) return false;
             throw error;
           }
+        },
+        active(datasetId) {
+          check();
+          return host.approvedArtifacts(auth, scope(datasetId)).active;
         },
         dataGrants(datasetId) {
           check();

@@ -205,6 +205,7 @@ function host(script: {
     context: (input) => Object.freeze({ ...input }) satisfies DatasetAutomationContext,
     revision: () => revision,
     generated: () => true,
+    active: () => true,
     dataGrants: () => ({ workspaceId: "workspace", grants: [] }),
     resolves: script.resolves,
     invoke: async (_context, input) => {
@@ -431,6 +432,7 @@ automations:
       context: (input) => Object.freeze({ ...input }),
       revision: () => ({ ...revision, definition: wide }),
       generated: () => true,
+      active: () => true,
       dataGrants: () => ({
         workspaceId: "workspace",
         grants: [{ principalKey: anaKey, operationIds }],
@@ -664,6 +666,7 @@ describe("a dataset action a run invokes", () => {
       context: (input) => Object.freeze({ ...input }) satisfies DatasetAutomationContext,
       revision: () => actionRevision,
       generated: () => false,
+      active: () => true,
       dataGrants: () => ({ workspaceId: "workspace", grants: [] }),
       resolves: () => true,
       invoke: async (_context, input) => {

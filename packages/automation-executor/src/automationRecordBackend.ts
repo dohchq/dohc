@@ -216,6 +216,7 @@ export async function prepareRecordBackend(
       ctx: RunContext;
       state: StoredRun;
       resuming: boolean;
+      lastRoster: () => RecordRunInput["roster"];
       noticeList: () => ReachNoticeList | null;
     }
 > {
@@ -832,6 +833,8 @@ export async function prepareRecordBackend(
       )
         throw new AutomationRunWait("A Collection moved while this run was active.", "moved");
   };
+  // Who is there as last read, for the check before a planned message goes.
+  let lastRoster = roster;
   // Refresh grants and descriptor associations before reads and effects. Metadata stays local to this attempt.
   const checkNow = async (recordVerdicts = false) => {
     try {
@@ -840,6 +843,7 @@ export async function prepareRecordBackend(
       const currentRoster = (await deps.cachedRoster?.()) ?? roster;
       if (currentRoster.kind === "unknown")
         throw new AutomationRunWait("The workspace roster is unavailable.", "roster");
+      lastRoster = currentRoster;
       const allReach = [...inventory.reach, ...[...codeReach.values()].map(({ reach }) => reach)];
       const steps =
         inventory.datasets.size === 0
@@ -894,15 +898,17 @@ export async function prepareRecordBackend(
       throw error;
     }
   };
-  // What a notice can say, with the list's grants as they are now. A field an
-  // earlier attempt read that the list's rules no longer have is not covered.
+  // What a notice can say, with the list's grants as they are now. An archived
+  // list keeps its grants, but nobody reads through them. A field an earlier
+  // attempt read that the list's rules no longer have is not covered.
   let lastNoticeList = inventory.noticeList;
   const noticeListNow = async (): Promise<ReachNoticeList | null> => {
     const list = inventory.noticeList;
     if (list === null) return null;
     const grants = await deps.withHost?.((host) => {
       if (!host.resolves(sourceRules!)) throw new Error(RULES_CHANGED_ERROR);
-      return host.dataGrants(list.datasetId);
+      const current = host.dataGrants(list.datasetId);
+      return host.active(list.datasetId) ? current : { ...current, grants: [] };
     });
     if (grants == null) throw new AutomationRunWait("The dataset host is unavailable.");
     const shown = new Set(
@@ -987,6 +993,9 @@ export async function prepareRecordBackend(
           return effects;
         const listAfter = (await noticeListNow())!;
         const rosterAfter = (await deps.cachedRoster?.()) ?? roster;
+        if (rosterAfter.kind === "unknown")
+          throw new AutomationRunWait("The workspace roster is unavailable.", "roster");
+        lastRoster = rosterAfter;
         return effects.map((effect) =>
           effect.kind === "notice" &&
           readsNoticeList(stepRoster, effect.notice.recipientUserId, listBefore) &&
@@ -2056,6 +2065,7 @@ export async function prepareRecordBackend(
     ctx,
     state,
     resuming: current !== null,
+    lastRoster: () => lastRoster,
     noticeList: () => lastNoticeList,
   };
 }

@@ -158,6 +158,8 @@ export interface StepRunInput {
   /** The claim's run: 1, plus one per Try again. */
   claimRun: number;
   engineClaimId?: string;
+  /** Who is there as last read, once later than `roster`. */
+  lastRoster?: () => StepRunInput["roster"];
   /** What a notice can say, as last read, for people who have the list only through its operations; else null. */
   noticeList?: () => ReachNoticeList | null;
 }
@@ -586,7 +588,7 @@ async function walkSteps(
               automationId: ctx.claim.automationId,
               automation,
               collection: input.collection,
-              roster: input.roster,
+              roster: input.lastRoster?.() ?? input.roster,
               noticeList: input.noticeList?.() ?? null,
             },
             [unsent],
@@ -806,7 +808,7 @@ export async function coordinateSourceRun(
   try {
     const prepared = await prepareRecordBackend(dependencies, input, source);
     if ("outcome" in prepared) return prepared.outcome;
-    const { backend, ctx, state, resuming, noticeList } = prepared;
+    const { backend, ctx, state, resuming, lastRoster, noticeList } = prepared;
     const spent = { prepareMs: 0, runMs: 0 };
     if (!resuming) {
       let started: CollectionAutomationRunOutcome | null;
@@ -825,6 +827,7 @@ export async function coordinateSourceRun(
         ...input,
         claimRun: input.claim.run,
         engineClaimId: source.engineClaim?.claimId,
+        lastRoster,
         noticeList,
       },
       ctx,

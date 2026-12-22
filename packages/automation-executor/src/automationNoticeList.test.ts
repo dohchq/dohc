@@ -393,7 +393,10 @@ describe("a run that notifies someone through an included list", () => {
     const sent: Array<{ notice: AutomationNotice; list: ReachNoticeList | null }> = [];
     const live = {
       operationIds: [READ],
-      people: roster(canvasShare()),
+      people: roster(canvasShare()) as ReachRoster,
+      // Who the run began with, when that is not who is there now.
+      began: null as OwnerRoster | null,
+      archived: false,
       // How often a run has read the grants, and the one read that finds none.
       reads: 0,
       missingAt: 0,
@@ -406,6 +409,7 @@ describe("a run that notifies someone through an included list", () => {
       revision: () => revision,
       generated: () => true,
       resolves: () => true,
+      active: () => !live.archived,
       dataGrants: () => {
         live.reads += 1;
         return granted(live.reads === live.missingAt ? [] : live.operationIds);
@@ -468,7 +472,7 @@ describe("a run that notifies someone through an included list", () => {
           held: { source: "dataset", claim: { ...claim, run: tries } },
           automation,
           collection: stock,
-          roster: live.people,
+          roster: live.began ?? (live.people as OwnerRoster),
           signal: new AbortController().signal,
           stopped: new AbortController().signal,
         },
@@ -547,6 +551,43 @@ describe("a run that notifies someone through an included list", () => {
     expect(sent).toEqual([]);
   });
 
+  it("never sends text written while the list was archived, even once it is restored", async () => {
+    const { sent, live, run } = await scene();
+    live.onText = () => {
+      live.archived = true;
+    };
+    expect(await run()).toEqual(waits);
+    live.archived = false;
+    expect(await run()).toEqual(early);
+    expect(sent).toEqual([]);
+  });
+
+  it("says who cannot view the list when their share ends as the text is written", async () => {
+    const { sent, live, run } = await scene();
+    live.onText = () => {
+      live.people = roster();
+    };
+    expect(await run()).toMatchObject({
+      kind: "failed",
+      error: expect.stringMatching(/cannot view Stock\.$/),
+    });
+    expect(sent).toEqual([]);
+  });
+
+  it("tries again, and sends once, when nobody can say who is there as the text is written", async () => {
+    const { sent, live, run } = await scene();
+    const people = live.people;
+    live.onText = () => {
+      live.people = { kind: "unknown", problem: { kind: "unchecked", next: "" } };
+    };
+    expect(await run()).toEqual({ kind: "wait", reason: "roster" });
+    expect(sent).toEqual([]);
+    live.people = people;
+    live.onText = () => {};
+    expect(await run()).toEqual({ kind: "done" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("tells the owner what a person a formula picked cannot read", async () => {
     const { sent, live, run } = await scene(
       rule(`    when: { record-added: , table: Items }
@@ -579,5 +620,20 @@ describe("a run that notifies someone through an included list", () => {
     expect(sent).toMatchObject([
       { notice: { recipientUserId: "u-ben" }, list: { datasetId: DATASET } },
     ]);
+  });
+
+  it("sends to a person a formula picked who got the canvas after the run began", async () => {
+    const { sent, live, run } = await scene(
+      rule(`    when: { record-added: , table: Items }
+    do:
+      - notify: "{record.Item}"
+        to: ["=record.Item"]
+`),
+    );
+    live.value = "u-ben";
+    // Ben had one page of the workspace until then.
+    live.began = roster({ ...canvasShare({ paths: ["Notes"] }), grantId: "g-page" });
+    expect(await run()).toEqual({ kind: "done" });
+    expect(sent).toHaveLength(1);
   });
 });

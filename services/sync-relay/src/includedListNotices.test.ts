@@ -343,10 +343,20 @@ describe("an automation's notice about an included list", () => {
     await expect(f.send()).rejects.toEqual(refused);
   });
 
-  it("refuses while the list is archived", async () => {
+  it("refuses while the list is archived, and once it is deleted", async () => {
     const f = await setup();
     await f.share([READ]);
     f.host.archiveDataset(ownerAuth, scope);
+    expect(f.reads()).toBeNull();
+    await expect(f.send()).rejects.toEqual(refused);
+    // And once it is permanently deleted.
+    const preview = f.host.deletePreview(ownerAuth, scope);
+    await f.host.deleteDataset(ownerAuth, {
+      ...scope,
+      expected: preview.cursor,
+      reviewToken: preview.reviewToken,
+      acknowledge: true,
+    });
     expect(f.reads()).toBeNull();
     await expect(f.send()).rejects.toEqual(refused);
   });

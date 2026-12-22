@@ -1946,6 +1946,11 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         },
         /** Invokes an operation as the owner, the person on this computer, as an Undo does. */
         invokeAsOwner: (input: LocalDatasetInvocation) => invoke(input),
+        /** Whether people can use the dataset now. An archived one keeps its grants. */
+        active(datasetId: string): boolean {
+          assertCurrent();
+          return host.approvedArtifacts(owner, { workspaceId, datasetId }).active;
+        },
         /** The dataset's current data grants: each principal and the operations it may use. */
         dataGrants(datasetId: string): {
           workspaceId: string;
