@@ -36,4 +36,4 @@ export const PRESS_UP = {
  * Something a finger let go of, settling where it belongs. Pass the finger's `velocity` with it. Only what a finger
  * moved overshoots; menus, sheets and toasts take `SETTLE`. Reanimated skips it under Reduce Motion.
  */
-export const FLING = { duration: 260, dampingRatio: 0.78 } as const;
+export const FLING = { mass: 1, stiffness: 380, damping: 30 } as const;
