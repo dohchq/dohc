@@ -123,7 +123,7 @@ export function DocumentCollectionScreen() {
     instance,
   } = useLocalSearchParams<{ path?: string; workspace?: string; instance?: string }>();
   const { data } = useAccountStores();
-  // Opened from a canvas, it names the workspace showing then: after a switch, this folder may be another workspace's.
+  // The link names the workspace showing then: after a switch, this folder may be another workspace's.
   const elsewhere =
     (workspace !== undefined && workspace !== data?.workspaceId) ||
     (instance !== undefined && instance !== String(data?.instance));
