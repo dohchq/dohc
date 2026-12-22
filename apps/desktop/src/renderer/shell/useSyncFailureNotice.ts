@@ -77,7 +77,9 @@ export function forgetSyncFailureNoticesForTests(): void {
 }
 
 // A failed sync goes to the titlebar, a toast, and a Notices row at once,
-// except a busy server's, whose toast and row wait out BUSY_SERVER_NOTICE_MS.
+// except a busy server's, whose toast and row wait out BUSY_SERVER_NOTICE_MS,
+// and an unreachable server's, which has no toast: working offline is fine, and
+// sync catches up by itself.
 // One failure toasts once, however many passes fail before it ends; later passes
 // only update the row. A retry the person asked for that fails toasts again.
 // Recovery clears the row and any open toast. Try again runs a pass now.
@@ -214,7 +216,7 @@ export function useSyncFailureNotice(input: {
       shownFailures.set(workspaceId, shown);
     }
     if (shown.dismissed) return;
-    const toast = !shown.toasted;
+    const toast = !shown.toasted && current.cause !== "server-unreachable";
     if (toast) shown.toasted = true;
     file({ ...syncFailureNotice(current, limitWords), detail: current.detail, toast }, key);
   }, [

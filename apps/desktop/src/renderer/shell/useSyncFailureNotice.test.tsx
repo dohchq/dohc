@@ -92,6 +92,18 @@ describe("useSyncFailureNotice", () => {
     expect(view.retryCloudSync).toHaveBeenLastCalledWith("ws-a", "reconnect");
   });
 
+  it("lists an unreachable server without a toast, and toasts if a different failure follows", () => {
+    const view = renderNotice({ failure: unreachable(100, 1) });
+    expect(view.rows()).toHaveLength(1);
+    expect(view.toasts()).toEqual([]);
+
+    view.rerender({
+      workspaceId: "ws-a",
+      failure: { cause: "unknown", detail: "Error: disk full", sinceMs: 100, attempts: 2 },
+    });
+    expect(view.toasts()).toHaveLength(1);
+  });
+
   it("never claims the changes are saved", () => {
     expect(syncFailureNotice(unreachable(1, 1))).toEqual({
       message: "dohc could not reach the server. Check your connection.",
