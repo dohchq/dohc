@@ -5176,12 +5176,14 @@ fn validate_migration_order_uncached(migrations: &[Migration]) -> Result<(), Sto
 /// One that cannot yet keep a large file out of sync must not, so the change
 /// that lets a person store one gives this entry its released id. Every build
 /// before it then refuses the store and asks for an update.
-pub(crate) static OPTIONAL_MIGRATIONS: &[Migration] = &[Migration {
+static OPTIONAL_MIGRATIONS: &[Migration] = &[LARGE_FILES];
+
+const LARGE_FILES: Migration = Migration {
     ordinal: 1_000_000,
     id: LARGE_FILES_MIGRATION_ID,
     sql: include_str!("large_files.sql"),
     sets_user_version: None,
-}];
+};
 
 const LARGE_FILES_MIGRATION_ID: &str = "unreleased-large-files";
 
@@ -5215,25 +5217,18 @@ fn refuse_changed_optional(
 }
 
 /// Add the large-file tables and their ledger row, once.
-pub(crate) fn enable_large_files(
-    conn: &mut Connection,
-    ctx: &MigrationContext,
-    faults: &dyn FaultInjector,
-) -> Result<MigrationOutcome, StorageError> {
-    let completed_ledger = load_completed_ledger_checksums(conn)?;
-    refuse_changed_optional(&completed_ledger)?;
-    if completed_ledger.contains_key(LARGE_FILES_MIGRATION_ID) {
-        return Ok(MigrationOutcome::Applied { newly_applied: 0 });
+pub(crate) fn enable_large_files(conn: &mut Connection, now_ms: i64) -> Result<(), StorageError> {
+    if load_completed_ledger_checksums(conn)?.contains_key(LARGE_FILES_MIGRATION_ID) {
+        return Ok(());
     }
-    let migration = optional_migration(LARGE_FILES_MIGRATION_ID)
-        .expect("large files are an optional migration");
-    apply_transactional(
-        conn,
-        migration,
-        &migration_checksum(migration.sql),
-        ctx,
-        faults,
-    )
+    let ctx = MigrationContext {
+        // Opening the store checks its pages. Checking them again here would
+        // hold every other write until the whole file was read.
+        pages_checked_after_open: true,
+        ..MigrationContext::current(now_ms)
+    };
+    let checksum = migration_checksum(LARGE_FILES.sql);
+    apply_transactional(conn, &LARGE_FILES, &checksum, &ctx, &crate::NoFaults).map(drop)
 }
 
 /// The refusal for a store a newer build migrated, or `None`. The ledger must

@@ -694,12 +694,7 @@ impl EngineStore {
                 reason: "passive store cannot enable large files",
             });
         }
-        crate::migration::enable_large_files(
-            &mut self.conn,
-            &crate::migration::MigrationContext::current(now_ms),
-            &crate::NoFaults,
-        )
-        .map(drop)
+        crate::migration::enable_large_files(&mut self.conn, now_ms)
     }
 
     /// Install or remove a connection hook. rusqlite needs exclusive access to
