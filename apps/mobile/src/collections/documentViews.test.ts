@@ -16,6 +16,7 @@ import {
   sortViewRecords,
   viewReadsAll,
   pageAtEnd,
+  pageOffered,
 } from "./documentViews";
 
 const status: FieldDefinition = {
@@ -298,5 +299,13 @@ describe("the end of the records", () => {
     expect(
       pageAtEnd({ nextPath: next, reading: "changed", readsAll: false, scrolled: true }),
     ).toBeNull();
+  });
+
+  it("offers the next page below a sort, a filter, a board or a calendar, which may not scroll", () => {
+    expect(pageOffered({ nextPath: next, reading: null, readsAll: true })).toBe(next);
+    // A plain list reads on at its end by itself.
+    expect(pageOffered({ nextPath: next, reading: null, readsAll: false })).toBeNull();
+    expect(pageOffered({ nextPath: null, reading: null, readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "more", readsAll: true })).toBeNull();
   });
 });

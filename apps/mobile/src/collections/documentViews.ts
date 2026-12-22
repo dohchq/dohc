@@ -87,6 +87,23 @@ export function pageAtEnd(state: {
   return state.nextPath;
 }
 
+/** How many records the relay sends in a page (its PHONE_DOC_COLLECTION_PAGE). */
+export const RECORD_PAGE = 50;
+
+/**
+ * The page a sort, a filter, a board or a calendar offers to read below its records while more are unread. Records
+ * that fit the screen cannot be scrolled to their end, so this keeps the rest in reach. Null for a plain list, which
+ * reads on at its end by itself, when no page is left, or while a read is on its way.
+ */
+export function pageOffered(state: {
+  readonly nextPath: string | null;
+  readonly reading: string | null;
+  readonly readsAll: boolean;
+}): string | null {
+  if (!state.readsAll || state.reading !== null) return null;
+  return state.nextPath;
+}
+
 /** A sort the phone applies to the records it has read: by title when `field` is null. */
 export type RecordSort = { readonly field: string | null; readonly ascending: boolean };
 

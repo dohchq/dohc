@@ -60,6 +60,8 @@ import {
   recordsChanged,
   shownType,
   pageAtEnd,
+  pageOffered,
+  RECORD_PAGE,
   sampleNotice,
   SORT_SCAN_LIMIT,
   sortRecords,
@@ -609,6 +611,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       ) : null}
     </View>
   ) : null;
+  // Records that fit the screen can't be scrolled to their end, so a sort, filter, board or calendar offers the rest.
+  const offered = pageOffered({ nextPath, reading, readsAll });
   const listProps = {
     style: styles.flex,
     contentContainerStyle: { paddingBottom: insets.bottom + 16 },
@@ -629,7 +633,22 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           }
         />
       ),
-    ListFooterComponent: reading === "more" ? <HoldRow /> : undefined,
+    ListFooterComponent:
+      reading === "more" ? (
+        <HoldRow />
+      ) : offered ? (
+        <View style={styles.more}>
+          <CapAction
+            label={collectionWords.readMore(RECORD_PAGE)}
+            onPress={() => {
+              const page = pageOffered({ nextPath, reading: readingNow.current, readsAll });
+              if (!page) return;
+              scrolled.current = false;
+              void load("more", page);
+            }}
+          />
+        </View>
+      ) : undefined,
     onScrollBeginDrag: () => {
       scrolled.current = true;
     },
@@ -1281,4 +1300,5 @@ const styles = StyleSheet.create({
   sortCapText: { width: "100%", fontSize: 13, textAlign: "center" },
   sortCapBtn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 12 },
   sortCapAction: { fontSize: 14, fontWeight: "600" },
+  more: { alignItems: "center", paddingVertical: 8 },
 });
