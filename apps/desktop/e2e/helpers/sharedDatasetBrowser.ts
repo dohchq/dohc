@@ -1,4 +1,7 @@
-import https from "node:https";
+import http2 from "node:http2";
+import type https from "node:https";
+import type { Duplex } from "node:stream";
+import type { IncomingMessage } from "node:http";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -129,20 +132,20 @@ export async function startSharedDatasetBrowser(input: {
   let application = createApplication();
   // Set while the share service is away: its address answers nothing.
   let away = false;
-  const server = https.createServer(tls, async (request, response) => {
-    if (away) {
-      request.socket.destroy();
-      return;
-    }
+  // HTTP/2, as a self-hosted server's Caddy answers browsers. The live editor's socket still connects over HTTP/1.1.
+  const options = { ...tls, allowHTTP1: true };
+  const server = http2.createSecureServer(options, async (request, response) => {
     try {
+      const host = request.headers.host ?? request.headers[":authority"]!;
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       if (input.clientRttMs) await delay(input.clientRttMs / 2);
-      const headers = new Headers();
+      const headers = new Headers({ host });
       for (const [name, value] of Object.entries(request.headers))
-        if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
+        if (value !== undefined && !name.startsWith(":"))
+          headers.set(name, Array.isArray(value) ? value.join(",") : value);
       const result = await application.handle(
-        new Request(`https://${request.headers.host}${request.url}`, {
+        new Request(`https://${host}${request.url}`, {
           method: request.method,
           headers,
           ...(["GET", "HEAD"].includes(request.method!) ? {} : { body: Buffer.concat(chunks) }),
@@ -162,6 +165,16 @@ export async function startSharedDatasetBrowser(input: {
       response.end();
     }
   });
+  const connections = new Set<Duplex>();
+  server.on("secureConnection", (socket) => {
+    if (away) {
+      socket.destroy();
+      return;
+    }
+    connections.add(socket);
+    socket.once("close", () => connections.delete(socket));
+  });
+  const closeConnections = () => connections.forEach((socket) => socket.destroy());
   // The live editor's socket, built as share-web's main.ts builds it, with a self-hosted server's limits.
   const limits = selfHostLiveProfile().gateway;
   const createLinkGateway = () =>
@@ -178,7 +191,9 @@ export async function startSharedDatasetBrowser(input: {
       : undefined;
   let linkGateway = createLinkGateway();
   if (linkGateway)
-    server.on("upgrade", (request, socket, head) => {
+    server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      // The gateway closes its own sockets.
+      connections.delete(socket);
       if (!away && request.url?.startsWith("/api/live/link?") && linkGateway)
         void linkGateway.handleUpgrade(request, socket, head);
       else socket.destroy();
@@ -188,7 +203,7 @@ export async function startSharedDatasetBrowser(input: {
   if (!address || typeof address === "string") throw Error("No TLS listener.");
   const closeServer = async () => {
     linkGateway?.close();
-    server.closeAllConnections();
+    closeConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };
   try {
@@ -216,7 +231,7 @@ export async function startSharedDatasetBrowser(input: {
       async restartAfter(ms: number) {
         linkGateway?.close();
         away = true;
-        server.closeAllConnections();
+        closeConnections();
         await new Promise((resolve) => setTimeout(resolve, ms));
         application = createApplication();
         linkGateway = createLinkGateway();
