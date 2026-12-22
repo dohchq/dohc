@@ -339,7 +339,7 @@ describe("local Collection storage", () => {
       };
     };
     const { host } = await open({ persistentRuntime: { launch } });
-    const lists = [];
+    const lists: Awaited<ReturnType<typeof activate>>["revision"][] = [];
     for (let n = 1; n <= 12; n++) lists.push((await createList(host, n)).revision);
     const read = () =>
       Promise.all(
