@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, expect, it } from "vitest";
 import { Overlay, PortalOverlays } from "../Overlay";
 import { CanvasTopLayer, CanvasVisible } from "./CanvasTopLayer";
@@ -196,6 +197,67 @@ it("sends its popovers away while a box around the editor is inert, and back aft
     await waitFor(() => expect(screen.queryByTestId("picker")).toBeNull());
     act(() => setInert(false));
     await waitFor(() => expect(screen.getByTestId("picker")).toBeTruthy());
+  } finally {
+    delete proto.togglePopover;
+  }
+});
+
+it("follows each dialog, even when one opens and closes in the same turn", () => {
+  const proto = HTMLElement.prototype as { togglePopover?: (force?: boolean) => boolean };
+  proto.togglePopover = () => true;
+  let set: (dialogs: { outer?: boolean; inner?: boolean; added?: boolean }) => void = () => {};
+  const Editor = (props: { name: string }) => (
+    <CanvasTopLayer>
+      <div data-testid={props.name} />
+    </CanvasTopLayer>
+  );
+  function Canvas() {
+    const [dialogs, setDialogs] = useState<Parameters<typeof set>[0]>({});
+    set = setDialogs;
+    return (
+      <PortalOverlays.Provider value>
+        <Editor name="page" />
+        {dialogs.added ? <Editor name="added" /> : null}
+        {dialogs.outer ? (
+          <Overlay>
+            <Editor name="outer" />
+            {dialogs.inner ? (
+              <Overlay>
+                <Editor name="inner" />
+              </Overlay>
+            ) : null}
+          </Overlay>
+        ) : null}
+      </PortalOverlays.Provider>
+    );
+  }
+  const showing = () =>
+    ["page", "added", "outer", "inner"].filter((name) => screen.queryByTestId(name));
+  try {
+    render(<Canvas />);
+    expect(showing()).toEqual(["page"]);
+    act(() => set({ outer: true }));
+    expect(showing()).toEqual(["outer"]);
+    act(() => set({ outer: true, inner: true }));
+    expect(showing()).toEqual(["inner"]);
+    act(() => set({ outer: true }));
+    expect(showing()).toEqual(["outer"]);
+    act(() => set({}));
+    expect(showing()).toEqual(["page"]);
+
+    act(() => {
+      flushSync(() => set({ outer: true }));
+      flushSync(() => set({}));
+    });
+    expect(showing()).toEqual(["page"]);
+    act(() => {
+      flushSync(() => set({ outer: true }));
+      flushSync(() => set({ added: true }));
+      flushSync(() => set({ added: true, outer: true }));
+    });
+    expect(showing()).toEqual(["outer"]);
+    act(() => set({ added: true }));
+    expect(showing()).toEqual(["page", "added"]);
   } finally {
     delete proto.togglePopover;
   }
