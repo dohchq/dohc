@@ -437,6 +437,7 @@ fn open_engine_db_configured(
 ) -> Result<OpenedEngineDb, StorageError> {
     // Step 1: "is this file empty?" is our question, not the VFS's.
     reject_undersized_database(path)?;
+    let (work_again, cancelled_again) = (work.clone(), cancelled.clone());
 
     let mut conn = crate::open_store(
         path,
@@ -509,27 +510,39 @@ fn open_engine_db_configured(
     }
     ctx.pages_checked_after_open = pages_unchecked;
     let no_faults = NoFaults;
-    // Migrations must not originate operations or queue work for passive stores.
-    // Fresh passive stores migrate as owner before the role switch below. They
-    // contain no versions; migrations must not seed versions or local work there.
-    let newly_applied = match run_migrations(
-        &mut conn,
-        BASELINE_MIGRATIONS,
-        &ctx,
-        &no_faults as &dyn FaultInjector,
-    )? {
-        MigrationOutcome::Applied { newly_applied } => newly_applied,
-        MigrationOutcome::Crashed => return Err(StorageError::MigrationFailed { source: None }),
+    let newly_applied = if disposition == Disposition::Fresh {
+        if !crate::new_store::create(&mut conn, &ctx, passive, &no_faults)? {
+            // Another opener made this store since step 3. Its role and pages
+            // are checked as any existing store's are.
+            drop(checkpoints);
+            drop(conn);
+            return open_engine_db_configured(
+                path,
+                now_ms,
+                root_token,
+                work_again,
+                background_checkpoints,
+                passive,
+                cancelled_again,
+                pages_later,
+            );
+        }
+        0
+    } else {
+        match run_migrations(
+            &mut conn,
+            BASELINE_MIGRATIONS,
+            &ctx,
+            &no_faults as &dyn FaultInjector,
+        )? {
+            MigrationOutcome::Applied { newly_applied } => newly_applied,
+            MigrationOutcome::Crashed => {
+                return Err(StorageError::MigrationFailed { source: None });
+            }
+        }
     };
 
     if passive {
-        if disposition == Disposition::Fresh {
-            conn.execute(
-                "UPDATE engine_ownership SET store_role='passive' WHERE rowid_guard=1",
-                [],
-            )
-            .map_err(StorageError::persist)?;
-        }
         crate::store::install_passive_guards(&conn)?;
     }
 
@@ -781,7 +794,7 @@ fn probe_integrity_ok(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
+pub(crate) fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",

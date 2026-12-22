@@ -44,6 +44,7 @@ pub mod faults;
 mod flush;
 pub mod held_outside_changes;
 mod large_file;
+mod new_store;
 pub mod limits;
 pub mod links;
 pub mod materialize;
