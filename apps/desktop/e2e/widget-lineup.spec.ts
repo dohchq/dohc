@@ -111,16 +111,28 @@ test("widget lineup", async () => {
     const plan = await placeCanvasFile(page, "Plan.md");
     await expect(plan.getByTestId("markdown-editor")).toContainText("Doors open at nine");
     await shoot(page, "08-note");
+    await plan.getByRole("button", { name: "Widget settings", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Export", exact: true })).toBeVisible();
+    await shoot(page, "08-note-menu");
+    await page.getByRole("menuitem", { name: "Export", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "PDF…", exact: true })).toBeVisible();
+    await shoot(page, "08-note-export");
+    await page.keyboard.press("Escape");
 
     await blankCanvas(page);
     const prices = await placeCanvasFile(page, "Prices.csv");
     await expect(prices.getByTestId("csv-cell").first()).toBeVisible();
     await shoot(page, "09-file");
+    await prices.getByRole("button", { name: "Widget settings", exact: true }).click();
+    await expect(page.getByRole("menuitemradio", { name: "CSV text", exact: true })).toBeVisible();
+    await shoot(page, "09-file-menu");
+    await page.keyboard.press("Escape");
 
     await blankCanvas(page);
     const app = await placeCanvasApp(page, "Counter");
     await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
     await expect(app.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
+    await expect(app.locator("webview")).toHaveCSS("opacity", "1");
     await shoot(page, "10-app");
 
     await blankCanvas(page);
