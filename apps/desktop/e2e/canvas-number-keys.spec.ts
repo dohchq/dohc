@@ -69,16 +69,17 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
               if (await frame.executeJavaScript("!!document.querySelector('input')"))
                 return frame.executeJavaScript(code, true);
       }, script);
-    // Playwright's keyboard never reaches a webview, so its keys go in through Electron.
-    const pressInGuest = (guest: number, key: string, modifiers: ("control" | "meta")[] = []) =>
+    // Playwright's keyboard skips webviews and Electron's own key events, so keys pressed
+    // in a web page, app or visual go in through Electron.
+    const pressIn = (contents: number, key: string, modifiers: ("control" | "meta")[] = []) =>
       app.evaluate(
         ({ webContents }, { id, key, modifiers }) => {
-          const guest = webContents.fromId(id)!;
-          guest.sendInputEvent({ type: "keyDown", keyCode: key, modifiers });
-          if (!modifiers.length) guest.sendInputEvent({ type: "char", keyCode: key });
-          guest.sendInputEvent({ type: "keyUp", keyCode: key, modifiers });
+          const target = webContents.fromId(id)!;
+          target.sendInputEvent({ type: "keyDown", keyCode: key, modifiers });
+          if (!modifiers.length) target.sendInputEvent({ type: "char", keyCode: key });
+          target.sendInputEvent({ type: "keyUp", keyCode: key, modifiers });
         },
-        { id: guest, key, modifiers },
+        { id: contents, key, modifiers },
       );
     const contentsId = (view: Locator) =>
       view.evaluate((element) =>
@@ -134,9 +135,9 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await web.click();
     await inGuest("document.querySelector('input').focus()");
     const webId = await contentsId(web);
-    await pressInGuest(webId, "w");
+    await pressIn(webId, "w");
     await expect.poll(() => inGuest(VALUE)).toBe("w");
-    await pressInGuest(webId, "3", PRIMARY_INPUT);
+    await pressIn(webId, "3", PRIMARY_INPUT);
     await opened(3);
     expect(await inGuest(VALUE)).toBe("w");
 
@@ -146,7 +147,10 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await inVisual("document.querySelector('input').focus()");
     await page.keyboard.type("ink");
     await expect.poll(() => inVisual(VALUE)).toBe("ink");
-    await go(page, 1);
+    const windowId = await app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.id,
+    );
+    await pressIn(windowId, "1", PRIMARY_INPUT);
     await opened(1);
     expect(await inVisual(VALUE)).toBe("ink");
     expect(await editor.textContent()).toBe(written);
@@ -209,9 +213,9 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await view.focus();
     await inForm("document.querySelector('input').focus()");
     const viewId = await contentsId(view);
-    await pressInGuest(viewId, "r");
+    await pressIn(viewId, "r");
     await expect.poll(() => inForm(VALUE)).toBe("r");
-    await pressInGuest(viewId, "1", PRIMARY_INPUT);
+    await pressIn(viewId, "1", PRIMARY_INPUT);
     await opened(1);
     expect(await inForm(VALUE)).toBe("r");
     await go(page, 4);
