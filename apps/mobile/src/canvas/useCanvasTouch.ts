@@ -262,8 +262,11 @@ export function useCanvasTouch({
     const settle = (at: SharedValue<number>, end: number, finger: number) => {
       "worklet";
       const speed = Math.max(-RELEASE_SPEED, Math.min(RELEASE_SPEED, finger)) / zoom.value;
-      // A spring drops a speed that does not head for its end, so start a hair short of it.
-      if (speed && (end - at.value) * speed <= 0) at.value = end - Math.sign(speed) * 0.01;
+      // A spring drops a speed that does not head for its end, and rounding can put the end behind the card. Start a
+      // hair short of it then. Further off, the card is still closing a gap and springs from where it shows.
+      const off = end - at.value;
+      if (Math.abs(off) <= 0.5 && off * speed <= 0 && speed)
+        at.value = end - Math.sign(speed) * 0.01;
       at.value = withSpring(end, { ...FLING, velocity: speed }, done);
     };
     atX.value += gapX.value;
