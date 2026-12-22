@@ -2948,18 +2948,20 @@ describe("CLI socket server", () => {
     const app = "A".repeat(43);
     const datasetId = "0a1b2c3d-0000-4000-8000-000000000001";
     const tableId = "0a1b2c3d-0000-4000-8000-000000000002";
-    const [name, due, tags, secret, key, supplier, suppliers, supplierId] = [
-      3, 4, 5, 6, 7, 8, 9, 0,
-    ].map((n) => `0a1b2c3d-0000-4000-8000-00000000000${n}`) as [
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
+    const [name, due, tags, secret, key, supplier, suppliers, supplierId, maker, makerId, hidden] =
+      [..."34567890abc"].map((n) => `0a1b2c3d-0000-4000-8000-00000000000${n}`) as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
     const bounds = (x: number) => ({ x, y: 0, width: 400, height: 300 });
     const cardId = (n: number) => `6f1d1f43-9a4e-4d3c-9f8e-00000000000${n}`;
     const list = {
@@ -3041,13 +3043,27 @@ describe("CLI socket server", () => {
                   field(supplier, "relation", {
                     relation: { datasetId, tableId: suppliers, fieldId: supplierId, many: false },
                   }),
+                  field(maker, "relation", {
+                    relation: { datasetId, tableId: suppliers, fieldId: makerId, many: false },
+                  }),
+                  // Its related list is not shared with this person.
+                  field(hidden, "relation"),
                   field(key, "text", { generated: "record-id" }),
                 ],
               },
-              { tableId: suppliers, name: "Suppliers", fields: [field(supplierId, "number")] },
+              {
+                tableId: suppliers,
+                name: "Suppliers",
+                fields: [field(supplierId, "number"), field(makerId, "text")],
+              },
             ],
             operations: [
-              { tableId, kind: "read", readOnly: true, fieldIds: [name, due, tags, supplier, key] },
+              {
+                tableId,
+                kind: "read",
+                readOnly: true,
+                fieldIds: [name, due, tags, supplier, maker, hidden, key],
+              },
             ],
           },
         }) as unknown as DatasetResult;
@@ -3191,6 +3207,8 @@ describe("CLI socket server", () => {
         { kind: "table" as const, filters: [{ fieldId: due, value: "2026-02-30" }] },
         { kind: "table" as const, filters: [{ fieldId: due, value: "2026-12-23T00:00:00Z" }] },
         { kind: "table" as const, filters: [{ fieldId: supplier, value: "7" }] },
+        { kind: "table" as const, filters: [{ fieldId: supplier, value: "" }] },
+        { kind: "table" as const, filters: [{ fieldId: hidden, value: "7" }] },
       ]) {
         await expect(
           invokeAny("canvasUpdate", { ...owner(), widgetId: list.id, revision, view }),
@@ -3214,6 +3232,25 @@ describe("CLI socket server", () => {
         /Only a list widget has a view/,
       );
       expect(writes).toBe(0);
+    });
+
+    it("takes the related-record filters the list's read takes", async () => {
+      for (const filter of [
+        { fieldId: supplier, value: 7 },
+        { fieldId: maker, value: "" },
+        { fieldId: hidden, value: null },
+      ]) {
+        const view = { kind: "table" as const, filters: [filter] };
+        await expect(
+          invokeAny("canvasUpdate", {
+            ...owner(),
+            widgetId: list.id,
+            revision: await revisionOf(list.id),
+            view,
+          }),
+          JSON.stringify(view),
+        ).resolves.toMatchObject({ view });
+      }
     });
 
     it("places a second view of one list where asked, once", async () => {
@@ -3264,7 +3301,11 @@ describe("CLI socket server", () => {
       const { view: _view, ...plain } = list;
       const board = { ...list, id: cardId(7), view: { kind: "board" as const, field: name } };
       await writeFile(target, JSON.stringify({ ...layout, cards: [plain, board] }));
-      const { reference, view, bounds: at } = await invokeAny("canvasRemove", {
+      const {
+        reference,
+        view,
+        bounds: at,
+      } = await invokeAny("canvasRemove", {
         ...owner(),
         widgetId: list.id,
         revision: await revisionOf(list.id),
@@ -3302,9 +3343,9 @@ describe("CLI socket server", () => {
           widgetId: running.id,
           revision: await revisionOf(running.id),
         });
-      await expect(remove()).rejects.toThrow(/Close the app/);
+      await expect(remove()).rejects.toThrow(/may still be open/);
       serverOptions.appOpen = () => true;
-      await expect(remove()).rejects.toThrow(/Close the app/);
+      await expect(remove()).rejects.toThrow(/may still be open/);
       expect(writes).toBe(0);
       // It opens after the first check.
       let open = false;
@@ -3315,7 +3356,7 @@ describe("CLI socket server", () => {
       between = async () => {
         open = true;
       };
-      await expect(remove()).rejects.toThrow(/Close the app/);
+      await expect(remove()).rejects.toThrow(/may still be open/);
       expect(await saved()).toEqual(layout);
       open = false;
       await expect(remove()).resolves.toMatchObject({ reference: app });

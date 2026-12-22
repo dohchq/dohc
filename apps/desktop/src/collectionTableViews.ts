@@ -8,7 +8,7 @@ import {
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { COLLECTION_ICON_MAX_LENGTH } from "@dohc/workspace-contracts/collection";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
-import { inputProblem } from "./renderer/transactionalCollectionModel";
+import { inputProblem, type TransactionalField } from "./renderer/transactionalCollectionModel";
 
 const id = z.string().uuid();
 export const CollectionTableViews = z
@@ -42,16 +42,23 @@ export function parseTableViews(
   return value;
 }
 
+/** The key a relation points at. The description leaves out one this person can't see. */
+export function relationTarget(field: TransactionalField, dataset: DatasetDescription) {
+  return dataset.tables
+    .find((table) => table.tableId === field.relation?.tableId)
+    ?.fields.find((other) => other.fieldId === field.relation?.fieldId);
+}
+
 // Whether a list's read takes this filter value (`valid` in datasetOperations.ts). One it refuses
 // would leave the whole list unable to load. Null finds records with no value.
 function filterFits(
-  field: DatasetDescription["tables"][number]["fields"][number],
+  field: TransactionalField,
   value: AppBackendJson,
   dataset: DatasetDescription,
 ): boolean {
   if (inputProblem(field, value)) return false;
   if (value === null) return true;
-  if (value === "") return field.type === "text";
+  if (value === "" && field.type !== "relation") return field.type === "text";
   switch (field.type) {
     case "checkbox":
       return typeof value === "boolean";
@@ -66,12 +73,12 @@ function filterFits(
         new Set(value).size === value.length
       );
     case "relation": {
-      // The description leaves out a target this person can't see.
-      const target = dataset.tables
-        .find((table) => table.tableId === field.relation?.tableId)
-        ?.fields.find((other) => other.fieldId === field.relation?.fieldId);
+      if (field.relation?.many && !Array.isArray(value)) return false;
+      const target = relationTarget(field, dataset);
       const keys = Array.isArray(value) ? value : [value];
-      return !target || keys.every((key) => (typeof key === "number") === (target.type === "number"));
+      return (
+        !target || keys.every((key) => (typeof key === "number") === (target.type === "number"))
+      );
     }
     case "vector":
       return false;

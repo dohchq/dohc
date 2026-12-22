@@ -18,7 +18,7 @@ import {
 } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, removeCard, savedView, tableView, widgetSize } from "../canvasPlacement";
-import { validateTableView } from "../collectionTableViews";
+import { relationTarget, validateTableView } from "../collectionTableViews";
 import { isGeneratedRecordIdField, tableRead } from "../renderer/transactionalCollectionModel";
 import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
 import {
@@ -492,6 +492,14 @@ async function listView(
     throw new CliCommandError(
       "A calendar view needs a date field. Pass a readable date field ID as field.",
     );
+  // Without the related list's key type, a key the list's read refuses would look fine.
+  const unknown = fields.find(
+    (field) =>
+      field.type === "relation" &&
+      !relationTarget(field, dataset) &&
+      view.filters?.some((filter) => filter.fieldId === field.fieldId && filter.value !== null),
+  );
+  if (unknown) throw new CliCommandError(`Choose a valid filter for ${unknown.name}.`);
   const shown = tableView("", view);
   try {
     validateTableView(shown, dataset, source.tableId);
@@ -561,7 +569,7 @@ export async function removeWidget(
         options.appOpen?.(context.workspaceId, id) !== false
       )
         throw new CliCommandError(
-          "An open app can't be removed. Close the app on the canvas and try again.",
+          "The app may still be open, so the widget wasn't removed. On the canvas, open the widget's … menu and choose Remove from canvas.",
         );
     };
     check();
