@@ -1723,7 +1723,7 @@ fn apply(conn: &rusqlite::Connection, version: &str, path: &str, state: State) -
 /// 2. Retired when the file is deleted (`allow_ydoc_origin`).
 /// 3. Retired when the file stops being trackable (no `allow_ydoc_origin`).
 /// 4. Retired when the file is gone and last held the head's bytes.
-/// 5. Taken over by capture on first sight of different bytes.
+/// 5. Taken over by capture on first sight of bytes History holds nowhere.
 ///
 /// `n/a` marks a writer that leaves no job numbered with the head's moment
 /// order to put in that state. Switch jobs are numbered by time.
@@ -1740,13 +1740,13 @@ capture-binary  own-conflict   YYYYY
 capture-binary  own-cancelled  YYYYY
 capture-binary  newer-complete YYYYY
 capture-binary  newer-pending  YYYYY
-authored        as-written     YY.Y.
+authored        as-written     YY.YY
 authored        own-pending    .....
 authored        own-conflict   ...Y.
 authored        own-cancelled  ...Y.
 authored        newer-complete ...Y.
 authored        newer-pending  .....
-authored-binary as-written     YY.Y.
+authored-binary as-written     YY.YY
 authored-binary own-pending    .....
 authored-binary own-conflict   ...Y.
 authored-binary own-cancelled  ...Y.
@@ -1758,43 +1758,43 @@ local-file      own-conflict   n/a
 local-file      own-cancelled  n/a
 local-file      newer-complete ...Y.
 local-file      newer-pending  .....
-ydoc            as-written     YY.Y.
+ydoc            as-written     YY.YY
 ydoc            own-pending    .Y.Y.
 ydoc            own-conflict   YY.Y.
 ydoc            own-cancelled  YY.Y.
 ydoc            newer-complete YY.Y.
 ydoc            newer-pending  YY.Y.
-merge           as-written     YY.Y.
+merge           as-written     YY.YY
 merge           own-pending    .....
 merge           own-conflict   ...Y.
 merge           own-cancelled  ...Y.
 merge           newer-complete ...Y.
 merge           newer-pending  .....
-resolve         as-written     YY.Y.
+resolve         as-written     YY.YY
 resolve         own-pending    .....
 resolve         own-conflict   ...Y.
 resolve         own-cancelled  ...Y.
 resolve         newer-complete ...Y.
 resolve         newer-pending  .....
-rollback        as-written     YY.Y.
+rollback        as-written     YY.YY
 rollback        own-pending    .....
 rollback        own-conflict   ...Y.
 rollback        own-cancelled  ...Y.
 rollback        newer-complete ...Y.
 rollback        newer-pending  .....
-rename          as-written     YY.Y.
+rename          as-written     YY.YY
 rename          own-pending    .....
 rename          own-conflict   ...Y.
 rename          own-cancelled  ...Y.
 rename          newer-complete ...Y.
 rename          newer-pending  .....
-duplicate       as-written     YY.Y.
+duplicate       as-written     YY.YY
 duplicate       own-pending    .....
 duplicate       own-conflict   ...Y.
 duplicate       own-cancelled  ...Y.
 duplicate       newer-complete ...Y.
 duplicate       newer-pending  .....
-sync            as-written     YY.Y.
+sync            as-written     YY.YY
 sync            own-pending    .....
 sync            own-conflict   ...Y.
 sync            own-cancelled  ...Y.
@@ -1918,4 +1918,40 @@ async fn answers(fixture: Fixture, version: &str, cells: &[(Writer, State, Strin
         ));
     }
     table
+}
+
+/// Capture can read a file, then commit after dohc has written a newer version
+/// there. History already holds the bytes it read, so they are not an edit and
+/// do not go back over the newer version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_first_look_at_older_bytes_leaves_the_newer_version() {
+    let fixture = Fixture::new().await;
+    let first = write("main", "late.md", "first", "first", "api");
+    assert_eq!(fixture.publish(first, create()).await, Outcome::Applied);
+    let second = write("main", "late.md", "second", "second", "api");
+    let outcome = fixture.publish(second, WriteConditions::default()).await;
+    assert_eq!(outcome, Outcome::Applied);
+    fixture.supervisor.close(&fixture.db).unwrap();
+
+    let mut store = EngineStore::open(&fixture.db, 2).unwrap();
+    let mut first_look = |text: &str| {
+        probe(&mut store, |tx| {
+            let input = CaptureIngest {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: "late.md".into(),
+                text: text.into(),
+                metadata_origin: "capture".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 50,
+                request_id: None,
+                claim_foreign_head: false,
+            };
+            dohc_engine_domain::capture_ingest_in_tx(tx, &input).map(|_| 'Y')
+        })
+    };
+    assert_eq!(first_look("first"), '.', "older bytes");
+    assert_eq!(first_look("an edit"), 'Y', "an edit");
 }
