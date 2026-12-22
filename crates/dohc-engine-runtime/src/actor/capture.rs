@@ -790,6 +790,7 @@ impl ActorHandle {
         search_policy: Arc<SearchPolicySnapshot>,
         leases: LeaseRegistry,
         faults: Arc<dyn FaultInjector>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
     ) -> Result<WriteResult, RuntimeError> {
         let token: CancellationToken = CancellationToken::new();
         let mut reader_deadline = None;
@@ -810,10 +811,15 @@ impl ActorHandle {
                 root_dir.clone(),
                 folds,
             );
-            let (input, leases, faults, token) =
-                (input.clone(), leases.clone(), faults.clone(), token.clone());
+            let (input, leases, faults, self_writes, token) = (
+                input.clone(),
+                leases.clone(),
+                faults.clone(),
+                self_writes.clone(),
+                token.clone(),
+            );
             let result = self.run_blocking(move |store, cache| {
-                with_local_file_mutation_cache_evict(
+                let result = with_local_file_mutation_cache_evict(
                     cache,
                     || {
                         capture_ingest_on_store(
@@ -832,7 +838,11 @@ impl ActorHandle {
                             &result.snapshot.object_id,
                         ))
                     },
-                )
+                );
+                if result.is_ok() {
+                    self_writes.forget(&input.workspace_id, &input.path);
+                }
+                result
             });
             if !reader::is_stale(&result) {
                 return result;
@@ -860,6 +870,7 @@ impl ActorHandle {
             faults,
             root_dir,
             root_guard,
+            Arc::new(()),
             &mut CaptureBatchReads::default(),
         )
     }
@@ -878,6 +889,7 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         root_dir: PathBuf,
         root_guard: Arc<dyn WorkspaceRootGuard>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
         reads: &mut CaptureBatchReads,
     ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
         let mut inputs = inputs.into();
@@ -913,7 +925,16 @@ impl ActorHandle {
                 }
                 _ => Arc::default(),
             };
-            let (batch_inputs, search_policy, leases, faults, token, root_dir, root_guard) = (
+            let (
+                batch_inputs,
+                search_policy,
+                leases,
+                faults,
+                token,
+                root_dir,
+                root_guard,
+                self_writes,
+            ) = (
                 inputs.clone(),
                 search_policy.clone(),
                 leases.clone(),
@@ -921,9 +942,10 @@ impl ActorHandle {
                 token.clone(),
                 root_dir.clone(),
                 root_guard.clone(),
+                self_writes.clone(),
             );
             result = self.run_blocking(move |store, cache| {
-                with_local_file_batch_cache_evict(
+                let results = with_local_file_batch_cache_evict(
                     cache,
                     || {
                         capture_ingest_batch_with_reader_on_store(
@@ -944,7 +966,13 @@ impl ActorHandle {
                             &result.snapshot.object_id,
                         )
                     },
-                )
+                );
+                for (input, result) in batch_inputs.iter().zip(results.iter().flatten()) {
+                    if result.is_ok() {
+                        self_writes.forget(&input.workspace_id, &input.path);
+                    }
+                }
+                results
             });
             if result.is_err() && completed.iter().any(Option::is_some) {
                 let error = Arc::new(result.unwrap_err());
@@ -991,10 +1019,11 @@ impl ActorHandle {
         input: Arc<CaptureIngestBinary>,
         leases: LeaseRegistry,
         faults: Arc<dyn FaultInjector>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
     ) -> Result<CaptureIngestBinaryResult, RuntimeError> {
         let token: CancellationToken = CancellationToken::new();
         self.run_blocking(move |store, cache| {
-            with_local_file_mutation_cache_evict(
+            let result = with_local_file_mutation_cache_evict(
                 cache,
                 || capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token),
                 |result| {
@@ -1002,7 +1031,11 @@ impl ActorHandle {
                         DocKey::new(&input.workspace_id, &input.version_id, &result.object_id)
                     })
                 },
-            )
+            );
+            if result.is_ok() {
+                self_writes.forget(&input.workspace_id, &input.path);
+            }
+            result
         })
     }
 

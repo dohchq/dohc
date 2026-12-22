@@ -42,6 +42,12 @@ pub trait SelfWriteRecorder: Send + Sync {
     /// whose materialization conflicted (the file was never replaced, so the
     /// entry must not survive to suppress a genuine capture).
     fn retract(&self, workspace_id: &str, path: &str, sha256: &str);
+    /// Forget every identity recorded for `path`: capture's bytes for it are
+    /// in History, so dohc's own bytes showing up there from now on are a
+    /// change to record. They come back through an undo, or from a write that
+    /// finished after capture read the file. The actor calls this between the
+    /// commit and its next command, so a later write keeps its identity.
+    fn forget(&self, workspace_id: &str, path: &str);
 }
 
 /// The recorder for callers with no capture layer to suppress: every write is
@@ -49,6 +55,7 @@ pub trait SelfWriteRecorder: Send + Sync {
 impl SelfWriteRecorder for () {
     fn record(&self, _workspace_id: &str, _path: &str, _sha256: &str) {}
     fn retract(&self, _workspace_id: &str, _path: &str, _sha256: &str) {}
+    fn forget(&self, _workspace_id: &str, _path: &str) {}
 }
 
 impl ActorHandle {

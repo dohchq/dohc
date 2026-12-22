@@ -251,6 +251,10 @@ impl dohc_engine_runtime::SelfWriteRecorder for SelfWriteSuppression {
         SelfWriteSuppression::record(self, workspace_id, path, sha256);
     }
 
+    fn forget(&self, workspace_id: &str, path: &str) {
+        self.clear_path(workspace_id, path);
+    }
+
     fn retract(&self, workspace_id: &str, path: &str, sha256: &str) {
         // Remove one matching identity (the failed settle's own) — every
         // other pending settle's entry must survive a stale retract.
@@ -786,14 +790,6 @@ impl StoreCaptureSink {
             .ok_or(ESCAPES_ROOT)
     }
 
-    /// Capture's bytes for `path` are in History, so dohc's own bytes showing up
-    /// there from now on are a change to record: an undo, or a write that
-    /// finished after capture read the file. Call this after the commit, so it
-    /// covers a write that finished just before it.
-    fn recorded(&self, path: &str) {
-        self.self_writes.clear_path(&self.workspace_id, path);
-    }
-
     // The blocking actor calls below carry no timeout. The capture driver runs
     // this sink on its own thread and cancels between operations, not inside
     // one.
@@ -826,11 +822,11 @@ impl StoreCaptureSink {
                 Arc::clone(&self.search_policy),
                 self.leases.clone(),
                 Arc::new(NoFaults),
+                Arc::new(self.self_writes.clone()),
             )
         });
         match result {
             Ok(result) => {
-                self.recorded(path);
                 if result.pending_placement {
                     self.pending_placement_paths
                         .borrow_mut()
@@ -900,11 +896,11 @@ impl StoreCaptureSink {
                 Arc::clone(&input),
                 self.leases.clone(),
                 Arc::new(NoFaults),
+                Arc::new(self.self_writes.clone()),
             )
         });
         match result {
             Ok(result) => {
-                self.recorded(path);
                 if result.pending_placement {
                     self.pending_placement_paths
                         .borrow_mut()
@@ -1679,6 +1675,7 @@ impl StoreCaptureSink {
                 Arc::new(NoFaults),
                 self.shadow_root.clone(),
                 Arc::clone(&root_guard),
+                Arc::new(self.self_writes.clone()),
                 &mut reads,
             )
         });
@@ -1690,7 +1687,6 @@ impl StoreCaptureSink {
                 for (result, (path, size, sha256)) in results.into_iter().zip(identities) {
                     outcomes.push(match result {
                         Ok(result) => {
-                            self.recorded(&path);
                             if result.pending_placement {
                                 self.pending_placement_paths.borrow_mut().push(
                                     CapturePlacementPath {
