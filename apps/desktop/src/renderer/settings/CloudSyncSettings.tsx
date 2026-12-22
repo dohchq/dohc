@@ -1,4 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState, type FocusEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+} from "react";
 import { Plug, TriangleAlert } from "lucide-react";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { isConnectedAgentId, shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
@@ -57,6 +65,7 @@ export const SYNC_ON_NEEDS_SERVER = "Connect your server to turn sync on.";
 // The shell's own read of this workspace's server connection, so opening
 // Settings reads nothing new.
 export type CloudSettings = {
+  homeName?: string;
   // Null while the shell reads it, or after the read failed.
   status: CloudStatusResult | null;
   unreadable: boolean;
@@ -115,10 +124,15 @@ export function CloudSyncSettings(props: {
   agents?: DesktopUserSettings["agents"];
 }) {
   const { status } = props.cloud;
+  const home = props.cloud.homeName ? `“${props.cloud.homeName}”` : "this home";
   const [changed, setChanged] = useState<WorkspaceSync | null>(null);
   const [syncBusy, setSyncBusy] = useState<"enable" | "stop" | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [passphrasePurpose, setPassphrasePurpose] = useState<PassphrasePurpose | null>(null);
+  const [prompt, setPrompt] = useState<{
+    purpose: PassphrasePurpose;
+    loginAttempt?: number;
+  } | null>(null);
+  const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
   // Bumped on a workspace switch and when the page closes, so an answer that
@@ -130,28 +144,30 @@ export function CloudSyncSettings(props: {
   // Read between polls: a sign-in finished elsewhere ends Drive's wait.
   const connected = useRef(status?.connected === true);
   connected.current = status?.connected === true;
-  // Protect and Unlock turn sync on, which needs an account, so signing out
-  // also drops an enable still waiting: its answer must not reopen the form.
+  // Retire a previous account's form and retries before painting a new account.
   // Counted apart from requests, so stops and enables still supersede each other.
-  const signedOut = status?.connected === false;
+  const account = useRef(status?.sessionKey);
   const signOuts = useRef(0);
 
   useEffect(() => {
     setSyncBusy(null);
     setSyncError(null);
-    setPassphrasePurpose(null);
+    setPrompt(null);
     setPassphrase("");
     setDrive({ kind: "idle" });
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
-  useEffect(() => {
-    if (!signedOut) return;
+  useLayoutEffect(() => {
+    if (!status?.settled) return;
+    const previous = account.current;
+    account.current = status.sessionKey;
+    if (status.connected && (!previous || status.sessionKey === previous)) return;
     signOuts.current += 1;
     setSyncBusy((busy) => (busy === "enable" ? null : busy));
     setSyncError(null);
-    setPassphrasePurpose(null);
+    setPrompt(null);
     setPassphrase("");
-  }, [signedOut]);
+  }, [status?.settled, status?.connected, status?.sessionKey]);
 
   const sync: WorkspaceSync = changed ?? {
     workspaceSynced: status?.workspaceSynced ?? false,
@@ -218,6 +234,7 @@ export function CloudSyncSettings(props: {
       await bridge().cloudEnableSync({
         workspaceId: props.workspaceId,
         ...(purpose ? { passphrase } : {}),
+        ...(status?.sessionKey ? { expectedSessionKey: status.sessionKey } : {}),
         ...(options?.loginAttempt !== undefined ? { loginAttempt: options.loginAttempt } : {}),
       });
       if (here()) {
@@ -227,7 +244,7 @@ export function CloudSyncSettings(props: {
           workspaceSecretState:
             purpose === "unlock" ? "protected-key-present" : sync.workspaceSecretState,
         });
-        setPassphrasePurpose(null);
+        setPrompt(null);
         setPassphrase("");
       }
       cloud.onChanged();
@@ -238,13 +255,13 @@ export function CloudSyncSettings(props: {
         message.includes(words),
       );
       if (here() && reason) {
-        setPassphrasePurpose(purpose ?? "unlock");
+        setPrompt({ purpose: purpose ?? "unlock", ...options });
         setSyncError(reason);
         return;
       }
       if (here() && /passphrase/i.test(message)) {
         const nextPurpose = /unlock/i.test(message) ? "unlock" : "protect";
-        setPassphrasePurpose(nextPurpose);
+        setPrompt({ purpose: nextPurpose, ...options });
         // When enabling sync triggered the prompt before the user saw a field,
         // open the form cleanly instead of showing a premature validation error.
         setSyncError(
@@ -358,7 +375,7 @@ export function CloudSyncSettings(props: {
           workspaceSecretState: secretState,
           ...(result.syncPause ? { syncPause: result.syncPause } : {}),
         });
-        setPassphrasePurpose(null);
+        setPrompt(null);
         setPassphrase("");
       }
       cloud.onChanged();
@@ -378,7 +395,7 @@ export function CloudSyncSettings(props: {
     }
   }
 
-  if (!status) {
+  if (!status?.settled) {
     if (!props.cloud.unreadable) {
       return (
         <PendingState label="Checking your server connection…" testId="settings-cloud-checking" />
@@ -446,6 +463,10 @@ export function CloudSyncSettings(props: {
           </span>
         ) : drive.kind === "failed" ? (
           <DriveConnectionHelp />
+        ) : !props.sharedView && !status.workspaceSynced ? (
+          <>
+            Turning on Drive signs you in and uploads {home}. You choose what to share separately.
+          </>
         ) : undefined
       }
     >
@@ -566,7 +587,9 @@ export function CloudSyncSettings(props: {
                 ) : (
                   SYNC_OFF_KEEPS
                 )
-              ) : undefined
+              ) : (
+                <>Sync uploads {home} to your server. You choose what to share separately.</>
+              )
             }
           >
             {held ? (
@@ -652,11 +675,11 @@ export function CloudSyncSettings(props: {
               busy={syncBusy !== null}
               onStart={(next) => {
                 setSyncError(null);
-                setPassphrasePurpose(next);
+                setPrompt({ purpose: next });
               }}
               onCancel={() => {
                 requests.next();
-                setPassphrasePurpose(null);
+                setPrompt(null);
                 setPassphrase("");
                 setSyncError(null);
               }}
@@ -664,7 +687,7 @@ export function CloudSyncSettings(props: {
               onSubmit={() => {
                 // Try again asked for the passphrase; the form goes once it unlocks.
                 if (held) actionHeldFocus.current = true;
-                void enableSync();
+                void enableSync({ loginAttempt: prompt?.loginAttempt });
               }}
             />
           ) : null}

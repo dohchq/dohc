@@ -359,15 +359,19 @@ export function registerCloudIpcHandlers<
           const credentials = await loadAndCacheCurrentCredentials();
           operation.assertCurrent();
           if (!credentials) throw new Error("Sign in to your server first.");
-          const assertExpectedLoginAttempt = async () => {
+          const account = chatShareSessionKey(credentials);
+          const assertExpectedSession = async () => {
             if (
-              input.loginAttempt !== undefined &&
-              (await cloudLogin().completedAttempt()) !== input.loginAttempt
+              (input.loginAttempt !== undefined &&
+                (await cloudLogin().completedAttempt()) !== input.loginAttempt) ||
+              (input.expectedSessionKey !== undefined && input.expectedSessionKey !== account) ||
+              dependencies.sessionChanging() ||
+              chatShareSessionKey(currentCredentials()) !== account
             ) {
               throw new Error("Sync setup stopped because another sign-in replaced this session.");
             }
           };
-          await assertExpectedLoginAttempt();
+          await assertExpectedSession();
           operation.assertCurrent();
           if (!credentials.relayUrl) {
             throw new Error("Sync requires a relay URL.");
@@ -392,7 +396,7 @@ export function registerCloudIpcHandlers<
           if (!keyOnlyUpdate) {
             await dependencies.assertCanStartSync(workspace, operation.signal);
             operation.assertCurrent();
-            await assertExpectedLoginAttempt();
+            await assertExpectedSession();
             operation.assertCurrent();
             await daemonRelay.claim();
             operation.assertCurrent();
@@ -407,6 +411,8 @@ export function registerCloudIpcHandlers<
           );
           operation.assertCurrent();
           const hasLocalKey = Buffer.isBuffer(dataKey);
+          await assertExpectedSession();
+          operation.assertCurrent();
           await enrollWorkspaceKeyEnvelope({
             workspaceId: workspace.workspaceId,
             dataKey,
@@ -419,7 +425,10 @@ export function registerCloudIpcHandlers<
           operation.assertCurrent();
           if (!keyOnlyUpdate) {
             // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
+            await assertExpectedSession();
+            operation.assertCurrent();
             await sendCollectionsUp(workspace, credentials);
+            await assertExpectedSession();
             operation.assertCurrent();
             await setWorkspaceRemote(workspace.workspaceId, {
               serverUrl: credentials.serverUrl,

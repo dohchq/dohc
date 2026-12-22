@@ -282,6 +282,11 @@ function invitedRow(
 
 const bridgeMock = {
   publishOwnerApp: vi.fn(),
+  cloudStatus: vi.fn(),
+  cloudLoginStart: vi.fn(),
+  cloudEnableSync: vi.fn(),
+  getUpdateState: vi.fn(),
+  onUpdateState: vi.fn(),
   automationShareImpact: vi.fn(),
   createRelayShare: vi.fn(),
   createRelayShareLink: vi.fn(),
@@ -529,6 +534,60 @@ describe("RelayShareDialog", () => {
       access: "edit",
     });
     expect(bridgeMock.automationShareImpact).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers device sign-in in the same canvas and leaves upload and grants to separate actions", async () => {
+    bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
+    bridgeMock.getUpdateState.mockResolvedValue({ status: "idle" });
+    bridgeMock.onUpdateState.mockReturnValue(() => undefined);
+    bridgeMock.cloudLoginStart.mockResolvedValue({
+      userCode: "ABCD",
+      attempt: 3,
+      verificationUri: "https://drive.dohc.computer/device",
+    });
+    const target: RelayShareTarget = {
+      kind: "paths",
+      paths: ["canvas-11111111-2222-4333-8444-555555555555"],
+      label: "Print fair",
+      canvas: { id: "11111111-2222-4333-8444-555555555555" },
+    };
+    const start = vi.fn();
+    const close = vi.fn();
+    const context = accessContextFor({
+      ...SYNCED,
+      workspaceSynced: false,
+      workspaceSyncConnected: false,
+    });
+    const sheet = (connected: boolean) => (
+      <RelayShareDialog
+        workspaceId="physical-ws-1"
+        target={target}
+        onClose={close}
+        onStartSetup={start}
+        onConnected={vi.fn()}
+        accessContext={
+          connected
+            ? context
+            : accessContextFor({
+                connected: false,
+                workspaceSynced: false,
+                workspaceSyncConnected: false,
+              })
+        }
+      />
+    );
+    const user = userEvent.setup();
+    const view = render(sheet(false));
+    await user.click(await screen.findByTestId("cloud-drive-connect"));
+    expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
+    expect(screen.getByRole("heading", { name: "Share Print fair" })).toBeTruthy();
+    view.rerender(sheet(true));
+    expect(screen.getByTestId("share-setup").textContent).toContain("whole home");
+    await user.click(screen.getByRole("button", { name: "Set up sync" }));
+    expect(start).toHaveBeenCalledOnce();
+    expect(context.openSyncSettings).not.toHaveBeenCalled();
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
   });
 
   it("says what a canvas link shares, and only for a canvas", async () => {

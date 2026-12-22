@@ -403,6 +403,74 @@ describe("Turn on dohc Drive", () => {
     return view;
   }
 
+  it("keeps the approved sign-in through the protected-file step", async () => {
+    vi.useFakeTimers();
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(
+      new Error("Passphrase required to protect synced secrets."),
+    );
+    const settings = cloud(SIGNED_OUT);
+    const { rerender } = await startDrive(settings);
+    bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "complete" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    rerender(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={{
+          ...settings,
+          status: {
+            ...SIGNED_IN,
+            sessionKey: "approved",
+            serverUrl: "https://drive.dohc.computer",
+          },
+        }}
+      />,
+    );
+    fireEvent.change(screen.getByTestId("cloud-sync-passphrase"), {
+      target: { value: "fixture passphrase" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    });
+    expect(bridgeMock.cloudEnableSync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceId: "ws-1",
+        loginAttempt: 7,
+        passphrase: "fixture passphrase",
+      }),
+    );
+  });
+
+  it("clears the passphrase and invalidates its retry when the signed-in account changes", async () => {
+    const onError = vi.fn();
+    const settings = cloud({ ...SIGNED_IN, sessionKey: "owner" }, { onError });
+    bridgeMock.cloudEnableSync
+      .mockRejectedValueOnce(new Error("Passphrase required to protect synced secrets."))
+      .mockRejectedValueOnce(new Error("Relay unavailable."));
+    const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    fireEvent.click(syncSwitch());
+    fireEvent.change(await screen.findByTestId("cloud-sync-passphrase"), {
+      target: { value: "fixture passphrase" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("cloud-sync-passphrase-submit"));
+    });
+    expect(onError).toHaveBeenCalledOnce();
+    rerender(
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={{
+          ...settings,
+          status: { ...SIGNED_IN, sessionKey: "other", email: "other@dohc.test" },
+        }}
+      />,
+    );
+    expect(screen.queryByTestId("cloud-sync-passphrase")).toBeNull();
+    expect(onError.mock.calls[0]![0].retry()).toBe(false);
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps waiting for the browser, with its controls, when sync is paused meanwhile", async () => {
     vi.useFakeTimers();
     await startDrive(cloud(SIGNED_OUT_SYNCED));

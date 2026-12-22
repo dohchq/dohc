@@ -573,6 +573,22 @@ describe("registered cloud handlers", () => {
     expect(h.setRemote).not.toHaveBeenCalled();
   });
 
+  it("rechecks the account after waiting for the home to be ready for sync", async () => {
+    const h = await harness();
+    h.assertCanStartSync.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, userId: "other" });
+    });
+    await expect(
+      h.invoke(CHANNELS.cloudEnableSync, {
+        workspaceId: "existing",
+        expectedSessionKey: chatShareSessionKey(credentials),
+      }),
+    ).rejects.toThrow("another sign-in replaced this session");
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.sendUp).not.toHaveBeenCalled();
+    expect(h.setRemote).not.toHaveBeenCalled();
+  });
+
   it("rejects credentials retired during enrollment's load before claiming a relay workspace", async () => {
     const h = await harness();
     const started = deferred();
@@ -1009,6 +1025,18 @@ it("refuses enrollment when another sign-in replaced the initiating login attemp
   h.login.completedAttempt.mockResolvedValue(2);
   await expect(
     h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", loginAttempt: 1 }),
+  ).rejects.toThrow("another sign-in replaced this session");
+  expect(h.claim).not.toHaveBeenCalled();
+  expect(h.setRemote).not.toHaveBeenCalled();
+});
+
+it("refuses to sync the home under a different account than the one shown", async () => {
+  const h = await harness();
+  await expect(
+    h.invoke(CHANNELS.cloudEnableSync, {
+      workspaceId: "existing",
+      expectedSessionKey: chatShareSessionKey({ ...credentials, userId: "other" }),
+    }),
   ).rejects.toThrow("another sign-in replaced this session");
   expect(h.claim).not.toHaveBeenCalled();
   expect(h.setRemote).not.toHaveBeenCalled();
