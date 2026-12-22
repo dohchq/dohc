@@ -4154,21 +4154,23 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.syncSnapshot(lease.state.activity),
     ),
-  retryFailingCloudSyncs: (): void => {
+  reconnectCloudSyncs: (which: "all" | "failing"): void => {
     for (const workspaceId of workspaceAuthorities.workspaceIds()) {
       // Started inside the promise, so a workspace closing under the loop
       // fails its own retry and not the others.
       void Promise.resolve()
         .then(() => {
-          const failing = withWorkspaceActivityState(
-            workspaceId,
-            (lease, workspace) =>
-              workspaceActivity.getStatus(workspace, lease.state.activity).syncFailure,
-          );
-          return failing ? activity.retryCloudSync(workspaceId, "reconnect") : undefined;
+          const wanted =
+            which === "all" ||
+            withWorkspaceActivityState(
+              workspaceId,
+              (lease, workspace) =>
+                workspaceActivity.getStatus(workspace, lease.state.activity).syncFailure,
+            );
+          return wanted ? activity.retryCloudSync(workspaceId, "reconnect") : undefined;
         })
         .catch((error: unknown) => {
-          console.error(`[desktop] sync retry after wake failed for ${workspaceId}:`, error);
+          console.error(`[desktop] sync retry on reconnecting failed for ${workspaceId}:`, error);
         });
     }
   },
@@ -8425,7 +8427,7 @@ const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessi
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   sharesChanged: notifySharesChanged,
-  serverAnswered: () => activity.retryFailingCloudSyncs(),
+  serverAnswered: () => activity.reconnectCloudSyncs("failing"),
 });
 // Workspace apps and Member apps, for the window and for agents through the CLI and MCP.
 const memberApps = createMemberAppsActions<
@@ -8444,7 +8446,7 @@ const memberApps = createMemberAppsActions<
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
-  serverAnswered: () => activity.retryFailingCloudSyncs(),
+  serverAnswered: () => activity.reconnectCloudSyncs("failing"),
   personalFolder: (workspace) => personalMemberApps?.folder(workspace) ?? null,
   preparePersonalApp: (operation, appRoot) => {
     if (!personalMemberApps) throw new Error("Personal apps are not ready. Try again.");
@@ -10174,8 +10176,9 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           if (process.platform === "darwin")
             rememberChromeTheme(nativeTheme.shouldUseDarkColors ? "dark" : "light");
         });
-        // A backoff can outlast a sleep. On wake, try each failing sync now.
-        powerMonitor.on("resume", () => activity.retryFailingCloudSyncs());
+        // A backoff or a dead connection can outlast a sleep. On wake, every
+        // sync checks its server now.
+        powerMonitor.on("resume", () => activity.reconnectCloudSyncs("all"));
         powerMonitor.on("resume", finalizeOpenWorkSummaries);
         powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
         for (const workspace of listWorkspaces()) {
