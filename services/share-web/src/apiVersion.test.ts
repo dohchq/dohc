@@ -71,6 +71,7 @@ const routes = [
   ["POST", "/api/named/collection-attachment/upload"],
   ["POST", "/api/named/collection-attachment/read"],
   ["POST", "/api/named/apps"],
+  ["POST", "/api/named/canvases"],
   ["GET", mcpPath],
   ["POST", mcpPath],
   ["DELETE", mcpPath],

@@ -14,6 +14,7 @@ import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
 import { createNamedAppsClient, NAMED_APPS_API } from "./namedApps";
+import { createNamedCanvasesClient, NAMED_CANVASES_API } from "./namedCanvases";
 import {
   createNamedCollectionAttachmentsClient,
   NAMED_COLLECTION_ATTACHMENT_READ_API,
@@ -1622,6 +1623,15 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
+  const namedCanvases = namedBrowserSessionLimits
+    ? createNamedCanvasesClient({
+        relayUrl,
+        publicOrigin: accountAuth!.publicOrigin,
+        exchangeKey: relayExchangeKey!,
+        limits: namedBrowserSessionLimits,
+        fetchRelay,
+      })
+    : undefined;
   const memberLive = namedBrowserSessionLimits
     ? createMemberLiveClient({
         relayUrl,
@@ -2985,6 +2995,13 @@ export function createShareWebApplication({
       mark(pathname);
       if (!namedApps) return refused();
       const result = await namedApps(request);
+      return response(result.body, { status: result.status, headers: result.headers });
+    }
+
+    if (pathname === NAMED_CANVASES_API) {
+      mark(pathname);
+      if (!namedCanvases) return refused();
+      const result = await namedCanvases(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
