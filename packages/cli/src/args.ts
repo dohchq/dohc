@@ -1,4 +1,9 @@
-import { CanvasFolder, CanvasReadInput } from "@dohc/workspace-contracts/canvas";
+import {
+  CanvasFolder,
+  CanvasReadInput,
+  CanvasRemoveInput,
+  CanvasUpdateInput,
+} from "@dohc/workspace-contracts/canvas";
 import {
   ShareCanvasInput,
   ShareLevel,
@@ -129,7 +134,10 @@ type CollectionVerb =
   | "collectionSetFields";
 
 type CliCommandBody =
-  | { verb: "canvasPlace"; reference: string; canvas?: string }
+  | ({ verb: "canvasPlace"; reference: string } & Pick<
+      z.output<typeof CanvasUpdateInput>,
+      "canvas" | "view" | "bounds"
+    >)
   | { verb: "link"; target: CliLinkTarget }
   | { [Verb in DeclaredVerb]: { verb: Verb } & DeclaredRequestInput<Verb> }[DeclaredVerb]
   | { verb: "stopSync"; agent?: string }
@@ -377,11 +385,11 @@ function jsonOperand(text: string, name: string): unknown {
   }
 }
 
-function drawingInput<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
+function checkedInput<Schema extends z.ZodType>(schema: Schema, value: unknown): z.output<Schema> {
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    fail(`${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid drawing input"}`);
+    fail(`${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid input"}`);
   }
   return parsed.data;
 }
@@ -2926,6 +2934,17 @@ function withDeclaredVerbs(
   return joined;
 }
 
+function widgetChange(input: VerbInput) {
+  const json = (flag: string) => {
+    const text = lastValue(input, flag);
+    return text === undefined ? undefined : jsonOperand(text, flag);
+  };
+  return checkedInput(CanvasUpdateInput.pick({ view: true, bounds: true }), {
+    view: json("--view"),
+    bounds: json("--bounds"),
+  });
+}
+
 /** Every command and verb the CLI dispatches. Help reads this table too. */
 const SHARE_WHO =
   "You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.";
@@ -2937,7 +2956,7 @@ const SHARE_CANVAS_ISSUES: Record<string, string> = {
 
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
   canvas: {
-    summary: "List, inspect, and add widgets to canvases in this home.",
+    summary: "List and inspect canvases, and set up widgets in this home.",
     notes: [
       "A private Room run targets its own canvas. External and owner agents can pass --canvas <folder> or omit it when this home has one canvas.",
     ],
@@ -2948,6 +2967,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         summary: "Place a Markdown page, app or list without granting access.",
         operands: "<reference>",
         flags: [
+          { name: "--view", value: "json", text: "Show a list in this view." },
+          { name: "--bounds", value: "json", text: "Place it at { x, y, width, height }." },
           {
             name: "--canvas",
             value: "folder",
@@ -2956,6 +2977,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         ],
         notes: [
           "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.",
+          "A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.",
         ],
         parse: (input) => {
           const [reference, ...extra] = input.operands;
@@ -2966,11 +2988,38 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           if (rawCanvas !== undefined) {
             const parsedCanvas = CanvasFolder.safeParse(rawCanvas);
             if (!parsedCanvas.success) return fail("Give a canvas folder name (canvas-<uuid>).");
-            return { verb: "canvasPlace", reference: parsed.data, canvas: parsedCanvas.data };
+            return {
+              verb: "canvasPlace",
+              reference: parsed.data,
+              canvas: parsedCanvas.data,
+              ...widgetChange(input),
+            };
           }
-          return { verb: "canvasPlace", reference: parsed.data };
+          return { verb: "canvasPlace", reference: parsed.data, ...widgetChange(input) };
         },
       },
+      update: declaredWrite("canvasUpdate", (input) => {
+        const [widgetId, ...extra] = input.operands;
+        noExtraArgs(extra, "canvas update");
+        const { view, bounds } = widgetChange(input);
+        if (!view && !bounds) fail("canvas update requires --view, --bounds or both");
+        return checkedInput(CanvasUpdateInput, {
+          canvas: lastValue(input, "--canvas"),
+          widgetId,
+          revision: lastValue(input, "--revision"),
+          view,
+          bounds,
+        });
+      }),
+      remove: declaredWrite("canvasRemove", (input) => {
+        const [widgetId, ...extra] = input.operands;
+        noExtraArgs(extra, "canvas remove");
+        return checkedInput(CanvasRemoveInput, {
+          canvas: lastValue(input, "--canvas"),
+          widgetId,
+          revision: lastValue(input, "--revision"),
+        });
+      }),
     },
   },
   browser: {
@@ -2990,7 +3039,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         const [path, elements, ...extra] = input.operands;
         if (!path) fail("drawing create requires a path");
         noExtraArgs(extra, "drawing create");
-        return drawingInput(DrawingCreateInput, {
+        return checkedInput(DrawingCreateInput, {
           path,
           ...(elements === undefined ? {} : { elements: jsonOperand(elements, "elements-json") }),
           requestId: lastValue(input, "--request-id"),
@@ -3007,7 +3056,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           fail(
             "edit-json cannot hold path or requestId: give the path before it and use --request-id",
           );
-        return drawingInput(DrawingEditInput, {
+        return checkedInput(DrawingEditInput, {
           ...parsed,
           path,
           requestId: lastValue(input, "--request-id"),

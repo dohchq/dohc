@@ -220,6 +220,8 @@ interface DesktopCliServerDependencies<State> {
   ): Promise<CliResultByVerb["canvasRead"]>;
   // Canvas web pages a Room's agent may use (cli/browser.ts).
   browser?(): CliBrowser | undefined;
+  // Whether a canvas widget's app is open; undefined before the windows can say.
+  appOpen?(workspaceId: string, widgetId: string): boolean | undefined;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
@@ -1863,6 +1865,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       relistRoom: (workspaceId) => activity.relistRoom(workspaceId),
       waitRoom: (workspaceId) => activity.waitRoom(workspaceId),
       ...(dependencies.browser ? { browser: dependencies.browser } : {}),
+      ...(dependencies.appOpen ? { appOpen: dependencies.appOpen } : {}),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),
       connectedAgent: async (workspaceId, agentId) => {

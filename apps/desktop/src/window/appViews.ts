@@ -1464,6 +1464,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   return {
     appView,
     closeOwner,
+    /** Whether any window has the app of this canvas widget running or starting. */
+    placementOpen: (workspaceId: string, placementId: string) =>
+      [...issuedByOwner.values()].some((entries) =>
+        [...entries.values()].some(
+          (entry) => entry.workspaceId === workspaceId && entry.canvasPlacementId === placementId,
+        ),
+      ),
     /** Rebuilds each live-reloading app whose source changed. No paths: anything may have changed. */
     filesChanged(workspaceId: string, paths: readonly string[] | null) {
       for (const entries of issuedByOwner.values())

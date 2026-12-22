@@ -35,7 +35,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | Category | Tools |
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_update_widget`](#dohc_update_widget), [`dohc_remove_widget`](#dohc_remove_widget) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
@@ -416,14 +416,16 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas. External agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for the Markdown file or the app or list folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
+Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For a list, view sets a table, board or calendar: a calendar needs a date field and a board needs a field to group by, in field. With view, the same list can have one widget per kind and field. Pass bounds in canvas coordinates to set place and size. Repeating a placement returns the existing widget as is, with its bounds and revision. Placement grants no access. Put the returned link in your reply.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `reference`: `string`. Required.
 - `canvas`: `string`
+- `view`: `{ kind: "table" | "board" | "calendar", search?: string, filters?: ({ fieldId: UUID, value: string | number | boolean | null | (string | number | boolean | null)[] })[], sort?: { fieldId: UUID, direction: "asc" | "desc" } | null, field?: UUID }`
+- `bounds`: `{ x: number, y: number, width: number, height: number }`
 
-Returns `{ title, widgetId, status, link }`.
+Returns `{ title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
 
 ### `dohc_browser_open`
 
@@ -575,11 +577,37 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views, revisions or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.
 
 - `canvas`: `string`
 
-Returns `{ title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
+Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
+
+### `dohc_update_widget`
+
+Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `canvas`: `string`
+- `widgetId`: `UUID`. Required.
+- `revision`: `string`. Required.
+- `view`: `{ kind: "table" | "board" | "calendar", search?: string, filters?: ({ fieldId: UUID, value: string | number | boolean | null | (string | number | boolean | null)[] })[], sort?: { fieldId: UUID, direction: "asc" | "desc" } | null, field?: UUID }`
+- `bounds`: `{ x: number, y: number, width: number, height: number }`
+
+Returns `{ title, widgetId, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height }, revision }`.
+
+### `dohc_remove_widget`
+
+Remove a page, app or list widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, view and bounds dohc_place_widget needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `canvas`: `string`
+- `widgetId`: `UUID`. Required.
+- `revision`: `string`. Required.
+
+Returns `{ title, widgetId, reference, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height } }`.
 
 ---
 
@@ -1474,7 +1502,7 @@ On Windows, dohc starts a chat agent with `NoDefaultCurrentDirectoryInExePath=1`
 
 ### `dohc canvas`
 
-List, inspect, and add widgets to canvases in this home.
+List and inspect canvases, and set up widgets in this home.
 
 A private Room run targets its own canvas. External and owner agents can pass --canvas <folder> or omit it when this home has one canvas.
 
@@ -1486,11 +1514,45 @@ dohc canvas place <reference> [options]
 
 Place a Markdown page, app or list without granting access.
 
-Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.
+Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
 
+- `--view <json>`: Show a list in this view.
+- `--bounds <json>`: Place it at { x, y, width, height }.
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
+With `--json`, prints `{ schemaVersion, title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
+
+#### `dohc canvas update`
+
+```sh
+dohc canvas update <widget-id> [options]
+```
+
+Change a widget's view or bounds.
+
+Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+- `--revision <revision>`: The revision canvas show gave for this widget.
+- `--view <json>`: Show a list in this view.
+- `--bounds <json>`: Move and size it to { x, y, width, height }.
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
+
+With `--json`, prints `{ schemaVersion, title, widgetId, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height }, revision }`.
+
+#### `dohc canvas remove`
+
+```sh
+dohc canvas remove <widget-id> [options]
+```
+
+Remove a widget and keep its page, app or list.
+
+Keeps the source and everyone's access. Refuses to remove an open app. Prints the reference, view and bounds canvas place needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+- `--revision <revision>`: The revision canvas show gave for this widget.
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
+
+With `--json`, prints `{ schemaVersion, title, widgetId, reference, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height } }`.
 
 #### `dohc canvas list`
 
@@ -1512,7 +1574,7 @@ Show a canvas, its Sketch and widget placements.
 
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
+With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
 
 ### `dohc browser`
 

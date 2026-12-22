@@ -590,6 +590,10 @@ const LISTED_CAPABILITIES = {
       mcp: { owner: ["dohc_place_widget"] },
     },
   ),
+  "canvas.widget.update": capability(
+    "Change a widget's view or bounds on a canvas in the owning home.",
+  ),
+  "canvas.widget.remove": capability("Remove a widget from a canvas in the owning home."),
   "browser.open": capability("Open a web page on the current private Room's canvas.", {
     mcp: { owner: ["dohc_browser_open"] },
   }),

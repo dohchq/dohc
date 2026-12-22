@@ -1,16 +1,34 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { datasetColumnFields } from "@dohc/security-contract/dataset";
+import { WorkCard } from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
-import { isWorkCard, type Layout, marker, print, widgetSource } from "../canvasLayout";
+import {
+  type Bounds,
+  type CanvasView,
+  isBrowserCard,
+  isWorkCard,
+  type Layout,
+  marker,
+  print,
+  type Source,
+  widgetSource,
+} from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
-import { placeCards, widgetSize } from "../canvasPlacement";
+import { placeCards, removeCard, savedView, tableView, widgetSize } from "../canvasPlacement";
+import { relationTarget, validateTableView } from "../collectionTableViews";
+import { isGeneratedRecordIdField, tableRead } from "../renderer/transactionalCollectionModel";
 import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
 import {
   canvasFileTooLargeWords,
   MAX_CANVAS_FILE_BYTES,
 } from "../workspaces/workspaceEngineCaptureLimits";
+import {
+  WORKSPACE_TEXT_EDITOR_MAX_BYTES,
+  workspaceTextLimitReason,
+} from "../workspaces/workspaceTextLimits";
 import {
   awaitingTitle,
   listCanvasLayouts,
@@ -75,7 +93,7 @@ export function keepCanvasLayout(path: string) {
     (name === folder || name === marker(folder.slice("canvas-".length)))
   )
     throw new Error(
-      "Use canvas place to add a Markdown page, app or list. Leave the canvas folder and layout file in place.",
+      "Leave the canvas folder and layout file in place. Use canvas place, update or remove for a page, app or list.",
     );
 }
 
@@ -107,6 +125,9 @@ export function advanceCreatedList(
     receipts.created.set(revision.datasetId, revision.revisionSha256);
 }
 
+// `check` runs again as the layout is written.
+type Visited<T> = { result: T; layout?: Layout; check?: () => void };
+
 export async function withRoomLayout<T>(
   context: CliWorkspaceContext,
   options: CliServerOptions,
@@ -115,7 +136,7 @@ export async function withRoomLayout<T>(
     folder: string,
     check: () => void,
     build: RoomBuild,
-  ) => Promise<{ result: T; layout?: Layout }>,
+  ) => Promise<Visited<T>>,
 ): Promise<T> {
   const { workspaceId, rootPath, run, store } = context;
   const current = () => options.agentRunSlot(workspaceId);
@@ -173,13 +194,15 @@ export async function withRoomLayout<T>(
     const next = await visit(layout, room.folder, check, { ...receipts, check });
     if (!next.layout) return next.result;
     if (!context.writeFiles)
-      throw new CliCommandError("Open the owning home and try placing the widget again.");
+      throw new CliCommandError(
+        "Can't save canvas changes here. Open the owning home and try again.",
+      );
     const saved = await context.writeFiles(
       [
         {
           path,
           expectedSha256: hash,
-          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+          contentBase64: layoutBase64(next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -188,6 +211,7 @@ export async function withRoomLayout<T>(
         expectedVersionId: "main",
         check(target) {
           check();
+          next.check?.();
           if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
         },
       },
@@ -203,7 +227,7 @@ export async function withRoomLayout<T>(
     if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
   }
   throw new CliCommandError(
-    "The canvas is still changing. Retry placement when the other edit finishes.",
+    "The canvas is still changing. Try again when the other edit finishes.",
   );
 }
 
@@ -241,15 +265,19 @@ export async function nameRoomCanvas(
   }));
 }
 
+// The window opens a layout only up to this size, so an agent never saves a larger one.
+function layoutBase64(layout: Layout): string {
+  const bytes = Buffer.from(print(layout));
+  if (bytes.length > WORKSPACE_TEXT_EDITOR_MAX_BYTES)
+    throw new CliCommandError(workspaceTextLimitReason(bytes.length));
+  return bytes.toString("base64");
+}
+
 async function withOwnedCanvasLayout<T>(
   context: CliWorkspaceContext,
   options: CliServerOptions,
   requestedCanvas: string | undefined,
-  visit: (
-    layout: Layout,
-    folder: string,
-    check: () => void,
-  ) => Promise<{ result: T; layout?: Layout }>,
+  visit: (layout: Layout, folder: string, check: () => void) => Promise<Visited<T>>,
 ): Promise<T> {
   const { workspaceId, rootPath, run } = context;
   const access = assertCanvasAccess(context, options);
@@ -299,13 +327,15 @@ async function withOwnedCanvasLayout<T>(
     const next = await visit(layout, folder, check);
     if (!next.layout) return next.result;
     if (!context.writeFiles)
-      throw new CliCommandError("Open the owning home and try placing the widget again.");
+      throw new CliCommandError(
+        "Can't save canvas changes here. Open the owning home and try again.",
+      );
     const saved = await context.writeFiles(
       [
         {
           path,
           expectedSha256: hash,
-          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+          contentBase64: layoutBase64(next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -314,6 +344,7 @@ async function withOwnedCanvasLayout<T>(
         expectedVersionId: "main",
         check(target) {
           check();
+          next.check?.();
           if (target !== path) throw new Error("The layout path changed. Reopen the canvas.");
         },
       },
@@ -329,7 +360,7 @@ async function withOwnedCanvasLayout<T>(
     if (saved.currentSha256 === undefined) throw new CliCommandError(saved.reason);
   }
   throw new CliCommandError(
-    "The canvas is still changing. Retry placement when the other edit finishes.",
+    "The canvas is still changing. Try again when the other edit finishes.",
   );
 }
 
@@ -393,6 +424,171 @@ export async function listCanvases(
   return { canvases };
 }
 
+// Parsed first, so a card just written and the same card read back agree.
+const widgetRevision = (card: WorkCard) =>
+  createHash("sha256")
+    .update(JSON.stringify(WorkCard.parse(card)))
+    .digest("hex");
+
+async function canvasSource(context: CliWorkspaceContext, reference: string) {
+  const link = await context.canvasLink?.(reference);
+  return link?.reference === reference && link.open ? widgetSource(link.open) : undefined;
+}
+
+async function describeList(
+  context: CliWorkspaceContext,
+  source: Extract<Source, { kind: "table" }>,
+) {
+  const described = await context.dataset?.(
+    {
+      action: "describe",
+      workspaceId: context.workspaceId,
+      datasetPath: source.path,
+      expectedDatasetId: source.datasetId,
+    },
+    null,
+  );
+  if (
+    described?.kind !== "description" ||
+    described.dataset.archived ||
+    !described.dataset.operations.some(
+      (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
+    )
+  )
+    throw new CliCommandError(
+      "This list is unavailable. Choose a current table with a read operation.",
+    );
+  return described.dataset;
+}
+
+// The window offers only readable fields other than the record's own id, a date
+// field for a calendar, and what validateTableView accepts.
+async function listView(
+  context: CliWorkspaceContext,
+  source: Source | undefined,
+  view: CanvasView,
+): Promise<CanvasView> {
+  if (source?.kind !== "table")
+    throw new CliCommandError("Only a list widget has a view. Omit view for a page or app.");
+  const dataset = await describeList(context, source);
+  const table = dataset.tables.find((table) => table.tableId === source.tableId);
+  const read = tableRead(dataset.operations, source.tableId);
+  const fields = (table ? datasetColumnFields(table) : []).filter(
+    (field) => read?.fieldIds.includes(field.fieldId) && !isGeneratedRecordIdField(field),
+  );
+  const used = [view.field, view.sort?.fieldId, ...(view.filters ?? []).map((f) => f.fieldId)];
+  if (used.some((id) => id !== undefined && !fields.some((field) => field.fieldId === id)))
+    throw new CliCommandError(
+      "This view names a field this list can't show. Describe the list and use readable field IDs.",
+    );
+  if (view.kind === "table" && view.field !== undefined)
+    throw new CliCommandError(
+      "A table view doesn't use field. Omit field, or choose board or calendar.",
+    );
+  if (
+    view.kind === "calendar" &&
+    !fields.some((field) => field.fieldId === view.field && field.type === "date")
+  )
+    throw new CliCommandError(
+      "A calendar view needs a date field. Pass a readable date field ID as field.",
+    );
+  // Without the related list's key type, a key the list's read refuses would look fine.
+  const unknown = fields.find(
+    (field) =>
+      field.type === "relation" &&
+      !relationTarget(field, dataset) &&
+      view.filters?.some((filter) => filter.fieldId === field.fieldId && filter.value !== null),
+  );
+  if (unknown) throw new CliCommandError(`Choose a valid filter for ${unknown.name}.`);
+  const shown = tableView("", view);
+  try {
+    validateTableView(shown, dataset, source.tableId);
+  } catch (error) {
+    throw new CliCommandError(error instanceof Error ? error.message : String(error));
+  }
+  return savedView(shown);
+}
+
+function savedWidget(layout: Layout, { widgetId, revision }: ExistingWidget): WorkCard {
+  const card = layout.cards.find((card) => card.id === widgetId);
+  if (card && (!isWorkCard(card) || card.reference === "room"))
+    throw new CliCommandError(
+      "Only a page, app or list widget can be changed or removed. Choose another widget ID.",
+    );
+  if (!card || widgetRevision(card) !== revision)
+    throw new CliCommandError("This widget wasn't found or has changed. Read the canvas again.");
+  return card;
+}
+
+type ExistingWidget = { canvas?: string; widgetId: string; revision: string };
+
+export async function updateWidget(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  target: ExistingWidget & { view?: CanvasView; bounds?: Bounds },
+): Promise<CliResultByVerb["canvasUpdate"]> {
+  if (!target.view && !target.bounds)
+    throw new CliCommandError("Nothing to change. Pass view, bounds or both.");
+  return withOwnedCanvasLayout(context, options, target.canvas, async (layout, _folder, check) => {
+    const card = savedWidget(layout, target);
+    const view = target.view
+      ? await listView(context, await canvasSource(context, card.reference), target.view)
+      : card.view;
+    check();
+    const bounds = target.bounds ?? card.bounds;
+    const next: WorkCard = { ...card, bounds, ...(view ? { view } : {}) };
+    const revision = widgetRevision(next);
+    const result = {
+      title: layout.title,
+      widgetId: card.id,
+      ...(view ? { view } : {}),
+      bounds,
+      revision,
+    };
+    if (revision === target.revision) return { result };
+    return {
+      result,
+      layout: { ...layout, cards: layout.cards.map((c) => (c.id === card.id ? next : c)) },
+    };
+  });
+}
+
+export async function removeWidget(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  target: ExistingWidget,
+): Promise<CliResultByVerb["canvasRemove"]> {
+  return withOwnedCanvasLayout(context, options, target.canvas, async (layout, _folder, check) => {
+    const { id, reference, view, bounds } = savedWidget(layout, target);
+    const kind = (await canvasSource(context, reference))?.kind;
+    // A source that no longer resolves may be an app that is still open.
+    const assertClosed = () => {
+      if (
+        kind !== "file" &&
+        kind !== "table" &&
+        options.appOpen?.(context.workspaceId, id) !== false
+      )
+        throw new CliCommandError(
+          "The app may still be open, so the widget wasn't removed. On the canvas, open the widget's … menu and choose Remove from canvas.",
+        );
+    };
+    check();
+    assertClosed();
+    return {
+      result: {
+        title: layout.title,
+        widgetId: id,
+        reference,
+        // A plain table saves no view. Naming it keeps a put-back from matching another view of the list.
+        ...(view ? { view } : kind === "table" ? { view: { kind: "table" } } : {}),
+        bounds,
+      },
+      layout: removeCard(layout, id),
+      check: assertClosed,
+    };
+  });
+}
+
 type CanvasResult = CliResultByVerb["canvasRead" | "canvasPlace"];
 export function roomCanvas(
   context: CliWorkspaceContext,
@@ -402,14 +598,13 @@ export function roomCanvas(
 export function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  target: { canvas?: string; reference: string },
+  target: { canvas?: string; reference: string; view?: CanvasView; bounds?: Bounds },
 ): Promise<CliResultByVerb["canvasPlace"]>;
 export async function roomCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  target?: { canvas?: string; reference?: string },
+  target?: { canvas?: string; reference?: string; view?: CanvasView; bounds?: Bounds },
 ): Promise<CanvasResult> {
-  const { workspaceId } = context;
   const reference = target?.reference;
   if (context.readOnly && reference === undefined) return receivedCanvas(context, target?.canvas);
   return withOwnedCanvasLayout<CanvasResult>(
@@ -421,8 +616,23 @@ export async function roomCanvas(
       if (!reference) {
         const widgets = cards.flatMap((c) =>
           isWorkCard(c) && c.reference !== "room"
-            ? [{ id: c.id, bounds: c.bounds, reference: c.reference }]
+            ? [
+                {
+                  id: c.id,
+                  bounds: c.bounds,
+                  ...(c.view ? { view: c.view } : {}),
+                  reference: c.reference,
+                  revision: widgetRevision(c),
+                },
+              ]
             : [],
+        );
+        const occupied = cards.flatMap((c): { kind: "room" | "browser"; bounds: Bounds }[] =>
+          c.reference === "room"
+            ? [{ kind: "room", bounds: c.bounds }]
+            : isBrowserCard(c)
+              ? [{ kind: "browser", bounds: c.bounds }]
+              : [],
         );
         // lstat leaves a symlinked Sketch out and reads nothing from it.
         const drawing = inkPath(folder);
@@ -434,14 +644,17 @@ export async function roomCanvas(
             folder,
             references: widgets.map((w) => w.reference),
             widgets,
+            ...(occupied.length ? { occupied } : {}),
             ...(drawn ? { drawing } : {}),
           },
         };
       }
 
-      const link = await context.canvasLink?.(reference);
+      const found = await canvasSource(context, reference);
       const source =
-        link?.reference === reference && link.open ? widgetSource(link.open) : undefined;
+        found && target?.view
+          ? { ...found, view: await listView(context, found, target.view) }
+          : found;
       const unavailable =
         "Choose an available Markdown page, app or list. Make a work link to the page or folder first.";
       if (!source) throw new CliCommandError(unavailable);
@@ -454,25 +667,7 @@ export async function roomCanvas(
         if (info.size > MAX_CANVAS_FILE_BYTES)
           throw new CliCommandError(canvasFileTooLargeWords("This page", info.size));
       } else if (source.kind === "table") {
-        const described = await context.dataset?.(
-          {
-            action: "describe",
-            workspaceId,
-            datasetPath: source.path,
-            expectedDatasetId: source.datasetId,
-          },
-          null,
-        );
-        if (
-          described?.kind !== "description" ||
-          described.dataset.archived ||
-          !described.dataset.operations.some(
-            (op) => op.tableId === source.tableId && op.kind === "read" && op.readOnly,
-          )
-        )
-          throw new CliCommandError(
-            "This list is unavailable. Choose a current table with a read operation.",
-          );
+        if (!target?.view) await describeList(context, source);
       } else if (source.kind !== "app") {
         throw new CliCommandError(unavailable);
       } else {
@@ -500,14 +695,31 @@ export async function roomCanvas(
         )
           at.y = b.y + b.height + 24;
       }
-      const placed = placeCards(layout, [{ source, reference }], at, size, at, "reference");
+      const placed = placeCards(
+        layout,
+        [{ source, reference }],
+        at,
+        size,
+        at,
+        target?.view ? "view" : "reference",
+      );
+      const added = placed.layout !== layout;
+      const card = WorkCard.parse({
+        ...placed.focus,
+        ...(added && target?.bounds ? { bounds: target.bounds } : {}),
+      });
       const receipt = {
         title,
-        widgetId: placed.focus!.id,
+        widgetId: card.id,
+        bounds: card.bounds,
+        revision: widgetRevision(card),
         link: formatChatWorkReferenceToken(reference),
       };
-      if (placed.layout === layout) return { result: { ...receipt, status: "already-present" } };
-      return { layout: placed.layout, result: { ...receipt, status: "placed" } };
+      if (!added) return { result: { ...receipt, status: "already-present" } };
+      return {
+        layout: { ...layout, cards: [...layout.cards, card] },
+        result: { ...receipt, status: "placed" },
+      };
     },
   );
 }
