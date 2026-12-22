@@ -75,6 +75,7 @@ export async function withReceivedCanvas(
   options: {
     live?: boolean;
     handoff?: boolean;
+    room?: { post: string; reply: string };
     plan?: string;
     files?: Array<{ name: string; contents: string }>;
   } = {},
@@ -141,6 +142,17 @@ export async function withReceivedCanvas(
     owner = await launchDesktopApp({ workspace: ownerTemp, env });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
     const title = await createCanvas(owner.page);
+    if (options.room) {
+      const room = owner.page.locator("[data-current-canvas] [data-canvas-room]");
+      await room.getByTestId("chats-lane-composer").fill(options.room.post);
+      await room.getByRole("button", { name: "Send message", exact: true }).click();
+      await room.getByTestId("chats-lane-message").hover();
+      await room.getByTestId("chats-lane-reply-in-thread").click();
+      await room.getByTestId("chats-lane-thread-composer").fill(options.room.reply);
+      await room.getByRole("button", { name: "Send reply", exact: true }).click();
+      await expect(room.getByTestId("chats-lane-thread-panel")).toContainText(options.room.reply);
+      await owner.page.keyboard.press("Escape");
+    }
     const id = await owner.page
       .locator("[data-current-canvas]")
       .getAttribute("data-current-canvas");
@@ -247,38 +259,56 @@ export async function withReceivedCanvas(
     // A link in Plan shows as a pill, not its source text.
     await expect(canvasWidget(owner.page, "Plan")).toContainText(plan.split("[[")[0]!);
 
-    const shared = await owner.page.evaluate(
-      async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
-      {
-        workspaceId: OWNER_WS,
-        recipientEmail: `${RECIPIENT}@dohc.test`,
-        paths: [folder],
-        access: "edit" as const,
-      },
-    );
-    // The owner grants the recipient reading and changing Stock's records.
-    // Prices gets no grant.
-    const { DatabaseSync } = createRequire(import.meta.url)(
-      "node:sqlite",
-    ) as typeof import("node:sqlite");
-    const db = new DatabaseSync(relay.dbPath, { readOnly: true });
-    const { grant_id: grantId } = db
-      .prepare(
-        "SELECT grant_id FROM sync_relay_share_grants WHERE share_id = ? AND status = 'active' AND (principal_user_id = ? OR principal_email = ?)",
-      )
-      .get(shared.shareId, RECIPIENT, `${RECIPIENT}@dohc.test`) as { grant_id: string };
-    db.close();
-    await dataset({
-      action: "setGrant",
-      datasetPath: stock.datasetPath,
-      grantId,
-      grant: {
-        revision: stock.revision,
-        revisionSha256: stock.revisionSha256,
-        operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
-        discover: true,
-      },
-    });
+    const shareFiles = async () => {
+      const shared = await owner!.page.evaluate(
+        async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
+        {
+          workspaceId: OWNER_WS,
+          recipientEmail: `${RECIPIENT}@dohc.test`,
+          paths: [folder],
+          access: "edit" as const,
+        },
+      );
+      // The owner grants the recipient reading and changing Stock's records.
+      // Prices gets no grant.
+      const { DatabaseSync } = createRequire(import.meta.url)(
+        "node:sqlite",
+      ) as typeof import("node:sqlite");
+      const db = new DatabaseSync(relay!.dbPath, { readOnly: true });
+      const { grant_id: grantId } = db
+        .prepare(
+          "SELECT grant_id FROM sync_relay_share_grants WHERE share_id = ? AND status = 'active' AND (principal_user_id = ? OR principal_email = ?)",
+        )
+        .get(shared.shareId, RECIPIENT, `${RECIPIENT}@dohc.test`) as { grant_id: string };
+      db.close();
+      await dataset({
+        action: "setGrant",
+        datasetPath: stock.datasetPath,
+        grantId,
+        grant: {
+          revision: stock.revision,
+          revisionSha256: stock.revisionSha256,
+          operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
+          discover: true,
+        },
+      });
+      return { ...shared, grantId };
+    };
+    const shared = options.room
+      ? await cli<"shareCanvas">(
+          "share",
+          "canvas",
+          folder,
+          "--to",
+          `${RECIPIENT}@dohc.test`,
+          "--level",
+          "edit",
+          "--list",
+          `${stock.datasetId}=${stock.op("read").operationId},${stock.op("edit").operationId}`,
+        )
+      : await shareFiles();
+    const { grantId, shareCode } = shared;
+    if (!shareCode) throw Error("Missing canvas invitation");
     // The owner pushes on its own cadence. Wait until the share serves the
     // layout and the references of the page and the granted list, so the
     // recipient's first pull has them. Prices' reference is never served.
@@ -320,7 +350,7 @@ export async function withReceivedCanvas(
     });
     const page = recipient.page;
     await page.getByTestId("first-run-open-share").click();
-    await page.getByTestId("open-share-code").fill(shared.shareCode);
+    await page.getByTestId("open-share-code").fill(shareCode);
     await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
     await page.getByTestId("open-share-start").click();
     const view = page.getByTestId("shared-workspace-view");

@@ -700,6 +700,37 @@ describe("EngineRelayClient", () => {
     await live.closeWorkspace(workspace);
   });
 
+  it("asks the engine to stop a Room pull and does not start the next page", async () => {
+    const stop = new AbortController();
+    let pages = 0;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "share.channel.pull") return;
+      pages++;
+      stop.abort(Error("Stopped"));
+      return { fetched: 1, applied: 1, skipped: 0, nextCursor: pages, hasMore: pages === 1 };
+    });
+    const send = vi.spyOn<EngineDaemonClient, "sendRequest">(daemon, "sendRequest");
+    const { client, sessions } = await harness(daemon);
+    const onApplied = vi.fn();
+    try {
+      await expect(
+        client.pullSharedChannel({
+          shareId: "room",
+          channelWireId: "channel",
+          signal: stop.signal,
+          onApplied,
+        }),
+      ).rejects.toThrow("Stopped");
+      expect(pages).toBe(1);
+      expect(onApplied).toHaveBeenCalledOnce();
+      expect(
+        send.mock.calls.find(([request]) => request.method === "share.channel.pull")?.[3],
+      ).toBe(stop.signal);
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
   it("drains every daemon pull page before reporting synchronization complete", async () => {
     let workspacePulls = 0;
     let channelPulls = 0;

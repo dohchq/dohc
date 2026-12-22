@@ -56,6 +56,12 @@ export function relayFetchWithTimeout(
     if (!init?.signal) return request(input, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     const path = requestPath(input),
       read = (init.method ?? "GET").toUpperCase() === "GET" || REPLICA_PATH.test(path);
+    // Share details are short live access checks, even when Stop can cancel them.
+    if (read && /\/sync\/shares\/[^/]+$/.test(path))
+      return request(input, {
+        ...init,
+        signal: AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]),
+      });
     if (!COLLECTION_PATH.test(path) || (read ? EXPORT_PATH : IMPORT_PATH).test(path))
       return request(input, init);
     const change = !read && CHANGE_PATH.test(path),

@@ -90,6 +90,7 @@ export function ChatLane(props: {
   onOpenAgentSettings?: () => void;
   asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
+  canAskAgent?: (message: ChatMessageRecord) => boolean;
   // Undo run in an ended run's details, where this home can undo it.
   onUndoRun?: (run: ChatRunRecord, message: ChatMessageRecord) => void;
   // Bumped by the host when a thread starts.
@@ -787,6 +788,7 @@ export function ChatLane(props: {
         deleteAction={messageDelete.action}
         asking={props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
+        canAskAgent={props.canAskAgent}
         replyNotice={
           readOnlyNotice("chats-lane-thread-read-only") ?? (props.asking ? <></> : undefined)
         }

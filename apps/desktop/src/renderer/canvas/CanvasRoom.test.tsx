@@ -10,6 +10,7 @@ import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
+import { createTextDraft, type TextDraft } from "../workbench/textDraft";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import {
@@ -18,7 +19,13 @@ import {
   extractChatWorkReferenceTokens,
   scanChatLinks,
 } from "@dohc/workspace-contracts/chat-mentions";
-import { appendDrawingDraft, appendRoomDraft, CanvasRoom, EarlierChats } from "./CanvasRoom";
+import {
+  appendDrawingDraft,
+  appendRoomDraft,
+  CanvasRoom,
+  EarlierChats,
+  useRoomQuestion,
+} from "./CanvasRoom";
 
 const nova = {
   settings: settingsWithAgent({
@@ -503,26 +510,138 @@ it.each([true, false])(
   },
 );
 
+async function askInReceivedRoom(writableRoomShareId: string | undefined) {
+  const reveal = vi.fn();
+  const prepared = {
+    preview: "How many?",
+    evidence: "> How many?",
+    work: [],
+    canEdit: false,
+    draftKey: "q",
+    revision: "v1",
+    writableRoomShareId,
+    agents: [{ id: "nova", name: "Nova" }],
+  };
+  const prepare = vi.fn().mockResolvedValue(prepared);
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    preparePrivateAsk: prepare,
+    askPrivately: vi.fn().mockResolvedValue({ answer: "Eighteen." }),
+  });
+  function Received({ draft, roomShareId }: { draft: TextDraft | null; roomShareId: string }) {
+    const { onAskAgent, panel } = useRoomQuestion({
+      workspaceId: "view",
+      folder: "Shop",
+      draft,
+      roomShareId,
+    });
+    return (
+      panel || <button onClick={() => onAskAgent({ id: "m", threadId: "t" }, reveal)}>Ask</button>
+    );
+  }
+  const show = (draft: TextDraft | null, roomShareId = "chat-grant") => (
+    <WorkspaceSessionProvider workspaceId="view">
+      <Received draft={draft} roomShareId={roomShareId} />
+    </WorkspaceSessionProvider>
+  );
+  const draft = createTextDraft("Give me a moment.");
+  const view = render(show(draft));
+  fireEvent.click(screen.getByText("Ask"));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Question" }), {
+    target: { value: "Check the order." },
+  });
+  fireEvent.click(screen.getByText("Ask Nova"));
+  await screen.findByText("Eighteen.");
+  return { show, view, draft, prepare, prepared, reveal };
+}
+
+it("checks the original Room again before inserting an answer and ignores a late check after downgrade", async () => {
+  const { show, view, draft, prepare, prepared, reveal } = await askInReceivedRoom("chat-grant");
+  const verify = deferred<typeof prepared>();
+  prepare
+    .mockResolvedValueOnce({ ...prepared, revision: "v2" })
+    .mockReturnValueOnce(verify.promise);
+  const add = screen.getByText("Add to Room draft");
+  fireEvent.click(add);
+  expect((await screen.findByRole("alert")).textContent).toContain("Room");
+  expect(draft.get()).toBe("Give me a moment.");
+  fireEvent.click(add);
+  expect(prepare).toHaveBeenCalledTimes(3);
+  view.rerender(show(null));
+  await act(async () => verify.resolve(prepared));
+  expect(screen.getByText("Eighteen.")).toBeTruthy();
+  expect(screen.queryByText("Add to Room draft")).toBeNull();
+  expect(draft.get()).toBe("Give me a moment.");
+  expect(reveal).not.toHaveBeenCalled();
+});
+
+it.each(["other", undefined])(
+  "keeps the answer private when the writable destination is %s",
+  async (destination) => {
+    const { draft, show, view } = await askInReceivedRoom(destination);
+    expect(screen.queryByText("Add to Room draft")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy answer" })).toBeTruthy();
+    view.rerender(show(draft, "next-room"));
+    expect(screen.queryByText("Eighteen.")).toBeNull();
+    expect(draft.get()).toBe("Give me a moment.");
+  },
+);
+
+it("drops a pending insertion and the private answer when the account changes", async () => {
+  const { draft, prepare, prepared, reveal } = await askInReceivedRoom("chat-grant");
+  const verify = deferred<typeof prepared>();
+  prepare.mockReturnValueOnce(verify.promise);
+  fireEvent.click(screen.getByText("Add to Room draft"));
+  const changing = bridgeMock.onCloudSessionChanged.mock.lastCall![0];
+  act(() => changing({ phase: "changing", sessionKey: null }));
+  await act(async () => verify.resolve(prepared));
+  expect(screen.queryByText("Eighteen.")).toBeNull();
+  expect(draft.get()).toBe("Give me a moment.");
+  expect(reveal).not.toHaveBeenCalled();
+});
+
+it("appends only to the verified Room and preserves the waiting draft", async () => {
+  const { draft, prepare, reveal } = await askInReceivedRoom("chat-grant");
+  const files = [{ path: "proof.png", text: "@[proof.png]" }];
+  draft.set(joinComposerDraft("Updated while asking.", files));
+  fireEvent.click(screen.getByText("Add to Room draft"));
+  await waitFor(() => expect(reveal).toHaveBeenCalledTimes(1));
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(prepare.mock.calls[1]).toEqual(prepare.mock.calls[0]);
+  expect(splitComposerDraft(draft.get())).toEqual({
+    text: "Updated while asking.\n\n> Eighteen.",
+    files,
+  });
+});
+
 it("shows only the private editor while asking from a thread and restores the pending reply", async () => {
+  const preparePrivateAsk = vi.fn().mockResolvedValue({
+    preview: "No backorders.",
+    evidence: "> No backorders.",
+    canEdit: false,
+    revision: "v1",
+    agents: [{ id: "nova", name: "Nova" }],
+  });
   vi.stubGlobal("dohcDesktop", {
     ...bridgeMock,
     ...chat.port,
-    preparePrivateAsk: vi.fn().mockResolvedValue({
-      preview: "Stock?",
-      evidence: "> Stock?",
-      canEdit: false,
-      revision: "v1",
-      agents: [{ id: "nova", name: "Nova" }],
-    }),
+    preparePrivateAsk,
   });
   chat.addThread("shop-thread", "Shop");
   chat.post("shop-thread", "request", "Stock?");
+  chat.post("shop-thread", "decision", "No backorders.").parentMessageId = "request";
   render(room("Shop", nova, undefined, true));
   fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
   const reply = await screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
   fireEvent.change(reply, { target: { value: "I need to check." } });
-  fireEvent.click(screen.getAllByRole("button", { name: "Ask my agent" }).at(-1)!);
+  const decision = document.querySelector<HTMLElement>('[data-message-id="decision"]')!;
+  fireEvent.click(within(decision).getByRole("button", { name: "Ask my agent" }));
   await screen.findByRole("textbox", { name: "Question" });
+  expect(preparePrivateAsk).toHaveBeenCalledWith(
+    expect.objectContaining({
+      origin: { kind: "message", threadId: "shop-thread", messageId: "decision" },
+    }),
+  );
   expect(screen.queryByTestId("chats-lane-thread-composer")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
   expect((await screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer")).value).toBe(

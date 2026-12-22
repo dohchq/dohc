@@ -118,6 +118,7 @@ export function ThreadedChat(props: {
   flashMessageId?: string | null;
   asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
+  canAskAgent?: (message: ChatMessageRecord) => boolean;
   // Delete on a message the reader may delete, last on its hover bar.
   deleteAction?: (message: ChatMessageRecord, testId: string) => ReactNode;
 }) {
@@ -409,10 +410,13 @@ export function ThreadedChat(props: {
       workingRootId,
     ],
   );
-  const { onAskAgent } = props;
+  const { onAskAgent, canAskAgent } = props;
   const askAction = useCallback(
     (message: ChatMessageRecord) =>
-      onAskAgent && message.body.trim() && message.deletedAtMs === undefined ? (
+      onAskAgent &&
+      message.body.trim() &&
+      message.deletedAtMs === undefined &&
+      canAskAgent?.(message) !== false ? (
         <button
           type="button"
           aria-label="Ask my agent"
@@ -423,7 +427,7 @@ export function ThreadedChat(props: {
           <LockKeyhole size={15} aria-hidden />
         </button>
       ) : null,
-    [onAskAgent, closeThread],
+    [onAskAgent, canAskAgent, closeThread],
   );
   const streamActions = useCallback(
     (message: ChatMessageRecord) => (
@@ -488,7 +492,7 @@ export function ThreadedChat(props: {
       ref={rootRef}
       data-testid={prefix}
       data-empty-chat={empty || undefined}
-      className="flex min-h-0 flex-1"
+      className={`flex min-h-0 flex-1${props.asking ? " overflow-clip" : ""}`}
     >
       {streamShown ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -3,6 +3,7 @@ import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { LinksWorkResult } from "@dohc/workspace-contracts/links";
 import { newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import type { ChatScope } from "../ipc/chatScope";
+import { createLinkedRoomReader } from "../workspaces/linkedRoom";
 import type { WorkspaceEngineMomentDetail } from "../workspaces/workspaceEngineCapture";
 import { privateAskEvidence } from "./privateAskEvidence";
 
@@ -24,9 +25,10 @@ function fixture() {
   };
   const store = {
     getThread: async () => ({
-      thread: { lane: "chat" },
+      thread: { lane: "chat", channelId: "chat" },
       channel: { id: "chat", type: "chat", kind: "channel", folderPath: canvasFolder },
     }),
+    listChannels: async () => [{ id: "chat", wireId: "room", type: "chat", kind: "channel" }],
     getChannelWireId: async () => "room",
     getMessage: async () => row,
   };
@@ -58,9 +60,10 @@ function fixture() {
         },
   );
   const host = {
+    readRoomMessage: vi.fn<ReturnType<typeof createLinkedRoomReader>>().mockResolvedValue(null),
     identity: "owner",
     scope: { kind: "share", store } as unknown as ChatScope,
-    access: "edit" as "edit" | "view",
+    access: "edit" as "edit" | "comment" | "view",
     history: { readMoment },
     assertCurrent: () => {},
     layout: async () => print({ ...layout, roomId: "room" }),
@@ -134,6 +137,131 @@ it("never accepts a local chat record as proof of a received Room message", asyn
   const { select, store } = fixture();
   const lookup = vi.spyOn(store, "getMessage");
   await expect(select(message)).rejects.toThrow("shared Room");
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+function receivedRoom() {
+  const f = fixture();
+  const receivedSource = "share-source:v1:" + "a".repeat(64);
+  const room = {
+    roomShareId: "chat-grant",
+    fileShareId: "files",
+    channelWireId: "room",
+    granterUserId: "printer",
+    recipientUserId: "organizer",
+    ownerWorkspaceId: receivedSource,
+    grant: { grantId: "room-grant", generation: 1 },
+    access: "read-write" as "read-write" | "read-only",
+  };
+  f.host.scope = {
+    kind: "share",
+    store: f.store,
+    workspace: {
+      shareView: {
+        shareId: "files",
+        granterUserId: "printer",
+        recipientUserId: "organizer",
+        receivedIdentity: { receivedSource },
+      },
+    },
+  } as unknown as ChatScope;
+  f.host.access = "comment";
+  const reply = {
+    ...message,
+    body: "Check the draft.",
+    authorKind: "human" as const,
+    authorUserId: "account" as string | null,
+    createdAtMs: 10,
+  };
+  f.host.readRoomMessage.mockImplementation(async () => ({
+    room: { ...room, grant: { ...room.grant } },
+    message: { ...reply },
+  }));
+  return { ...f, room, reply };
+}
+
+it("quotes only a verified Room reply and binds the grant to send and refresh", async () => {
+  const { select, reply, room, host, store } = receivedRoom();
+  const local = vi.spyOn(store, "getMessage");
+  const first = await select(message);
+  expect(first.access).toBe("comment");
+  expect(first.preview).toBe(reply.body);
+  expect(first.writableRoomShareId).toBe(room.roomShareId);
+  expect(local).not.toHaveBeenCalled();
+  expect(first.evidence).toContain("> Account account (human)");
+  expect(first.evidence).not.toContain(room.roomShareId);
+  const signal = new AbortController().signal;
+  await first.refresh(signal);
+  expect(host.readRoomMessage).toHaveBeenLastCalledWith(workspaceId, "thread", "item", signal);
+  room.grant.generation++;
+  const renewed = await select(message);
+  expect(renewed.identity).not.toBe(first.identity);
+  await expect(first.refresh(signal)).rejects.toThrow("selection changed");
+  host.readRoomMessage.mockResolvedValueOnce(null);
+  await expect(renewed.refresh(signal)).rejects.toThrow("shared Room");
+  expect(local).not.toHaveBeenCalled();
+});
+
+it("refuses a cached quote when the next pull fails or brings its deletion", async () => {
+  const { select, host, room, row } = receivedRoom();
+  const pull = vi.fn(async () => {});
+  host.readRoomMessage.mockImplementation(
+    createLinkedRoomReader({
+      resolve: async () => room,
+      pull,
+      store: async () => host.scope.store,
+    }),
+  );
+  const prepared = await select(message);
+  expect(prepared.preview).toBe(row.body);
+  pull.mockRejectedValueOnce(Error("Offline"));
+  await expect(select(message)).rejects.toThrow("shared Room");
+  pull.mockImplementationOnce(async () => {
+    Object.assign(row, { deletedAtMs: 11 });
+  });
+  await expect(prepared.refresh(new AbortController().signal)).rejects.toThrow("shared Room");
+  expect(pull).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a View question private and never infers an account from a name", async () => {
+  const { select, reply, host, room } = receivedRoom();
+  host.access = "view";
+  room.access = "read-only";
+  reply.authorUserId = null;
+  const result = await select(message);
+  expect(result.access).toBe("view");
+  expect(result.writableRoomShareId).toBeUndefined();
+  expect(result.evidence).toContain("> Unverified author");
+  expect(result.evidence).not.toContain("Bob");
+  reply.body = "  ";
+  await expect(select(message)).rejects.toThrow();
+});
+
+it("rejects a different message and cancels an interrupted refresh even when the reader returns null", async () => {
+  const { select, reply, host } = receivedRoom();
+  const selected = await select(message);
+  reply.messageId = "other";
+  await expect(select(message)).rejects.toThrow("selection changed");
+  const controller = new AbortController();
+  host.readRoomMessage.mockImplementationOnce(async () => {
+    controller.abort(Error("Stopped"));
+    return null;
+  });
+  await expect(selected.refresh(controller.signal)).rejects.toThrow("Stopped");
+});
+
+it.each([
+  { fileShareId: "other" },
+  { ownerWorkspaceId: "other" },
+  { granterUserId: "other" },
+  { recipientUserId: "other" },
+  { channelWireId: "other" },
+  { access: "read-only" },
+])("refuses a mismatched Room before reading its local message %j", async (change) => {
+  const { select, store, room } = receivedRoom();
+  Object.assign(room, change);
+  const lookup = vi.spyOn(store, "getMessage");
+  await expect(select(message)).rejects.toThrow();
   expect(lookup).not.toHaveBeenCalled();
 });
 it("summarizes each selected change once and refuses hidden or cross-canvas history", async () => {

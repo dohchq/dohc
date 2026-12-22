@@ -582,6 +582,7 @@ export interface EngineRelayWorkspaceClient {
   pullSharedChannel(input: {
     shareId: string;
     channelWireId: string;
+    signal?: AbortSignal;
     // Called after each page whose ops the engine applied. The engine commits
     // a page before the next one is requested, so a caller learns of applied
     // ops even when a later page fails.
@@ -746,8 +747,10 @@ export class EngineRelayClient {
       targetWorkspace: EngineWorkspace,
       method: string,
       params: Record<string, JsonValue | undefined>,
+      cancelSignal?: AbortSignal,
     ): Promise<JsonValue> =>
       await runInKeyedLane(this.lanes, workspaceKey, async () => {
+        cancelSignal?.throwIfAborted();
         if (this.activeLocations.get(workspaceKey) !== connectionKey) {
           await this.closeWorkspaceBinding(workspace);
           this.activeLocations.set(workspaceKey, connectionKey);
@@ -769,9 +772,11 @@ export class EngineRelayClient {
                 );
                 accountChecked = true;
               }
+              cancelSignal?.throwIfAborted();
               return await requester.request(method, params, {
                 workspace: handle,
                 deadlineMs: this.requestDeadlineMs,
+                cancelSignal,
               });
             },
             { retryTransportErrors: true, abandonAtQuit: true },
@@ -1004,7 +1009,7 @@ export class EngineRelayClient {
             workspaceId: workspace.workspaceId,
           }),
         ),
-      pullSharedChannel: async ({ shareId, channelWireId, onApplied }) => {
+      pullSharedChannel: async ({ shareId, channelWireId, onApplied, signal }) => {
         let fetched = 0;
         let applied = 0;
         let skipped = 0;
@@ -1012,11 +1017,16 @@ export class EngineRelayClient {
         let previousCursor: number | null = null;
         for (;;) {
           const result = resultRecord(
-            await request("share.channel.pull", {
-              workspaceId: workspace.workspaceId,
-              shareId,
-              channelWireId,
-            }),
+            await requestFor(
+              workspace,
+              "share.channel.pull",
+              {
+                workspaceId: workspace.workspaceId,
+                shareId,
+                channelWireId,
+              },
+              signal,
+            ),
             "share.channel.pull",
           );
           const pageCursor = numberField(result, "nextCursor", "share.channel.pull");
@@ -1029,6 +1039,7 @@ export class EngineRelayClient {
           applied += pageApplied;
           skipped += numberField(result, "skipped", "share.channel.pull");
           if (pageApplied > 0) onApplied?.();
+          signal?.throwIfAborted();
           if (!hasMore) break;
         }
         return {

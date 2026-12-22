@@ -55,29 +55,33 @@ function save(key: string, value: string, report: Report) {
   try {
     if (value) localStorage.setItem(key, value);
     else localStorage.removeItem(key);
+    return true;
   } catch (error) {
     report("Could not save this draft on this device.", error);
+    return false;
   }
 }
 
 // An import can finish while its room is closed, or after a new view of the room opened.
 const activeDrafts = new Map<string, Set<(value: string) => void>>();
-export function roomDraft(key: string, report: Report): TextDraft {
-  let current = read(key);
+export function roomDraft(key: string, report: Report, unsaved?: Map<string, string>): TextDraft {
+  const latest = () => unsaved?.get(key) ?? read(key);
+  let current = latest();
   const subscribers = new Set<() => void>();
   const update = (value: string) => {
     current = value;
     for (const listener of subscribers) listener();
   };
   return {
-    get: () => (subscribers.size ? current : read(key)),
+    get: () => (subscribers.size ? current : latest()),
     set(value) {
-      save(key, value, report);
+      if (save(key, value, report)) unsaved?.delete(key);
+      else unsaved?.set(key, value);
       for (const receive of activeDrafts.get(key) ?? []) receive(value);
     },
     subscribe(listener) {
       if (!subscribers.size) {
-        current = read(key);
+        current = latest();
         const listeners = activeDrafts.get(key) ?? new Set();
         listeners.add(update);
         activeDrafts.set(key, listeners);
@@ -93,6 +97,16 @@ export function roomDraft(key: string, report: Report): TextDraft {
       };
     },
   };
+}
+
+// Adding an answer closes the thread. Hold only replies this device couldn't
+// save, and only while their Room is open.
+export function useRoomReplyDraft(scope: string, report: Report) {
+  const unsaved = useMemo(() => new Map<string, string>(), [scope]);
+  return useCallback(
+    (id: string) => roomDraft(scope + ":reply:" + id, report, unsaved),
+    [scope, report, unsaved],
+  );
 }
 
 const Poll = z.object({
@@ -206,28 +220,41 @@ export function useRoomAgentId(
 }
 
 // Both sides of a share ask through their own window. A read-only Room has no draft.
-function useRoomQuestion({
+export function useRoomQuestion({
   workspaceId,
   folder,
   draft,
+  roomShareId,
   setup,
   focusComposer,
 }: {
   workspaceId: string;
   folder: string;
   draft: TextDraft | null;
+  roomShareId?: string;
   setup?: () => void;
   focusComposer?: () => void;
 }) {
-  const [ask, setAsk] = useState<{ messageId: string; threadId: string; revealRoom: () => void }>();
+  const scope = JSON.stringify([workspaceId, folder, roomShareId]);
+  // Keep the live draft subscribed when Ask takes the composer's place.
+  // Storage can be full and other views can still append attachments.
+  useLayoutEffect(() => draft?.subscribe(() => {}), [draft]);
+  const [ask, setAsk] = useState<{
+    messageId: string;
+    threadId: string;
+    revealRoom: () => void;
+    draft: TextDraft | null;
+    scope: string;
+  }>();
+  if (ask && ask.scope !== scope) setAsk(undefined);
   const onAskAgent = useCallback(
     (message: Pick<ChatMessageRecord, "id" | "threadId">, revealRoom: () => void) => {
-      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom });
+      setAsk({ messageId: message.id, threadId: message.threadId, revealRoom, draft, scope });
     },
-    [],
+    [draft, scope],
   );
   const close = useCallback(() => setAsk(undefined), []);
-  const panel = ask && (
+  const panel = ask && ask.scope === scope && (
     <PrivateAsk
       source={{
         workspaceId,
@@ -242,8 +269,9 @@ function useRoomQuestion({
         })
       }
       close={close}
+      roomShareId={roomShareId}
       addToDraft={
-        draft
+        draft && draft === ask.draft
           ? (answer) => {
               appendPrivateAnswer(draft, answer);
               close();
@@ -316,10 +344,7 @@ const Room = memo(function Room({
     failed: (error, retry) => report("Could not open this link.", error, retry),
   });
   const [text] = useState(() => roomDraft(scope, report));
-  const replyDraft = useCallback(
-    (id: string) => roomDraft(scope + ":reply:" + id, report),
-    [scope, report],
-  );
+  const replyDraft = useRoomReplyDraft(scope, report);
   const { undoAgentRun } = ctx;
   const undoRun = useMemo(
     () =>

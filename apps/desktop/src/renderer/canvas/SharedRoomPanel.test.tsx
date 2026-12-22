@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
@@ -43,13 +43,20 @@ function panel(room: SharedRoom, extra: Partial<Parameters<typeof SharedRoomPane
     <WorkspaceSessionProvider workspaceId={VIEW}>
       <ReactionStoreProvider workspaceId={VIEW}>
         <PendingSendsProvider workspaceId={VIEW}>
-          <SharedRoomPanel viewWorkspaceId={VIEW} room={room} onError={onError} {...extra} />
+          <SharedRoomPanel
+            folder="canvas-fair"
+            viewWorkspaceId={VIEW}
+            room={room}
+            onError={onError}
+            {...extra}
+          />
         </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
   );
 }
 const composer = () => screen.queryByTestId<HTMLTextAreaElement>("chats-lane-composer");
+afterEach(() => vi.restoreAllMocks());
 
 beforeEach(() => {
   localStorage.clear();
@@ -262,6 +269,150 @@ it("reports a failure in the Room with the Try again that came with it", async (
   render(panel(atComment));
   fireEvent.click(await screen.findByTestId("change-card"));
   expect(onError).toHaveBeenCalledWith("dohc could not apply this change.", null, changeRetry);
+});
+
+it.each([atView, atComment])(
+  "offers Ask only on other people's messages at $access",
+  async (room) => {
+    chat.post("earlier", "m2", "Checking stock.").authorUserId = room.recipientUserId;
+    const reply = chat.post("earlier", "m3", "My reply.");
+    reply.authorUserId = room.recipientUserId;
+    reply.parentMessageId = "m1";
+    render(panel(room));
+    await screen.findByText("Checking stock.");
+    const offersAsk = (id: string) =>
+      document.querySelector(`[data-message-id="${id}"] [aria-label="Ask my agent"]`);
+    expect(offersAsk("m1")).toBeTruthy();
+    expect(offersAsk("m2")).toBeNull();
+    fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
+    await screen.findByText("My reply.");
+    expect(offersAsk("m3")).toBeNull();
+  },
+);
+
+it.each([
+  { room: atView, action: "copy" },
+  { room: atComment, action: "add" },
+  { room: atComment, action: "close without storage" },
+  { room: atComment, action: "add without storage" },
+])("asks privately and can $action without sending", async ({ room, action }) => {
+  const preparePrivateAsk = vi.fn().mockResolvedValue({
+    preview: "Stock is low on prints",
+    evidence: "> Stock is low on prints",
+    revision: "v1",
+    draftKey: "q",
+    work: [],
+    canEdit: false,
+    writableRoomShareId: room.access === "read-write" ? room.roomShareId : undefined,
+    agents: [{ id: "nova", name: "Nova" }],
+  });
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    ...chat.port,
+    preparePrivateAsk,
+    askPrivately: vi.fn().mockResolvedValue({ answer: "Check @Nova." }),
+  });
+  render(panel(room));
+  await screen.findByText("Stock is low on prints");
+  if (action.endsWith("without storage")) {
+    fireEvent.change(composer()!, { target: { value: "Saved." } });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+  }
+  if (composer()) fireEvent.change(composer()!, { target: { value: "Checking." } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+  const question = await screen.findByRole("textbox", { name: "Question" });
+  expect(composer()).toBeNull();
+  expect(preparePrivateAsk).toHaveBeenCalledWith({
+    workspaceId: VIEW,
+    canvasFolder: "canvas-fair",
+    origin: { kind: "message", threadId: "earlier", messageId: "m1" },
+  });
+  fireEvent.change(question, { target: { value: "How many?" } });
+  fireEvent.click(screen.getByText("Ask Nova"));
+  await screen.findByText("Check @Nova.");
+  if (action === "close without storage") {
+    fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+    expect(composer()?.value).toBe("Checking.");
+  } else if (room.access === "read-write") {
+    fireEvent.click(screen.getByText("Add to Room draft"));
+    await waitFor(() => expect(composer()?.value).toBe("Checking.\n\n> Check @\u2060Nova."));
+  } else {
+    expect(screen.queryByText("Add to Room draft")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy answer" })).toBeTruthy();
+  }
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
+it("keeps the unfinished reply when Add returns to the main draft with storage full", async () => {
+  chat.post("earlier", "m2", "Print eighteen.").parentMessageId = "m1";
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    ...chat.port,
+    preparePrivateAsk: vi.fn().mockResolvedValue({
+      preview: "Print eighteen.",
+      evidence: "> Print eighteen.",
+      revision: "v1",
+      draftKey: "reply",
+      work: [],
+      canEdit: false,
+      writableRoomShareId: atComment.roomShareId,
+      agents: [{ id: "nova", name: "Nova" }],
+    }),
+    askPrivately: vi.fn().mockResolvedValue({ answer: "Confirmed." }),
+  });
+  const openThread = async () => {
+    fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+    return screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
+  };
+  render(panel(atComment));
+  await screen.findByText("Stock is low on prints");
+  fireEvent.change(composer()!, { target: { value: "Saved post" } });
+  const reply = await openThread();
+  fireEvent.change(reply, { target: { value: "Saved reply" } });
+  fireEvent.keyDown(reply, { key: "Escape" });
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  fireEvent.change(composer()!, { target: { value: "New post" } });
+  fireEvent.change(await openThread(), { target: { value: "New reply" } });
+  const message = document.querySelector<HTMLElement>('[data-message-id="m2"]')!;
+  fireEvent.click(within(message).getByRole("button", { name: "Ask my agent" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Question" }), {
+    target: { value: "Check this." },
+  });
+  fireEvent.click(screen.getByText("Ask Nova"));
+  fireEvent.click(await screen.findByText("Add to Room draft"));
+  await waitFor(() => expect(composer()?.value).toBe("New post\n\n> Confirmed."));
+  const reopened = await openThread();
+  expect(reopened.value).toBe("New reply");
+  write.mockRestore();
+  fireEvent.change(reopened, { target: { value: "Saved again" } });
+  fireEvent.keyDown(reopened, { key: "Escape" });
+  expect((await openThread()).value).toBe("Saved again");
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
+it("leaves an unsaved reply behind when the recipient or Room changes", async () => {
+  chat.post("earlier", "m2", "A reply").parentMessageId = "m1";
+  const view = render(panel(atComment));
+  fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+  const reply = () => screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  for (const room of [
+    { ...atComment, recipientUserId: "someone-else" },
+    { ...atComment, recipientUserId: "someone-else", roomShareId: "other-room" },
+  ]) {
+    const current = await reply();
+    fireEvent.change(current, { target: { value: "Private reply" } });
+    fireEvent.keyDown(current, { key: "Escape" });
+    view.rerender(panel(room));
+    fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+    expect((await reply()).value).toBe("");
+  }
 });
 
 it("keeps no draft at View, and one draft per account, view and Room", () => {

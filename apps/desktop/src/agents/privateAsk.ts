@@ -35,6 +35,7 @@ export type AskTarget =
       edits: string[];
     };
 export interface AskSelection {
+  writableRoomShareId?: string;
   preview: string;
   evidence: string;
   identity: string;
@@ -217,6 +218,7 @@ export function createPrivateAsks<Operation extends WindowOperation>(deps: {
         evidence: selected.evidence,
         work,
         canEdit: work.some((t) => t.canEdit),
+        writableRoomShareId: selected.writableRoomShareId,
         // Unsent text belongs to the person and origin, even when canvas work changes.
         draftKey: createHash("sha256")
           .update(JSON.stringify([deps.draftAccount(), source]))

@@ -70,7 +70,7 @@ async function shareDetail(relay: SyncRelayConnection, shareId: string, signal?:
  * Ask on every use; a held answer outlives a change of level.
  */
 export async function resolveLinkedRoom(
-  view: { workspaceId: string; shareView: ShareViewIdentity },
+  view: { workspaceId: string; shareView: ShareViewIdentity; forPrivateAsk?: boolean },
   relay: SyncRelayConnection,
   signal?: AbortSignal,
 ): Promise<LinkedRoom | null> {
@@ -92,7 +92,16 @@ export async function resolveLinkedRoom(
   try {
     const canvas = await shareDetail(relay, shareView.shareId, signal);
     const roomShareId = canvas.body.roomShareId;
+    // Edit and Comment have the same Room access. A question also needs the
+    // canvas grant it started with, both before and after pulling the Room.
+    const pin = shareView.receivedIdentity;
     if (
+      (view.forPrivateAsk &&
+        (!pin ||
+          canvas.pin.grantId !== pin.grantId ||
+          canvas.pin.generation !== pin.generation ||
+          canvas.pin.receivedSource !== pin.receivedSource ||
+          canvas.body.access !== pinned.access)) ||
       canvas.body.granterUserId !== shareView.granterUserId ||
       typeof roomShareId !== "string" ||
       !roomShareId
@@ -160,10 +169,14 @@ export const grantOf = (room: LinkedRoom) =>
 export async function pullLinkedRoom(
   client: Pick<EngineRelayWorkspaceClient, "pullSharedChannel">,
   room: LinkedRoom,
+  signal?: AbortSignal,
+  onApplied?: () => void,
 ): Promise<{ applied: number }> {
   const { applied } = await client.pullSharedChannel({
     shareId: room.roomShareId,
     channelWireId: room.channelWireId,
+    signal,
+    onApplied,
   });
   return { applied };
 }
