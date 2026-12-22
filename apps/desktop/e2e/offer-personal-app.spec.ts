@@ -3,7 +3,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { withReceivedCanvas } from "./helpers/receivedCanvas";
-import { placeCanvasApp } from "./helpers/workspace";
+import {
+  closeCanvasSyncSettings,
+  openCanvasSyncSettings,
+  placeCanvasApp,
+} from "./helpers/workspace";
 
 // The app reads the list through the window's channel and shows its records.
 const appSource = (operation: string) => `
@@ -73,14 +77,10 @@ test("@canvas-cutover-shares a recipient offers the canvas's owner an app they b
         const home = owner.page;
         const review = home.getByTestId("proposal-review-dialog");
         const openReview = async () => {
-          await expect(async () => {
-            await home.getByTestId("notice-center-toggle").click();
-            await home
-              .getByRole("dialog", { name: "Notices", exact: true })
-              .getByRole("button", { name: "Review", exact: true })
-              .first()
-              .click({ timeout: 3_000 });
-          }).toPass({ timeout: 90_000 });
+          const sheet = await openCanvasSyncSettings(home);
+          await sheet.getByTestId("canvas-sharing-tab").click();
+          // The owner's dohc asks the server for changes once a minute.
+          await sheet.getByTestId("sharing-review").click({ timeout: 90_000 });
           await expect(review).toBeVisible();
         };
         await openReview();
@@ -92,6 +92,7 @@ test("@canvas-cutover-shares a recipient offers the canvas's owner an app they b
         await home.screenshot({ path: info.outputPath("owner-review.png") });
         await review.getByTestId("proposal-review-accept").click();
         await expect(review).toBeHidden({ timeout: 30_000 });
+        await closeCanvasSyncSettings(home);
         await expect
           .poll(
             () =>

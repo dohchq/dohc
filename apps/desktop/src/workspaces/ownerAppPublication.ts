@@ -668,9 +668,9 @@ async function selectAppSources(
   return { declared, schemaPath, metadata };
 }
 
-/** Why an app can't name this Collection by its id: only one that is already set up here has an id to look up. */
+/** Why a staged app can't name a Collection by its id: the Collection comes from the staged files, by path. */
 export const namedByDatasetId = (appRoot: string) =>
-  `${appRoot}/app.publish.json names a Collection by datasetId, which works only for one already set up in this workspace. Name it by its dataset.json path instead.`;
+  `${appRoot}/app.publish.json names a Collection by datasetId. Name it by its dataset.json path.`;
 
 async function prepareAppSources(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot">,
@@ -760,9 +760,6 @@ async function prepareAppSources(
     assertSourcePathsNotDeferred(dependencies.deferredWrites, descriptors);
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {
-      // An id is looked up among the Collections this workspace approved. A received share has none.
-      if (reference.datasetPath === undefined && dependencies.sharedDatasetId)
-        throw new Error(namedByDatasetId(input.appRoot));
       const datasetId = dependencies.sharedDatasetId
         ? await dependencies.sharedDatasetId(reference, dependencies.datasetAdapter ?? adapter)
         : reference.datasetPath === undefined

@@ -3,7 +3,7 @@ import { isUtf8 } from "node:buffer";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
   parseAppDatasetCapability,
   parseDatasetDefinition,
@@ -199,6 +199,12 @@ async function readOwnAppFile(folder: string, appRoot: string, path: string, sha
   const { real } = await resolveInside(own, path.slice(appRoot.length + 1)).catch(() => {
     throw new Error(`${path} is outside ${appRoot}. Move it into the app's folder first.`);
   });
+  // A link inside the folder can name a file the app may not send, such as .env.
+  const target = relative(await realpath(own), real)
+    .split(sep)
+    .join("/");
+  if (pathCollisionKey(target) !== pathCollisionKey(path.slice(appRoot.length + 1)))
+    throw new Error(`${path} is a link to another file. Put the file itself in the app's folder.`);
   const bytes = Uint8Array.from(await readFile(real));
   if (sha256(bytes) !== sha)
     throw new Error(`${path} changed while dohc was reading it. Try again.`);
@@ -686,6 +692,25 @@ export function createPersonalAppPublication<
     if (result?.kind !== "prepared") throw new Error("dohc could not capture this app.");
     return handler.take(result.approvalId, callerKey, operation.signal);
   };
+  // Without a list of inputs, an app takes every data and image file in its folder. The owner needs
+  // only the ones its build uses, and the rest may be the person's own.
+  const strayFiles = (
+    { inputs, dependencies }: Awaited<ReturnType<typeof capture>>["candidate"],
+    manifest: Uint8Array,
+  ): ReadonlySet<string> => {
+    if (Object.hasOwn(JSON.parse(new TextDecoder().decode(manifest)) as object, "inputs"))
+      return new Set();
+    const used = new Set(dependencies);
+    return new Set(
+      inputs.flatMap(({ path }) =>
+        !used.has(path) &&
+        !path.endsWith("/app.publish.json") &&
+        !/\.(?:[cm]?[jt]sx?|css|html)$/iu.test(path)
+          ? [path]
+          : [],
+      ),
+    );
+  };
   // Every refusal comes before anything leaves this computer.
   const offer = async (
     operation: Operation,
@@ -693,10 +718,12 @@ export function createPersonalAppPublication<
   ) => {
     const { workspace } = operation;
     const canvas = offerCanvas(workspace.shareView);
+    if (!workspace.rootPath) throw new Error("dohc could not find this canvas. Open it again.");
     if (appRoot.includes("/") || !isShareablePath(appRoot))
       throw new Error("Set appRoot to the app's folder name, as personalFolder lists it.");
     const { candidate, likelySecrets } = await capture(operation, appRoot);
-    if (!candidate.inputs.some((file) => file.path === `${appRoot}/app.publish.json`))
+    const manifest = candidate.inputs.find((file) => file.path === `${appRoot}/app.publish.json`);
+    if (!manifest)
       throw new Error(
         `Add an app.publish.json to ${appRoot} before you offer it. It tells the owner what the app asks for.`,
       );
@@ -704,9 +731,11 @@ export function createPersonalAppPublication<
       throw new Error(
         `${likelySecrets[0]!.path} looks like it holds a secret, so dohc didn't send the app. Remove it and try again.`,
       );
+    const read = (file: { path: string; sha256: string }) =>
+      readOwnAppFile(folderOf(workspace), appRoot, file.path, file.sha256);
+    const stray = strayFiles(candidate, (await read(manifest)).bytes);
     const source = [];
-    for (const file of candidate.inputs)
-      source.push(await readOwnAppFile(folderOf(workspace), appRoot, file.path, file.sha256));
+    for (const file of candidate.inputs) if (!stray.has(file.path)) source.push(await read(file));
     const folder = `${canvas}/${appRoot}`;
     const files = promotedAppFiles(folder, source)
       .map(({ path, bytes }) => ({
@@ -716,7 +745,7 @@ export function createPersonalAppPublication<
         contentKind: isUtf8(bytes) && !bytes.includes(0) ? ("text" as const) : ("binary" as const),
       }))
       .sort((a, b) => (a.path < b.path ? -1 : 1));
-    const taken = await readdir(join(workspace.rootPath ?? "", canvas)).catch(() => []);
+    const taken = await readdir(join(workspace.rootPath, canvas)).catch(() => []);
     if (taken.some((name) => pathCollisionKey(name) === pathCollisionKey(appRoot)))
       throw new Error(
         `The canvas already has something named ${appRoot}. Rename your app's folder and offer it again, or change the canvas's copy and send those changes.`,

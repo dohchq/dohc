@@ -91,6 +91,8 @@ type Watch = {
   unsent?: Unsent[];
   reported?: { key: string; atMs: number } | "unsupported";
 };
+const UNREVIEWED =
+  "Someone else can edit this app. Open it here and allow it, and dohc sends it to your phone.";
 const REPORT_REFRESH_MS = 24 * 60 * 60_000;
 const STALE_CHECK_MS = 5 * 60_000;
 const STALE_RETRY_LIMIT = 3;
@@ -149,6 +151,14 @@ export interface PhoneAppSenderDependencies<
   ): Promise<void>;
   installId: string;
   admitted(workspace: Workspace, credentials: CloudCredentials): Promise<boolean>;
+  /**
+   * Whether this source may open on the owner's phone, where an app they own opens without a
+   * review: nobody else could have written it, or they approved this exact source here.
+   */
+  reviewed(
+    workspace: Workspace,
+    app: { appRoot: string; sourceRevision: string; sourcePaths: readonly string[] },
+  ): Promise<boolean>;
   sync(workspace: Workspace): Promise<boolean>;
   synced(workspace: Workspace): boolean;
   changed(workspaceId: string): void;
@@ -418,14 +428,21 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       const stale = head?.needsRefresh === true;
       seen = seenOf(head);
       try {
-        revision = (
-          await engine((adapter) =>
-            readLocalAppSource(
-              { workspaceId, appRoot, versionId: "main" },
-              { adapter, signal, assertCurrent, deferredWrites: [], onSelected },
-            ),
-          )
-        ).sourceRevision;
+        const source = await engine((adapter) =>
+          readLocalAppSource(
+            { workspaceId, appRoot, versionId: "main" },
+            { adapter, signal, assertCurrent, deferredWrites: [], onSelected },
+          ),
+        );
+        revision = source.sourceRevision;
+        // An approval changes no source, so this failure keeps no revision and every pass asks again.
+        if (
+          head?.sourceRevision !== revision &&
+          !(await deps.reviewed(workspace, { appRoot, ...source }))
+        ) {
+          settle(workspaceId, appRoot, { revision: null, reason: UNREVIEWED, seen });
+          continue;
+        }
         if (head?.sourceRevision !== revision || head.ownerState === "pending" || stale) {
           const kept = entry.failures.get(appRoot);
           const sameFailure =

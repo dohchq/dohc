@@ -215,21 +215,43 @@ function fileList(paths: readonly string[]): string {
   return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
-// What an offered app asks for, in the owner's own names for their lists.
-function askedForWords(lists: readonly (string | null)[] | null): string {
+type ProposedApp = NonNullable<ReadShareProposalChangesResult["apps"]>[number];
+
+// What an offered app asks for, in the owner's own names for their lists. Every
+// one is named: this is what the owner decides on.
+function askedForWords({ lists, more }: ProposedApp): string {
   if (lists === null)
-    return "dohc couldn’t read which lists it asks for. Check its app.publish.json below.";
+    return "dohc can’t say which lists it asks for. Check its app.publish.json below.";
   const named = lists.filter((name) => name !== null);
   const missing = lists.length - named.length;
-  if (lists.length === 0) return "It asks for none of your lists.";
+  const last = named.at(-1);
   return [
-    named.length ? `It asks to use ${fileList(named)}.` : null,
+    lists.length === 0 ? "It asks for none of your lists." : null,
+    last
+      ? `It asks to use ${named.length > 1 ? `${named.slice(0, -1).join(", ")} and ` : ""}${last}.`
+      : null,
     missing
       ? `It asks for ${missing === 1 ? "a list" : `${missing} lists`} that dohc can’t find here.`
       : null,
+    more ? "It also asks for access beyond your lists, which you’ll see when you open it." : null,
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+function ProposedAppSummary(props: { app: ProposedApp; files: number; selected: number }) {
+  const { app, files, selected } = props;
+  const left = files - selected;
+  return (
+    <p data-testid="proposal-review-app" className="m-0 text-[13px] leading-5 text-ink">
+      {/* The sender chose the name, so its characters can't reorder the sentence. */}
+      <bdi className="font-semibold">{app.folder.split("/").at(-1)}</bdi> is an app.{" "}
+      {askedForWords(app)}{" "}
+      {selected === 0
+        ? "You’ve selected none of its files, so accepting won’t add it."
+        : `${left > 0 ? `You’ve left out ${left === 1 ? "one of its files" : `${left} of its files`}, so it may not work. ` : ""}Accepting adds its files to this canvas, where everyone you share it with can read them. The app can’t run or use your data until you review it and open it.`}
+    </p>
+  );
 }
 
 function liveRefusalWords(paths: readonly string[]): string {
@@ -435,18 +457,17 @@ export function ProposalReviewDialog(props: {
           ) : null}
           {load.status === "ready" ? (
             <div className="flex flex-col gap-4">
-              {load.changes.apps?.map((app) => (
-                <p
-                  key={app.folder}
-                  data-testid="proposal-review-app"
-                  className="m-0 text-[13px] leading-5 text-ink"
-                >
-                  <strong className="font-semibold">{app.folder.split("/").at(-1)}</strong> is an
-                  app. {askedForWords(app.lists)} Accepting adds its files to this canvas, where
-                  everyone you share it with can read them. The app can’t run or use your data until
-                  you review it and open it.
-                </p>
-              ))}
+              {load.changes.apps?.map((app) => {
+                const own = files.filter((file) => file.path.startsWith(`${app.folder}/`));
+                return (
+                  <ProposedAppSummary
+                    key={app.folder}
+                    app={app}
+                    files={own.length}
+                    selected={own.filter((file) => !deselected.has(file.opIndex)).length}
+                  />
+                );
+              })}
               {files.length > 1 ? (
                 <div className="flex items-center justify-between text-[12px] text-muted">
                   <label className="flex cursor-pointer items-center gap-2">

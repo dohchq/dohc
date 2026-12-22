@@ -112,7 +112,7 @@ export function localReview(
 }
 
 // A Collection the app binds that no one has created yet. Only a staged review creates it.
-function collectionNotSetUp(error: unknown): boolean {
+export function collectionNotSetUp(error: unknown): boolean {
   return (
     (error instanceof JournalError &&
       error.code === "conflict" &&

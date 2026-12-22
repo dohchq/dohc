@@ -2223,7 +2223,6 @@ export interface SyncRelayStorage {
     proposalId: string;
     created: boolean;
     state: ShareProposalState;
-    ops: number;
   };
   getShareProposal(proposalId: string): (ShareProposalRow & { ops: ShareProposalOpRow[] }) | null;
   listShareProposalsForShare(

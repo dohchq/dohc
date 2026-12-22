@@ -690,7 +690,8 @@ describe("an app offered to the granter", () => {
       afterBlobSha256: sha256(text),
       afterByteLength: text.length,
     });
-  async function offered(owned: string[]) {
+  const board = ["docs/board/app.publish.json", "docs/board/main.ts"];
+  async function offered(owned: string[], paths = board) {
     const storage = await testStorage();
     const h = handler(storage);
     await claimWorkspace(h);
@@ -700,10 +701,11 @@ describe("an app offered to the granter", () => {
     await uploadShareBlob(h, shareId, "{}");
     await uploadShareBlob(h, shareId, "run()");
     const send = () =>
-      submit(h, shareId, [
-        created("docs/board/app.publish.json", "{}"),
-        created("docs/board/main.ts", "run()"),
-      ]);
+      submit(
+        h,
+        shareId,
+        paths.map((path, index) => created(path, index === 0 ? "{}" : "run()")),
+      );
     const sent = await send();
     expect(sent.status, await sent.clone().text()).toBe(200);
     const proposalId = String((await json(sent)).proposalId);
@@ -718,17 +720,33 @@ describe("an app offered to the granter", () => {
   }
 
   it.each([
-    ["the same file", "docs/board/main.ts", "docs/board/main.ts"],
-    ["a folder that differs by case", "docs/Board/notes.md", "docs/board/app.publish.json"],
-    ["a file where the folder goes", "docs/board", "docs/board/app.publish.json"],
-  ])("lands nothing while the granter has %s", async (_name, owned, named) => {
-    const { h, granter, shareId, proposalId } = await offered(["docs/in.md", owned]);
+    ["the same file", ["docs/board/main.ts"]],
+    ["another file in that folder", ["docs/board/index.html"]],
+    ["a folder that differs by case", ["docs/Board/notes.md"]],
+    ["a file where the folder goes", ["docs/board"]],
+  ])("lands nothing while the granter has %s", async (_name, owned) => {
+    const { h, granter, shareId, proposalId } = await offered(["docs/in.md", ...owned]);
     const refused = await settle(h, proposalId, "accept");
     expect(refused.status).toBe(409);
-    expect(JSON.stringify(await json(refused))).toContain(`${named} is already taken`);
+    expect(JSON.stringify(await json(refused))).toContain("docs/board is already taken");
     expect(await granter.sharedMoments(shareId)).toEqual([]);
     expect((await onlyReview(h)).proposalId).toBe(proposalId);
     expect((await settle(h, proposalId, "decline")).status).toBe(200);
+  });
+
+  it.each([
+    ["two files differ by case", ["docs/board/main.ts", "docs/board/Main.ts"]],
+    ["two folders differ by case", ["docs/board/lib/a.ts", "docs/board/Lib/b.ts"]],
+    ["a file is where another needs a folder", ["docs/board/lib", "docs/board/lib/a.ts"]],
+    ["the declaration is spelled another way", ["docs/board/main.ts", "docs/board/MAIN.ts"]],
+  ])("lands nothing when %s inside the offer", async (name, paths) => {
+    const manifest = name.startsWith("the declaration") ? "App.publish.json" : "app.publish.json";
+    const { h, granter, shareId, proposalId } = await offered(
+      ["docs/in.md"],
+      [`docs/board/${manifest}`, ...paths],
+    );
+    expect((await settle(h, proposalId, "accept")).status).toBe(409);
+    expect(await granter.sharedMoments(shareId)).toEqual([]);
   });
 
   it("lands in parts, and says what happened to it when it is sent again", async () => {

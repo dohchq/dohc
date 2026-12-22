@@ -401,6 +401,9 @@ export async function settleShareProposal(input: {
 }
 
 /** A new file one proposal adds to the owner's workspace. */
+// An app's file can be far larger than the requests the relay's usual limit is for.
+const OFFERED_FILE_UPLOAD_MS = 120_000;
+
 export interface OfferedFile {
   path: string;
   bytes: Uint8Array;
@@ -433,7 +436,11 @@ export async function sendShareProposal(input: {
     await relayFetch(
       input.relay,
       `${share}/blobs/${file.sha256}`,
-      { method: "PUT", body: Uint8Array.from(file.bytes) },
+      {
+        method: "PUT",
+        body: Uint8Array.from(file.bytes),
+        signal: AbortSignal.timeout(OFFERED_FILE_UPLOAD_MS),
+      },
       refusals,
     );
   }

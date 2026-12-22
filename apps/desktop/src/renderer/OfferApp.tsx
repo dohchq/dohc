@@ -65,9 +65,15 @@ export function OfferApp(props: {
       });
       operationIds.current.delete(appRoot);
       if (!mounted.current || result.kind !== "offered") return;
+      // A retry can find the offer already answered. Only a waiting one can be taken back.
       showSuccess(
-        `Offered ${appRoot} to ${owner} for review.`,
-        () => void takeBack(appRoot, result.proposalId),
+        {
+          open: `Offered ${appRoot} to ${owner} for review.`,
+          accepted: `${owner} accepted ${appRoot}.`,
+          declined: `${owner} declined ${appRoot}.`,
+          withdrawn: `You took ${appRoot} back. Offer it again to send it.`,
+        }[result.state],
+        result.state === "open" ? () => void takeBack(appRoot, result.proposalId) : undefined,
         undefined,
         undefined,
         undefined,

@@ -5808,19 +5808,21 @@ export const ReadShareProposalChangesPayload = z.object({
 });
 export type ReadShareProposalChangesPayload = z.infer<typeof ReadShareProposalChangesPayload>;
 
-/** How many new apps one review describes. A review lists every file either way. */
-export const MAX_PROPOSED_APPS = 8;
-
 export const ReadShareProposalChangesResult = z.object({
   proposedByEmail: EMAIL_STRING.nullable(),
   files: z.array(ShareProposalFileRow).max(MAX_SHARE_PROPOSAL_OPS),
   // New app folders, each with the lists its app.publish.json asks for, by the name this workspace
-  // knows them. A null list isn't set up here. Null lists: dohc couldn't read what the app asks for.
+  // knows them. A null list isn't set up here. Null lists: dohc didn't read what the app asks for.
+  // `more` means it asks for something besides lists, such as an outside service.
   apps: z
     .array(
-      z.object({ folder: PATH_STRING, lists: z.array(z.string().min(1).nullable()).nullable() }),
+      z.object({
+        folder: PATH_STRING,
+        lists: z.array(z.string().min(1).nullable()).nullable(),
+        more: z.literal(true).optional(),
+      }),
     )
-    .max(MAX_PROPOSED_APPS)
+    .max(MAX_SHARE_PROPOSAL_OPS)
     .optional(),
 });
 export type ReadShareProposalChangesResult = z.infer<typeof ReadShareProposalChangesResult>;

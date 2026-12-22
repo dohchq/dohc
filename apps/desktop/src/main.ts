@@ -179,6 +179,7 @@ import { atSyncedHead, createPhoneAppSender } from "./workspaces/phoneAppSender"
 import {
   createLocalOwnerAppPublicationHandler,
   candidateDigest,
+  collectionNotSetUp,
   standaloneApp,
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
@@ -8138,7 +8139,11 @@ const localDatasetHostFor = async (
           collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
-        onAppsChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
+        onAppsChanged: () => {
+          windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+          // An app waiting for this approval can now go to the owner's phone.
+          phoneAppSender?.schedule(workspace.workspaceId);
+        },
         onRecordsCommitted: (datasetId) =>
           notifyCollectionRecordsChanged(workspace.workspaceId, datasetId),
         collectionEngine: () => {
@@ -13495,6 +13500,14 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
+    reviewed: async (workspace, { appRoot, sourceRevision, sourcePaths }) =>
+      (await liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths])) ||
+      (await readLocalAppApprovals(workspace.rootPath)).some(
+        (approval) =>
+          approval.appRoot === appRoot &&
+          approval.versionId === "main" &&
+          approval.sourceRevision === sourceRevision,
+      ),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
       const active = await withEngineAdapter(workspace, (adapter) =>
@@ -13970,7 +13983,13 @@ function registerIpcHandlers(): AgentDoors {
         operation.workspace,
         operation.signal,
       );
-      return (await data.approvedArtifacts(datasetId)).revision.definition.name;
+      try {
+        const { active, revision } = await data.approvedArtifacts(datasetId);
+        return active ? revision.definition.name : null;
+      } catch (error) {
+        if (collectionNotSetUp(error)) return null;
+        throw error;
+      }
     },
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles,

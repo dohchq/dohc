@@ -9,7 +9,6 @@ import {
   resolveSubmitShareChangesResult,
   PushShareDirectWritesResult,
   MAX_DIRECT_WRITE_ROWS,
-  MAX_PROPOSED_APPS,
   type DirectWriteRow,
   ListMyShareChangesResult,
   WithdrawShareChangesResult,
@@ -22,6 +21,8 @@ import {
   shareProposalOpPath,
   type ShareViewProposalScope,
 } from "../workspaces/shareProposals";
+import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
 import { relayUrlsMatch } from "../workspaces/syncCode";
@@ -61,6 +62,8 @@ import type {
 } from "../workspaces/shareProposalRelay";
 
 const DIRECT_PUSH_PASSES = 4;
+// How many new apps a review reads. Any past these are shown without what they ask for.
+const PROPOSED_APPS_READ = 8;
 
 // Engine refusals that trying again will not change: the grant, the request,
 // or the relay's decision.
@@ -116,7 +119,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   listMyShareProposals: typeof listMyShareProposals;
   withdrawShareProposal: typeof withdrawShareProposal;
   sendShareProposal: typeof sendShareProposal;
-  /** A Collection's name in the owner's own workspace, or null when none with this id is set up. */
+  /** A Collection's name in the owner's own workspace, or null when none with this id is in use there. */
   collectionName(operation: Operation, datasetId: string): Promise<string | null>;
   withStaleSensitiveWorkspaceOperation: typeof withStaleSensitiveWorkspaceOperation;
   shareViewFiles: Pick<ShareViewFiles, "reconcile">;
@@ -374,46 +377,74 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   }
 
   // The new apps in a proposal and the lists each asks for, so the granter
-  // knows before accepting. The sender wrote app.publish.json, so an id is
-  // looked up here and never named by what they sent. Review reads it again
-  // before the app can open.
+  // knows before accepting. The sender wrote app.publish.json, so a list is
+  // looked up in the granter's own workspace and never named by what they
+  // sent. Review reads it again before the app can open.
   async function proposedApps(
     relay: SyncRelayConnection,
     workspaceId: string,
     proposal: ShareProposal,
-    nameOf: (datasetId: string) => Promise<string | null>,
+    named: {
+      byId(datasetId: string): Promise<string | null>;
+      readText(path: string): ReturnType<typeof readOwnedWorkspaceTextFor>;
+    },
   ) {
-    const created = proposal.ops.flatMap((op) =>
-      op.basedOnPath === null && op.operation === "write" && op.afterPath !== null
+    const ownText = (path: string) =>
+      named.readText(path).then(
+        (read) => (read.truncated ? null : read.text),
+        () => null,
+      );
+    const byPath = async (datasetPath: string) => {
+      const text = await ownText(datasetPath);
+      if (text === null) return null;
+      const { datasetId } = parseDatasetDefinition(JSON.parse(text), {
+        descriptorPath: datasetPath,
+      });
+      return named.byId(datasetId);
+    };
+    // A file moved onto app.publish.json makes a new app too.
+    const added = proposal.ops.flatMap((op) =>
+      op.basedOnPath !== op.afterPath && op.operation === "write" && op.afterPath !== null
         ? [{ op, path: op.afterPath }]
         : [],
     );
-    const manifests = created
-      .filter(({ path }) => path.endsWith("/app.publish.json"))
-      .slice(0, MAX_PROPOSED_APPS);
+    const manifests = added.filter(({ path }) =>
+      pathCollisionKey(path).endsWith("/app.publish.json"),
+    );
     return Promise.all(
-      manifests.map(async ({ op, path }) => {
-        const folder = path.slice(0, -"/app.publish.json".length);
-        const text = await shareProposalIncomingText(relay, workspaceId, op);
+      manifests.map(async ({ op, path }, index) => {
+        const folder = path.slice(0, path.lastIndexOf("/"));
         try {
+          if (index >= PROPOSED_APPS_READ) return { folder, lists: null };
+          const text = await shareProposalIncomingText(relay, workspaceId, op);
           const declared = parseAppPublicationDeclaration(
             new TextEncoder().encode(text ?? ""),
             folder,
-            { folder: created.map((file) => file.path) },
+            { folder: added.map((file) => file.path) },
           );
           const references = [
             ...(declared.dataset ? [declared.dataset] : []),
             ...(declared.datasets ?? []).map((entry) => entry.reference),
           ];
+          const collection = declared.collection?.collectionPath;
           const lists = await Promise.all([
             ...references.map((reference) =>
               reference.datasetPath === undefined
-                ? nameOf(reference.datasetId).catch(() => null)
-                : reference.datasetPath,
+                ? named.byId(reference.datasetId)
+                : byPath(reference.datasetPath),
             ),
-            ...(declared.collection ? [declared.collection.collectionPath] : []),
+            // Its path names it only once a Collection is found there.
+            ...(collection === undefined
+              ? []
+              : [
+                  ownText(`${collection}/collection.yaml`).then((found) =>
+                    found === null ? null : collection,
+                  ),
+                ]),
           ]);
-          return { folder, lists };
+          const more =
+            declared.external?.length || declared.agent || declared.signIn || declared.workSummary;
+          return { folder, lists, ...(more ? { more: true as const } : {}) };
         } catch {
           return { folder, lists: null };
         }
@@ -472,9 +503,10 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         proposalId: input.proposalId,
       });
       operation.assert(scope);
-      const apps = await proposedApps(scope.relay, scope.workspaceId, proposal, (datasetId) =>
-        dependencies.collectionName(owner, datasetId),
-      );
+      const apps = await proposedApps(scope.relay, scope.workspaceId, proposal, {
+        byId: (datasetId) => dependencies.collectionName(owner, datasetId),
+        readText: operation.readText,
+      });
       operation.assert(scope);
       return ReadShareProposalChangesResult.parse({
         proposedByEmail: proposal.proposedByEmail,

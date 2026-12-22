@@ -1821,13 +1821,14 @@ it("does not restore a receipt or an action when a delayed send answers after re
 });
 
 it("offers an app the person built to the canvas's owner, and takes it back", async () => {
+  let state = "open";
   fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
     request.action === "personalFolder"
       ? { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] }
       : {
           kind: "offered",
           proposalId: "proposal-1",
-          state: "open",
+          state,
           folder: "canvas/trip",
           sourcePaths: ["canvas/trip/main.ts"],
         },
@@ -1870,4 +1871,14 @@ it("offers an app the person built to the canvas's owner, and takes it back", as
       [{ workspaceId: ID, proposalId: "proposal-1" }],
     ]),
   );
+
+  // A retry can find the offer already answered, and then there's nothing to take back.
+  state = "accepted";
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("notices").textContent).toContain("accepted trip."),
+  );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });

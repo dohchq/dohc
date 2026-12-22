@@ -659,7 +659,9 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
 checks on every call; one that ends within a minute isn't opened again. The
 owner's own current publications and official workspace apps launch directly
-without a duplicate phone review ceremony, while Member apps still require
+without a duplicate phone review ceremony. So the owner's desktop sends an app
+someone else can edit, or could, only once the owner approved that exact source
+there (`phoneAppSender.ts`). Member apps still require
 explicit viewer consent (`consent === "current"`) before launch.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
@@ -919,8 +921,9 @@ app is built from, read again from inside that app's own folder and checked
 against the captured hashes. An offer runs nothing and grants nothing. Before
 the owner accepts, their dohc names the lists the app asks for from their own
 approved Collections, never from the offer's words. The relay refuses to
-accept a new app whose files would share a name with the owner's. The
-accepted app then needs the owner's review like any other build.
+accept an offered app while its folder's name is taken. The accepted app then
+needs the owner's review like any other build, before it opens on their
+computer or goes to their phone.
 A dependent named grant needs promotion before it receives this direct lane.
 Edit link holders can change the Collection's own files, with their grant and
 server-minted link principal recorded as authors.

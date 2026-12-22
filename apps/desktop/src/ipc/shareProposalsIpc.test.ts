@@ -47,6 +47,7 @@ const proposal = {
 };
 
 const LIST_ID = "00000000-0000-4000-8000-000000000001";
+const UNREADABLE_ID = "00000000-0000-4000-8000-000000000098";
 
 async function harness(memberRole?: "admin" | "member") {
   const workspace: RegistryEntry = {
@@ -120,8 +121,8 @@ async function harness(memberRole?: "admin" | "member") {
     state: "open",
   }));
   const collectionName = vi.fn<Dependencies["collectionName"]>(async (_operation, datasetId) => {
-    if (datasetId !== LIST_ID) throw new Error("No such Collection here");
-    return "Trips";
+    if (datasetId === UNREADABLE_ID) throw new Error("The Collection could not be read");
+    return datasetId === LIST_ID ? "Trips" : null;
   });
   const readText = vi.fn<Dependencies["readOwnedWorkspaceTextFor"]>(async () => ({
     text: "current",
@@ -398,19 +399,40 @@ describe("registered share proposal handlers", () => {
       afterPath,
       afterBlobSha256: sha.repeat(64),
     });
-    const manifest = (datasetId: string) =>
+    const manifest = (more: Record<string, unknown>) =>
       JSON.stringify({
         version: 1,
         entryPath: "main.ts",
         inputs: ["main.ts"],
         packageMap: {},
-        dataset: { kind: "dataset", datasetId, operations: ["read"] },
+        ...more,
       });
+    const list = (reference: Record<string, unknown>) => ({
+      dataset: { kind: "dataset", operations: ["read"], ...reference },
+    });
     const blobs: Record<string, string> = {
-      a: manifest(LIST_ID),
-      b: manifest("00000000-0000-4000-8000-000000000099"),
+      a: manifest(list({ datasetId: LIST_ID })),
+      b: manifest(list({ datasetId: "00000000-0000-4000-8000-000000000099" })),
       c: "{",
+      d: manifest(list({ datasetId: UNREADABLE_ID })),
+      // No file is at this path here, so it names nothing the owner has.
+      e: manifest(list({ datasetPath: "Payroll, approved/dataset.json" })),
+      f: manifest({
+        agent: true,
+        collection: {
+          kind: "collection-create",
+          collectionPath: "../Notes",
+          allowedFields: ["name"],
+          requiredFields: ["name"],
+          readFields: [],
+        },
+      }),
     };
+    const read = await h.readText({} as never, "");
+    h.readText.mockImplementation(async (_workspace, path) => {
+      if (path !== "canvas/Notes/collection.yaml") throw new Error("There is no such file.");
+      return read;
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string | URL | Request) => {
@@ -428,6 +450,11 @@ describe("registered share proposal handlers", () => {
         created(2, "canvas/unknown/app.publish.json", "b"),
         created(3, "canvas/unknown/main.ts", "d"),
         created(4, "canvas/broken/app.publish.json", "c"),
+        created(6, "canvas/invented/app.publish.json", "e"),
+        created(8, "canvas/notes-app/app.publish.json", "f"),
+        created(9, "canvas/unreadable/app.publish.json", "d"),
+        // A file moved into place makes a new app too.
+        { ...created(7, "canvas/moved/App.publish.json", "b"), basedOnPath: "canvas/old.json" },
         // A change to an app the owner already has isn't a new app.
         {
           ...created(5, "canvas/mine/app.publish.json", "a"),
@@ -445,6 +472,10 @@ describe("registered share proposal handlers", () => {
         { folder: "canvas/known", lists: ["Trips"] },
         { folder: "canvas/unknown", lists: [null] },
         { folder: "canvas/broken", lists: null },
+        { folder: "canvas/invented", lists: [null] },
+        { folder: "canvas/notes-app", lists: ["canvas/Notes"], more: true },
+        { folder: "canvas/unreadable", lists: null },
+        { folder: "canvas/moved", lists: [null] },
       ],
     });
   });

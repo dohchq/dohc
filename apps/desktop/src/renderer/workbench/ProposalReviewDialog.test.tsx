@@ -83,8 +83,17 @@ describe("ProposalReviewDialog", () => {
   it("says an offered app is an app, what it asks for, and that accepting doesn't run it", async () => {
     bridgeMock.readShareProposalChanges.mockResolvedValue(
       changes({
+        files: [
+          fileRow({ path: "canvas/trip/app.publish.json" }),
+          fileRow({ opIndex: 1, path: "canvas/trip/main.ts" }),
+          fileRow({ opIndex: 2, path: "canvas/odd/app.publish.json" }),
+        ],
         apps: [
-          { folder: "canvas/trip", lists: ["Trips", null] },
+          {
+            folder: "canvas/trip",
+            lists: ["Trips", "Stays", "Food", "Costs", "Guests", null],
+            more: true,
+          },
           { folder: "canvas/odd", lists: null },
         ],
       }),
@@ -92,10 +101,19 @@ describe("ProposalReviewDialog", () => {
     renderDialog();
     const [trip, odd] = await screen.findAllByTestId("proposal-review-app");
     expect(trip!.textContent).toContain(
-      "trip is an app. It asks to use Trips. It asks for a list that dohc can’t find here.",
+      "trip is an app. It asks to use Trips, Stays, Food, Costs and Guests. It asks for a list that dohc can’t find here. It also asks for access beyond your lists",
     );
     expect(trip!.textContent).toContain("can’t run or use your data until you review it");
-    expect(odd!.textContent).toContain("couldn’t read which lists it asks for");
+    expect(trip!.textContent).not.toContain("left out");
+    expect(odd!.textContent).toContain("can’t say which lists it asks for");
+
+    // What it says about accepting follows the files the owner selected.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "Select canvas/trip/main.ts" }));
+    expect(trip!.textContent).toContain("You’ve left out one of its files, so it may not work.");
+    await user.click(screen.getByRole("checkbox", { name: "Select canvas/odd/app.publish.json" }));
+    expect(odd!.textContent).toContain("accepting won’t add it");
+    expect(odd!.textContent).not.toContain("Accepting adds its files");
   });
 
   it("states drift on the file that drifted, and only on that file", async () => {

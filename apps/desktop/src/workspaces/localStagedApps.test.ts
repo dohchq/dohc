@@ -486,7 +486,7 @@ const key = "${token}";
         signal: new AbortController().signal,
       }),
     ).rejects.toThrow(
-      "personal-control-tower/app.publish.json names a Collection by datasetId, which works only for one already set up in this workspace. Name it by its dataset.json path instead.",
+      "personal-control-tower/app.publish.json names a Collection by datasetId. Name it by its dataset.json path.",
     );
   });
 

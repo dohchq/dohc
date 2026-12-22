@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -789,6 +789,30 @@ it("offers the canvas's owner only the app's own source, and leaves nothing wait
   const [first, again, changed] = m.propose.mock.calls.map(([, input]) => input.submitId);
   expect(again).toBe(first);
   expect(changed).not.toBe(first);
+}, 60_000);
+
+it("leaves out data and images an app doesn't use, unless the person listed them", async () => {
+  const m = await sharedCanvas();
+  const manifest = join(m.folder, "trip", "app.publish.json");
+  const { inputs: _, ...unlisted } = JSON.parse(await readFile(manifest, "utf8"));
+  await writeFile(manifest, JSON.stringify(unlisted));
+  await writeFile(
+    join(m.folder, "trip", "main.ts"),
+    'import used from "./used.json"; document.body.textContent = used.name;',
+  );
+  await writeFile(join(m.folder, "trip", "used.json"), '{"name":"Trip"}');
+  await writeFile(join(m.folder, "trip", "export.json"), '{"mine":"private"}');
+  await writeFile(join(m.folder, "trip", "types.ts"), "export type Trip = string;");
+  const names = async () => {
+    await m.offer();
+    return m.propose.mock.calls.at(-1)![1].files.map((file) => file.path.split("/").at(-1));
+  };
+  expect(await names()).toEqual(["app.publish.json", "main.ts", "types.ts", "used.json"]);
+  await writeFile(
+    manifest,
+    JSON.stringify({ ...unlisted, inputs: ["main.ts", "used.json", "export.json"] }),
+  );
+  expect(await names()).toEqual(["app.publish.json", "export.json", "main.ts", "used.json"]);
 }, 60_000);
 
 it("sends nothing when an app holds a likely secret, reaches outside its folder, or has no app.publish.json", async () => {

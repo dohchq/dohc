@@ -278,7 +278,7 @@ export function createProposalRoutes(
         ok: true,
         proposalId: result.proposalId,
         state: result.state,
-        ops: result.ops,
+        ops: ops.length,
         created: result.created,
       });
     }

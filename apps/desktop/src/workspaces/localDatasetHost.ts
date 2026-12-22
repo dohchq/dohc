@@ -2816,9 +2816,15 @@ export async function localDatasetStoreId(workspaceRoot: string): Promise<string
   });
 }
 
-export async function readLocalAppApprovals(
-  workspaceRoot: string,
-): Promise<Array<{ appRoot: string; targets: string[]; manifestSha256: string | null }>> {
+export async function readLocalAppApprovals(workspaceRoot: string): Promise<
+  Array<{
+    appRoot: string;
+    versionId: string;
+    sourceRevision: string;
+    targets: string[];
+    manifestSha256: string | null;
+  }>
+> {
   return withStoreHere(await realpath(workspaceRoot), async (path) => {
     if (path === null) return [];
     const db = openStore(path, true);
@@ -2833,9 +2839,13 @@ export async function readLocalAppApprovals(
         )
         .all("collection", "dataset") as Array<{ appRoot: string; candidate: string }>;
       return rows.map(({ appRoot, candidate }) => {
-        const { capabilities, inputs } = JSON.parse(candidate) as AppPublicationCandidate;
+        const { capabilities, inputs, versionId, sourceRevision } = JSON.parse(
+          candidate,
+        ) as AppPublicationCandidate;
         return {
           appRoot,
+          versionId,
+          sourceRevision,
           targets: capabilities.map((capability) =>
             capability.kind === "dataset"
               ? `dataset-id:${capability.datasetId}`

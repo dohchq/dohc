@@ -2320,7 +2320,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     proposalId: string;
     created: boolean;
     state: ShareProposalState;
-    ops: number;
   } {
     return proposalsStorage.insertShareProposal(this, input);
   }
