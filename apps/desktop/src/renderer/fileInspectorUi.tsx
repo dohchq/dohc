@@ -147,6 +147,8 @@ export function DocumentControls(props: {
   mark?: { label: string; title: string } | null;
   toggle: {
     label: string;
+    // What it says as a row of a widget's … menu.
+    rowLabel?: string;
     testId?: string;
     pressed?: boolean;
     disabled?: boolean;
@@ -180,7 +182,7 @@ export function DocumentControls(props: {
           entries={[
             {
               id: "toggle-source",
-              label: toggle.label,
+              label: toggle.rowLabel ?? toggle.label,
               icon: toggle.label === "Editor" ? <PenLine size={15} /> : <Code size={15} />,
               testId: toggle.testId,
               onSelect: () => toggle.onClick?.(),
@@ -216,7 +218,7 @@ export function DocumentControls(props: {
   );
 }
 
-// Which way a file shows, such as Table or Raw. In a widget its … menu holds the choices.
+// Which way a file shows, such as Table or CSV text. In a widget its … menu holds the choices.
 export function ViewModes<T extends string>(props: ComponentProps<typeof SegmentedControl<T>>) {
   if (!useInWidget()) return <SegmentedControl {...props} />;
   return (

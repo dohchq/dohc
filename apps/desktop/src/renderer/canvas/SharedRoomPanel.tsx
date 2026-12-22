@@ -175,7 +175,7 @@ export function SharedRoomPanel(props: {
           title: "Room",
           picker: null,
           picture: null,
-          emptyLabel: draft ? "Send a message to the Room" : "No messages in this Room yet",
+          ...(draft ? {} : { emptyLabel: "No messages in this Room yet" }),
           replyDraft,
         }}
         onError={onError}

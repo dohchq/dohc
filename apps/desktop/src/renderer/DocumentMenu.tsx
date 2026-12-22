@@ -16,11 +16,11 @@ import {
 // does and what the menu says about it afterwards.
 type DocumentMenuItemId = "copy-markdown" | "export-markdown" | "export-html" | "export-pdf";
 
-const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string }> = [
+const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string; underExport?: string }> = [
   { id: "copy-markdown", label: "Copy as Markdown" },
-  { id: "export-markdown", label: "Export as Markdown…" },
-  { id: "export-html", label: "Export as HTML…" },
-  { id: "export-pdf", label: "Export as PDF…" },
+  { id: "export-markdown", label: "Export as Markdown…", underExport: "Markdown…" },
+  { id: "export-html", label: "Export as HTML…", underExport: "HTML…" },
+  { id: "export-pdf", label: "Export as PDF…", underExport: "PDF…" },
 ];
 
 // How long a quiet inline confirmation ("Copied") replaces an item's label —
@@ -402,9 +402,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
   }
 
   if (inWidget) {
-    const row = ({ id, label }: (typeof ITEMS)[number]): MenuItem => ({
+    const row = ({ id, label, underExport }: (typeof ITEMS)[number]): MenuItem => ({
       id,
-      label,
+      label: underExport ?? label,
       testId: `document-menu-item-${id}`,
       onSelect: () =>
         id === "copy-markdown" ? copyNoteAsMarkdown(currentNote(), notices) : runItem(id),

@@ -1658,6 +1658,7 @@ export function MarkdownView(props: {
             <DocumentControls
               toggle={{
                 label: showSource ? "Editor" : "Source",
+                rowLabel: showSource ? "Back to editor" : "View Markdown",
                 testId: "markdown-source-toggle",
                 pressed: showSource,
                 title: `${COMMAND_ROWS["toggle-markdown-source"].label} (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`,
@@ -1844,6 +1845,7 @@ export function MarkdownView(props: {
                         : surfaceMode === "wysiwyg"
                           ? "Source"
                           : "Editor",
+                    rowLabel: surfaceMode === "wysiwyg" ? "View Markdown" : "Back to editor",
                     testId: "markdown-edit-toggle",
                     startsEditing: surfaceMode === "read",
                     disabled: readOnly || opening,

@@ -799,7 +799,7 @@ export function ChatLane(props: {
         {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
         emptyPicture={room.picture}
-        emptyLabel={room.emptyLabel ?? "Send a message to the Room"}
+        emptyLabel={room.emptyLabel}
         failed={
           failed ? (
             <RetryRow testId="chats-lane-retry" onRetry={readAgain}>

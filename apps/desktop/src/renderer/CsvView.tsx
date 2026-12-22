@@ -182,10 +182,10 @@ export type CsvMode = "table" | "raw";
 
 const CSV_MODES: ReadonlyArray<SegmentedOption<CsvMode>> = [
   { value: "table", label: "Table", icon: Table },
-  { value: "raw", label: "Raw", icon: Code },
+  { value: "raw", label: "CSV text", icon: Code },
 ];
 
-// A CSV's controls, right of Share: Table or Raw, and Import to SQLite where
+// A CSV's controls, right of Share: Table or CSV text, and Import to SQLite where
 // the view can open the database it makes. A CSV still opening, or one that
 // could not be read, draws them disabled in the same places. A running import
 // keeps its button, and the focus on it, marks it busy, and says so.
@@ -201,14 +201,14 @@ export function CsvControls(props: {
   const inWidget = useInWidget();
   const importDisabled = props.disabled || props.importDisabled;
   const modes = (
-      <ViewModes
-        testId="csv-raw-toggle"
-        label="Show as"
-        value={props.mode}
-        options={CSV_MODES}
-        onChange={props.onModeChange ?? noop}
-        disabled={props.disabled}
-      />
+    <ViewModes
+      testId="csv-raw-toggle"
+      label="Show as"
+      value={props.mode}
+      options={CSV_MODES}
+      onChange={props.onModeChange ?? noop}
+      disabled={props.disabled}
+    />
   );
   const importing = props.importing ? (
     <LoaderCircle
