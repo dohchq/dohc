@@ -523,6 +523,7 @@ where
         &input.path,
         input.now_ms,
         existing_alias,
+        false,
         batch.as_deref_mut(),
     )?;
     let before = if resolved.known_object.is_some() {
@@ -1103,15 +1104,21 @@ where
         &input.metadata_origin,
         claim_foreign_head,
     )?;
-    let target_object_id = existing_alias
-        .clone()
-        .unwrap_or_else(|| derive_capture_object_id(&input.workspace_id, &input.version_id, &path));
-    admit(&input.workspace_id, &input.version_id, &target_object_id)?;
-
     // A new object at a tracked file's name is tracked from its first byte.
     let track_large = input.track_large
         || (is_large || existing_alias.is_none())
             && captures_large_file(tx, &input.workspace_id, &input.version_id, &path)?;
+    if track_large {
+        refuse_tracking_recorded_file(tx, &input.workspace_id, existing_alias.as_deref())?;
+    }
+    let target_object_id = existing_alias.clone().unwrap_or_else(|| {
+        if track_large {
+            derive_large_object_id(&input.workspace_id, &input.version_id, &path, None)
+        } else {
+            derive_capture_object_id(&input.workspace_id, &input.version_id, &path)
+        }
+    });
+    admit(&input.workspace_id, &input.version_id, &target_object_id)?;
     let ResolvedCaptureObject {
         object_id,
         reserved_moment_order,
@@ -1123,9 +1130,10 @@ where
         &path,
         input.now_ms,
         existing_alias,
+        track_large,
         None,
     )?;
-    if is_large && is_text_media_type(media_type_for_path(&path), &path) {
+    if (is_large || track_large) && is_text_media_type(media_type_for_path(&path), &path) {
         // Text keeps its cap, and capture would stop tracking this file again.
         return Err(over_cap.into());
     }
@@ -2771,10 +2779,20 @@ pub fn ensure_capture_object_in_tx(
     now_ms: i64,
 ) -> Result<String, DomainError> {
     let alias = alias_object_id(tx, workspace_id, version_id, path)?;
-    resolve_capture_object(tx, workspace_id, version_id, path, now_ms, alias, None)
-        .map(|resolved| resolved.object_id)
+    resolve_capture_object(
+        tx,
+        workspace_id,
+        version_id,
+        path,
+        now_ms,
+        alias,
+        false,
+        None,
+    )
+    .map(|resolved| resolved.object_id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_capture_object(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -2782,6 +2800,7 @@ fn resolve_capture_object(
     path: &str,
     now_ms: i64,
     existing_alias: Option<String>,
+    track_large: bool,
     batch: Option<&mut CaptureIngestBatchContext>,
 ) -> Result<ResolvedCaptureObject, DomainError> {
     let mut reserved_moment_order = None;
@@ -2789,7 +2808,11 @@ fn resolve_capture_object(
     let object_id = match existing_alias {
         Some(object_id) => object_id,
         None => {
-            let derived_object_id = derive_capture_object_id(workspace_id, version_id, path);
+            let derived_object_id = if track_large {
+                derive_large_object_id(workspace_id, version_id, path, None)
+            } else {
+                derive_capture_object_id(workspace_id, version_id, path)
+            };
             let inserted = tx
                 .execute(
                     "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
@@ -2813,12 +2836,16 @@ fn resolve_capture_object(
                     Some(batch) => batch.proposed_moment_order(tx)?,
                     None => next_moment_order(tx)?,
                 };
-                let disambiguated_object_id = derive_disambiguated_capture_object_id(
-                    workspace_id,
-                    version_id,
-                    path,
-                    next_order,
-                );
+                let disambiguated_object_id = if track_large {
+                    derive_large_object_id(workspace_id, version_id, path, Some(next_order))
+                } else {
+                    derive_disambiguated_capture_object_id(
+                        workspace_id,
+                        version_id,
+                        path,
+                        next_order,
+                    )
+                };
                 tx.execute(
                     "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
                      VALUES (?1, ?2, ?3)",
@@ -2980,21 +3007,56 @@ pub fn captures_large_file(
     if let Some(object_id) = alias_object_id(conn, workspace_id, version_id, path)? {
         return Ok(is_large_file(conn, workspace_id, &object_id)?);
     }
-    // A deleted file that came back takes its old object again, or a new one
-    // when another version still has the old one.
-    let object_id = derive_capture_object_id(workspace_id, version_id, path);
-    if is_large_file(conn, workspace_id, &object_id)?
-        && !object_has_live_alias(conn, workspace_id, &object_id)?
-    {
-        return Ok(true);
-    }
-    // Where disks ignore case, a name that changed only in case is the same
+    // A deleted file that came back. Where disks ignore case, a name that changed only in case is the same
     // file, and capture deletes the old spelling first. Disks disagree about
     // other letters, and a wrong match would take in another file.
     let ignores_case = cfg!(any(windows, target_os = "macos"));
     Ok(deleted_large_file_paths(conn, workspace_id, version_id)?
         .iter()
         .any(|deleted| deleted == path || ignores_case && deleted.eq_ignore_ascii_case(path)))
+}
+
+/// Refuse to track a file that History already has untracked. Sync may have
+/// sent its versions, and a tracked file stays on this computer.
+pub(crate) fn refuse_tracking_recorded_file(
+    conn: &Connection,
+    workspace_id: &str,
+    object_id: Option<&str>,
+) -> Result<(), DomainError> {
+    if let Some(object_id) = object_id
+        && !dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
+    {
+        return Err(DomainError::InvalidInput {
+            reason: "a large file cannot replace a file that syncs",
+        });
+    }
+    Ok(())
+}
+
+/// Whether `path` would give a tracked file a text file's name. Edits to text
+/// sync, and a tracked file stays on this computer.
+pub(crate) fn tracked_file_takes_text_name(
+    conn: &Connection,
+    workspace_id: &str,
+    object_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    Ok(is_text_media_type(media_type_for_path(path), path)
+        && dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?)
+}
+
+pub(crate) fn refuse_tracked_file_at_text_path(
+    conn: &Connection,
+    workspace_id: &str,
+    object_id: &str,
+    path: &str,
+) -> Result<(), DomainError> {
+    if tracked_file_takes_text_name(conn, workspace_id, object_id, path)? {
+        return Err(DomainError::InvalidInput {
+            reason: "a large file cannot take the name of a text file",
+        });
+    }
+    Ok(())
 }
 
 /// Whether the content stored under `sha256` is past the capture cap in a
@@ -3044,6 +3106,28 @@ pub fn derive_capture_object_id(workspace_id: &str, version_id: &str, path: &str
             workspace_id.as_bytes(),
             version_id.as_bytes(),
             path.as_bytes(),
+        ])
+    )
+}
+
+/// Derive the object id of a tracked large file. Another computer that
+/// captures the same path derives [`derive_capture_object_id`] and syncs it,
+/// so the two never share an id.
+fn derive_large_object_id(
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    next_moment_order: Option<i64>,
+) -> String {
+    let next_moment_order = next_moment_order.map_or_else(String::new, |order| order.to_string());
+    format!(
+        "object-{}",
+        hash_fields(&[
+            workspace_id.as_bytes(),
+            version_id.as_bytes(),
+            path.as_bytes(),
+            next_moment_order.as_bytes(),
+            b"large-file",
         ])
     )
 }

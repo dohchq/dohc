@@ -228,6 +228,9 @@ pub fn write_published_binary_in_tx(
             None,
         )?;
     }
+    if from_tracked {
+        super::refuse_tracking_recorded_file(tx, &input.workspace_id, existing_object.as_deref())?;
+    }
     let revived = revived_object.is_some();
     let object_id = existing_object
         .or(revived_object)

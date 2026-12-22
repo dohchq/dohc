@@ -3,7 +3,7 @@
 use super::capture_write::capture_producer_id;
 use super::{
     CAPTURE_ORIGIN, alias_object_id, derive_capture_moment_id, get_snapshot_meta, hash_fields,
-    hash_optional_text_fields, head_on_disk_at, next_moment_order,
+    hash_optional_text_fields, head_on_disk_at, next_moment_order, tracked_file_takes_text_name,
     validate_addressable_plaintext_path, validate_plaintext_storable_path, version_is_active,
 };
 use crate::error::DomainError;
@@ -70,6 +70,9 @@ pub fn capture_move_admit_in_tx(
     }
     if alias_object_id(tx, ws, ver, to)?.is_some() {
         return Ok(Err(Refusal::TargetTaken));
+    }
+    if tracked_file_takes_text_name(tx, ws, &object_id, to)? {
+        return Ok(Err(Refusal::NotTrackable));
     }
     let (pending, held, conflict): (bool, bool, bool) = tx
         .query_row(CLAIMED_SQL, params![ws, ver, from, to, object_id], |row| {

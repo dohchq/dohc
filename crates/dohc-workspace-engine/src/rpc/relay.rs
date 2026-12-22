@@ -1619,6 +1619,15 @@ impl EngineService {
         }
         open.pull_repair_retries.store(0, Ordering::SeqCst);
         let passive = open.mode == super::workspace::WorkspaceOpenMode::Passive;
+        open.actor
+            .move_renamed_large_files(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                Arc::new(self.self_writes.scoped(&open.root)),
+                now_ms()?,
+            )
+            .await
+            .map_err(map_runtime)?;
         // Reconcile only once the terminal page's cursor commits, which ends
         // the pull's token. A relation target may be on a later page, and
         // dangling-link cleanup must not observe the pull's partial state. The

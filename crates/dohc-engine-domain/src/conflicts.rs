@@ -8,9 +8,9 @@ use crate::store::{
     VersionedTextStore, delete_text_in_tx, get_moment, get_version, hash_author_fields,
     hash_fields, hash_optional_text_fields, is_large_content, lookup_request, moment_exists,
     next_moment_order, record_request, refuse_large_content_at_text_path,
-    require_unarchived_version, validate_delete_input, validate_identifier, validate_moment_id,
-    validate_moment_metadata, validate_path, validate_write_input, version_is_active,
-    write_revived_text_in_tx, write_text_in_tx,
+    refuse_tracking_recorded_file, require_unarchived_version, validate_delete_input,
+    validate_identifier, validate_moment_id, validate_moment_metadata, validate_path,
+    validate_write_input, version_is_active, write_revived_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -990,15 +990,28 @@ impl VersionedTextStore<'_> {
                                 materialize: Some(conflict_state_preimage(&conflict.current)),
                                 now_ms: input.now_ms,
                             };
+                            // A tracked file stays tracked in the version it is chosen for.
+                            let tracked = match &conflict.incoming.binary_object_id {
+                                Some(id) => is_large_file(tx, &conflict.workspace_id, id)?,
+                                None => false,
+                            };
+                            if tracked {
+                                let current = &conflict.current;
+                                refuse_tracking_recorded_file(
+                                    tx,
+                                    &conflict.workspace_id,
+                                    current.binary_object_id.as_deref().or(current
+                                        .snapshot
+                                        .as_ref()
+                                        .map(|text| text.object_id.as_str())),
+                                )?;
+                            }
                             write_binary_file_with_reuse_in_tx(
                                 tx,
                                 &binary_input,
                                 revived.is_some(),
                             )?;
-                            // A tracked file stays tracked in the version it is chosen for.
-                            if let Some(incoming) = &conflict.incoming.binary_object_id
-                                && is_large_file(tx, &conflict.workspace_id, incoming)?
-                            {
+                            if tracked {
                                 let written = get_moment(
                                     tx,
                                     &conflict.workspace_id,
@@ -1477,6 +1490,11 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
         )
         .optional()
         .map_err(DomainError::sql_corrupt)?;
+    let is_large = is_large_content(tx, &input.binary_sha256)?;
+    if is_large {
+        refuse_large_content_at_text_path(tx, Some(&input.binary_sha256), &input.path)?;
+        refuse_tracking_recorded_file(tx, &input.workspace_id, existing_object.as_deref())?;
+    }
     let (object_id, before) = if let Some(existing) = existing_object {
         let before: Option<(String, Option<String>, Option<String>, String)> = tx
             .query_row(
@@ -1555,8 +1573,7 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
         (input.object_id.clone(), None)
     };
     // Capture would drop content past its cap from an untracked file.
-    if is_large_content(tx, &input.binary_sha256)? {
-        refuse_large_content_at_text_path(tx, Some(&input.binary_sha256), &input.path)?;
+    if is_large {
         track_large_file(tx, &input.workspace_id, &object_id)?;
     }
 

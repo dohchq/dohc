@@ -4,8 +4,8 @@ use super::versions::{projection_target_alias, switch_projection_job_id};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::{SecretDataKey, SecretPlaintext, load_key_file};
 use dohc_engine_domain::{
-    DomainError, SecretFileStore, VersionedTextStore, binary_rename_write_job_id,
-    decode_binary_rollback_job_identity,
+    DomainError, SecretFileStore, VersionedTextStore, binary_rename_delete_job_id,
+    binary_rename_write_job_id, decode_binary_rollback_job_identity,
 };
 use dohc_engine_files::materialize::PreparedTemps;
 use dohc_engine_files::policy::names_env_template;
@@ -235,6 +235,28 @@ impl ActorHandle {
                 None,
             )?;
             waiting_write_blocks(store, &workspace_id, &root_dir, &replay.failed_jobs)
+        })
+        .await
+    }
+
+    /// Move each large file a pull renamed to its new name on disk, before the
+    /// page's own files take the old names. A move that fails stays pending or
+    /// in conflict like any other, and History keeps the file's bytes.
+    pub async fn move_renamed_large_files(
+        &self,
+        root_dir: PathBuf,
+        workspace_id: String,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run(move |store, _cache| {
+            move_renamed_large_files_on_store(
+                store,
+                &root_dir,
+                &workspace_id,
+                self_writes.as_ref(),
+                now_ms,
+            )
         })
         .await
     }
@@ -1011,6 +1033,57 @@ pub(super) fn replay_pending_materializations(
         superseded_after_projection_is_drained,
         true,
     )
+}
+
+/// [`ActorHandle::move_renamed_large_files`] on the writer's store.
+fn move_renamed_large_files_on_store(
+    store: &mut EngineStore,
+    root_dir: &std::path::Path,
+    workspace_id: &str,
+    self_writes: &dyn SelfWriteRecorder,
+    now_ms: i64,
+) -> Result<(), RuntimeError> {
+    if store.is_passive()
+        || !store.read_with(|conn| dohc_engine_storage::has_large_file_tables(conn))?
+    {
+        return Ok(());
+    }
+    let prefix = dohc_engine_sync::LARGE_FILE_MOVED_PREFIX;
+    let prefixes = [
+        binary_rename_write_job_id(prefix),
+        binary_rename_delete_job_id(prefix),
+    ];
+    let moves: HashSet<String> = store
+        .list_pending_materialization_jobs()?
+        .into_iter()
+        .map(|job| job.job_id)
+        .filter(|id| prefixes.iter().any(|prefix| id.starts_with(prefix)))
+        .collect();
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let replay = replay_pending_materializations(
+        store,
+        root_dir,
+        MaterializationReplayScope {
+            holds: None,
+            workspace_id,
+            self_writes: Some(self_writes),
+            progress: None,
+            file_outcomes_settled: false,
+            released_hold_paths: None,
+            // The old name's head is the file about to take it.
+            planned_against_active_heads: true,
+        },
+        now_ms,
+        &NoFaults,
+        Some(&moves),
+        false,
+    )?;
+    if replay.failed > 0 {
+        eprintln!("engine: {} large file moves did not finish", replay.failed);
+    }
+    Ok(())
 }
 
 /// Where an in-order replay stopped.

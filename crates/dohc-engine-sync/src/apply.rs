@@ -410,10 +410,12 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         };
         let mutation_result = match server_refusal {
             Some(refusal) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
-            None => mutation(tx,envelope).map_err(|error| match error {
-                SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
-                error => error,
-            }),
+            None => crate::large_file_names::free_claimed_name_in_tx(tx, envelope)
+                .and_then(|()| mutation(tx, envelope))
+                .map_err(|error| match error {
+                    SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
+                    error => error,
+                }),
         };
         let admission = match mutation_result {
             Ok(MutationOutcome::Applied(value)) => {

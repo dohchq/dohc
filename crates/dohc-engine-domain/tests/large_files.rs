@@ -5,8 +5,8 @@ use dohc_engine_domain::{
     CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CreateNamedVersion, DomainError,
     DuplicateFile, ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MergeTextFileFromVersion,
     MergeTextFileResult, MomentRecord, NoFaults, RenameTextFile, ResolveConflictKind,
-    ResolveTextConflict, VersionedTextStore, WriteBinary, duplicate_file_in_tx,
-    write_published_binary_in_tx,
+    ResolveTextConflict, VersionedTextStore, WriteBinary, derive_capture_object_id,
+    duplicate_file_in_tx, write_published_binary_in_tx,
 };
 use dohc_engine_storage::{
     EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts, put_binary_blob,
@@ -78,23 +78,24 @@ fn track_in(store: &mut EngineStore, version: &str, bytes: &[u8]) -> CaptureInge
         .unwrap()
 }
 
+fn retiring(path: &str, now_ms: i64) -> CaptureRetire {
+    CaptureRetire {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: path.into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        now_ms,
+        request_id: None,
+        only_if_text_head: false,
+        only_if_capture_origin: false,
+        allow_ydoc_origin: true,
+    }
+}
+
 fn delete(store: &mut EngineStore, path: &str, now_ms: i64) {
     let retired = VersionedTextStore::new(store)
-        .capture_retire(
-            &CaptureRetire {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                path: path.into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms,
-                request_id: None,
-                only_if_text_head: false,
-                only_if_capture_origin: false,
-                allow_ydoc_origin: true,
-            },
-            &NoFaults,
-        )
+        .capture_retire(&retiring(path, now_ms), &NoFaults)
         .unwrap();
     assert!(retired.retired.is_some());
 }
@@ -159,6 +160,31 @@ fn merge(store: &mut EngineStore) -> Result<MergeTextFileResult, DomainError> {
     )
 }
 
+fn apply_incoming(store: &mut EngineStore) -> Result<(), DomainError> {
+    VersionedTextStore::new(store)
+        .resolve_text_conflict_with(
+            &ResolveTextConflict {
+                workspace_id: WS.into(),
+                conflict_id: "conflict".into(),
+                resolution: ResolveConflictKind::ApplyIncoming,
+                object_id: "object-resolved".into(),
+                write_moment_id: "resolved".into(),
+                delete_moment_id: "resolved-delete".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 30,
+                request_id: None,
+                conflict_answer_budget_bytes: usize::MAX,
+            },
+            &NoFaults,
+            |_, _, _| Ok(()),
+            |_, _, ()| Ok(()),
+        )
+        .map(|_| ())
+}
+
 fn duplicate(to: &str) -> DuplicateFile {
     DuplicateFile {
         workspace_id: WS.into(),
@@ -184,21 +210,28 @@ fn history(store: &mut EngineStore) -> Vec<MomentRecord> {
         .moments
 }
 
-/// Put back what `path` held before `moment`, as History and undo do.
-fn restore(store: &mut EngineStore, path: &str, moment: &str, bytes: &[u8], id: &str) -> String {
-    let input = WriteBinary {
+fn writing(path: &str, bytes: &[u8], id: &str) -> WriteBinary {
+    WriteBinary {
         workspace_id: WS.into(),
         version_id: "main".into(),
         object_id: format!("object-{id}"),
         path: path.into(),
         bytes: bytes.to_vec(),
         moment_id: format!("moment-{id}"),
-        metadata_origin: "restore".into(),
+        metadata_origin: "api".into(),
         metadata_summary: None,
         metadata_correlation_id: None,
         author_json: None,
         now_ms: 90,
         request_id: None,
+    }
+}
+
+/// Put back what `path` held before `moment`, as History and undo do.
+fn restore(store: &mut EngineStore, path: &str, moment: &str, bytes: &[u8], id: &str) -> String {
+    let input = WriteBinary {
+        metadata_origin: "restore".into(),
+        ..writing(path, bytes, id)
     };
     store
         .write_with(&NoFaults, |tx| {
@@ -387,33 +420,15 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
 fn a_file_chosen_in_a_conflict_is_tracked_at_any_size() {
     for length in [9, LARGE] {
         let (_scratch, mut store) = enabled_store();
+        track(&mut store, &content(9, 1));
         fork(&mut store);
-        capture(&mut store, PATH, &content(9, 1), 14).unwrap();
+        delete(&mut store, PATH, 15);
         track_in(&mut store, "draft", &content(length, 2));
-        let merged = merge(&mut store).unwrap();
-        assert!(matches!(merged, MergeTextFileResult::Conflict { .. }));
-        VersionedTextStore::new(&mut store)
-            .resolve_text_conflict_with(
-                &ResolveTextConflict {
-                    workspace_id: WS.into(),
-                    conflict_id: "conflict".into(),
-                    resolution: ResolveConflictKind::ApplyIncoming,
-                    object_id: "object-resolved".into(),
-                    write_moment_id: "resolved".into(),
-                    delete_moment_id: "resolved-delete".into(),
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 30,
-                    request_id: None,
-                    conflict_answer_budget_bytes: usize::MAX,
-                },
-                &NoFaults,
-                |_, _, _| Ok(()),
-                |_, _, ()| Ok(()),
-            )
-            .unwrap();
+        assert!(matches!(
+            merge(&mut store).unwrap(),
+            MergeTextFileResult::Conflict { .. }
+        ));
+        apply_incoming(&mut store).unwrap();
         let (object_id, bytes) = head(&mut store, "main", PATH);
         assert_eq!(bytes, content(length, 2));
         assert!(is_tracked(&store, &object_id));
@@ -480,6 +495,108 @@ fn text_path_refuses_large_content(inline: bool) {
         .rename_text_file(&renaming(PATH, "notes.md", 30), &NoFaults)
         .unwrap_err();
     assert!(matches!(error, DomainError::InvalidInput { .. }));
+}
+
+/// Another computer derives the same id for the same path and syncs it.
+#[test]
+fn a_tracked_file_shares_no_id_with_a_file_that_syncs() {
+    let (_scratch, mut store) = enabled_store();
+    let shared = derive_capture_object_id(WS, "main", PATH);
+    let tracked = track(&mut store, &content(9, 1));
+    assert_ne!(tracked.object_id, shared);
+    fork(&mut store);
+    delete(&mut store, PATH, 20);
+    let again = capture(&mut store, PATH, &content(9, 2), 21).unwrap();
+    assert!(is_tracked(&store, &again.object_id));
+    assert!(![shared, tracked.object_id].contains(&again.object_id));
+}
+
+#[test]
+fn a_file_that_syncs_is_never_tracked() {
+    let refused = |error| assert!(matches!(error, DomainError::InvalidInput { .. }), "{error}");
+    let (_scratch, mut store) = enabled_store();
+    let small = capture(&mut store, PATH, &content(9, 1), 10).unwrap();
+    let place = CaptureIngestBinary {
+        track_large: true,
+        ..ingest(PATH, &content(LARGE, 2), 20)
+    };
+    refused(
+        VersionedTextStore::new(&mut store)
+            .capture_ingest_binary(&place, &NoFaults)
+            .unwrap_err(),
+    );
+
+    // Neither a merge nor a restore puts a tracked file in its place.
+    fork(&mut store);
+    let draft = CaptureRetire {
+        version_id: "draft".into(),
+        ..retiring(PATH, 21)
+    };
+    VersionedTextStore::new(&mut store)
+        .capture_retire(&draft, &NoFaults)
+        .unwrap();
+    track_in(&mut store, "draft", &content(9, 3));
+    refused(merge(&mut store).unwrap_err());
+    assert_eq!(
+        head(&mut store, "main", PATH),
+        (small.object_id.clone(), content(9, 1))
+    );
+
+    // Nor does choosing it in a conflict.
+    let (_scratch, mut store) = enabled_store();
+    fork(&mut store);
+    let small = capture(&mut store, PATH, &content(9, 1), 14).unwrap();
+    track_in(&mut store, "draft", &content(9, 3));
+    assert!(matches!(
+        merge(&mut store).unwrap(),
+        MergeTextFileResult::Conflict { .. }
+    ));
+    refused(apply_incoming(&mut store).unwrap_err());
+    assert_eq!(
+        head(&mut store, "main", PATH),
+        (small.object_id.clone(), content(9, 1))
+    );
+
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(9, 1));
+    delete(&mut store, PATH, 20);
+    let deletion = history(&mut store)[0].moment_id.clone();
+    VersionedTextStore::new(&mut store)
+        .write_binary(&writing(PATH, &content(9, 2), "other"), &NoFaults)
+        .unwrap();
+    let input = WriteBinary {
+        metadata_origin: "restore".into(),
+        ..writing(PATH, &content(9, 1), "back")
+    };
+    refused(
+        store
+            .write_with(&NoFaults, |tx| {
+                write_published_binary_in_tx(tx, &input, None, Some(&deletion), true)
+            })
+            .unwrap_err(),
+    );
+    assert!(!is_tracked(&store, "object-other"));
+}
+
+#[test]
+fn a_tracked_file_takes_no_text_name_at_any_size() {
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(9, 1));
+    VersionedTextStore::new(&mut store)
+        .rename_text_file(&renaming(PATH, "notes.md", 30), &NoFaults)
+        .unwrap_err();
+    store
+        .write_with(&NoFaults, |tx| {
+            duplicate_file_in_tx(tx, &duplicate("notes.md"))
+        })
+        .unwrap_err();
+    let text = CaptureIngestBinary {
+        track_large: true,
+        ..ingest("notes.md", &content(9, 1), 40)
+    };
+    VersionedTextStore::new(&mut store)
+        .capture_ingest_binary(&text, &NoFaults)
+        .unwrap_err();
 }
 
 #[test]

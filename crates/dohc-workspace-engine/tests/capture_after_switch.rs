@@ -25,19 +25,30 @@ pub(crate) struct Home {
     pub(crate) transport: InProcessTransport<EngineService>,
     pub(crate) handle: WorkspaceHandle,
     id: std::sync::atomic::AtomicU64,
+    relay: Option<Value>,
 }
 
 impl Home {
     pub(crate) async fn new() -> Self {
+        Self::open(None).await
+    }
+
+    /// A home on the relay `workspace.open` is given.
+    pub(crate) async fn on_relay(relay: Value) -> Self {
+        Self::open(Some(relay)).await
+    }
+
+    async fn open(relay: Option<Value>) -> Self {
         let scratch = ScratchDir::new().expect("scratch");
         write_root_binding(scratch.path(), TOKEN).expect("root binding");
         let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-        let handle = Self::open_on(&transport, &scratch).await;
+        let handle = Self::open_on(&transport, &scratch, relay.as_ref()).await;
         let home = Self {
             scratch,
             transport,
             handle,
             id: 100.into(),
+            relay,
         };
         home.look().await;
         home
@@ -46,16 +57,16 @@ impl Home {
     async fn open_on(
         transport: &InProcessTransport<EngineService>,
         scratch: &ScratchDir,
+        relay: Option<&Value>,
     ) -> WorkspaceHandle {
+        let mut params = json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS});
+        if let Some(relay) = relay {
+            params["relay"] = relay.clone();
+        }
         let opened = call_with_busy_retry(
             transport,
             RequestContext::unbounded(),
-            request(
-                1,
-                "workspace.open",
-                None,
-                json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS}),
-            ),
+            request(1, "workspace.open", None, params),
         )
         .await
         .expect("open");
@@ -116,7 +127,7 @@ impl Home {
 
     pub(crate) async fn reopen_on(&mut self, service: EngineService) {
         self.transport = InProcessTransport::new(Arc::new(service));
-        self.handle = Self::open_on(&self.transport, &self.scratch).await;
+        self.handle = Self::open_on(&self.transport, &self.scratch, self.relay.as_ref()).await;
         self.look().await;
     }
 

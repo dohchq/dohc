@@ -66,7 +66,8 @@ pub use capture_write::{
 };
 
 pub(crate) use capture_write::{
-    is_large_content, refuse_large_content_at_text_path, write_revived_text_in_tx,
+    is_large_content, refuse_large_content_at_text_path, refuse_tracked_file_at_text_path,
+    refuse_tracking_recorded_file, tracked_file_takes_text_name, write_revived_text_in_tx,
 };
 
 pub use delete_rename::{

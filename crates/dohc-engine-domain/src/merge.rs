@@ -12,9 +12,9 @@ use crate::records::{
 };
 use crate::store::{
     VersionedTextStore, delete_result_from_moment, delete_text_in_tx, get_file_object, get_moment,
-    hash_fields, lookup_request, record_merge_request, require_unarchived_version,
-    validate_delete_input, validate_path, validate_write_input, write_result_from_moment,
-    write_text_in_tx,
+    hash_fields, lookup_request, record_merge_request, refuse_tracking_recorded_file,
+    require_unarchived_version, validate_delete_input, validate_path, validate_write_input,
+    write_result_from_moment, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -440,6 +440,16 @@ impl VersionedTextStore<'_> {
                     .map_or(Preimage::Absent, |side| {
                         Preimage::Present(side.snapshot.blob_sha256.clone())
                     });
+                // A tracked file stays tracked in the version it is merged into.
+                let tracked = is_large_file(tx, &input.workspace_id, &incoming.snapshot.object_id)?;
+                if tracked {
+                    let current = comparison.current.as_ref();
+                    refuse_tracking_recorded_file(
+                        tx,
+                        &input.workspace_id,
+                        current.map(|side| side.snapshot.object_id.as_str()),
+                    )?;
+                }
                 write_binary_file_in_tx(
                     tx,
                     &WriteBinaryFile {
@@ -464,8 +474,7 @@ impl VersionedTextStore<'_> {
                         reason: "binary merge moment vanished within its transaction",
                     },
                 )?;
-                // A tracked file stays tracked in the version it is merged into.
-                if is_large_file(tx, &input.workspace_id, &incoming.snapshot.object_id)? {
+                if tracked {
                     track_large_file(tx, &input.workspace_id, &moment.object_id)?;
                 }
                 let write = binary_merge_write_from_moment(tx, &input.workspace_id, moment, false)?;
