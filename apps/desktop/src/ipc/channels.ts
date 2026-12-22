@@ -27,11 +27,27 @@ export const EDIT_HISTORY_EVENTS = {
   redo: "dohc-redo",
 } as const satisfies Record<EditHistoryCommand, string>;
 
-// Sent by main, not a menu item: Show or hide source pressed in a visual
-// frame, whose keys the window's page never hears.
+// The canvas at that place in the tab order (canvasNumberKey.ts).
+export const CANVAS_NUMBER_COMMANDS = [
+  "canvas-1",
+  "canvas-2",
+  "canvas-3",
+  "canvas-4",
+  "canvas-5",
+  "canvas-6",
+  "canvas-7",
+  "canvas-8",
+  "canvas-9",
+] as const;
+export type CanvasNumberCommand = (typeof CANVAS_NUMBER_COMMANDS)[number];
+
+// Sent by main, not menu items: Show or hide source and a canvas's number
+// pressed in a visual frame, whose keys the window's page never hears.
 export const FRAME_KEY_COMMANDS = [
   "toggle-markdown-source",
-] as const satisfies readonly CommandId[];
+  ...CANVAS_NUMBER_COMMANDS,
+] as const satisfies readonly (CommandId | CanvasNumberCommand)[];
+export type FrameKeyCommand = (typeof FRAME_KEY_COMMANDS)[number];
 
 export const MENU_COMMANDS = [
   "new-file",
@@ -57,7 +73,12 @@ export const MENU_COMMANDS = [
   "previous-tab",
   ...EDITOR_MENU_COMMANDS,
   ...FRAME_KEY_COMMANDS,
-] as const satisfies readonly (CommandId | "command-palette" | EditorMenuCommand)[];
+] as const satisfies readonly (
+  | CommandId
+  | "command-palette"
+  | EditorMenuCommand
+  | CanvasNumberCommand
+)[];
 
 export function isEditorMenuCommand(command: unknown): command is EditorMenuCommand {
   return (EDITOR_MENU_COMMANDS as readonly unknown[]).includes(command);

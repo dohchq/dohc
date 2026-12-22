@@ -3,7 +3,7 @@ import { SHORTCUTS, shortcutAccelerators, type ShortcutId } from "../shortcuts/s
 import { shortcutName } from "../shortcuts/shortcutNames";
 import { basename } from "node:path";
 import type { MenuCommand, WorkspaceSummary } from "../ipc/bridgeContract";
-import type { EditHistoryCommand } from "../ipc/channels";
+import type { CanvasNumberCommand, EditHistoryCommand } from "../ipc/channels";
 import {
   COMMAND_ROWS,
   isStaticCommandId,
@@ -15,13 +15,16 @@ import type { workspaceCreateOffers } from "../workspaces/shareWriteGate";
 export type CreateOffers = ReturnType<typeof workspaceCreateOffers>;
 export const EVERY_CREATE_OFFER: CreateOffers = { write: true, folder: true, collection: true };
 
+// A canvas's number is a key alone, never a menu item.
+type MenuItemCommand = Exclude<MenuCommand, CanvasNumberCommand>;
+
 // Each item's label is its palette row's label, so the menu and the palette
 // cannot disagree. The palette does not list itself, and macOS's Edit > Find items
 // act on the editor that has focus, which the palette would take, so neither
 // has a row: they take their shortcut's name. macOS adds the ellipsis of a
 // command that asks for more: Settings… in the app menu, and Find… and Find
 // and replace…, which open the find bar.
-function menuLabel(id: MenuCommand | StaticCommandId): string {
+function menuLabel(id: MenuItemCommand | StaticCommandId): string {
   if (isStaticCommandId(id)) return COMMAND_ROWS[id].label;
   return id === "editor-find" || id === "editor-replace"
     ? `${shortcutName(id)}…`
@@ -72,7 +75,7 @@ export function buildMenuTemplate(options: {
   // keys: false shows a command a second time without its accelerators,
   // which macOS would otherwise register a second time.
   const command = (
-    name: MenuCommand,
+    name: MenuItemCommand,
     { enabled = true, label = menuLabel(name), keys = true } = {},
   ): MenuItemConstructorOptions[] => {
     const accelerators = keys ? shortcutAccelerators(name, options.platform) : [];
