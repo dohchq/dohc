@@ -47,11 +47,6 @@ export const UndoRefusal = z.union([
   z.object({ code: z.literal("live-page-owned"), path: z.string() }),
   z.object({ code: z.literal("unexplained") }),
 ]);
-// A path an Undo left at or below either end of a move is that move's own
-// file. Any other path is a page whose links History could not restore.
-export function withinMove(path: string, ends: readonly string[]): boolean {
-  return ends.some((end) => path === end || path.startsWith(`${end}/`));
-}
 export const HistoryOperationUndoResult = z.union([
   z.object({ ok: z.literal(false), reason: z.string(), refusal: UndoRefusal }),
   z.object({

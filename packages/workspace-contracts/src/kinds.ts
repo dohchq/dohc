@@ -220,7 +220,7 @@ export const FILE_KIND_RECORDS = {
 };
 
 /** An HTML file opens as code; only its glyph sets it apart. */
-export const HTML_FILE_KIND: FileKindRecord = {
+const HTML_FILE_KIND: FileKindRecord = {
   ...FILE_KIND_RECORDS.code,
   name: "Web page",
   glyphId: "globe",

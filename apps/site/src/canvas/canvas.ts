@@ -52,7 +52,7 @@ export function startCanvas(shell: HTMLElement) {
 
   const canvas = () => canvases.find((c) => c.id === open)!;
   const plane = () => planes.get(open)!;
-  const phone = () => shell.clientWidth <= 720;
+  const phone = () => matchMedia("(max-width: 720px)").matches;
   const cardOf = (target: Element) => target.closest<HTMLElement>(".cx-card");
   const widgetOf = (card: HTMLElement) =>
     canvas().widgets.find((w) => w.id === card.dataset.widget);
@@ -601,10 +601,12 @@ export function startCanvas(shell: HTMLElement) {
     if (!shell.contains(event.target as Node)) closePop();
   });
 
-  let width = shell.clientWidth;
+  // The first call reports the size fitCanvas has already used.
+  let width = 0;
   new ResizeObserver(() => {
-    if (shell.clientWidth === width) return;
+    const before = width;
     width = shell.clientWidth;
+    if (!before || before === width) return;
     closePop();
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);

@@ -47,7 +47,8 @@ if (nav && menu) {
   });
   const update = () => nav.classList.toggle("scrolled", window.scrollY > 16);
   window.addEventListener("scroll", update, { passive: true });
-  update();
+  // Reading the scroll position right away would lay out the page twice.
+  requestAnimationFrame(update);
 }
 
 const guides = document.querySelector<HTMLButtonElement>(".guide-toggle");
