@@ -330,17 +330,15 @@ function syncBlockedNotice(input: {
 }
 
 // Nobody is connected. Disconnecting is a choice, so the row is neutral and
-// offers the way back: the same connect flow as Settings' Connect server.
-const NOT_CONNECTED_TITLE = "Not connected to your server";
+// offers the way back: the same sign-in as Settings.
+const NOT_CONNECTED_TITLE = "Not signed in to sync";
 export function notConnectedNotice(input: { onConnectServer: (() => void) | undefined }): Notice {
   return syncBlockedNotice({
     id: "not-connected",
     tone: "neutral",
     title: NOT_CONNECTED_TITLE,
     body: `${SYNC_NOT_CONNECTED} Your changes stay on this computer.`,
-    actions: [
-      input.onConnectServer ? { label: "Connect server", onClick: input.onConnectServer } : null,
-    ],
+    actions: [input.onConnectServer ? { label: "Sign in", onClick: input.onConnectServer } : null],
     target: { to: "server-connection" },
     Icon: CloudOff,
   });

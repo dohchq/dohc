@@ -15,7 +15,7 @@ const SYNC_LABEL: Record<SyncStatusResult["state"], string> = {
   "local-changes": "Changes waiting to sync",
   conflict: "Conflict",
   "sync-failed": "Sync failed",
-  "not-connected": "Connect server to sync",
+  "not-connected": "Sign in to sync",
   "account-unconfirmed": "Could not confirm account",
   "sign-in-expired": "Sign in again to sync",
   // The update the title bar names replaces it.
@@ -25,7 +25,7 @@ const SYNC_LABEL: Record<SyncStatusResult["state"], string> = {
 // The tooltip and accessible name, where the words beside the dot can't say
 // enough.
 const SYNC_DESCRIPTION: Partial<Record<SyncStatusResult["state"], string>> = {
-  "not-connected": "Not syncing. Connect your server to sync this workspace.",
+  "not-connected": "Not syncing. Sign in to sync this workspace.",
   "account-unconfirmed": "Not syncing. dohc could not confirm this workspace's account.",
   "sign-in-expired": "Not syncing. Your sign-in expired.",
 };

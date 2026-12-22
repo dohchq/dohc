@@ -294,11 +294,11 @@ export const COMMAND_ROWS = {
     keywords: ["branches", "versions", "merge"],
   },
   "connect-cloud": {
-    label: "Connect server",
+    label: "Sign in to sync",
     availability: "always",
     group: "Settings & app",
     icon: "cloud",
-    keywords: ["sync", "sign in", "login", "account", "relay"],
+    keywords: ["connect", "server", "drive", "login", "account", "relay"],
   },
   settings: {
     label: "Settings",
@@ -409,7 +409,7 @@ export function isCommandAvailable(id: CommandId, context: CommandContext): bool
   return COMMAND_AVAILABILITY.pinnedApp(context, id);
 }
 
-// Pinned app rows keep their position before Connect server.
+// Pinned app rows keep their position before Sign in to sync.
 export function paletteCommandRows(context: CommandContext): CommandRow[] {
   const rows: CommandRow[] = [];
   for (const id of Object.keys(COMMAND_ROWS) as StaticCommandId[]) {

@@ -65,7 +65,7 @@ export const SYNC_OFF_KEEPS_WITH_RECEIVED =
   "Turning this off keeps your work, History, and shares. Groups you joined and received shares keep syncing.";
 // Why the switch cannot turn on while nobody is signed in. The Server row sits
 // in the row above.
-export const SYNC_ON_NEEDS_SERVER = "Connect your server to turn sync on.";
+export const SYNC_ON_NEEDS_SERVER = "Sign in to turn sync on.";
 
 // The shell's own read of this workspace's server connection, so opening
 // Settings reads nothing new.

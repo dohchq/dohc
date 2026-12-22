@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { toQR } from "toqr";
 import { phoneConnectCode } from "@dohc/workspace-contracts/phone-connect";
+import { serverDisplayName } from "../../workspaces/cloudConfiguration";
 import { palette } from "../tokens";
 import { SettingRow } from "./SettingRow";
 
@@ -14,7 +15,7 @@ const SIZE = 160;
 // (@dohc/workspace-contracts/phone-connect); the phone signs in to that server on its own.
 export function PhoneConnectRow(props: { serverOrigin: string }) {
   const code = phoneConnectCode(props.serverOrigin);
-  const server = new URL(code).host;
+  const server = serverDisplayName(props.serverOrigin) ?? new URL(code).host;
   const { side, path } = useMemo(() => qrPath(toQR(code)), [code]);
   return (
     <SettingRow title="Connect a phone" description={server} testId="settings-row-connect-phone">

@@ -1,6 +1,12 @@
 const MAX_CLOUD_ORIGIN_LENGTH = 2048;
 
 export const DRIVE_SERVER_ORIGIN = "https://drive.dohc.computer";
+
+// Drive goes by its name. Any other server goes by its address, so null.
+export function serverDisplayName(origin: string): string | null {
+  return origin === DRIVE_SERVER_ORIGIN ? "dohc Drive" : null;
+}
+
 export const DRIVE_CONNECTION_FAILED = "Could not connect to dohc Drive.";
 
 // Copy details can name the step and status without an address, body or device code.
