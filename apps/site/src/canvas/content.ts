@@ -152,7 +152,6 @@ export const canvases: Canvas[] = [
         box: [40, 30, 290, 230],
         phone: [0, 262, 290, 200],
         lines: [
-          "Print fair",
           "Saturday at the old mill",
           "Table 12, by the windows",
           "Pack the small frames",

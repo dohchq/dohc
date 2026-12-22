@@ -16,7 +16,7 @@ Already have notes? Try a copy first. dohc is in alpha and saving a note can cha
 
 ## Try the Lisbon trip
 
-In the [demo](/#demo), the **Lisbon trip** canvas has a **Guests** list, a small planner, a note and a Room. Check Leo's name in **Trip planner** to mark his deposit as paid. His **Paid** box in **Guests** changes too.
+In the [demo](/#demo), the **Lisbon trip** canvas has a **Guests** list, a small planner, a note and a Room. Check the box beside Leo in **Trip planner**. The **Paid** box beside Leo in **Guests** updates too.
 
 The planner can update that list because its owner allowed it. An app can send what it reads over the internet, so check its code and access before you approve it.
 

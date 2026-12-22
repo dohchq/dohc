@@ -1,6 +1,6 @@
-# Canvas examples
+# Example apps
 
-Rework a day in Kyoto, pick a plan with friends or run a print stall. Start with a local copy and change it as you go. The downloads include the source under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE).
+Add an app to your canvas and try it with sample data. Each download includes the code.
 
 ## Featured examples
 
@@ -8,9 +8,11 @@ Rework a day in Kyoto, pick a plan with friends or run a print stall. Start with
 
 ## Try an example locally
 
-1. [Install dohc](/#downloads). Choose **Open an existing folder** and select an empty folder.
-2. Download an example and unzip it. Move the named folder into the folder you opened. Leave its contents together.
-3. Follow the example’s guide to add the first widget. Review the code and what it can access before you approve it.
+1. [Install dohc](/#downloads) and choose **Create folder and canvas** on the welcome screen.
+2. Download an example and unzip it. Put the whole example folder directly inside the folder dohc created.
+3. Choose **+ → Apps** on the canvas. Follow the example's **Open in dohc** steps to pick the right app and approve its access.
+
+An app can send what it reads over the internet. Check its code and the lists and actions it requests first.
 
 [See which computers can run apps](/docs/desktop-capabilities) or [build your own with an agent](/docs/build-with-agents).
 

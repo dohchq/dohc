@@ -42,7 +42,7 @@ In an unshared canvas with sync off, use **Select** to draw a box around marks, 
 
 Choose **+ → Room**. Each canvas has its own conversation. If you remove the Room widget, add it again to pick up where you left off.
 
-To ask privately about a message, choose **Ask my agent**. You can put the answer in a draft and decide what to send. [Connect your own agent](/docs/build-with-agents) first.
+In your own Room, choose **Ask my agent** to ask privately about a message. You can put the answer in a draft and decide what to send. [Connect your own agent](/docs/build-with-agents) first.
 
 ## Invite someone
 

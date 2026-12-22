@@ -14,46 +14,6 @@ const GITHUB_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
 const examples = [
   {
-    slug: "wayfarer",
-    name: "Wayfarer",
-    art: "wayfarer",
-    firstWidget: "Wayfarer",
-    description:
-      "Your train is an hour late. Find a way across Kyoto that still gets you to tea on time, then keep it or go back to the original plan.",
-  },
-  {
-    slug: "shortlist",
-    name: "Shortlist",
-    art: "shortlist",
-    firstWidget: "Shortlist",
-    description:
-      "Choose what to do together. Put a few options to a vote and find out which ones work for everyone.",
-  },
-  {
-    slug: "my-corner",
-    name: "My Corner",
-    art: "my-corner",
-    firstWidget: "Nightstand",
-    description:
-      "Pick up a book where you left off. Keep notes beside the shelf and change your bookmark from the shelf or the reading list.",
-  },
-  {
-    slug: "little-shop",
-    name: "Little Shop",
-    art: "little-shop",
-    firstWidget: "Print shelf",
-    description:
-      "Sell the last ferry print at a fair. Watch the stock change back at the shop and in a catalogue customers can browse.",
-  },
-  {
-    slug: "family-supper",
-    name: "Family Supper",
-    art: "family-supper",
-    firstWidget: "Seating plan",
-    description:
-      "Set a table for eight. Try the invitation beside your seating plan and keep the surprise between the hosts.",
-  },
-  {
     slug: "lightbox",
     name: "Lightbox",
     art: "coast",
@@ -88,12 +48,6 @@ const examples = [
       "Compare two sets of readings over time. Start with sample sleep and heart rate data or import a CSV.",
   },
 ];
-
-function artSize(item: (typeof examples)[number]) {
-  return item.firstWidget
-    ? 'width="1925" height="1206" data-canvas-shot'
-    : 'width="544" height="344"';
-}
 
 export const exampleArchives = new Map(
   examples.map(({ slug }) => [`/downloads/${slug}.zip`, slug]),
@@ -305,8 +259,8 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "apps/site/content/examples.md",
     "examples",
     "All examples",
-    "Canvas examples | dohc",
-    "Try a reading shelf, a print shop or a dinner invitation with editable notes, lists and apps in dohc.",
+    "Example apps | dohc",
+    "Download an example, add it to your canvas, and edit its source code.",
   ],
   ...examples.map(({ slug, name, description }): PageSpec => [
     `/examples/${slug}`,
@@ -640,10 +594,6 @@ export function renderGeneratedPage(
       slug === "fundraiser"
         ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) so the app can use this version of its rules.\n"
         : "";
-    const open = example.firstWidget
-      ? `3. Choose **New canvas**, then **Add**. Search the Library for **${example.firstWidget}** and add it.
-4. Open **… → App access** on the widget. Review the new list and the actions the app requests. Choose **Approve and open** if you agree.`
-      : `${prepare}${prepare ? 4 : 3}. Open \`${folder}\` in dohc. Choose **Review app**, check the code and the data it can access, then select **Approve and open**.`;
     assembled = `# ${name}
 
 ${description}
@@ -652,9 +602,9 @@ ${description}
 
 ## Open in dohc
 
-1. [Install dohc](/#downloads) and open an empty folder as your workspace.
-2. Unzip the download. Move the \`${slug}\` folder directly into your workspace. Keep its name so the app can find its data.
-${open}
+1. [Install dohc](/#downloads). On the welcome screen, choose **Create folder and canvas**.
+2. Unzip the download. Put the whole \`${slug}\` folder directly inside the folder dohc created. Keep its name so the app can find its data. Check the code before you run it.
+${prepare}${prepare ? 4 : 3}. Choose **+ → Apps** on your canvas. Search for \`${folder}\` and select the app. On the widget, choose **… → App access**. Review the lists and actions it requests before you choose **Approve and open**.
 
 ${assembled}
 [Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
@@ -663,6 +613,7 @@ ${assembled}
 
   const outline: { id: string; label: string }[] = [];
   const headingIds = new Set<string>();
+  const headingCounts = new Map<string, number>();
   const internalLinks: RenderedPage["internalLinks"] = [];
   const missingRepoTargets: string[] = [];
 
@@ -692,7 +643,12 @@ ${assembled}
         const inlineHtml = this.parser.parseInline(tokens);
         const base = githubHeadingSlug(stripTagsAndDecode(inlineHtml));
         let id = base;
-        for (let suffix = 1; headingIds.has(id); suffix++) id = `${base}-${suffix}`;
+        let suffix = headingCounts.get(base) ?? 0;
+        while (headingIds.has(id)) {
+          suffix += 1;
+          id = `${base}-${suffix}`;
+        }
+        headingCounts.set(base, suffix);
         headingIds.add(id);
         if (depth === 2) outline.push({ id, label: stripTagsAndDecode(inlineHtml) });
         const heading = `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>`;
@@ -701,7 +657,7 @@ ${assembled}
         if (depth === 1 && page.route === "/docs")
           return `<img class="doc-art" width="720" height="180" src="/library.png" alt="" fetchpriority="high">${heading}`;
         if (depth === 1 && example)
-          return `<img class="app-art" src="/${example.art}.png" ${artSize(example)} alt="" fetchpriority="high">${heading}`;
+          return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
         return heading + "\n";
       },
       code({ text, lang }) {
@@ -748,7 +704,7 @@ ${assembled}
                 : idx >= 3
                   ? ' loading="lazy" decoding="async"'
                   : "";
-            return `<a href="${resolved}"><img ${artSize(item)} src="/${item.art}.png" alt=""${loading}><strong>${text}</strong></a>`;
+            return `<a href="${resolved}"><img width="544" height="344" src="/${item.art}.png" alt=""${loading}><strong>${text}</strong></a>`;
           }
         }
         return `<a href="${escapeHtml(resolved)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</a>`;
