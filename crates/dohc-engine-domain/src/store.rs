@@ -2594,7 +2594,7 @@ mod tests {
                 .expect("main version");
         }
         let other_text = put_text(&mut store, "another body");
-        let other_binary = put_binary(&mut store, "another body");
+        let other_binary = put_binary(&mut store, "another binary body");
         for holder in HOLDERS {
             let sha = put_text(&mut store, holder);
             hold(&mut store, holder, "text", &sha, &other_text);
@@ -2608,21 +2608,22 @@ mod tests {
             let refused = versions.read_text_blob("ours", &sha).expect("our read");
             assert!(refused.is_none(), "text {holder} crossed workspaces");
 
-            let sha = put_binary(&mut store, holder);
+            let body = format!("binary {holder}");
+            let sha = put_binary(&mut store, &body);
             hold(&mut store, holder, "binary", &sha, &other_binary);
             let versions = VersionedTextStore::new(&mut store);
             let read = versions
                 .read_binary_blob("theirs", &sha)
                 .expect("their read");
             // A fork base alone opens a text body, not a binary one.
-            let expected = (holder != "fork base").then_some(holder.as_bytes());
+            let expected = (holder != "fork base").then_some(body.as_bytes());
             assert_eq!(
                 read.and_then(|body| body.bytes).as_deref(),
                 expected,
-                "binary {holder}"
+                "{body}"
             );
             let refused = versions.read_binary_blob("ours", &sha).expect("our read");
-            assert!(refused.is_none(), "binary {holder} crossed workspaces");
+            assert!(refused.is_none(), "{body} crossed workspaces");
         }
     }
 

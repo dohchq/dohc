@@ -3897,8 +3897,8 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
     // Deleting a blob checks every table that can name it, and reading a body
     // by its hash looks for the moment that recorded it. Without an index both
     // read whole tables, most of which grow with each edit or save. The jobs
-    // index holds the path too: SQLite also picks it for lookups of one file's
-    // jobs, and many files can hold the same bytes.
+    // index holds the path and status too: SQLite also picks it for lookups of
+    // one file's pending jobs, and many jobs can hold the same bytes.
     Migration {
         ordinal: 123,
         id: "v2-history-reference-indexes",
@@ -3919,7 +3919,7 @@ CREATE INDEX snapshots_binary
 CREATE INDEX fork_base_snapshots_binary
     ON fork_base_snapshots(binary_sha256) WHERE binary_sha256 IS NOT NULL;
 CREATE INDEX materialization_jobs_content
-    ON materialization_jobs(content_sha256, target_path);
+    ON materialization_jobs(content_sha256, target_path, status);
 CREATE INDEX owner_ydoc_outbox_entries_update
     ON owner_ydoc_outbox_entries(update_blob_digest) WHERE update_blob_digest IS NOT NULL;
 CREATE INDEX live_device_update_applications_update
@@ -6298,7 +6298,7 @@ mod tests {
             ),
             (
                 "v2-history-reference-indexes",
-                "154d4ea32d0a64587804c36832661a88070ba3e6dd3f250550ba46d178c96adb",
+                "a3f98a7b9aa45556c9b1a230e86c76df0122af7c8fccb238febf20b187bec3f3",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
@@ -7905,11 +7905,11 @@ mod tests {
         }
     }
 
-    /// Many files can hold the same bytes, such as empty notes. Capture looks
-    /// up one file's jobs by its path and bytes, for each file at startup, so
-    /// the lookup never reads the jobs of every file with those bytes.
+    /// Many files can hold the same bytes, such as empty notes, and one file can
+    /// be saved with the same bytes many times. Capture looks for each file's
+    /// pending jobs at startup, so the lookup never reads those other jobs.
     #[test]
-    fn a_files_jobs_are_found_by_its_path_when_many_files_hold_the_same_bytes() {
+    fn a_files_pending_jobs_are_found_without_reading_other_jobs() {
         let dir = tempdir();
         let mut conn = open_bare(&dir.join("engine.db"));
         let ctx = MigrationContext::current(1_000);
@@ -7928,7 +7928,7 @@ mod tests {
         assert!(
             plan.iter()
                 .filter(|step| step.starts_with("SEARCH ") || step.starts_with("SCAN "))
-                .all(|step| step.contains("target_path=?")),
+                .all(|step| step.contains("target_path=? AND status=?")),
             "{plan:?}"
         );
     }
