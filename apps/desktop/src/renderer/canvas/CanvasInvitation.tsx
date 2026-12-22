@@ -226,8 +226,7 @@ export function CanvasInvitation({ paths, access, lists, included }: Props) {
         <p className="m-0">
           <strong className="font-medium text-ink">Room</strong> ·{" "}
           {access === "view" ? "Read" : "Read and post"}. They get the whole history, including
-          quotes from work you leave out. The Room widget isn’t available on shared canvases on
-          desktop yet.
+          quotes from work you leave out. They can open the Room on the canvas through its widget.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Layout</strong> · You control the arrangement.

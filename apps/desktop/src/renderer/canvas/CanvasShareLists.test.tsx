@@ -622,13 +622,19 @@ describe("Share canvas", () => {
     await u.click(screen.getByTestId("share-create"));
   }
 
-  it("includes nothing at first, and says what comes along as plain lines", () => {
+  it("starts with no lists shared and shows Room access for each role", async () => {
+    const u = user();
     sheet();
     expect(row(stock).textContent).toContain("Not shared");
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
-    expect(
-      screen.getByRole("region", { name: "What this invitation includes" }).textContent,
-    ).toContain("They get the whole history");
+    const preview = screen.getByRole("region", { name: "What this invitation includes" });
+    expect(preview.textContent).toContain("Room · Read. They get the whole history");
+    expect(preview.textContent).toContain("quotes from work you leave out");
+    expect(preview.textContent).toContain("open the Room on the canvas through its widget");
+    await choose(u, "comment");
+    expect(preview.textContent).toContain("Room · Read and post.");
+    await choose(u, "edit");
+    expect(preview.textContent).toContain("Room · Read and post.");
   });
 
   it("does not change another list's actions when Leave out moves a label under a second click", async () => {
