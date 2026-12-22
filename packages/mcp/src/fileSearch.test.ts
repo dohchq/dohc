@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,13 @@ const calls = vi.hoisted(() => ({
   lstat: [] as string[],
   stat: [] as string[],
   readFile: [] as string[],
+  open: [] as string[],
+}));
+// The bytes read from each opened file, by its name.
+const bytesRead = vi.hoisted(() => new Map<string, number>());
+// Set to run before a file opens, after the search has its size.
+const before = vi.hoisted(() => ({
+  open: null as null | ((path: string) => Promise<void> | null),
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -22,6 +29,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     lstat: recorded("lstat"),
     stat: recorded("stat"),
     readFile: recorded("readFile"),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const path = String(args[0]);
+      calls.open.push(path);
+      await before.open?.(path);
+      const file = await actual.open(...args);
+      const read = file.read.bind(file) as (...each: unknown[]) => Promise<{ bytesRead: number }>;
+      return Object.assign(file, {
+        read: async (...each: unknown[]) => {
+          const result = await read(...each);
+          const name = path.split(/[\\/]/).at(-1)!;
+          bytesRead.set(name, (bytesRead.get(name) ?? 0) + result.bytesRead);
+          return result;
+        },
+      });
+    },
   };
 });
 
@@ -36,11 +58,13 @@ beforeEach(async () => {
   await mkdir(ctx.home, { recursive: true });
 });
 afterEach(async () => {
+  before.open = null;
   await rm(base, { recursive: true, force: true });
 });
 
 const found = async (args: Parameters<typeof searchWorkspaceFiles>[1]) => {
-  Object.assign(calls, { lstat: [], stat: [], readFile: [] });
+  Object.assign(calls, { lstat: [], stat: [], readFile: [], open: [] });
+  bytesRead.clear();
   const result = await searchWorkspaceFiles(ctx, args);
   if (!result.ok) throw new Error(result.reason);
   return result;
@@ -75,7 +99,7 @@ describe("dohc_search_files", () => {
     expect(result.matches[0]).toMatchObject({ type: "path", mediaType: "text/markdown" });
     // The root and its three folders. No file's status or contents.
     expect(inWorkspace(calls.lstat)).toEqual(["", "notes", "notes/deep", "plans"]);
-    expect(inWorkspace([...calls.stat, ...calls.readFile])).toEqual([]);
+    expect(inWorkspace([...calls.stat, ...calls.readFile, ...calls.open])).toEqual([]);
 
     const secret = await found({ query: ".env", mode: "path" });
     expect(secret.matches).toEqual([]);
@@ -97,7 +121,7 @@ describe("dohc_search_files", () => {
       { path: "large.md", reason: "file exceeds maxFileBytes (71)" },
     ]);
     expect(inWorkspace(calls.lstat)).toEqual(["", "large.md", "small.md"]);
-    expect(inWorkspace([...calls.stat, ...calls.readFile])).toEqual(["small.md"]);
+    expect(inWorkspace([...calls.stat, ...calls.readFile, ...calls.open])).toEqual(["small.md"]);
   });
 
   it.each([
@@ -126,5 +150,171 @@ describe("dohc_search_files", () => {
       "x*" === query.query ? [1, 2, 3] : [1, 3, 5],
     );
     expect(result.matches[2]).toMatchObject({ path: "line.txt", line: 1 });
+  });
+
+  it("skips a file its type rules out without reading it", async () => {
+    const binary = "binary or unsupported text encoding";
+    for (const name of ["photo.jpg", "talk.m4a", "paper.pdf", "data.sqlite", "data.sqlite-wal"])
+      await writeFile(join(ctx.root, name), "needle");
+    await writeFile(join(ctx.root, "large.png"), "needle".repeat(20));
+    await writeFile(join(ctx.root, "zeros.txt"), "needle\0");
+    await writeFile(join(ctx.root, "note.md"), "needle");
+
+    const result = await found({ query: "needle", maxFileBytes: 64 });
+
+    expect(result.matches.map((match) => match.path)).toEqual(["note.md"]);
+    expect(Object.fromEntries(result.skipped.map((skip) => [skip.path, skip.reason]))).toEqual({
+      "photo.jpg": binary,
+      "talk.m4a": binary,
+      "paper.pdf": binary,
+      "data.sqlite": binary,
+      "data.sqlite-wal": binary,
+      "large.png": "file exceeds maxFileBytes (120)",
+      "zeros.txt": binary,
+    });
+    expect(result.skippedCount).toBe(7);
+    // Only a file that may hold text is read.
+    expect(inWorkspace(calls.open)).toEqual(["note.md", "zeros.txt"]);
+    // A name still matches.
+    expect((await found({ query: "photo" })).matches).toEqual([
+      { type: "path", path: "photo.jpg", mediaType: "image/jpeg", preview: "photo.jpg" },
+    ]);
+  });
+
+  it("reads the start of a binary file its name doesn't give away, and no more", async () => {
+    for (const name of ["clip.mp4", "photo.heic"])
+      await writeFile(
+        join(ctx.root, name),
+        Buffer.concat([Buffer.alloc(8), Buffer.alloc(1e6, "x")]),
+      );
+    await writeFile(join(ctx.root, "late.txt"), `needle ${"x".repeat(20_000)}\0`);
+    await writeFile(join(ctx.root, "long.txt"), `${"x".repeat(20_000)} needle`);
+
+    const result = await found({ query: "needle", mode: "content" });
+
+    expect(result.matches).toEqual([
+      expect.objectContaining({ path: "long.txt", line: 1, column: 20_002 }),
+    ]);
+    expect(result.skipped.map((skip) => skip.path).sort()).toEqual([
+      "clip.mp4",
+      "late.txt",
+      "photo.heic",
+    ]);
+    expect(bytesRead.get("clip.mp4")).toBe(8192);
+    expect(bytesRead.get("photo.heic")).toBe(8192);
+  });
+
+  it("reads a growing file no further than its checked size, and goes on past one that fails", async () => {
+    for (const name of ["bad.txt", "log.txt", "note.txt"])
+      await writeFile(join(ctx.root, name), "needle\n");
+    before.open = async (path) => {
+      if (path.endsWith("bad.txt")) throw new Error("no access");
+      if (path.endsWith("log.txt")) await appendFile(path, "needle\n".repeat(1000));
+    };
+
+    const result = await found({ query: "needle", mode: "content", maxFileBytes: 64 });
+
+    expect(result.matches.map((match) => match.path).sort()).toEqual(["log.txt", "note.txt"]);
+    expect(bytesRead.get("log.txt")).toBe(7);
+    expect(result.skipped).toEqual([{ path: "bad.txt", reason: "no access" }]);
+  });
+
+  it("reads 16 files together, returns matches in folder order and stops near the last one", async () => {
+    await Promise.all(
+      Array.from({ length: 60 }, (_, index) =>
+        writeFile(join(ctx.root, `page-${index}.md`), "needle"),
+      ),
+    );
+    const order = await readdir(ctx.root);
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => (release = resolve));
+    before.open = (path) => (path.endsWith(order[0]!) ? first : null);
+
+    const search = found({ query: "needle", mode: "content", maxResults: 3 });
+    try {
+      // Every read but the first finishes, and none of them makes room for more.
+      await vi.waitFor(() => expect(bytesRead.size).toBe(15), { timeout: 10_000 });
+      expect(inWorkspace(calls.open)).toHaveLength(16);
+    } finally {
+      release();
+    }
+
+    const result = await search;
+    expect(result.matches.map((match) => match.path)).toEqual(order.slice(0, 3));
+    expect(result.limitHit).toBe(true);
+    // Two more took the places of the two files searched before the last match.
+    expect(inWorkspace(calls.open)).toHaveLength(18);
+  });
+
+  it("counts folders in how far it walks past its last match", async () => {
+    for (let index = 0; index < 60; index += 1)
+      await mkdir(join(ctx.root, `folder-${index}`, "empty"), { recursive: true });
+    for (let index = 0; index < 60; index += 1)
+      await writeFile(join(ctx.root, `folder-${index}`, "a.md"), "needle");
+
+    await found({ query: "needle", mode: "content", maxResults: 1 });
+
+    // At most the root, a folder and its empty folder, the matching file, and 15 entries after it.
+    expect(inWorkspace(calls.lstat).length).toBeLessThanOrEqual(19);
+  });
+
+  it("never reads a protected file, a link's target or a file outside the shared canvas", async () => {
+    const folder = "canvas-311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    await mkdir(join(ctx.root, folder));
+    await mkdir(join(base, "outside"));
+    await writeFile(join(base, "outside", "away.md"), "needle");
+    for (const name of ["Plan.md", "other.md", ".env"])
+      await writeFile(join(ctx.root, folder, name), "needle");
+    await symlink(join(base, "outside"), join(ctx.root, folder, "linked"), "junction");
+    if (process.platform !== "win32")
+      await symlink(join(base, "outside", "away.md"), join(ctx.root, folder, "link.md"));
+
+    const own = await found({ query: "needle", mode: "content" });
+    expect(own.matches.map((match) => match.path).sort()).toEqual(
+      [`${folder}/Plan.md`, `${folder}/other.md`].sort(),
+    );
+    expect(own.skipped).toEqual([
+      { path: `${folder}/.env`, reason: "protected file (secret contents are never searched)" },
+    ]);
+    expect(inWorkspace(calls.open)).toEqual([`${folder}/Plan.md`, `${folder}/other.md`]);
+
+    await writeFile(
+      join(ctx.home, "dohc-workspaces.json"),
+      JSON.stringify({
+        workspaces: [
+          {
+            rootPath: ctx.root.replaceAll("\\", "/"),
+            workspaceId: "ws",
+            shareView: {
+              shareId: "received",
+              grantedSelector: { paths: [folder], access: "view", versionId: null },
+            },
+          },
+        ],
+      }),
+    );
+    ctx = {
+      ...ctx,
+      shareAccess: "view",
+      agentId: "helper",
+      request: async () => ({ paths: [`${folder}/Plan.md`, `${folder}/.env`] }),
+    };
+    const shared = await found({ query: "needle", mode: "content" });
+    expect(shared.matches.map((match) => match.path)).toEqual([`${folder}/Plan.md`]);
+    expect(inWorkspace(calls.open)).toEqual([`${folder}/Plan.md`]);
+  });
+
+  it("lists the first 100 skipped files and counts them all", async () => {
+    await Promise.all(
+      Array.from({ length: 130 }, (_, index) =>
+        writeFile(join(ctx.root, `photo-${index}.jpg`), "x"),
+      ),
+    );
+    const order = await readdir(ctx.root);
+
+    const result = await found({ query: "needle", mode: "content" });
+
+    expect(result.skipped.map((skip) => skip.path)).toEqual(order.slice(0, 100));
+    expect(result.skippedCount).toBe(130);
   });
 });
