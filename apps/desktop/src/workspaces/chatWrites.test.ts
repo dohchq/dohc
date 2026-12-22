@@ -1052,6 +1052,7 @@ describe("chat writes", () => {
         };
         for (const [kind, write] of Object.entries(agentWrites)) {
           const test = recipient();
+          const listed = vi.spyOn(test.rooms, "list");
           test.channel.folderPath = folderPath;
           // As this device's copy has it: the thread sits in the Room's channel.
           const thread = test.store.getThread.getMockImplementation()!;
@@ -1063,6 +1064,56 @@ describe("chat writes", () => {
             "Agent doesn't take part in shared Rooms.",
           );
           expectNothingWritten(test);
+          // The Room's grant says it's shared, so no listing of this home's shares is asked.
+          expect(listed, kind).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each([
+      ["whose channel this copy doesn't list", "unlisted"],
+      ["in another channel", "other"],
+    ] as const)(
+      "refuses a person's and an agent's reply, new thread and reaction %s, writing nothing",
+      async (_where, where) => {
+        for (const [who, writer] of [
+          ["person", PERSON],
+          ["agent", AGENT],
+        ] as const) {
+          const writes = {
+            reply: (test: Test) =>
+              test.writes.sendMessage(test.place, {
+                writer,
+                threadId: "thread",
+                parentMessageId: "message",
+                body: "Done",
+                resolveAttachments: test.attachments,
+              }),
+            thread: (test: Test) =>
+              test.writes.startThread(test.place, {
+                writer,
+                channelId: "channel",
+                lane: "chat",
+                body: "Done",
+                resolveAttachments: test.attachments,
+              }),
+            reaction: (test: Test) =>
+              test.writes.setReaction(test.place, {
+                writer,
+                threadId: "thread",
+                messageId: "message",
+                emoji: "👍",
+                state: "added",
+              }),
+          };
+          for (const [kind, write] of Object.entries(writes)) {
+            const test = recipient(
+              where === "other" ? { ...ROOM, channelWireId: "room-wire" } : ROOM,
+            );
+            if (where === "unlisted") test.store.listChannels.mockResolvedValue([]);
+            await expect(write(test), `${who} ${kind}`).rejects.toThrow(ROOM_CLOSED);
+            expectNothingWritten(test);
+          }
         }
       },
     );

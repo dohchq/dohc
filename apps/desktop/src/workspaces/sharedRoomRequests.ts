@@ -7,6 +7,7 @@
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import {
   agentRoomStanding,
+  everyGroupIsRoom,
   homeRoom,
   roomListingMaySettle,
   roomSessionKey,
@@ -76,8 +77,9 @@ export function agentRooms(
     })().finally(() => {
       reading = undefined;
     }));
-  // Each thread's Group when it is in a Group's chat, and otherwise null.
-  const channels = new Map<string, Promise<string | null>>();
+  // Each thread's lane and Group, or null when it is in none.
+  type Place = { lane: string | null; channelId: string | null };
+  const channels = new Map<string, Promise<Place>>();
   const placed = new Map<string, Room | null | undefined>();
   let asks = 0;
   const standing = (room: Room | null | undefined) => {
@@ -103,17 +105,21 @@ export function agentRooms(
     async roomOf(threadId, known) {
       let channel = channels.get(threadId);
       if (!channel) {
-        const inChat = (thread: { lane?: string | null; channelId?: string | null }) =>
-          thread.lane === "chat" ? (thread.channelId ?? null) : null;
+        const placeOf = (thread: { lane?: string | null; channelId?: string | null }) => ({
+          lane: thread.lane ?? null,
+          channelId: thread.channelId ?? null,
+        });
         channel = known
-          ? Promise.resolve(inChat(known))
-          : lookup.getThread({ workspaceId, threadId }).then(({ thread }) => inChat(thread));
+          ? Promise.resolve(placeOf(known))
+          : lookup.getThread({ workspaceId, threadId }).then(({ thread }) => placeOf(thread));
         channels.set(threadId, channel);
         channel.catch(() => channels.delete(threadId));
       }
       let id: string | null;
       try {
-        id = await channel;
+        const { lane, channelId } = await channel;
+        // Elsewhere only a Group's chat lane is its Room.
+        id = lane === "chat" || everyGroupIsRoom(home()) ? channelId : null;
       } catch {
         placed.set(threadId, undefined);
         return undefined;

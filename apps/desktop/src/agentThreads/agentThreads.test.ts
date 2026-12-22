@@ -206,7 +206,7 @@ function setup(
     },
     // The requests' chat is the Room of a canvas this computer received. The
     // view's copy of its channel records no folder. Without `view`, the home
-    // is read as an older dohc read it: as no Room at all.
+    // is a local one, read as an older dohc read the view: as no Room at all.
     received: (view = true) => {
       channels = [
         { id: "c", kind: "channel", type: "chat", name: "Fair", wireId: "channel_wire_fair" },
@@ -223,7 +223,7 @@ function setup(
             },
             roster: null,
           } as unknown as RoomWorkspace)
-        : null;
+        : { roster: null };
     },
     // What a new listing of the home's shares does, once asked for.
     onRelist: (listing: () => void) => {

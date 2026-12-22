@@ -49,7 +49,10 @@ const row = (threadId: string, messageId: string) => ({ threadId, messageId });
 const NOTE = "(only the owner's messages show while a Room's run works here)";
 const HEADING = `2026-12-21 08:30:00 UTC ${NOTE}`;
 
-function fixture(home: RoomWorkspace | null = null) {
+// A local home, unless a test gives another.
+const LOCAL = { roster: null } as unknown as RoomWorkspace;
+
+function fixture(home: RoomWorkspace | null = LOCAL) {
   const store = {
     listChannels: vi.fn(async () => [
       {
@@ -233,30 +236,33 @@ describe("a Room run's chat reads", () => {
     expect((await store.listAgentUnreadThreads(W, UNNAMED))[0]!.title).toBe(`Fair · ${HEADING}`);
   });
 
-  it("reads a received canvas's Room that way, though the view's copy records no folder for it", async () => {
-    const view = {
-      shareView: {
-        shareId: "share-canvas",
-        grantedSelector: {
-          paths: ["canvas-22222222-2222-4222-8222-222222222222"],
-          versionId: null,
-          access: "comment",
+  it.each(["chat", "both", "posts"] as const)(
+    "reads a received canvas's Room that way, a Group of type %s whose copy records no folder",
+    async (type) => {
+      const view = {
+        shareView: {
+          shareId: "share-canvas",
+          grantedSelector: {
+            paths: ["canvas-22222222-2222-4222-8222-222222222222"],
+            versionId: null,
+            access: "comment",
+          },
         },
-      },
-      roster: null,
-    } as unknown as RoomWorkspace;
-    const { raw, store, visible } = fixture(view);
-    const listed = await raw.listChannels();
-    raw.listChannels.mockResolvedValue(
-      listed.map(({ folderPath: _, ...channel }) => channel) as typeof listed,
-    );
-    expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
-    expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
-    expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
-    expect(await visible("fair", "f1")).toBe(false);
-    // A Group chat there whose wire id dohc can't find reads as the Room too.
-    expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
-  });
+        roster: null,
+      } as unknown as RoomWorkspace;
+      const { raw, store, visible } = fixture(view);
+      const listed = await raw.listChannels();
+      raw.listChannels.mockResolvedValue(
+        listed.map(({ folderPath: _, ...channel }) => ({ ...channel, type })) as typeof listed,
+      );
+      expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
+      expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
+      expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
+      expect(await visible("fair", "f1")).toBe(false);
+      // A Group chat there whose wire id dohc can't find reads as the Room too.
+      expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
+    },
+  );
 
   it("heads each Room thread with the Room's name and when it started, and says the thread is cut", async () => {
     const { store } = fixture();

@@ -29,13 +29,18 @@ const joined = {
 // A local home that doesn't sync, with no shares.
 const local = { roster: null } as unknown as RoomWorkspace;
 
-// A home's copy of one Group chat with the agent's handle mentioned in it. The
-// copy of a received canvas's Room records no folder for its channel.
-function store(folderPath: string | undefined, wireId: string | null = WIRE) {
+// A home's copy of one Group with the agent's handle mentioned in a thread of
+// it, by default a chat of a Group chat. The copy of a received canvas's Room
+// records no folder for its channel, and its type and lanes as the sharer wrote them.
+function store(
+  folderPath: string | undefined,
+  wireId: string | null = WIRE,
+  { type = "chat", lane = "chat" }: { type?: string; lane?: string } = {},
+) {
   const channel = {
     id: "ch-room",
     kind: "channel",
-    type: "chat",
+    type,
     ...(wireId !== null && { wireId }),
     ...(folderPath !== undefined && { folderPath }),
   };
@@ -43,7 +48,7 @@ function store(folderPath: string | undefined, wireId: string | null = WIRE) {
   return {
     listChannels: async () => [channel],
     getChannelWireId: async () => wireId,
-    getThread: async () => ({ thread: { id: THREAD, lane: "chat", channelId: channel.id } }),
+    getThread: async () => ({ thread: { id: THREAD, lane, channelId: channel.id } }),
     listMentionsForHandle: async () => [row],
     listAgentUnreadThreads: async () => [{ id: THREAD, updatedAtMs: 10 }],
     listAgentUnreadRequests: async () => [row],
@@ -67,7 +72,7 @@ const READER: ChatAgentReader = {
 };
 
 // What an agent on this computer is handed from the home's one Group chat.
-async function handed(home: RoomWorkspace, chats: ReturnType<typeof store>) {
+async function handed(home: RoomWorkspace | null, chats: ReturnType<typeof store>) {
   const rooms = agentRooms(chats, VIEW, () => home);
   const reads = withoutSharedRoomRequests(chats, rooms);
   return {
@@ -97,6 +102,30 @@ describe("a received canvas's Room for an agent on this computer", () => {
     expect(rooms.standing(room)).toBe("shared");
   });
 
+  it.each([
+    ["a Group of type both", { type: "both" }],
+    ["a Group of type posts", { type: "posts" }],
+    ["a thread in the posts lane of a Group chat", { lane: "posts" }],
+  ])("hands it nothing from %s there, which is the Room", async (_, shape) => {
+    const { rooms, mentions, unread, requests, page } = await handed(
+      received(),
+      store(undefined, WIRE, shape),
+    );
+    expect({ mentions, unread, requests, page }).toEqual({
+      mentions: [],
+      unread: [],
+      requests: [],
+      page: [],
+    });
+    expect(await rooms.roomOf(THREAD)).toEqual({ wireId: WIRE, folder: FOLDER });
+  });
+
+  it("hands it nothing from a Group there when there's no home to tell what it is", async () => {
+    const { rooms, mentions, unread, requests } = await handed(null, store(undefined));
+    expect({ mentions, unread, requests }).toEqual({ mentions: [], unread: [], requests: [] });
+    expect(rooms.standing(await rooms.roomOf(THREAD))).toBe("unchecked");
+  });
+
   it("hands it nothing from a Group chat there when the view's pin can't be read", async () => {
     const { rooms, mentions, unread } = await handed(received(null), store(undefined));
     expect({ mentions, unread }).toEqual({ mentions: [], unread: [] });
@@ -107,6 +136,7 @@ describe("a received canvas's Room for an agent on this computer", () => {
     const { rooms, mentions, unread } = await handed(received(), store(undefined, null));
     expect({ mentions, unread }).toEqual({ mentions: [], unread: [] });
     expect(rooms.openAt(THREAD)).toBe(false);
+    expect(rooms.standingAt(THREAD)).toBe("unchecked");
   });
 
   it("goes by the folder a joined home's or a local home's copy records", async () => {
@@ -118,6 +148,12 @@ describe("a received canvas's Room for an agent on this computer", () => {
     const { rooms, mentions } = await handed(joined, store(FOLDER));
     expect(await rooms.roomOf(THREAD)).toEqual({ wireId: WIRE, folder: FOLDER });
     expect(mentions).toEqual([]);
+    // There only a Group chat's chat lane is the Room.
+    for (const shape of [{ type: "both" }, { lane: "posts" }]) {
+      const { rooms, mentions } = await handed(joined, store(FOLDER, WIRE, shape));
+      expect(await rooms.roomOf(THREAD)).toBeNull();
+      expect(mentions).toHaveLength(1);
+    }
   });
 
   it("goes by the folder the copy records in a received share of anything but a canvas", async () => {

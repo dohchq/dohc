@@ -64,9 +64,11 @@ export function roomOf(channel: RoomChannel | null, wireId: string | null): Room
 }
 
 // The canvas a received canvas's view pins, or null when its pin can't be
-// read. Undefined for any other home, a joined one included.
+// read, or when there's no home to tell what it is. Undefined for any other
+// home, a joined one included.
 function receivedCanvas(workspace: RoomWorkspace | null): { folder: string | null } | undefined {
-  if (!workspace?.shareView) return undefined;
+  if (!workspace) return { folder: null };
+  if (!workspace.shareView) return undefined;
   const pin = recordedShareSelector(workspace.shareView.grantedSelector);
   if (!pin) return { folder: null };
   const [folder] = pin.paths;
@@ -74,12 +76,21 @@ function receivedCanvas(workspace: RoomWorkspace | null): { folder: string | nul
 }
 
 /**
+ * Whether every lane of every Group in a home's copy is taken for its Room:
+ * in a received canvas's view, and when there's no home to tell.
+ */
+export function everyGroupIsRoom(workspace: RoomWorkspace | null): boolean {
+  return receivedCanvas(workspace) !== undefined;
+}
+
+/**
  * The Room a thread of a home's copy is in: null when none, undefined when
  * dohc can't tell. `wireIdOf` gives its channel's wire id; for a received
  * canvas's Room, the one its grant names. The copy of a received canvas's
- * Room records no folder for its channel, so in that view each Group chat is
- * taken for the Room, in the canvas the view pins. Every other home goes by
- * the folder its copy records.
+ * Room records no folder for its channel, and its type and lanes are as the
+ * sharer wrote them, so in that view each Group, in any lane, is taken for the
+ * Room, in the canvas the view pins. So is each Group when there's no home to
+ * tell. Every other home goes by the folder its copy records.
  */
 export async function homeRoom(
   workspace: RoomWorkspace | null,
@@ -91,11 +102,10 @@ export async function homeRoom(
     const place = roomChannel(source);
     return place && roomOf(place, (await wireIdOf()) ?? null);
   }
-  const { thread, channel } = source;
-  if (thread.lane !== "chat" || channel?.kind !== "channel" || channel.type !== "chat") return null;
+  const { channel } = source;
+  if (channel?.kind !== "channel") return null;
   const wireId = await wireIdOf();
   if (!wireId) return undefined;
-  if (!isWorkspaceGroup(wireId, "channel")) return null;
   return { wireId, folder: canvas.folder ?? channel.folderPath ?? "" };
 }
 
