@@ -255,8 +255,10 @@ export function RelayShareDialog(props: {
   const reason = accessReasonForLane(props.accessContext.facts, "granted");
   const held = reason !== "unexplained";
   const scope = shareScope(props.workspaceId, props.target);
-  // A version share gets no notice: these reads see only the current files.
-  const sharedPaths = !held && props.target.kind === "paths" ? props.target.paths : null;
+  // A version may have different files. A canvas leaves list folders out even
+  // when an app in the shared folder uses them. Its invitation explains this separately.
+  const sharedPaths =
+    !held && props.target.kind === "paths" && !props.target.canvas ? props.target.paths : null;
   const noticeQuery = useWorkspaceQuery(useWorkspaceSession(), {
     key: sharedPaths === null ? "none" : scope,
     load: async (signal) => {

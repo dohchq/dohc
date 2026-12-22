@@ -132,6 +132,7 @@ describe("EmailShareForm", () => {
           canvas: { id: "11111111-2222-4333-8444-555555555555" },
         }}
         canvasLists={{
+          inventory: undefined,
           lists: [],
           missed: false,
           retry: () => undefined,

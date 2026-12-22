@@ -120,11 +120,17 @@ async function openIndexed(
 }
 
 /** The wire id of the canvas's Room, or null while the Room has none. */
-export async function readRoomWire(workspaceId: string, id: string): Promise<string | null> {
-  const [{ layout }, { channels }] = await Promise.all([
+export async function readRoomWire(
+  workspaceId: string,
+  id: string,
+  expectedHash?: string,
+): Promise<string | null> {
+  const [{ layout, hash }, { channels }] = await Promise.all([
     readLayout(workspaceId, id),
     bridge().listChatChannels({ workspaceId, localOnly: true, omitFileThreads: true }),
   ]);
+  if (expectedHash !== undefined && expectedHash !== hash)
+    throw Error("The canvas changed. Check what’s included before sharing again.");
   return matchingRoom(layout, channels)?.wireId ?? null;
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
 import { isComposingKey } from "./ui/keys";
 import type {
@@ -9,13 +9,13 @@ import type {
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
 import {
   CanvasShareLists,
-  CanvasShareTerms,
   includedLists,
   pickedAt,
   type CanvasListsRead,
   type ListPick,
   type Picked,
 } from "./canvas/CanvasShareLists";
+import { CanvasInvitation } from "./canvas/CanvasInvitation";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -30,6 +30,7 @@ import { isEmail } from "./workbench/memberPicker";
 const CORE_LEVELS = ["view", "edit"] as const;
 const NO_LISTS: CanvasListsRead = {
   lists: [],
+  inventory: undefined,
   missed: false,
   retry: () => undefined,
   pending: false,
@@ -113,9 +114,9 @@ export function EmailShareForm(props: {
   useEffect(() => {
     setPicked((now) => pickedAt(lists.lists, now, access));
   }, [lists.lists, access]);
-  // The Room answered, so the line saying it hadn't arrived no longer holds.
+  // After a fresh Room read, its own status replaces any preflight warning.
   useEffect(() => {
-    if (lists.room) setError((now) => (now?.words === NO_ROOM ? null : now));
+    if (lists.room !== undefined) setError((now) => (now?.words === NO_ROOM ? null : now));
   }, [lists.room, lists.roomRead]);
   // The lists a refusal was made under, until a read of them answers.
   const [refusedUnder, setRefusedUnder] = useState<CanvasListsRead["lists"] | null>(null);
@@ -125,12 +126,28 @@ export function EmailShareForm(props: {
     if ((made || error) && (free || form.current?.contains(focused))) field.current?.focus();
   }, [made, error]);
 
+  const included = useMemo(
+    () => includedLists(lists.lists, picked, access),
+    [lists.lists, picked, access],
+  );
+  // A failed description can drop a pick, even if a retry later restores
+  // the same rules. Only send the actions still shown after preflight.
+  const grant = JSON.stringify(included);
+  const currentGrant = useRef(grant);
+  useLayoutEffect(() => {
+    currentGrant.current = grant;
+  }, [grant]);
+  const overLimit = included.length > 64;
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
   const waiting =
     noRoom ||
-    (!!canvas && (lists.pending || (refusedUnder !== null && refusedUnder === lists.lists)));
+    (!!canvas &&
+      (overLimit ||
+        (lists.pending && !lists.inventory) ||
+        (lists.missed && !lists.inventory) ||
+        (refusedUnder !== null && refusedUnder === lists.lists)));
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -173,6 +190,10 @@ export function EmailShareForm(props: {
       const room = canvas ? await lists.readRoom() : null;
       // A sheet closed or changed while the Room was read sends nothing.
       if (!current()) return;
+      if (canvas && currentGrant.current !== grant)
+        throw new Error(
+          "The selected list actions changed. Check what’s included before sharing again.",
+        );
       if (canvas && !room) throw new Error(NO_ROOM);
       const payload: CreateRelaySharePayload = {
         workspaceId: props.workspaceId,
@@ -185,7 +206,7 @@ export function EmailShareForm(props: {
           canvas: {
             channelWireId: room,
             subjectName: props.target.kind === "paths" ? (props.target.label ?? "") : "",
-            lists: includedLists(lists.lists, picked, asked.access),
+            lists: included,
           },
         }),
       };
@@ -209,9 +230,11 @@ export function EmailShareForm(props: {
     } catch (cause) {
       if (!current()) return;
       setError({ words: ipcErrorMessage(cause), address: false });
-      // A refusal can mean a list's rules changed: read them again, so the owner picks anew.
-      if (canvas && sent) {
-        setRefusedUnder(lists.lists);
+      // A stale layout or Room can be detected here before its activity arrives.
+      // Refresh the preview without retrying the invitation.
+      if (canvas) {
+        if (sent) setRefusedUnder(lists.lists);
+        else lists.retryRoom();
         lists.retry();
       }
     } finally {
@@ -286,20 +309,29 @@ export function EmailShareForm(props: {
         </div>
       </div>
 
-      {canvas ? (
+      {canvas && props.target.kind === "paths" ? (
         <div className="mt-3 flex flex-col gap-3">
-          {noRoom ? (
-            <p data-testid="canvas-share-no-room" className="m-0 text-[12px] leading-4 text-muted">
-              {NO_ROOM}
+          <CanvasInvitation
+            paths={props.target.paths}
+            lists={lists}
+            access={access}
+            included={included}
+          />
+          {overLimit ? (
+            <p role="alert" className="m-0 text-[12px] text-ink">
+              You included {included.length} lists. Include up to 64 per invitation.
             </p>
           ) : null}
-          {lists.roomFailed ? (
-            <RetryRow testId="canvas-share-room-failed" onRetry={lists.retryRoom}>
-              dohc couldn't read this canvas's Room.
+          {lists.roomFailed || noRoom ? (
+            <RetryRow
+              testId={lists.roomFailed ? "canvas-share-room-failed" : "canvas-share-no-room"}
+              onRetry={lists.retryRoom}
+            >
+              {lists.roomFailed ? "dohc couldn't read this canvas's Room." : NO_ROOM}
             </RetryRow>
           ) : null}
           <CanvasShareLists
-            lists={lists.lists}
+            lists={lists.missed && !lists.inventory ? [] : lists.lists}
             missed={lists.missed}
             onRetry={lists.retry}
             access={access}
@@ -317,7 +349,6 @@ export function EmailShareForm(props: {
               )
             }
           />
-          <CanvasShareTerms />
         </div>
       ) : null}
       {note?.warning || note?.failed ? (
