@@ -30,7 +30,10 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
     await writeWorkspaceFiles(workspace, [
-      { path: "plan.md", contents: "# Plan\n\nBook the hall.\n" },
+      {
+        path: "plan.md",
+        contents: "# Plan\n\nBook the hall.\n\n> [!note] Idea\n> Ask the choir.\n",
+      },
       {
         path: "sketch.md",
         contents: `# Sketch\n\n\`\`\`html-preview\n${FIELD}\n\`\`\`\n`,
@@ -130,6 +133,17 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await go(page, 2);
     await opened(2);
     expect(await page.getByTestId("markdown-editor").first().textContent()).toBe(written);
+
+    // A callout's title keeps its keys from the window, and keeps what was typed.
+    await go(page, 1);
+    await opened(1);
+    const title = plan.locator(".dohc-callout-title-input");
+    await title.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("s");
+    await go(page, 2);
+    await opened(2);
+    await expect(title).toHaveValue("Ideas");
 
     // From inside a web page.
     await web.click();

@@ -1423,11 +1423,7 @@ function Desk({
         setList(false);
         setMenu(false);
       }
-      const number = canvasNumberKey(e, bridge().platform);
-      if (number !== null) {
-        e.preventDefault();
-        deskCallbackRef.current.openCanvasNumber(number);
-      } else if (e.ctrlKey || e.metaKey) {
+      if (e.ctrlKey || e.metaKey) {
         if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
           e.preventDefault();
           openSearch();
@@ -1443,6 +1439,18 @@ function Desk({
       window.removeEventListener("keydown", key);
     };
   }, [sheet, confirm, id, list, menu, expanded]);
+  // Heard on the way down, since some fields in a note, such as a callout's
+  // title, keep their keys from the window.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const number = canvasNumberKey(e, bridge().platform);
+      if (number === null || e.defaultPrevented || sheet || hasBlockingModal()) return;
+      e.preventDefault();
+      deskCallbackRef.current.openCanvasNumber(number);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [sheet]);
   // Background changes belong to the Room that asked. Reveal a new widget
   // when that canvas is visible, keeping the composer and its focus intact.
   const knownCards = useRef(
