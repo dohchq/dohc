@@ -369,7 +369,13 @@ function initialize(input: OpenRequest): DatasetCursor {
     db.setAuthorizer(null);
   }
   progress("checking the tables");
+  // The integrity check rereads pages the small page cache dropped, which is slow on Windows. Map the
+  // whole file for just this check: mapped pages use no SQLite heap. They do count toward peak RSS,
+  // so skip this where RSS is the limit. SQLite ignores the unmap while a statement is open.
+  const mapped = workerMemoryLimitBytes === 0n;
+  if (mapped) db.exec(`PRAGMA mmap_size=${config.limits.databaseBytes}`);
   verifyDatasetSchema(db, config.schemaSql, config.tables, config.limits, false, budgets);
+  if (mapped) db.exec("PRAGMA mmap_size=0");
   progress("recording the latest change");
   const existing = db.prepare("SELECT sql FROM sqlite_schema WHERE name=?").get(marker);
   if (existing) {
