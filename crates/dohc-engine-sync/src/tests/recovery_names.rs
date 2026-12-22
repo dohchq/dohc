@@ -70,7 +70,8 @@ pub(super) fn write_old_copy(
     );
     if copy.moved {
         path = numbered(&path, 2);
-        identity.push_str("\01");
+        identity.push('\0');
+        identity.push('1');
     }
     let digest = hex_sha256(identity.as_bytes());
     let object_id = format!("ydoc-recovery-object-{digest}");
