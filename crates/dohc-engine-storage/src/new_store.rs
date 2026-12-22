@@ -117,10 +117,7 @@ mod tests {
             "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
         ) {
             let mut statement = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
-            let names: Vec<String> = statement
-                .column_names()
-                .map(str::to_owned)
-                .collect();
+            let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
             let mut rows = statement.query([]).unwrap();
             while let Some(row) = rows.next().unwrap() {
                 let mut line = table.clone();
