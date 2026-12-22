@@ -79,6 +79,11 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     hasTyping: async () => world.typing,
     hasSecrets: async () => world.secrets,
     removeSecrets,
+    setShareView: async (id, shareView) => {
+      world.rows = world.rows.map((each) =>
+        each.workspaceId === id ? { ...each, shareView } : each,
+      );
+    },
     currentBinding: (id) => owner.currentBinding(id),
     removePhysicalWorkspace: createPhysicalWorkspaceRemoval({
       retireBinding: (binding, retirement) => owner.retireBinding(binding, retirement),
@@ -105,7 +110,10 @@ function harness(entry: Partial<RegistryEntry> = {}) {
   };
 }
 
-const membership = { ...view, grantedSelector: { ...view.grantedSelector, wholeWorkspace: true } };
+const membership = {
+  ...view,
+  grantedSelector: { ...view.grantedSelector, paths: [], wholeWorkspace: true },
+};
 
 it.each([
   ["a workspace of the person's own", { shareView: undefined }, "removed", "not-ended"],
@@ -116,6 +124,12 @@ it.each([
     "an end the server recorded before, when it can't be asked now",
     { confirmedRemovedShares: [{ shareId: "share-1" }] },
     "unknown",
+    "unverified",
+  ],
+  [
+    "a damaged share record",
+    { shareView: { ...view, grantedSelector: { paths: 1 } } },
+    "removed",
     "unverified",
   ],
   ["a rebuild in progress", { shareView: { ...view, rebuild: {} } }, "removed", "busy"],
@@ -256,7 +270,7 @@ it("keeps the copy and drops its new record when the trash refuses it", async ()
   h.trashItem.mockRejectedValueOnce(new Error("in use"));
   expect(await h.copies.trash(await h.token())).toMatchObject({ ok: false, code: "failed" });
   expect(h.calls).toEqual(["remember", "drop"]);
-  expect(h.world.rows).toHaveLength(1);
+  expect(h.world.rows[0]!.shareView).toEqual(view);
   expect(await h.copies.trash(await h.token())).toMatchObject({ ok: true });
 });
 
@@ -278,7 +292,7 @@ it("says the files moved when only the row or the secrets stayed", async () => {
     ok: true,
     warning: expect.stringContaining("secrets"),
   });
-  expect(other.world.rows).toHaveLength(1);
+  expect(other.world.rows[0]!.shareView).toMatchObject({ ended: true, detached: true });
   expect(other.removed).not.toHaveBeenCalled();
 });
 

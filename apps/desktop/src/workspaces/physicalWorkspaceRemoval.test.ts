@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createPhysicalWorkspaceRemoval, createWorkspaceForget } from "./physicalWorkspaceRemoval";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createJoinedWorkspaceRunner } from "./createJoinedWorkspace";
+import type { ShareStanding } from "./endedCopy";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { RegistryEntry } from "./registryStore";
 
@@ -40,11 +41,14 @@ function harness(
     confirmRemoval,
   });
   const remember = vi.fn<ForgottenShareViews["remember"]>(async () => {});
+  const shareStanding = vi.fn(async (): Promise<ShareStanding> => "removed");
   const forget = createWorkspaceForget({
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     findWorkspace: () => registered,
     removePhysicalWorkspace: remove,
     forgottenShareViews: { remember },
+    shareStanding,
+    removeSecrets,
     clearNotices,
     notifyRenderer,
   });
@@ -59,6 +63,7 @@ function harness(
     removeSecrets,
     onError,
     remember,
+    shareStanding,
     clearNotices,
     notifyRenderer,
     current: () => registered,
@@ -184,9 +189,29 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   // A drive that comes back must still open as the share.
   h.setRegistered({ ...h.workspace, shareView });
   await expect(h.forget("workspace")).rejects.toThrow("can't find this copy's folder");
+  // The row can still say it ended after its owner shared it again.
   h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true } });
+  h.shareStanding.mockResolvedValueOnce("open");
+  await expect(h.forget("workspace")).rejects.toThrow("Put it back or connect its drive");
+  h.shareStanding.mockResolvedValueOnce("unknown");
+  await expect(h.forget("workspace")).rejects.toThrow("confirm that its share ended");
+  expect(h.current()).not.toBeNull();
   await h.forget("workspace");
   expect(h.current()).toBeNull();
   expect(h.removeDrafts).toHaveBeenCalledExactlyOnceWith("workspace");
   expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
+});
+
+it("finishes a copy that already left: its secrets go before its row, and it saves no record", async () => {
+  const h = harness();
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: true } });
+  const busy = new Error("vault is busy");
+  h.removeSecrets.mockRejectedValueOnce(busy);
+  await expect(h.forget("workspace")).rejects.toBe(busy);
+  expect(h.current()).not.toBeNull();
+
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
+  expect(h.remember).not.toHaveBeenCalled();
+  expect(h.shareStanding).not.toHaveBeenCalled();
 });

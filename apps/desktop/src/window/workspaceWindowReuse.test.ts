@@ -75,6 +75,8 @@ async function shownWorkspace(shareView: typeof shared | null) {
       },
     }),
     forgottenShareViews: { remember: async () => undefined },
+    shareStanding: async () => "removed",
+    removeSecrets: async () => undefined,
     clearNotices: () => undefined,
     notifyRenderer: () => undefined,
   });

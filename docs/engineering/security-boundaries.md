@@ -1456,7 +1456,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   folder that holds another workspace. Files go to the system trash and are never deleted. Another
   program running as the same user can still swap the folder between the last check and the move.
   Keeping the files moves the copy's `.dohc` to the trash and drops its saved share record, so the
-  folder has no identity in the share. The socket refuses Room agents and automations, and there is no
+  folder has no identity in the share. If cleanup then fails, the row stays, marked so the share never
+  resumes on it. Remove from list asks the server the same way when a copy's folder is missing. The socket refuses Room agents and automations, and there is no
   MCP tool.
 - **Update doors.** The owner's local agents (including Room agents and external agents in owned
   workspaces) can check for and download a dohc update through the CLI and MCP, and restart when no

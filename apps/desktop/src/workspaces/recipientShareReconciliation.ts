@@ -153,7 +153,8 @@ export function reconcileRecipientShares(
   if (view) {
     if (shareViewMatches(view, credentials)) {
       spokenFor.add(view.shareId);
-      if (view.ended === true && active(view.shareId)) nextView = withoutEnded(view);
+      if (view.ended === true && view.detached !== true && active(view.shareId))
+        nextView = withoutEnded(view);
     } else {
       heldElsewhere.add(view.shareId);
     }
@@ -225,8 +226,9 @@ export function reconcileRecipientShares(
 // An ended copy needs a fresh listing even after the Undo period: its owner
 // may have restored it while this device was offline.
 export function recipientShareNeedsRecheck(entry: Readonly<RegistryEntry>): boolean {
+  const view = shareView(entry);
   return (
-    shareView(entry)?.ended === true ||
+    (view?.ended === true && view.detached !== true) ||
     mounts(entry).some((mount) => mount.ended === true) ||
     channels(entry).some((channel) => channel.ended === true && channel.left !== true)
   );

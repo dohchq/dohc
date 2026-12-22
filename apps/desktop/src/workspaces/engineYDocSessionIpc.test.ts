@@ -1076,6 +1076,8 @@ describe("a window left from before Forget", () => {
         },
       }),
       forgottenShareViews: { remember: async () => undefined },
+      shareStanding: async () => "removed",
+      removeSecrets: async () => undefined,
       clearNotices: () => undefined,
       notifyRenderer: () => undefined,
     });

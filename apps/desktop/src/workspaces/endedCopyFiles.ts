@@ -28,12 +28,22 @@ export interface UnsentFiles {
 // the last trace of an edit the owner never got.
 const RECOVERY_FOLDERS = [
   ".dohc/local/recovery",
-  ".dohc/local/outside-write-copies",
+  ".dohc/local/rebuild/saved",
   ".dohc/local/protected-copies",
   ".dohc/engine/displaced",
 ];
 // The list an access change writes beside the copies it kept.
 const RECOVERY_LIST = /^\.dohc\/local\/recovery\/[^/]+\/contents\.md$/;
+
+// A link on the way leads outside the copy, to files that never move with it.
+async function holdsFolder(rootPath: string, folder: string): Promise<boolean> {
+  let at = rootPath;
+  for (const part of folder.split("/")) {
+    at = join(at, part);
+    if (!(await lstat(at)).isDirectory()) return false;
+  }
+  return true;
+}
 
 export async function findUnsentFiles(input: {
   rootPath: string;
@@ -84,6 +94,10 @@ export async function findUnsentFiles(input: {
     const folder = folders.pop()!;
     let entries;
     try {
+      if (RECOVERY_FOLDERS.includes(folder) && !(await holdsFolder(input.rootPath, folder))) {
+        complete = false;
+        continue;
+      }
       entries = await readdir(join(input.rootPath, folder), { withFileTypes: true });
     } catch (error) {
       const absent = (error as NodeJS.ErrnoException).code === "ENOENT";

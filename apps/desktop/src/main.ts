@@ -385,7 +385,7 @@ import {
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
 import { createJoinedGroup } from "./workspaces/joinedGroupCreate";
-import { createEndedCopies } from "./workspaces/endedCopy";
+import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -3265,6 +3265,32 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     ),
 });
 
+// What the server says now about a copy that looks ended. Only the grant's own
+// route proves an end: it answers a removed grant with its own code, so a
+// proxy's 404 or another account's refusal never reads as one.
+async function endedShareStanding(
+  workspaceId: string,
+  view: ShareViewIdentity,
+): Promise<ShareStanding> {
+  await warmCredentialCache().catch(() => undefined);
+  const credentials = cachedCredentials;
+  if (!joinedByAccount(view, credentials)) return "unknown";
+  try {
+    await fetchShareViewAccess({
+      relay: { baseUrl: credentials.relayUrl, token: credentials.token },
+      shareId: view.shareId,
+      signal: AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS),
+    });
+  } catch (error) {
+    return error instanceof ShareUnavailableError ? "removed" : "unknown";
+  }
+  // The copy still says it ended, so let it find the share again.
+  void recheckRemovedShares(workspaceId).catch((error: unknown) =>
+    console.warn(`[desktop] share removal recheck for ${workspaceId}:`, error),
+  );
+  return "open";
+}
+
 // Forget: close every handle the app holds on the workspace and drop its
 // registry row. The folder is untouched; opening it again re-adopts the
 // manifest and its identity, and a share view's folder opens as that share.
@@ -3273,6 +3299,8 @@ const forgetWorkspace = createWorkspaceForget({
   findWorkspace,
   removePhysicalWorkspace,
   forgottenShareViews,
+  shareStanding: endedShareStanding,
+  removeSecrets: removeWorkspaceSecrets,
   clearNotices: (workspaceId) => chatDispatchNotices.clearWorkspace(workspaceId),
   notifyRenderer,
 });
@@ -3281,25 +3309,7 @@ const forgetWorkspace = createWorkspaceForget({
 const endedCopies = createEndedCopies({
   findWorkspace,
   listWorkspaces,
-  // Only the grant's own route proves an end: it answers a removed grant with
-  // its own code, so a proxy's 404 or another account's refusal never reads as one.
-  shareStanding: async (workspaceId, view) => {
-    await warmCredentialCache().catch(() => undefined);
-    const credentials = cachedCredentials;
-    if (!joinedByAccount(view, credentials)) return "unknown";
-    try {
-      await fetchShareViewAccess({
-        relay: { baseUrl: credentials.relayUrl, token: credentials.token },
-        shareId: view.shareId,
-        signal: AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS),
-      });
-      // The copy still says it ended, so let it find the share again.
-      void recheckRemovedShares(workspaceId);
-      return "open";
-    } catch (error) {
-      return error instanceof ShareUnavailableError ? "removed" : "unknown";
-    }
-  },
+  shareStanding: endedShareStanding,
   folderIdentity: (workspace) =>
     movableWorkspaceFolder({ ...workspace, homeDir: effectiveHome(), stateDir: stateDir() }),
   isInside: isInsideOrUnknown,
@@ -3310,6 +3320,7 @@ const endedCopies = createEndedCopies({
   },
   hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
   removeSecrets: removeWorkspaceSecrets,
+  setShareView: setWorkspaceShareView,
   currentBinding: (workspaceId) => workspaceAuthorities.currentBinding(workspaceId),
   removePhysicalWorkspace,
   forgottenShareViews,

@@ -108,6 +108,8 @@ async function harness(home: string) {
     findWorkspace,
     removePhysicalWorkspace,
     forgottenShareViews,
+    shareStanding: async () => "removed",
+    removeSecrets: async () => undefined,
     clearNotices: () => undefined,
     notifyRenderer: () => undefined,
   });
@@ -125,6 +127,7 @@ async function harness(home: string) {
     hasTyping: async () => false,
     hasSecrets: async () => false,
     removeSecrets: async () => undefined,
+    setShareView: async (workspaceId, view) => registry.setShareView(workspaceId, view),
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     removePhysicalWorkspace,
     forgottenShareViews,

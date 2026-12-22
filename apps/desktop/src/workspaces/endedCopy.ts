@@ -13,6 +13,7 @@ import type { UnsentFiles } from "./endedCopyFiles";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
+import { recordedShareSelector } from "./shareViewRecords";
 import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
 
 // Moves a copy whose share or membership ended to the trash, or turns its
@@ -42,6 +43,8 @@ const UNVERIFIED =
   "dohc can't confirm that this share ended. Connect to its server with the account that opened it, then try again.";
 const WRONG_FOLDER =
   "dohc can't tell that the folder in the list is still the copy it made. It may have been moved, replaced or linked. dohc left it alone. You can still remove it from the list.";
+const DAMAGED =
+  "dohc can't read this copy's share record, so it left the copy alone. You can still remove it from the list.";
 const BUSY = "dohc is already changing this copy. Wait a moment, then try again.";
 const UPDATING = "dohc is updating what you can see in this copy. Wait for it to finish.";
 const failed = (what: string) =>
@@ -69,6 +72,7 @@ export function createEndedCopies(dependencies: {
   hasTyping(workspaceId: string): Promise<boolean>;
   hasSecrets(workspaceId: string): Promise<boolean>;
   removeSecrets(workspaceId: string): Promise<void>;
+  setShareView(workspaceId: string, view: ShareViewIdentity): Promise<void>;
   currentBinding(workspaceId: string): WorkspaceAuthorityBinding<RegistryEntry>;
   removePhysicalWorkspace: ReturnType<typeof createPhysicalWorkspaceRemoval<RegistryEntry>>;
   forgottenShareViews: Pick<ForgottenShareViews, "remember" | "drop">;
@@ -86,6 +90,7 @@ export function createEndedCopies(dependencies: {
     const view = workspace?.shareView;
     if (!workspace || !view || view.ended !== true || !view.shareId)
       return refuse("not-ended", NOT_ENDED);
+    if (!recordedShareSelector(view.grantedSelector)) return refuse("unverified", DAMAGED);
     if (view.rebuild && !view.rebuild.stopped) return refuse("busy", UPDATING);
 
     const standing = await dependencies.shareStanding(workspaceId, view);
@@ -154,6 +159,18 @@ export function createEndedCopies(dependencies: {
     }
   }
 
+  // The move failed, so the copy is whole again.
+  async function reattach(workspaceId: string): Promise<void> {
+    const view = dependencies.findWorkspace(workspaceId)?.shareView;
+    if (!view) return;
+    const { detached: _detached, ...rest } = view;
+    await dependencies
+      .setShareView(workspaceId, rest)
+      .catch((error: unknown) =>
+        dependencies.logError("[desktop] could not restore an ended copy's row", error),
+      );
+  }
+
   async function act(
     input: EndedCopyActionInput,
     what: string,
@@ -199,7 +216,15 @@ export function createEndedCopies(dependencies: {
             if (view?.ended !== true || view.shareId !== observed.shareId)
               throw stop(refuse("preview-changed", CHANGED));
             step = "moving";
-            await move({ workspaceId, rootPath }, nativeRoot, view);
+            // Marked first, so nothing that fails after the move leaves a row
+            // the share could come back to.
+            await dependencies.setShareView(workspaceId, { ...view, detached: true });
+            try {
+              await move({ workspaceId, rootPath }, nativeRoot, view);
+            } catch (error) {
+              await reattach(workspaceId);
+              throw error;
+            }
             step = "moved";
             // While the row is there, Remove from list can try this again.
             await dependencies.removeSecrets(workspaceId);

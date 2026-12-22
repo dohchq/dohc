@@ -89,7 +89,7 @@ function Facts({ action, preview }: { action: EndedCopyAction; preview: EndedCop
       <p className="m-0">
         {action === "trash"
           ? `The copy’s folder goes to the ${trash}, with its files, History, chats and recovery copies.`
-          : `The files stay where they are, and dohc shows you the folder. It can’t connect to the share again. The copy’s History, chats and recovery copies go to the ${trash}.`}
+          : `The files stay in ${folder}, and dohc shows you the folder. It can’t connect to the share again. The copy’s History, chats and recovery copies go to the ${trash}.`}
       </p>
       <UnsentFiles action={action} preview={preview} />
       <RecoveryCopies action={action} preview={preview} />

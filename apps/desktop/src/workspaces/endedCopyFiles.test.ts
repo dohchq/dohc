@@ -63,13 +63,19 @@ it("never looks behind a link", async () => {
       reported: [],
     }),
   ).toEqual({ paths: ["linked", "replaced.md"], recovery: [], complete: true });
+  await mkdir(join(root, ".dohc", "local"));
+  await symlink(elsewhere, join(root, ".dohc", "local", "recovery"), "junction");
+  expect(await findUnsentFiles({ rootPath: root, stored: [], reported: [] })).toMatchObject({
+    recovery: [],
+    complete: false,
+  });
 });
 
 it("finds the copies dohc set aside, even when the store can't be read", async () => {
   const recovery = ".dohc/local/recovery/2026-12-01 10-00 UTC";
   const kept = [
     `${recovery}/0001 notes.md`,
-    ".dohc/local/outside-write-copies/a.json",
+    ".dohc/local/rebuild/saved/a.md",
     ".dohc/local/protected-copies/b.json",
     ".dohc/engine/displaced/c.0",
   ];
