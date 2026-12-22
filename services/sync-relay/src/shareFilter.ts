@@ -372,7 +372,7 @@ export function isLiveEditShareSelector(
 }
 
 // A file side that names files: its paths, or the whole workspace. A version
-// share names none.
+// share with no paths names none.
 export function namesFiles(selector: ShareSelector): boolean {
   return selector.paths.length > 0 || selector.wholeWorkspace === true;
 }
@@ -1498,8 +1498,8 @@ export function boundaryMove(
 // allowlist per selector kind. Path/version selector: moment.append (all
 // referenced paths visible, version matches), version.create for the shared
 // version (forkSnapshots redacted), the payload-free workspace.init bootstrap
-// op, and the seven file-chat kinds whose thread resolves to a file
-// inside the selector. Chat-channel selector: only the
+// op, and, for a selector of files on main, the seven file-chat kinds whose
+// thread resolves to a file inside it. Chat-channel selector: only the
 // granted channel's chat ops (see filterChatOpForChannelShare) — file, secret,
 // version, and bootstrap ops stay excluded. Everything unrecognized is
 // excluded either way.

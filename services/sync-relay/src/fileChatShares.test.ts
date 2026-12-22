@@ -427,12 +427,8 @@ describe("chat over a file share", () => {
     expect(served.map((op) => op.payload.messageId)).not.toContain("m-view");
   });
 
-  // A version share has no paths, and `pathVisibleThroughShare` reads an
-  // empty path list as "every tracked path". For files that is bounded by the
-  // version check; chat has no version to check, so the same rule would serve
-  // the live discussion about every file on main, including files created
-  // long after the version and never in it. Chat follows paths, and only
-  // paths.
+  // A share of one version carries its files as they were saved and no
+  // comments, with or without paths: comments follow the live files.
   it("serves no chat at all through a version share, at any level", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -494,9 +490,12 @@ describe("chat over a file share", () => {
         log.threadCreate("thread-later", "object-in", "Another thread"),
       );
 
-      const served = chatOps(await readShareLog(h, shareId)).map(
-        (op) => op.payload.body ?? op.payload.title,
-      );
+      const ops = await readShareLog(h, shareId);
+      const served = chatOps(ops).map((op) => op.payload.body ?? op.payload.title);
+      if (versionId !== null) {
+        expect(JSON.stringify(ops)).not.toContain("About the shared file");
+        expect(JSON.stringify(ops)).not.toContain("thread-later");
+      }
       expect(served).toEqual(
         versionId === null ? ["About the shared file", "inside", "later", "Another thread"] : [],
       );
