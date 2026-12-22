@@ -1,3 +1,4 @@
+import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
@@ -312,6 +314,50 @@ describe("local Collection storage", () => {
       db.close();
     }
   };
+
+  it("keeps a worker for each of twelve lists read in turn", async () => {
+    const started: string[] = [];
+    const launch: AppRuntimeLauncher = (options) => {
+      const child = fork(options.entryPath, [], {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+      });
+      child.on("message", options.onMessage);
+      child.on("error", options.onError);
+      child.on("close", options.onExit);
+      return {
+        postMessage(message) {
+          const { command } = message as {
+            command?: { kind: string; input: { scope: { datasetId: string } } };
+          };
+          if (command?.kind === "open") started.push(command.input.scope.datasetId);
+          child.send(message as object);
+        },
+        kill: () => void child.kill("SIGKILL"),
+      };
+    };
+    const { host } = await open({ persistentRuntime: { launch } });
+    const lists = [];
+    for (let n = 1; n <= 12; n++) lists.push((await createList(host, n)).revision);
+    const read = () =>
+      Promise.all(
+        lists.map(({ definition: { datasetId, operations }, revision, revisionSha256 }) =>
+          host.query({
+            datasetId,
+            revision,
+            revisionSha256,
+            operationId: operations[0]!.operationId,
+            idempotencyKey: "read",
+            input: {},
+          }),
+        ),
+      );
+    await read();
+    await read();
+    expect(started.sort()).toEqual(lists.map((list) => list.definition.datasetId).sort());
+  }, 120_000);
 
   it("refuses once the stored bytes reach the limit, naming the limit and what is in use", async () => {
     const { host } = await open({ capacityBytes: undefined, maxStoredBytes: 512 * 1024 });

@@ -141,6 +141,12 @@ import {
   type IntakeRecord,
 } from "./localIntakes";
 
+/**
+ * Collections of one home that keep a running worker. Reading more than this many in turn stops and starts a worker
+ * for each read, so it covers a full canvas of lists. Each worker holds about 45 MiB until it has been idle for 30 s.
+ */
+const COLLECTION_WORKERS = 12;
+
 type SourceAdapter = Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
 type OwnerContext = { readonly owner: true };
 /**
@@ -206,7 +212,6 @@ export interface LocalDatasetHostOptions {
   persistentRuntime?: DatasetSupervisorOptions["runtime"];
   /** Electron supplies its installed, supervised compiler. Node tests may use the direct compiler. */
   compile?(source: string, path: string, signal: AbortSignal): Promise<string>;
-  maxWorkers?: number;
   /**
    * Bytes this computer keeps for the workspace's Collections: records, history,
    * files and app artifacts. Each Collection's own size limit (`capacityBytes`)
@@ -801,7 +806,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       directory: () =>
         supervisor ? folderOnce("workers") : localDatasetFolder(localState, "workers"),
       runtime: options.persistentRuntime,
-      maxWorkers: options.maxWorkers,
+      maxWorkers: COLLECTION_WORKERS,
       reopenWaitCapMs: 60_000,
       onMaintenanceError(scope) {
         console.warn("dataset_materialization_deferred", scope);
