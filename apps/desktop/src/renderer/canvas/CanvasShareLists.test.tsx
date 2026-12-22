@@ -215,6 +215,99 @@ describe("What this invitation includes", () => {
     });
     bridgeMock.dataset.mockResolvedValue({ kind: "description", dataset: described });
   });
+  it("does not send a dropped pick when a failed list read recovers during Share", async () => {
+    const u = userEvent.setup();
+    live();
+    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+    const check = Promise.withResolvers<{ stops: [] }>();
+    bridgeMock.automationShareImpact.mockReturnValueOnce(check.promise);
+    await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+    await waitFor(() => expect(bridgeMock.automationShareImpact).toHaveBeenCalledOnce());
+    bridgeMock.dataset.mockRejectedValueOnce(Error("offline"));
+    act(() => tell({ paths: [table.path] }));
+    const failed = await screen.findByTestId("canvas-share-lists-failed");
+    await u.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(detail("Stock · Items")).toContain("List left out"));
+    await act(async () => check.resolve({ stops: [] }));
+    await waitFor(() =>
+      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+    expect(screen.getByTestId("share-error").textContent).toContain("changed");
+  });
+  it("identifies selected reads on tables without a widget, even with identical labels", async () => {
+    const u = userEvent.setup();
+    const extra = { ...described.operations[0], operationId: id(20), tableId: id(11) };
+    bridgeMock.dataset.mockResolvedValue({
+      kind: "description",
+      dataset: { ...described, operations: [...described.operations, extra] },
+    });
+    store.readLayout.mockResolvedValue({ layout: { cards: [placed(first, 1)] } });
+    store.resolveCardsReporting.mockResolvedValue({
+      sources: new Map([[first, table]]),
+      unread: new Set(),
+      missed: false,
+    });
+    live();
+    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+    expect(preview().textContent).toContain("Stock · Costs");
+    expect(detail("Stock · Costs")).toContain("No widget");
+    await u.click(screen.getByRole("checkbox", { name: /Costs.*Read stock/ }));
+    expect(preview().textContent).not.toContain("Stock · Costs");
+    await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+    expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas.lists).toEqual([
+      expect.objectContaining({ operationIds: [READ] }),
+    ]);
+  });
+  it("distinguishes a granted delete from editing in the desktop widget", async () => {
+    const u = userEvent.setup();
+    const remove = {
+      ...described.operations[1],
+      operationId: id(21),
+      kind: "delete",
+      label: "Delete item",
+    };
+    bridgeMock.dataset.mockResolvedValue({
+      kind: "description",
+      dataset: { ...described, operations: [...described.operations, remove] },
+    });
+    live();
+    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+    await u.click(screen.getByTestId("share-access"));
+    await u.click(await screen.findByTestId("share-access-edit"));
+    await u.click(screen.getByRole("checkbox", { name: /Delete item/ }));
+    expect(detail("Stock · Items")).not.toContain("Can read and change records");
+    expect(detail("Stock · Items")).toContain("outside the widget");
+  });
+  it.each(["layout", "Room"])(
+    "reloads a changed %s after a missed activity event and lets the owner try again",
+    async (change) => {
+      const u = userEvent.setup();
+      let hash = "old";
+      let wire = "first";
+      store.readLayout.mockImplementation(async () => ({
+        hash,
+        layout: { cards: hash === "old" ? [placed(first, 1)] : [placed(second, 2)] },
+      }));
+      store.readRoomWire.mockImplementation(async (_workspace, _canvas, expected) => {
+        if (expected && expected !== hash)
+          throw Error("The canvas changed. Check what’s included before sharing again.");
+        return wire;
+      });
+      live();
+      await screen.findByText("Stock · Items");
+      if (change === "layout") hash = "new";
+      else wire = "second";
+      await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+      expect((await screen.findByTestId("share-error")).textContent).toContain("canvas changed");
+      expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+      if (change === "layout") await screen.findByText("Stock · Costs");
+      await u.click(screen.getByTestId("share-create"));
+      await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+      expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas.channelWireId).toBe(wire);
+    },
+  );
   it("matches the submitted actions per placed table, including a write without a read", async () => {
     const u = userEvent.setup();
     live();
@@ -304,6 +397,8 @@ describe("What this invitation includes", () => {
     const refresh = Promise.withResolvers<{ kind: string; dataset: typeof described }>();
     bridgeMock.dataset.mockReturnValueOnce(refresh.promise);
     act(() => tell({ paths: [table.path] }));
+    expect(detail("Stock · Items")).toContain("View only");
+    expect(preview().getAttribute("aria-busy")).toBe("true");
     await act(async () => check.resolve({ stops: [] }));
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
     await act(async () => refresh.resolve({ kind: "description", dataset: described }));
@@ -311,6 +406,19 @@ describe("What this invitation includes", () => {
     expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas.lists).toEqual([
       expect.objectContaining({ operationIds: [READ] }),
     ]);
+  });
+  it("accepts Enter during a background refresh but waits for the same rules", async () => {
+    const u = userEvent.setup();
+    live();
+    await u.click(await screen.findByRole("button", { name: "Include Stock" }));
+    await u.type(screen.getByTestId("share-email"), "ben@dohc.test");
+    const updated = Promise.withResolvers<{ kind: string; dataset: typeof described }>();
+    bridgeMock.dataset.mockReturnValueOnce(updated.promise);
+    act(() => tell({ paths: [table.path] }));
+    await u.keyboard("{Enter}");
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+    await act(async () => updated.resolve({ kind: "description", dataset: described }));
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
   });
   it("keeps valid picks, retires changed rules, and cancels a send interrupted by a layout change", async () => {
     const u = userEvent.setup();
@@ -395,13 +503,15 @@ describe("Share canvas", () => {
   const ROOM_READ = { wire: "room-wire" };
   const read = (lists: Lists = {}) => ({
     lists: lists.lists ?? [stock],
-    inventory: {
-      cards: [],
-      sources: new Map(),
-      unread: new Set<string>(),
-      policy: undefined,
-      listFolders: new Set<string>(),
-    },
+    inventory: lists.pending
+      ? undefined
+      : {
+          cards: [],
+          sources: new Map(),
+          unread: new Set<string>(),
+          policy: undefined,
+          listFolders: new Set<string>(),
+        },
     missed: lists.missed ?? false,
     retry: lists.retry ?? (() => undefined),
     pending: lists.pending ?? false,
@@ -609,7 +719,27 @@ describe("Share canvas", () => {
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
   });
 
-  it("holds Share while the lists are read again", async () => {
+  it("shows the number over the relay limit and lets the owner reduce it before sending", async () => {
+    const u = user();
+    const lists = Array.from({ length: 65 }, (_, n) => ({
+      ...stock,
+      name: "Stock " + n,
+      datasetId: id(n + 100),
+    }));
+    sheet({ lists });
+    await u.type(screen.getByTestId("share-email"), "ben@dohc.test");
+    act(() => {
+      for (const list of lists) row(list).querySelector("button")!.click();
+    });
+    expect(screen.getByRole("alert").textContent).toContain("65 lists. Include up to 64");
+    await u.keyboard("{Enter}");
+    expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+    await u.click(within(row(lists[0]!)).getByRole("button"));
+    await u.click(screen.getByTestId("share-create"));
+    await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+    expect(sentLists()).toHaveLength(64);
+  });
+  it("holds Share until the first inventory arrives", async () => {
     const u = user();
     sheet({ pending: true });
     await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");

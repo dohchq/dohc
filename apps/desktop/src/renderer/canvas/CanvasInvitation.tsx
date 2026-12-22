@@ -1,4 +1,6 @@
 import { useId, useMemo, useState } from "react";
+import type { DatasetOperation } from "@dohc/security-contract/dataset";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
@@ -15,6 +17,22 @@ type Props = {
   lists: CanvasListsRead;
   included: ReturnType<typeof includedLists>;
 };
+
+// Delete and custom operations are grants, but the shared desktop grid
+// supplies neither a delete confirmation nor a custom action handler.
+function tableAccess(operations: DatasetOperation[], tableId: string) {
+  if (!tableRead(operations, tableId))
+    return "List included · this table needs read access to open";
+  const changes = operations.some(
+    (op) => !op.readOnly && (op.kind === "create" || op.kind === "edit"),
+  );
+  const outside = operations.some((op) => op.kind === "delete" || op.kind === "action");
+  if (outside)
+    return changes
+      ? "Read and write access · some actions outside the widget"
+      : "View only here · other actions outside the widget";
+  return changes ? "Can read and change records" : "View only";
+}
 
 // This describes the invitation, not the recipient's other grants or sync state.
 function widgetRows(
@@ -80,11 +98,7 @@ function widgetRows(
           ? "Table unavailable"
           : !selected
             ? "List left out"
-            : !tableRead(operations, tableId)
-              ? "List included · this table needs read access to open"
-              : operations.some((op) => !op.readOnly)
-                ? "Can read and change records"
-                : "View only";
+            : tableAccess(operations, tableId);
       rows.set(key, { name, detail });
     } else if (source.kind === "app") {
       const detail = isSharedWithMePath(path)
@@ -95,18 +109,22 @@ function widgetRows(
       rows.set(path, { name: basenameOf(path), detail });
     } else {
       const name = fileDisplayName(path);
-      const file = basenameOf(path).toLowerCase();
-      if (file === "collection.yaml" || file === "dataset.json") {
-        rows.set(path, { name: basenameOf(dirnameOf(path)), detail: "List folder left out" });
-        continue;
-      }
-      let folder = dirnameOf(path.toLowerCase());
-      while (folder && !listFolders.has(folder)) folder = dirnameOf(folder);
-      // Local files cannot prove delivery. The server also remembers former list folders.
       if (inside && (!policy || policy(path).visibility === "hidden")) {
         rows.set(path, { name: "File", detail: "Couldn’t confirm sharing" });
         continue;
       }
+      const normalized = pathCollisionKey(path);
+      const file = basenameOf(normalized);
+      if (file === "collection.yaml" || file === "dataset.json") {
+        rows.set(path, {
+          name: basenameOf(dirnameOf(path)) || "List",
+          detail: "List folder left out",
+        });
+        continue;
+      }
+      let folder = dirnameOf(normalized);
+      while (folder && !listFolders.has(folder)) folder = dirnameOf(folder);
+      // Local files cannot prove delivery. The server also remembers former list folders.
       rows.set(path, {
         name,
         detail: !inside
@@ -117,7 +135,29 @@ function widgetRows(
       });
     }
   }
-  return [...rows.values()];
+  // Include selects reads across the list, even for tables with no placement.
+  // List these grants first, with the matching table names in the action picker.
+  const extra = [];
+  for (const { datasetId, operationIds } of included) {
+    const dataset = datasets.get(datasetId);
+    if (!dataset) continue;
+    for (const table of dataset.tables) {
+      if (rows.has(datasetId + "/" + table.tableId)) continue;
+      const grants = dataset.operations.filter(
+        (op) => op.tableId === table.tableId && operationIds.includes(op.operationId),
+      );
+      if (!grants.length) continue;
+      extra.push({
+        name: dataset.name + " · " + table.name,
+        detail: grants.some((op) => !op.readOnly)
+          ? "No widget · changes allowed"
+          : tableRead(grants, table.tableId)
+            ? "No widget · read access"
+            : "No widget · selected actions only",
+      });
+    }
+  }
+  return [...extra, ...rows.values()];
 }
 
 const FIRST = 5;
@@ -131,12 +171,13 @@ export function CanvasInvitation({ paths, access, lists, included }: Props) {
   return (
     <section
       aria-labelledby={heading}
+      aria-busy={lists.pending}
       className="flex flex-col gap-2 rounded-lg bg-panel-2 px-3 py-2.5 text-[12px] leading-4 text-muted"
     >
       <SectionLabel as="h3" id={heading} className="m-0">
         What this invitation includes
       </SectionLabel>
-      {lists.pending ? (
+      {lists.pending && !lists.inventory ? (
         <p className="m-0" role="status">
           Checking widgets…
         </p>

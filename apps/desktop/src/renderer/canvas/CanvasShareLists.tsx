@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { canvasFolder, workReferences } from "../../canvasLayout";
@@ -75,13 +76,12 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
           ? prepareVisibilityPolicy(listing.visibility.rules)
           : undefined;
       const listFolders = new Set<string>();
+      const prefix = folder.toLowerCase() + "/";
       for (const { path } of listing?.files ?? []) {
-        const lower = path.toLowerCase();
-        if (
-          lower.startsWith(folder + "/") &&
-          (isDatasetDescriptor(lower) || lower.endsWith("/collection.yaml"))
-        )
-          listFolders.add(dirnameOf(lower));
+        if (!path.toLowerCase().startsWith(prefix)) continue;
+        const normalized = pathCollisionKey(path);
+        if (isDatasetDescriptor(normalized) || normalized.endsWith("/collection.yaml"))
+          listFolders.add(dirnameOf(normalized));
       }
       const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
       // Sync can report activity during the share check without changing any widget.
@@ -90,7 +90,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         hash,
         [...sources],
         [...unread],
-        lists.map((list) => [list.datasetId, list.revision, list.revisionSha256]),
+        lists.map((list) => [list.datasetId, list.revision, list.revisionSha256, !!list.archived]),
         listing?.visibility,
         [...listFolders].sort(),
       ]);
@@ -292,7 +292,14 @@ export function CanvasShareLists(props: {
             {pick ? (
               <div className="pl-3">
                 <OperationPicker
-                  operations={offered}
+                  operations={
+                    dataset.tables.length > 1
+                      ? offered.map((op) => {
+                          const table = dataset.tables.find((t) => t.tableId === op.tableId);
+                          return table ? { ...op, label: table.name + " · " + op.label } : op;
+                        })
+                      : offered
+                  }
                   selected={chosen}
                   disabled={props.disabled}
                   legend={`What they can do in ${name}`}

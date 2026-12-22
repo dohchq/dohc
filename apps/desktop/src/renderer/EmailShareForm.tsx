@@ -130,6 +130,13 @@ export function EmailShareForm(props: {
     () => includedLists(lists.lists, picked, access),
     [lists.lists, picked, access],
   );
+  // A failed description can drop a pick, even if a retry later restores
+  // the same rules. Only send the actions still shown after preflight.
+  const grant = JSON.stringify(included);
+  const currentGrant = useRef(grant);
+  useLayoutEffect(() => {
+    currentGrant.current = grant;
+  }, [grant]);
   const overLimit = included.length > 64;
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
@@ -138,7 +145,7 @@ export function EmailShareForm(props: {
     noRoom ||
     (!!canvas &&
       (overLimit ||
-        lists.pending ||
+        (lists.pending && !lists.inventory) ||
         (lists.missed && !lists.inventory) ||
         (refusedUnder !== null && refusedUnder === lists.lists)));
   const share = { recipientEmail: email.trim(), access };
@@ -183,6 +190,10 @@ export function EmailShareForm(props: {
       const room = canvas ? await lists.readRoom() : null;
       // A sheet closed or changed while the Room was read sends nothing.
       if (!current()) return;
+      if (canvas && currentGrant.current !== grant)
+        throw new Error(
+          "The selected list actions changed. Check what’s included before sharing again.",
+        );
       if (canvas && !room) throw new Error(NO_ROOM);
       const payload: CreateRelaySharePayload = {
         workspaceId: props.workspaceId,
@@ -219,9 +230,11 @@ export function EmailShareForm(props: {
     } catch (cause) {
       if (!current()) return;
       setError({ words: ipcErrorMessage(cause), address: false });
-      // A refusal can mean a list's rules changed: read them again, so the owner picks anew.
-      if (canvas && sent) {
-        setRefusedUnder(lists.lists);
+      // A stale layout or Room can be detected here before its activity arrives.
+      // Refresh the preview without retrying the invitation.
+      if (canvas) {
+        if (sent) setRefusedUnder(lists.lists);
+        else lists.retryRoom();
         lists.retry();
       }
     } finally {
