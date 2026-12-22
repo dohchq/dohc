@@ -37,6 +37,7 @@ Record the account database and live-host volume separately. Neither follows the
 | Original data disk and current account database | [Move the server](#move-to-a-new-host) with that disk. Fence the old server first so it cannot serve clients or reconnect to the account database. |
 | Current independent continuity, current accounts and host data, and a matching snapshot | [Repair relay storage](#check-and-repair-relay-storage) at that precise relay state. A later confirmed write makes the snapshot unsuitable. |
 | Snapshot alone, or uncertainty about which copy is current | Keep the deployment offline. [Salvage portable files](#salvage-portable-files-from-an-old-snapshot) as of the latest successful snapshot you can verify. |
+| Current accounts, with a new and empty relay | [Copy the work from an owner's computer](#bring-work-back-from-an-owners-computer). The server's sharing setup is gone. |
 
 An hourly schedule sets no upper bound on lost work. Uploads can fail, and even a snapshot taken seconds ago can predate a submitted order or a revoked invitation.
 An older account database can restore a signed-out session or lose the account that owns a workspace.
@@ -393,6 +394,22 @@ Keep the full verified snapshot together until a complete encrypted copy and its
 Keep the evidence offline because it includes credentials and historical content.
 Do not attach or serve the evidence database.
 An absent `recovery.json` means the export did not complete.
+
+## Bring work back from an owner's computer
+
+Use this when the relay's data is gone but the accounts are current, and you started a new, empty relay at the same address.
+
+1. In dohc on the computer with the newest work, open **Settings**, then sync.
+2. Next to **Copy to a new workspace**, choose **Copy…**. dohc shows this after the server says it doesn't have the workspace.
+3. Read what comes along and what stays, then choose **Copy**.
+4. Open the new workspace and turn sync on in its sync settings.
+
+Files, notes, canvases and Collection records come along as they are on that computer.
+History, chats, unsent Collection changes and files attached to records stay in the old workspace there.
+Set up sharing, links, published apps, app approvals and saved secrets again. Automations come along switched off.
+
+If two computers have different work, copy from one. Move anything only the other has across by hand.
+dohc offers the copy only while you are signed in to the account that owns the workspace. An older account database may not have that account.
 
 ## Rehearse a relay repair with fictional work
 
