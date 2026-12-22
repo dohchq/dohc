@@ -485,3 +485,31 @@ it("distinguishes multiple placements of the same list switched to table", async
   expect(s.source("b")).toMatchObject({ presentation: "List 2" });
   close();
 });
+
+it("shows a placed Document Collection as a Collection and opens it, percent sequences kept", async () => {
+  const folder = "work/Clients 100%25";
+  const s = setup();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: { kind: "file", path: folder + "/collection.yaml", objectId: "yaml" } }),
+  );
+  const stop = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Clients 100%25" }));
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledTimes(1);
+  const [route] = s.push.mock.calls[0]!;
+  expect(route).toMatchObject({ pathname: "/document-collection" });
+  const received: Record<string, unknown>[] = [];
+  function Destination() {
+    received.push(useLocalSearchParams());
+    return null;
+  }
+  const value = parseQueryParams(resolveHref(route), { name: route.pathname });
+  renderToStaticMarkup(
+    createElement(LocalRouteParamsContext, { value }, createElement(Destination)),
+  );
+  expect(received).toEqual([{ path: folder }]);
+  expect(s.openList).not.toHaveBeenCalled();
+  stop();
+});

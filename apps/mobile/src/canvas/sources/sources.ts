@@ -28,7 +28,10 @@ export type Source =
   | { kind: "list"; name: string; presentation?: string; caption?: string }
   | { kind: "page" | "sketch" | "file" | "app"; name: string };
 type Route =
-  | { pathname: "/page" | "/file" | "/sketch"; params: Record<string, string> }
+  | {
+      pathname: "/page" | "/file" | "/sketch" | "/document-collection";
+      params: Record<string, string>;
+    }
   | "/app-run";
 type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
@@ -59,7 +62,16 @@ function startPage({ browser }: Web, origin: string) {
   return { address, source: { kind: "browser", name, host: url.host, desktop: !address } as const };
 }
 
+/** The folder of a Document Collection placed by its collection.yaml, as the desktop places one, or null. */
+export function documentCollectionFolder(path: string): string | null {
+  if (!path.endsWith("/collection.yaml")) return null;
+  const folder = path.slice(0, -"/collection.yaml".length);
+  return folder.length > 0 ? folder : null;
+}
+
 export function fileSource(path: string): Source {
+  const folder = documentCollectionFolder(path);
+  if (folder) return { kind: "list", name: folder.slice(folder.lastIndexOf("/") + 1) };
   const kind = fileKindForPath(path).displayKind;
   if (kind === "markdown") return { kind: "page", name: pageTitle(path) };
   if (kind === "drawing") return { kind: "sketch", name: sketchTitle(path) };
@@ -195,6 +207,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     changed();
     if (to?.kind === "collection" && source.kind === "list") {
       return host.openList(to.datasetId, { tableId: to.tableId, kind: "table", ...view });
+    }
+    const folder = to?.kind === "file" && to.objectId ? documentCollectionFolder(to.path) : null;
+    if (folder && source.kind === "list") {
+      return host.push({ pathname: "/document-collection", params: { path: param(folder) } });
     }
     if (
       to?.kind === "file" &&

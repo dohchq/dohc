@@ -1,17 +1,23 @@
 import { inkPathData } from "@dohc/excalidraw-scene/canvas";
-import { nextZ, widgetSize, type CanvasSource } from "@dohc/workspace-contracts/canvas";
+import {
+  isCanvasFile,
+  nextZ,
+  widgetSize,
+  type CanvasSource,
+} from "@dohc/workspace-contracts/canvas";
 import {
   cleanStartPageUrl,
   normalizeBrowserUrl,
   phonePageUrl,
 } from "@dohc/workspace-contracts/browser-url";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { appGroups } from "../home/homeModel";
+import { appGroups, ownedByCollection } from "../home/homeModel";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import type { CollectionDescription } from "../server/phoneCollections";
-import type { WorkDestination } from "../server/workspaceReads";
+import type { WorkDestination, WorkspaceFile } from "../server/workspaceReads";
 import type { Source } from "./Widget";
 import type { CanvasCard } from "./connected/model";
+import { documentCollectionFolder, fileSource } from "./sources/sources";
 
 export type Choice = { source: CanvasSource; display: Source };
 export type DraftCard = Pick<CanvasCard, "id" | "bounds" | "z" | "reference" | "sticky"> & {
@@ -93,6 +99,27 @@ export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
         source: { kind: "app", appRoot, publicationId, authorityRevision },
         display: { kind: "app", name: appName(app) },
       });
+  }
+  return choices;
+}
+
+/**
+ * The files the Library offers, as the desktop's Add offers them: each page, sketch and other file, and each Document
+ * Collection (`documentCollections`, its folders) by its collection.yaml. A Collection's own files show only through
+ * it, so neither a Document Collection's records nor a Data Collection's engine files show here.
+ */
+export function fileChoices(
+  files: readonly WorkspaceFile[],
+  documentCollections: ReadonlySet<string>,
+): Choice[] {
+  const owned = ownedByCollection(files, documentCollections);
+  const choices: Choice[] = [];
+  for (const file of files) {
+    const { path, objectId } = file;
+    if (isCanvasFile(path) || isSharedWithMePath(path)) continue;
+    const folder = documentCollectionFolder(path);
+    if (folder ? !documentCollections.has(folder) : owned(file)) continue;
+    choices.push({ source: { kind: "file", path, objectId }, display: fileSource(path) });
   }
   return choices;
 }

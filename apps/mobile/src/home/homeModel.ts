@@ -177,11 +177,14 @@ function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
   };
 }
 
-/** Pre-builds and sorts Home's folder tree and file lists once per `files` change, so folder toggles do no sorting. */
-export function buildHomeTree(
+/**
+ * Whether a file belongs to the Collection around it and shows only through it: a Data Collection's files (any file
+ * under a folder holding dataset.json), and a Document Collection's collection.yaml and Markdown records.
+ */
+export function ownedByCollection(
   files: readonly WorkspaceFile[],
   documentCollections?: ReadonlySet<string>,
-): HomeTree {
+): (file: WorkspaceFile) => boolean {
   const owners = new Set<string>();
   for (const file of files) {
     if (basename(file.path) === "dataset.json") owners.add(dirname(file.path));
@@ -196,12 +199,20 @@ export function buildHomeTree(
     }
     return false;
   };
-  const owned = (file: WorkspaceFile) => {
+  return (file) => {
     if (ownedByDataset(file.path)) return true;
     if (!documentCollections?.size || !documentCollections.has(dirname(file.path))) return false;
     const name = basename(file.path);
     return name === "collection.yaml" || (/\.md$/i.test(name) && !name.startsWith("."));
   };
+}
+
+/** Pre-builds and sorts Home's folder tree and file lists once per `files` change, so folder toggles do no sorting. */
+export function buildHomeTree(
+  files: readonly WorkspaceFile[],
+  documentCollections?: ReadonlySet<string>,
+): HomeTree {
+  const owned = ownedByCollection(files, documentCollections);
   const root: Folder = { path: "", folders: new Map(), pages: [] };
   const sketches: WorkspaceFile[] = [];
   const others: WorkspaceFile[] = [];
