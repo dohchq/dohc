@@ -742,10 +742,18 @@ function Desk({
   const localThreads = threads.value;
   const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
+  const threadRead = useRef<Promise<void>>(undefined);
+  // Settles once the canvas shows the saved place, or the save failed.
   function moveThread(canvasId: string, linkId: string, bounds: Bounds) {
-    void bridge()
+    return bridge()
       .moveCanvasThread({ workspaceId, canvasId, linkId, bounds })
-      .then(threads.retry, (cause) => {
+      .then(async () => {
+        // A newer read drops this one, so its answer is the one to wait for.
+        let read = (threadRead.current = threads.retry());
+        await read;
+        while (read !== threadRead.current) await (read = threadRead.current);
+      })
+      .catch((cause) => {
         if (live.current && selected.current === canvasId)
           report("Could not move the thread.", cause);
       });
@@ -2543,6 +2551,7 @@ function Desk({
             canAsk={canAskFor(record)}
             canExitFocus={visible && focusMode && !list && !menu}
             localThreads={visible ? (localThreads ?? undefined) : undefined}
+            loading={visible && localThreads === undefined && threads.error === null}
             threadsPending={visible ? threads.pending : false}
             threadsError={visible ? threads.error !== null : false}
             offerThreads={visible ? Boolean(offerThreads) : false}
@@ -3395,6 +3404,7 @@ type CanvasLayerProps = {
   canAsk: boolean;
   canExitFocus: boolean;
   localThreads: readonly CanvasThreadLink[] | undefined;
+  loading: boolean;
   threadsPending: boolean;
   threadsError: boolean;
   offerThreads: boolean;
@@ -3452,6 +3462,7 @@ const CanvasLayer = memo(function CanvasLayer({
   canAsk,
   canExitFocus,
   localThreads,
+  loading,
   threadsPending,
   threadsError,
   offerThreads,
@@ -3995,6 +4006,7 @@ const CanvasLayer = memo(function CanvasLayer({
       <CanvasStage
         ref={stageRef}
         visible={visible}
+        loading={loading}
         placements={placements}
         ink={ink}
         camera={camera}
