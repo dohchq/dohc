@@ -632,8 +632,7 @@ describe("a home whose first download hasn't finished", () => {
 
   it("answers a read only once the download finishes", async () => {
     const f = await pendingHome();
-    const read = async () =>
-      await f.options().reads!.linksWork(f.workspace, { path: "a.md" } as never);
+    const read = async () => await f.options().reads!.linksWork!(f.workspace, { references: [] });
     await expect(read()).rejects.toThrow(unfinished);
     expect(f.dependencies.reads.linksWork).not.toHaveBeenCalled();
     f.finish();
