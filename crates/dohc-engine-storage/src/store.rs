@@ -1661,6 +1661,34 @@ mod pages_checked_tests {
     }
 
     #[test]
+    fn a_marked_damaged_store_keeps_its_large_wal_and_its_bytes() {
+        use rusqlite::config::DbConfig;
+        let root = ScratchDir::new_named("marked-large-wal").unwrap();
+        let db = root.join("engine.db");
+        drop(EngineStore::open(&db, 1).unwrap());
+        damage_a_page(&db);
+        let conn = Connection::open(&db).unwrap();
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA wal_autocheckpoint = 0; \
+             CREATE TABLE large AS SELECT zeroblob(28 * 1024 * 1024) AS value;",
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(crate::page_check::check_first_marker(&db), b"").unwrap();
+        let bytes = || ["db", "db-wal"].map(|end| std::fs::read(db.with_extension(end)).unwrap());
+        let before = bytes();
+        assert!(before[1].len() > 28 * 1024 * 1024);
+        let never: crate::PagesDamaged = Box::new(|| panic!("no check runs after a refusal"));
+        assert!(matches!(
+            EngineStore::open_serving_first(&db, 2, None, None, false, never),
+            Err(StorageError::StateCorrupt { .. })
+        ));
+        assert!(bytes() == before, "a refused store's files changed");
+    }
+
+    #[test]
     fn a_marked_store_is_checked_before_it_migrates() {
         let root = ScratchDir::new_named("marked-then-migrate").unwrap();
         let db = root.join("engine.db");
