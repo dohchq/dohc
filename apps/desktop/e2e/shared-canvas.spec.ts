@@ -18,6 +18,8 @@ import {
   createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  placeCanvasFile,
+  waitForWorkspaceFile,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -308,6 +310,16 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     };
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
+    const plan = `${folder}/Plan.md`;
+    const packing = `${folder}/Packing.md`;
+    await writeWorkspaceFiles(ownerTemp, [
+      { path: plan, contents: "# Plan\n\nBring the float." },
+      { path: packing, contents: "# Packing\n\nCount the boxes." },
+      { path: "Supplier.md", contents: "# Supplier\n\nPrivate quote." },
+    ]);
+    await waitForWorkspaceFile(desk, ws, plan);
+    await placeCanvasFile(desk, plan, title);
+    await placeCanvasFile(desk, "Supplier.md");
 
     // A second canvas brings the tab strip. The first canvas's tab menu opens its Share sheet,
     // which lists both lists and shares neither until the owner includes one.
@@ -322,6 +334,15 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(pricesRow).toContainText("Not shared", { timeout: 30_000 });
     await sheet.getByRole("button", { name: "Include Stock" }).click();
     await expect(stockRow).not.toContainText("Not shared");
+    const preview = sheet.getByRole("region", { name: "What this invitation includes" });
+    const entry = (name: string) => preview.getByRole("listitem").filter({ hasText: name });
+    await expect(entry("Stock")).toContainText("View only");
+    await expect(entry("Prices")).toContainText("List left out");
+    await expect(entry("Plan")).toContainText("shared if synced");
+    await expect(entry("Supplier")).toContainText("Outside this share");
+    await expect(preview).toContainText("whole history");
+    await expect(preview).not.toContainText("Secret price");
+    await sheet.screenshot({ path: test.info().outputPath("invitation.png") });
     // One click shares, at View.
     await sheet.getByTestId("share-email").fill(`${RECIPIENT}@dohc.test`);
     await sheet.getByTestId("share-create").click();
@@ -357,8 +378,8 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       );
     const shared = await grantFor(RECIPIENT);
     expect(shared.subjectName).toBe(title);
-    // Wait until a share serves the layout and Stock's reference, so the
-    // recipient's first pull has them. Prices' reference is never served.
+    // Plan and Stock have references. Packing comes along without a widget.
+    // Neither Prices nor the outside Supplier note should get a reference.
     const served = (shareId: string, user: string) =>
       expect
         .poll(
@@ -373,7 +394,11 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
               workReferences?: unknown[];
             };
             const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-            return paths.has(`${folder}/canvas.dohc.json`) && workReferences.length === 1
+            return paths.has(`${folder}/canvas.dohc.json`) &&
+              paths.has(plan) &&
+              paths.has(packing) &&
+              !paths.has("Supplier.md") &&
+              workReferences.length === 2
               ? "served"
               : "";
           },
@@ -398,7 +423,13 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       });
       const list = canvasWidget(page, "Stock");
       await expect(list.getByRole("grid")).toContainText("Lanterns", { timeout: 60_000 });
-      await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");
+      await expect(canvasWidget(page, "Plan")).toContainText("Bring the float.");
+      await expect(canvasWidget(page, "Room")).toContainText("isn't available in shared canvases");
+      await expect(canvasWidget(page, "Not shared")).toHaveText([
+        /isn't part of this share/,
+        /isn't part of this share/,
+      ]);
+      await expect(page.getByText("Private quote.")).toHaveCount(0);
       await expect(page.getByText("Secret price")).toHaveCount(0);
       return list;
     };
@@ -419,6 +450,8 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await desk.getByTestId("share-access-edit").click();
     await sheet.getByRole("button", { name: "Include Stock" }).click();
     await stockRow.getByRole("checkbox", { name: /^Edit record/ }).check();
+    await expect(entry("Stock")).toContainText("Can read and change records");
+    await expect(entry("Prices")).toContainText("List left out");
     await sheet.getByTestId("share-create").click();
     await expect(sheet.getByTestId("share-invited")).toContainText(`${EDITOR}@dohc.test`, {
       timeout: 30_000,

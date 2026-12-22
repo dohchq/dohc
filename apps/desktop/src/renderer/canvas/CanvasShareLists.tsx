@@ -1,14 +1,23 @@
-import { useEffect, useId } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { workReferences } from "../../canvasLayout";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { canvasFolder, workReferences } from "../../canvasLayout";
 import type { ShareAccess } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { OperationPicker, shareableOperations } from "../CollectionPermissionsDialog";
 import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { markerId, readLayout, readRoomWire, resolveCardsReporting } from "./canvasStore";
+import { dirnameOf, isDatasetDescriptor } from "../path";
+import {
+  activityMovesSources,
+  markerId,
+  readLayout,
+  readRoomWire,
+  resolveCardsReporting,
+} from "./canvasStore";
 
 /** A list the owner included, under the rules they saw when they picked. */
 export type ListPick = {
@@ -31,12 +40,13 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   const query = useWorkspaceQuery(session, {
     key: `canvas-share-lists:${canvasId}`,
     manual: canvasId === null,
-    load: async () => {
-      const { layout } = await readLayout(workspaceId, canvasId!);
-      const { sources, missed } = await resolveCardsReporting(
-        workspaceId,
-        workReferences(layout.cards),
-      );
+    load: async (signal) => {
+      const { layout, hash } = await readLayout(workspaceId, canvasId!);
+      signal.throwIfAborted();
+      const { sources, missed, unread } = await resolveCardsReporting(workspaceId, [
+        ...new Set(workReferences(layout.cards)),
+      ]);
+      signal.throwIfAborted();
       const paths = new Map<string, string>();
       for (const source of sources.values())
         if (source.kind === "table" && !isSharedWithMePath(source.path))
@@ -49,9 +59,48 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
           return result.dataset as DatasetDescription;
         }),
       );
+      signal.throwIfAborted();
+      // File references can point inside a list folder, which the relay leaves out.
+      const folder = canvasFolder(canvasId!);
+      const checkFiles = [...sources.values()].some(
+        (s) => s.kind === "file" && s.path.startsWith(folder + "/"),
+      );
+      const listing = checkFiles
+        ? await bridge()
+            .listWorkspaceFiles({ workspaceId, allowCached: true })
+            .catch(() => null)
+        : undefined;
+      const policy =
+        listing?.visibility.status === "ready"
+          ? prepareVisibilityPolicy(listing.visibility.rules)
+          : undefined;
+      const listFolders = new Set<string>();
+      for (const { path } of listing?.files ?? []) {
+        const lower = path.toLowerCase();
+        if (
+          lower.startsWith(folder + "/") &&
+          (isDatasetDescriptor(lower) || lower.endsWith("/collection.yaml"))
+        )
+          listFolders.add(dirnameOf(lower));
+      }
+      const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
+      // Sync can report activity during the share check without changing any widget.
+      // Pin the layout, its resolved sources and the rules behind the offered actions.
+      const signature = JSON.stringify([
+        hash,
+        [...sources],
+        [...unread],
+        lists.map((list) => [list.datasetId, list.revision, list.revisionSha256]),
+        listing?.visibility,
+        [...listFolders].sort(),
+      ]);
       return {
-        lists: read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : [])),
-        missed: missed || read.some((answer) => answer.status === "rejected"),
+        inventory: { cards: layout.cards, sources, unread, policy, listFolders },
+        signature,
+        hash,
+        lists,
+        missed:
+          missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
     },
   });
@@ -62,22 +111,48 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     load: async () => ({ wire: await readRoomWire(workspaceId, canvasId!) }),
   });
   const { retry: reread } = room;
+  const { retry: refresh } = query;
+  const signature = query.error === null ? query.value?.signature : undefined;
+  const latest = useRef(signature);
+  const refreshing = useRef<PromiseWithResolvers<void> | null>(null);
+  const retry = useCallback(() => {
+    refreshing.current ??= Promise.withResolvers<void>();
+    void refresh();
+  }, [refresh]);
+  useLayoutEffect(() => {
+    if (query.pending) return;
+    latest.current = signature;
+    refreshing.current?.resolve();
+    refreshing.current = null;
+  }, [query.pending, query.value, query.error, signature]);
+  useLayoutEffect(
+    () => () => {
+      refreshing.current?.resolve();
+      refreshing.current = null;
+    },
+    [refresh],
+  );
+  const sources = query.value?.inventory.sources;
   useEffect(() => {
     if (canvasId === null) return;
     return bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      const layoutChanged = !event.paths || event.paths.some((path) => markerId(path) === canvasId);
+      if (event.chatChanged || layoutChanged) void reread();
+      if (!activityAffectsFiles(event)) return;
       if (
-        event.chatChanged ||
-        !event.paths ||
-        event.paths.some((path) => markerId(path) === canvasId)
+        layoutChanged ||
+        event.paths?.some((p) => isDatasetDescriptor(p) || p.endsWith("/collection.yaml")) ||
+        activityMovesSources(event, sources ?? new Map(), bridge().platform)
       )
-        void reread();
+        retry();
     });
-  }, [canvasId, reread, workspaceId]);
+  }, [canvasId, reread, retry, sources, workspaceId]);
   return {
+    inventory: query.error === null ? query.value?.inventory : undefined,
     lists: query.value?.lists ?? NO_LISTS,
     missed: !!query.value?.missed || query.error !== null,
-    retry: (): void => void query.retry(),
+    retry,
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,
     /** The Room's wire id, null while it has none, undefined before the first read. */
@@ -87,8 +162,18 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     roomFailed: room.error !== null,
     retryRoom: (): void => void reread(),
     /** Reads the Room's wire id now. */
-    readRoom: () =>
-      canvasId === null ? Promise.resolve(null) : readRoomWire(workspaceId, canvasId),
+    readRoom: async () => {
+      if (canvasId === null) return null;
+      const wire = await readRoomWire(workspaceId, canvasId, query.value?.hash);
+      if (refreshing.current) await refreshing.current.promise;
+      if (
+        refreshing.current ||
+        latest.current !== signature ||
+        (wire && room.value?.wire && room.value.wire !== wire)
+      )
+        throw new Error("The canvas changed. Check what’s included before sharing again.");
+      return wire;
+    },
   };
 }
 
@@ -169,7 +254,7 @@ export function CanvasShareLists(props: {
       </SectionLabel>
       {props.missed ? (
         <RetryRow testId="canvas-share-lists-failed" onRetry={props.onRetry}>
-          dohc could not read some lists on this canvas.
+          dohc couldn’t check all the widgets on this canvas.
         </RetryRow>
       ) : null}
       {props.lists.map((dataset) => {
@@ -219,29 +304,5 @@ export function CanvasShareLists(props: {
         );
       })}
     </section>
-  );
-}
-
-/** What the person you invite gets with a canvas, said plainly. */
-export function CanvasShareTerms() {
-  return (
-    <div data-testid="canvas-share-terms" className="flex flex-col gap-1">
-      <p className="m-0 text-[12px] leading-4 text-muted">When you invite someone by email:</p>
-      <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[12px] leading-4 text-muted">
-        <li>
-          The person sees the Room's whole history, including messages that quote lists or files you
-          don't include.
-        </li>
-        <li>
-          The canvas layout comes along as it is, with each widget's saved search and filter text
-          and each web widget's address.
-        </li>
-        <li>Lists come along only when you include them.</li>
-        <li>
-          To include a built app after inviting someone, open their access menu and choose Manage
-          apps.
-        </li>
-      </ul>
-    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
 import { isComposingKey } from "./ui/keys";
 import type {
@@ -9,13 +9,13 @@ import type {
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
 import {
   CanvasShareLists,
-  CanvasShareTerms,
   includedLists,
   pickedAt,
   type CanvasListsRead,
   type ListPick,
   type Picked,
 } from "./canvas/CanvasShareLists";
+import { CanvasInvitation } from "./canvas/CanvasInvitation";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -30,6 +30,7 @@ import { isEmail } from "./workbench/memberPicker";
 const CORE_LEVELS = ["view", "edit"] as const;
 const NO_LISTS: CanvasListsRead = {
   lists: [],
+  inventory: undefined,
   missed: false,
   retry: () => undefined,
   pending: false,
@@ -125,12 +126,21 @@ export function EmailShareForm(props: {
     if ((made || error) && (free || form.current?.contains(focused))) field.current?.focus();
   }, [made, error]);
 
+  const included = useMemo(
+    () => includedLists(lists.lists, picked, access),
+    [lists.lists, picked, access],
+  );
+  const overLimit = included.length > 64;
   const busy = phase !== "idle";
   const noRoom = !!canvas && lists.room === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
   const waiting =
     noRoom ||
-    (!!canvas && (lists.pending || (refusedUnder !== null && refusedUnder === lists.lists)));
+    (!!canvas &&
+      (overLimit ||
+        lists.pending ||
+        (lists.missed && !lists.inventory) ||
+        (refusedUnder !== null && refusedUnder === lists.lists)));
   const share = { recipientEmail: email.trim(), access };
   const note = automations.noteFor(share);
   const invitedNote = invited ? automations.noteFor(invited.share) : null;
@@ -185,7 +195,7 @@ export function EmailShareForm(props: {
           canvas: {
             channelWireId: room,
             subjectName: props.target.kind === "paths" ? (props.target.label ?? "") : "",
-            lists: includedLists(lists.lists, picked, asked.access),
+            lists: included,
           },
         }),
       };
@@ -286,8 +296,19 @@ export function EmailShareForm(props: {
         </div>
       </div>
 
-      {canvas ? (
+      {canvas && props.target.kind === "paths" ? (
         <div className="mt-3 flex flex-col gap-3">
+          <CanvasInvitation
+            paths={props.target.paths}
+            lists={lists}
+            access={access}
+            included={included}
+          />
+          {overLimit ? (
+            <p role="alert" className="m-0 text-[12px] text-ink">
+              You included {included.length} lists. Include up to 64 per invitation.
+            </p>
+          ) : null}
           {noRoom ? (
             <p data-testid="canvas-share-no-room" className="m-0 text-[12px] leading-4 text-muted">
               {NO_ROOM}
@@ -299,7 +320,7 @@ export function EmailShareForm(props: {
             </RetryRow>
           ) : null}
           <CanvasShareLists
-            lists={lists.lists}
+            lists={lists.missed && !lists.inventory ? [] : lists.lists}
             missed={lists.missed}
             onRetry={lists.retry}
             access={access}
@@ -317,7 +338,6 @@ export function EmailShareForm(props: {
               )
             }
           />
-          <CanvasShareTerms />
         </div>
       ) : null}
       {note?.warning || note?.failed ? (

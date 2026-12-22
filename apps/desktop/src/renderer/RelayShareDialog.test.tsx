@@ -590,6 +590,30 @@ describe("RelayShareDialog", () => {
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
   });
 
+  it("only promises access to an app’s Document Collection for an ordinary folder", async () => {
+    bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
+    const id = "11111111-2222-4333-8444-555555555555";
+    const folder = "canvas-" + id;
+    bridgeMock.listSites.mockResolvedValue({
+      sites: [folder, "Trip"].map((root) => ({
+        root: root + "/Shop",
+        authority: { kind: "workspace" },
+        declaredCollections: { collectionPaths: [root + "/Prices"], datasetPaths: [] },
+      })),
+    });
+    const dialog = (target: RelayShareTarget) => (
+      <RelayShareDialog workspaceId="physical-ws-1" target={target} onClose={() => {}} />
+    );
+    const view = render(dialog({ kind: "paths", paths: ["Trip"] }));
+    expect((await screen.findByTestId("share-app-notice")).textContent).toContain(
+      "Recipients can read the records",
+    );
+    view.rerender(dialog({ kind: "paths", paths: [folder], label: "Fair", canvas: { id } }));
+    await screen.findByTestId("canvas-share-lists-failed");
+    expect(screen.queryByTestId("share-app-notice")).toBeNull();
+    expect(bridgeMock.listSites).toHaveBeenCalledOnce();
+  });
+
   it("says what a canvas link shares, and only for a canvas", async () => {
     bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
     bridgeMock.listRelayShareLinks.mockResolvedValue({

@@ -146,6 +146,10 @@ test("a canvas owner includes, updates and removes one Library app for one perso
     await page.getByRole("menuitem", { name: "Share canvas…" }).click();
     const sheet = page.getByTestId("share-dialog");
     await sheet.getByRole("button", { name: "Include Stock" }).click();
+    const preview = sheet.getByRole("region", { name: "What this invitation includes" });
+    await expect(preview.getByRole("listitem").filter({ hasText: "Tally" })).toContainText(
+      "Include separately in Manage apps",
+    );
     await sheet.getByTestId("share-email").fill(`${person}@dohc.test`);
     await sheet.getByTestId("share-create").click();
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();
