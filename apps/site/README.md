@@ -65,7 +65,7 @@ workflow pins.
 
 ## Design
 
-The site uses local Inter and IBM Plex Mono fonts.
+The site uses a local Inter font.
 The site's accent follows the desktop palette.
 
 `styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo

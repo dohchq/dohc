@@ -5,32 +5,9 @@
   font-display: swap;
   src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
 }
-@font-face {
-  font-family: 'Inter Variable';
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'IBM Plex Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'IBM Plex Mono';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
-}
-
 :root {
   color-scheme: light;
   --font-sans: 'Inter', system-ui, sans-serif;
-  --font-mono: var(--font-sans);
   --bg: #f8faf6;
   --panel: #fff;
   --panel-2: #eaf1ed;
@@ -44,7 +21,6 @@
   --sky-small: url('/day-small.png');
   --forest: #10344a;
   --link: #16665a;
-  --radius-card: 18px;
   --motion-snap: ease-out;
   --shadow-color: 17, 49, 55;
   --shadow-paper: 0 12px 32px -16px rgba(var(--shadow-color), .21);

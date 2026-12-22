@@ -66,6 +66,19 @@ it("puts a removed widget back with Undo", () => {
   expect(get(card("guests")).textContent).toContain("Maya");
 });
 
+it("redraws an arrow when Undo brings its widget back after the other end moved", () => {
+  const grip = () => get(`${card("guests")} .cx-grip`);
+  const arrow = () => get(".cx-plane:not([hidden]) path[data-from]").getAttribute("d");
+  const before = arrow();
+  click(`${card("planner")} [data-more]`);
+  click(".cx-pop [data-remove]");
+  grip().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  click(".cx-toast button");
+  expect(arrow()).not.toBe(before);
+  grip().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  expect(arrow()).toBe(before);
+});
+
 it("moves a guest and a widget with the arrow keys and keeps focus", () => {
   const press = (key: string) =>
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));

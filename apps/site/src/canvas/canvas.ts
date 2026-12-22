@@ -41,6 +41,7 @@ export function startCanvas(shell: HTMLElement) {
   const pop = shell.querySelector<HTMLElement>(".cx-pop")!;
   const toast = shell.querySelector<HTMLElement>(".cx-toast")!;
   const tabs = shell.querySelector<HTMLElement>(".cx-tabs")!;
+  const foot = shell.querySelector<HTMLElement>(".cx-foot")!;
   const zoomOut = shell.querySelector<HTMLOutputElement>(".cx-zoom output")!;
   const planes = new Map<string, HTMLElement>();
   let open = canvases[0]!.id;
@@ -63,10 +64,7 @@ export function startCanvas(shell: HTMLElement) {
     (plane().dataset.camera ?? "16 62 1").split(" ").map(Number) as [number, number, number];
   function look(x: number, y: number, zoom: number) {
     if (phone()) {
-      const right = Math.max(
-        ...canvas().widgets.map(({ phone: [px, , pw] }) => px + pw),
-        shell.clientWidth - 32,
-      );
+      const right = Math.max(phoneRight(), shell.clientWidth - 32);
       x = Math.min(16, Math.max(shell.clientWidth - right - 16, x));
       y = 62;
       zoom = 1;
@@ -91,22 +89,40 @@ export function startCanvas(shell: HTMLElement) {
 
   // Widgets ----------------------------------------------------------------
 
-  const names = () => (phone() ? ["--px", "--py", "--pw", "--ph"] : ["--x", "--y", "--w", "--h"]);
-  const boxOf = (card: HTMLElement) =>
-    names().map((name) => Number(card.style.getPropertyValue(name))) as [
+  const DESKTOP = ["--x", "--y", "--w", "--h"];
+  const names = () => (phone() ? ["--px", "--py", "--pw", "--ph"] : DESKTOP);
+  const boxOf = (card: HTMLElement, from = names()) =>
+    from.map((name) => Number(card.style.getPropertyValue(name))) as [
       number,
       number,
       number,
       number,
     ];
-  function place(card: HTMLElement, box: readonly number[]) {
-    names().forEach((name, i) => card.style.setProperty(name, String(Math.round(box[i]!))));
-    for (const path of plane().querySelectorAll<SVGPathElement>("path[data-from]")) {
-      const ends = [path.dataset.from, path.dataset.to].map((id) =>
-        plane().querySelector<HTMLElement>(`[data-widget="${id}"]`),
+  const phoneRight = () =>
+    Math.max(
+      -22,
+      ...[...plane().querySelectorAll<HTMLElement>(".cx-card")].map((card) => {
+        const [x, , w] = boxOf(card);
+        return x + w;
+      }),
+    );
+  function place(card: HTMLElement, [x, y, w, h]: readonly [number, number, number, number]) {
+    // A phone canvas only moves sideways, so a widget's title has to stay between its bars.
+    if (phone()) {
+      x = Math.max(0, x);
+      y = Math.min(foot.offsetTop - 62 - 38, Math.max(0, y));
+    }
+    [x, y, w, h].forEach((n, i) => card.style.setProperty(names()[i]!, String(Math.round(n))));
+    connect(plane());
+  }
+  /** Redraws a canvas's arrows. One with a missing end stays hidden until Undo brings it back. */
+  function connect(on: Element) {
+    for (const path of on.querySelectorAll<SVGPathElement>("path[data-from]")) {
+      const [from, to] = [path.dataset.from, path.dataset.to].map((id) =>
+        on.querySelector<HTMLElement>(`[data-widget="${id}"]`),
       );
-      path.toggleAttribute("hidden", ends.includes(null));
-      if (ends[0] && ends[1]) path.setAttribute("d", arrowPath(boxOf(ends[0]), boxOf(ends[1])));
+      path.style.display = from && to ? "" : "none";
+      if (from && to) path.setAttribute("d", arrowPath(boxOf(from, DESKTOP), boxOf(to, DESKTOP)));
     }
   }
   const raise = (card: HTMLElement) => (card.style.zIndex = String(++front));
@@ -123,8 +139,14 @@ export function startCanvas(shell: HTMLElement) {
   }
   onListChange((name) => redraw(name === "stock" ? ["stock"] : ["guests", "planner"]));
 
-  function say(text: string, undo?: () => void) {
+  function hideToast(after: number) {
     clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      if (!toast.contains(document.activeElement)) toast.replaceChildren();
+    }, after);
+  }
+  toast.addEventListener("focusout", () => hideToast(3500));
+  function say(text: string, undo?: () => void) {
     toast.textContent = text;
     if (undo) {
       const button = document.createElement("button");
@@ -136,12 +158,7 @@ export function startCanvas(shell: HTMLElement) {
       });
       toast.append(button);
     }
-    toastTimer = window.setTimeout(
-      () => {
-        if (!toast.contains(document.activeElement)) toast.replaceChildren();
-      },
-      undo ? 9000 : 3500,
-    );
+    hideToast(undo ? 9000 : 3500);
   }
 
   function addWidget(kind: WidgetKind, title: string, extra: Partial<Widget> = {}) {
@@ -154,7 +171,6 @@ export function startCanvas(shell: HTMLElement) {
     const [x, y, zoom] = camera();
     const shift = (made++ % 5) * 26;
     const [w, h] = size as [number, number];
-    const phoneRight = Math.max(-22, ...canvas().widgets.map((o) => o.phone[0] + o.phone[2]));
     const widget: Widget = {
       id: `added-${made}`,
       kind,
@@ -165,7 +181,7 @@ export function startCanvas(shell: HTMLElement) {
         w,
         h,
       ],
-      phone: [phoneRight + 22, 0, 300, kind === "note" || kind === "photo" ? 238 : 462],
+      phone: [phoneRight() + 22, 0, 300, kind === "note" || kind === "photo" ? 238 : 462],
       ...extra,
     };
     canvas().widgets.push(widget);
@@ -185,16 +201,14 @@ export function startCanvas(shell: HTMLElement) {
     const at = home.widgets.indexOf(widget);
     const next = card.nextElementSibling;
     const parent = card.parentElement!;
-    const arrows = [...parent.querySelectorAll<SVGPathElement>("path[data-from]")].filter((p) =>
-      [p.dataset.from, p.dataset.to].includes(widget.id),
-    );
     home.widgets.splice(at, 1);
     card.remove();
-    for (const arrow of arrows) arrow.style.display = "none";
+    connect(parent);
     say(words.removed.replace("{name}", widget.title), () => {
       home.widgets.splice(at, 0, widget);
       parent.insertBefore(card, next);
-      for (const arrow of arrows) arrow.style.display = "";
+      connect(parent);
+      if (open !== home.id) show(home.id);
       const body = card.querySelector(".cx-body");
       if (body && widget.kind !== "note") body.innerHTML = bodyHtml(widget, home, lists);
       card.querySelector<HTMLElement>(".cx-grip")?.focus({ preventScroll: true });
@@ -261,10 +275,7 @@ export function startCanvas(shell: HTMLElement) {
     for (const element of planes.values()) element.remove();
     planes.clear();
     open = canvases[0]!.id;
-    stage.insertAdjacentHTML(
-      "afterbegin",
-      planeHtml(canvas(), lists).split('<div class="cx-empty">')[0]!,
-    );
+    stage.insertAdjacentHTML("afterbegin", planeHtml(canvas(), lists));
     planes.set(open, stage.firstElementChild as HTMLElement);
     tabs.innerHTML = canvases.map((c, i) => tabHtml(c, i === 0)).join("");
     toast.replaceChildren();
@@ -475,7 +486,11 @@ export function startCanvas(shell: HTMLElement) {
     } else if (!card) startPan(event);
     else {
       raise(card);
-      if (phone() && event.pointerType !== "mouse" && !target.closest("input,select,button,label"))
+      if (
+        phone() &&
+        event.pointerType !== "mouse" &&
+        !target.closest("input:not([type=checkbox]),select")
+      )
         startPan(event);
     }
   });
@@ -493,6 +508,30 @@ export function startCanvas(shell: HTMLElement) {
   );
 
   // Clicks, keys and forms -------------------------------------------------
+
+  // Tabbing to something off screen moves the camera to it.
+  shell.addEventListener("focusin", (event) => {
+    const target = event.target as HTMLElement;
+    const card = cardOf(target);
+    if (!card) return;
+    const at = target.getBoundingClientRect();
+    const box = shell.getBoundingClientRect();
+    if (
+      at.left >= box.left &&
+      at.right <= box.right &&
+      at.top >= box.top &&
+      at.bottom <= box.bottom
+    )
+      return;
+    const [x, y, zoom] = camera();
+    if (phone()) look(16 - boxOf(card)[0], y, zoom);
+    else
+      look(
+        x + (box.left + box.right - at.left - at.right) / 2,
+        y + (box.top + box.bottom - at.top - at.bottom) / 2,
+        zoom,
+      );
+  });
 
   shell.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLElement>("button");
@@ -590,7 +629,7 @@ export function startCanvas(shell: HTMLElement) {
       raise(card);
       place(
         card,
-        event.shiftKey
+        event.altKey
           ? [x, y, Math.max(200, w + dx * STEP), Math.max(130, h + dy * STEP)]
           : [x + dx * STEP, y + dy * STEP, w, h],
       );

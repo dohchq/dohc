@@ -97,7 +97,8 @@
 .cx {
   position: relative;
   height: 100%;
-  overflow: hidden;
+  /* Unlike hidden, clip can't be scrolled by moving focus to a widget off screen. */
+  overflow: clip;
   color: var(--cx-ink);
   background-color: var(--cx-paper);
   font-size: 14px;
@@ -259,7 +260,7 @@
 .cx-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-height: 100%; padding: 8px; }
 .cx-board section { padding: 5px; border-radius: 13px; background: color-mix(in srgb, var(--cx-ink) 4%, transparent); }
 .cx-board section[data-over] { background: color-mix(in srgb, var(--cx-accent) 15%, transparent); }
-.cx-board h3 { display: flex; justify-content: space-between; margin-bottom: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; }
+.cx-board h3 { display: flex; justify-content: space-between; gap: 5px; margin-bottom: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; }
 .cx-board button { display: flex; align-items: center; width: 100%; margin-bottom: 5px; padding: 5px 9px; border: 1px solid var(--cx-line); border-radius: 11px; background: var(--cx-card); text-align: left; font-weight: 570; cursor: grab; touch-action: none; }
 .cx-board button[data-lift] { position: relative; z-index: 3; pointer-events: none; box-shadow: 0 10px 22px -8px var(--cx-depth); rotate: 2deg; }
 .cx-board small { display: block; font-weight: 450; font-size: 12px; color: var(--cx-muted); }
@@ -348,6 +349,8 @@
   .cx-library { grid-template-columns: repeat(4, 74px); }
   .cx-table :is(td, th) { padding-inline: 9px !important; }
   .cx-date { font-size: 13px; }
+  /* A sideways swipe anywhere on a widget moves the canvas. */
+  .cx-body, .cx-room ul { touch-action: pan-y; }
   .cx-board { gap: 5px; padding: 8px; }
   .cx-board button { padding: 7px 5px; }
   .cx-board .cx-face { display: none; }
