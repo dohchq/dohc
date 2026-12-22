@@ -232,7 +232,7 @@ const MAX_AUTHOR_USER_ID_CHARS = 200;
 
 type AgentReader =
   | { kind: "run"; runId: string }
-  | { kind: "unnamed" }
+  | { kind: "unnamed"; requesters: string[]; unattributedCounts: boolean }
   | {
       kind: "connected";
       agentId: string;
@@ -269,20 +269,14 @@ function agentReaderParam(params: ChatsJsonObject): { reader: AgentReader; bindi
     );
     return { reader: { kind: "run", runId }, binding: `run\0${runId}` };
   }
-  if (kind === "unnamed") {
-    strictObject(value, "reader", ["kind"]);
-    return { reader: { kind: "unnamed" }, binding: "unnamed" };
-  }
-  if (kind !== "connected") throw new Error("invalid-parameters");
-  const object = strictObject(value, "reader", [
-    "kind",
-    "agentId",
-    "handle",
-    "requesters",
-    "unattributedCounts",
-  ]);
-  const agentId = requiredString(object, "agentId", "invalid-parameters");
-  const handle = requiredString(object, "handle", "invalid-parameters");
+  if (kind !== "unnamed" && kind !== "connected") throw new Error("invalid-parameters");
+  const object = strictObject(
+    value,
+    "reader",
+    kind === "unnamed"
+      ? ["kind", "requesters", "unattributedCounts"]
+      : ["kind", "agentId", "handle", "requesters", "unattributedCounts"],
+  );
   const listed = Array.isArray(object.requesters) ? object.requesters : [];
   const requesters = listed.filter((account): account is string => typeof account === "string");
   const unattributedCounts = object.unattributedCounts;
@@ -293,20 +287,27 @@ function agentReaderParam(params: ChatsJsonObject): { reader: AgentReader; bindi
   ) {
     throw new Error("invalid-parameters");
   }
-  const binding = [
-    "connected",
-    agentId,
-    handle,
-    unattributedCounts ? "1" : "0",
-    ...requesters,
-  ].join("\0");
-  if (!AGENT_ID_PATTERN.test(agentId) || requesters.length > MAX_AGENT_REQUESTERS)
+  const counts = unattributedCounts ? "1" : "0";
+  const agentId =
+    kind === "connected" ? requiredString(object, "agentId", "invalid-parameters") : "";
+  const handle = kind === "connected" ? requiredString(object, "handle", "invalid-parameters") : "";
+  const binding = (
+    kind === "connected"
+      ? ["connected", agentId, handle, counts, ...requesters]
+      : ["unnamed", counts, ...requesters]
+  ).join("\0");
+  if (
+    (kind === "connected" && !AGENT_ID_PATTERN.test(agentId)) ||
+    requesters.length > MAX_AGENT_REQUESTERS
+  )
     throw new Error("invalid-input");
   const accounts: string[] = [];
   for (const requester of requesters) {
     const account = normalizeAuthorUserId(requester);
     if (!accounts.includes(account)) accounts.push(account);
   }
+  if (kind === "unnamed")
+    return { reader: { kind, requesters: accounts, unattributedCounts }, binding };
   const normalized = {
     agentId,
     handle: mentionHandle(handle),
@@ -314,6 +315,21 @@ function agentReaderParam(params: ChatsJsonObject): { reader: AgentReader; bindi
     unattributedCounts,
   };
   return { reader: { kind: "connected", ...normalized }, binding };
+}
+
+// A post by the reader's person, not from the CLI: by one of its accounts,
+// or with no account when that counts.
+function byRequester(
+  message: ChatMessage,
+  reader: { requesters: string[]; unattributedCounts: boolean },
+): boolean {
+  return (
+    message.author.kind === "human" &&
+    message.origin === undefined &&
+    (message.authorUserId === undefined
+      ? reader.unattributedCounts
+      : reader.requesters.includes(message.authorUserId))
+  );
 }
 
 // The engine stores an account id trimmed, and refuses an empty or long one.
@@ -2640,7 +2656,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       reader.kind === "run"
         ? this.runRequests(state, place)
         : reader.kind === "unnamed"
-          ? this.unnamedRequests(state)
+          ? this.unnamedRequests(state, reader)
           : this.connectedRequests(state, reader);
     return [...new Set(candidates)]
       .filter((message) => {
@@ -2665,21 +2681,23 @@ export class ChatsLoopbackEngine implements EngineTransport {
       .flatMap((dispatch) => state.messages.get(dispatch.triggerMessageId) ?? []);
   }
 
-  // A plain @agent no agent was woken for, and a person's reply in a thread
-  // an unnamed agent posted in. Agent chats belong to their agents.
-  private unnamedRequests(state: WorkspaceState): ChatMessage[] {
+  // A plain @agent no agent was woken for, and a reply in a thread an
+  // unnamed agent posted in, each by its person and not from the CLI.
+  // Agent chats belong to their agents.
+  private unnamedRequests(
+    state: WorkspaceState,
+    reader: Extract<AgentReader, { kind: "unnamed" }>,
+  ): ChatMessage[] {
     const unnamedPost = (message: ChatMessage) =>
       message.author.kind === "agent" && message.authorAgentId === undefined;
     const dispatched = new Set([...state.dispatches.values()].map((row) => row.triggerMessageId));
     const mentioned = state.mentions
       .filter((row) => row.handle === "agent" && !dispatched.has(row.messageId))
       .flatMap((row) => state.messages.get(row.messageId) ?? []);
-    const replies = messagesAfterFirstPost(state, unnamedPost).filter(
-      (message) => message.author.kind === "human",
-    );
+    const replies = messagesAfterFirstPost(state, unnamedPost);
     return [...mentioned, ...replies].filter(
       (message) =>
-        !unnamedPost(message) && !isAgentChat(state, state.threads.get(message.threadId)),
+        byRequester(message, reader) && !isAgentChat(state, state.threads.get(message.threadId)),
     );
   }
 
@@ -2705,14 +2723,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       state,
       (message) => message.authorAgentId === reader.agentId,
     );
-    return [...inChat, ...mentioned, ...replies].filter(
-      (message) =>
-        message.author.kind === "human" &&
-        message.origin === undefined &&
-        (message.authorUserId === undefined
-          ? reader.unattributedCounts
-          : reader.requesters.includes(message.authorUserId)),
-    );
+    return [...inChat, ...mentioned, ...replies].filter((message) => byRequester(message, reader));
   }
 
   private agentUnreadRequests(
@@ -2787,8 +2798,13 @@ export class ChatsLoopbackEngine implements EngineTransport {
       }))
       .filter((entry): entry is { thread: ChatThread; latest: ChatMessage } => {
         if (!entry.latest || entry.latest.author.kind !== "human") return false;
-        // An unnamed reader leaves agent chats to their agents.
-        if (agentReader.kind === "unnamed" && isAgentChat(state, entry.thread)) return false;
+        // An unnamed reader leaves agent chats to their agents, and its
+        // unread thread ends with its person's post.
+        if (
+          agentReader.kind === "unnamed" &&
+          (isAgentChat(state, entry.thread) || !byRequester(entry.latest, agentReader))
+        )
+          return false;
         const read = state.agentReads.get(agentReadKey(reader, entry.thread.id));
         return (
           !read ||

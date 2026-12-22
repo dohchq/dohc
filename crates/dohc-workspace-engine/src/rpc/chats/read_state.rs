@@ -42,7 +42,11 @@ enum ChatAgentReaderParams {
         #[serde(rename = "runId")]
         run_id: String,
     },
-    Unnamed {},
+    Unnamed {
+        requesters: Vec<String>,
+        #[serde(rename = "unattributedCounts")]
+        unattributed_counts: bool,
+    },
     Connected {
         #[serde(rename = "agentId")]
         agent_id: String,
@@ -57,7 +61,13 @@ impl From<ChatAgentReaderParams> for AgentReader {
     fn from(params: ChatAgentReaderParams) -> Self {
         match params {
             ChatAgentReaderParams::Run { run_id } => AgentReader::Run { run_id },
-            ChatAgentReaderParams::Unnamed {} => AgentReader::Unnamed,
+            ChatAgentReaderParams::Unnamed {
+                requesters,
+                unattributed_counts,
+            } => AgentReader::Unnamed {
+                requesters,
+                unattributed_counts,
+            },
             ChatAgentReaderParams::Connected {
                 agent_id,
                 handle,
@@ -77,7 +87,15 @@ impl From<ChatAgentReaderParams> for AgentReader {
 fn agent_reader_binding(method: &str, workspace_id: &str, reader: &AgentReader) -> String {
     let parts: Vec<&str> = match reader {
         AgentReader::Run { run_id } => vec!["run", run_id.as_str()],
-        AgentReader::Unnamed => vec!["unnamed"],
+        AgentReader::Unnamed {
+            requesters,
+            unattributed_counts,
+        } => {
+            let counts = if *unattributed_counts { "1" } else { "0" };
+            let mut parts = vec!["unnamed", counts];
+            parts.extend(requesters.iter().map(String::as_str));
+            parts
+        }
         AgentReader::Connected {
             agent_id,
             handle,

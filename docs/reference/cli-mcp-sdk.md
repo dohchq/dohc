@@ -693,7 +693,7 @@ Returns `{ ok: true, path, threadId, messageId, warning? } | { ok: false, reason
 
 ### `dohc_wait_for_messages`
 
-Wait for this agent's unread requests without marking them read. In a run dohc started, they are the run's own requests, including replies in threads its agent posted in, and the ones it returns start no new run. With --agent-id, they are that agent's: its direct messages, messages that @ its name, and replies in threads it posted in. Otherwise, they are @agent mentions and replies in threads an agent with no id posted in. Returns messages and a cursor, or an empty batch after at most 25 seconds. Call in a loop with the returned cursor and the same filters. Group and thread filters only narrow the inbox. At most 4 waits can run on this connection.
+Wait for this agent's unread requests without marking them read. In a run dohc started, they are the run's own requests, including replies in threads its agent posted in, and the ones it returns start no new run. With --agent-id, they are that agent's: its direct messages, messages that @ its name, and replies in threads it posted in. Otherwise, they are your own @agent mentions and your replies in threads an agent with no id posted in. Returns messages and a cursor, or an empty batch after at most 25 seconds. Call in a loop with the returned cursor and the same filters. Group and thread filters only narrow the inbox. At most 4 waits can run on this connection.
 
 The agent inbox belongs to the owning workspace. Shared profiles do not offer this read.
 
@@ -2691,7 +2691,7 @@ With `--json`, prints `{ schemaVersion, messages: { threadId, messageId, group, 
 dohc chat inbox [options]
 ```
 
-List unread threads. For an agent, also list its unread requests: mentions of it, its DMs, and replies in threads it posted in.
+List unread threads. For an agent, also list its unread requests: your mentions of it, its DMs, and your replies in threads it posted in.
 
 With `--json`, prints `{ schemaVersion, threads: { lane?, id, title, commentCount, openDecisionCount, unread, updatedAtMs, group }[], mentions: { threadId, messageId, group, author, createdAtMs, text }[] }`.
 

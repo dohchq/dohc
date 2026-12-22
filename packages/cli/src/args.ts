@@ -1317,7 +1317,7 @@ const CHAT_VERBS = {
     verb: "inbox",
     capabilityId: "chat.inbox.read",
     summary:
-      "List unread threads. For an agent, also list its unread requests: mentions of it, its DMs, and replies in threads it posted in.",
+      "List unread threads. For an agent, also list its unread requests: your mentions of it, its DMs, and your replies in threads it posted in.",
     operands: "",
     parse: ({ operands }) => {
       noExtraArgs(operands, "inbox");

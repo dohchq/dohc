@@ -237,6 +237,282 @@ fn only_its_persons_posts_ask_an_agent_you_run() {
     );
 }
 
+fn unnamed(requesters: &[&str], unattributed_counts: bool) -> AgentReader {
+    AgentReader::Unnamed {
+        requesters: requesters.iter().map(|id| (*id).to_owned()).collect(),
+        unattributed_counts,
+    }
+}
+
+// A post in Channel with its own words, as an account, from the app unless
+// an origin is named.
+#[allow(clippy::too_many_arguments)]
+fn say(
+    chats: &mut LinkedChatStore<'_>,
+    thread: &str,
+    message: &str,
+    body: &str,
+    kind: ChatActorKind,
+    user: Option<&str>,
+    origin: Option<&str>,
+    at: i64,
+) {
+    let exists = chats
+        .list_messages(WS, thread, 1, None)
+        .is_ok_and(|page| !page.messages.is_empty());
+    if exists {
+        let mut input = send_input(thread, message, kind, at);
+        input.body = body.to_owned();
+        input.author_user_id = user.map(str::to_owned);
+        input.origin = origin.map(str::to_owned);
+        chats.send_message(&input, &NO_FAULTS).expect("send");
+    } else {
+        let mut input = start_input(thread, message, kind, at);
+        input.body = body.to_owned();
+        input.author_user_id = user.map(str::to_owned);
+        input.origin = origin.map(str::to_owned);
+        chats
+            .start_channel_thread(&input, &NO_FAULTS)
+            .expect("start");
+    }
+}
+
+fn unread_threads_for(chats: &LinkedChatStore<'_>, reader: &AgentReader) -> Vec<String> {
+    chats
+        .list_agent_unread_threads(WS, reader, None, 100)
+        .expect("threads")
+        .into_iter()
+        .map(|row| row.thread.thread_id)
+        .collect()
+}
+
+#[test]
+fn only_its_persons_posts_ask_an_unnamed_agent() {
+    let (_scratch, mut store) = open_store();
+    base_chat(&mut store);
+    let mut chats = LinkedChatStore::new(&mut store);
+    let human = ChatActorKind::Human;
+    say(
+        &mut chats,
+        "asks",
+        "mine",
+        "@agent mine",
+        human,
+        Some("me"),
+        None,
+        10,
+    );
+    say(
+        &mut chats,
+        "asks",
+        "theirs",
+        "@agent theirs",
+        human,
+        Some("other"),
+        None,
+        20,
+    );
+    say(
+        &mut chats,
+        "asks",
+        "no-account",
+        "@agent hi",
+        human,
+        None,
+        None,
+        30,
+    );
+    say(
+        &mut chats,
+        "asks",
+        "from-cli",
+        "@agent cli",
+        human,
+        Some("me"),
+        Some("cli"),
+        40,
+    );
+    // A thread an unnamed agent posted in.
+    say(
+        &mut chats,
+        "posted",
+        "hello",
+        "Hello",
+        ChatActorKind::Agent,
+        None,
+        None,
+        50,
+    );
+    say(
+        &mut chats,
+        "posted",
+        "their-reply",
+        "Sure",
+        human,
+        Some("other"),
+        None,
+        60,
+    );
+    say(
+        &mut chats,
+        "posted",
+        "my-reply",
+        "Go on",
+        human,
+        Some("me"),
+        None,
+        70,
+    );
+    say(
+        &mut chats,
+        "posted",
+        "unattributed-reply",
+        "Ok",
+        human,
+        None,
+        None,
+        80,
+    );
+    // An agent's @agent asks no unnamed agent, as it asks no agent you run.
+    let agent = ChatActorKind::Agent;
+    say(
+        &mut chats,
+        "asks",
+        "agents",
+        "@agent too",
+        agent,
+        None,
+        None,
+        90,
+    );
+
+    assert_eq!(
+        requests_for(&chats, &unnamed(&["me"], false)),
+        ["mine", "my-reply"],
+        "another account's @agent and reply, and a post from the CLI, ask no unnamed agent."
+    );
+    assert_eq!(
+        requests_for(&chats, &unnamed(&["me"], true)),
+        ["mine", "no-account", "my-reply", "unattributed-reply"],
+        "in your own workspace a post with no account is yours."
+    );
+    assert!(
+        requests_for(&chats, &unnamed(&[], false)).is_empty(),
+        "with no account recorded for you, no post asks it."
+    );
+    let many: Vec<String> = (0..65).map(|n| format!("account-{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(
+        chats
+            .list_agent_unread_requests(WS, &unnamed(&many, false), None, 100)
+            .is_err(),
+        "an unnamed agent has at most 64 requesters."
+    );
+}
+
+#[test]
+fn an_unnamed_agents_unread_threads_end_with_its_persons_post() {
+    let (_scratch, mut store) = open_store();
+    base_chat(&mut store);
+    let mut chats = LinkedChatStore::new(&mut store);
+    let human = ChatActorKind::Human;
+    say(
+        &mut chats,
+        "mine",
+        "m1",
+        "@agent go",
+        human,
+        Some("me"),
+        None,
+        10,
+    );
+    say(
+        &mut chats,
+        "theirs",
+        "t1",
+        "@agent go",
+        human,
+        Some("other"),
+        None,
+        20,
+    );
+    say(
+        &mut chats,
+        "cli",
+        "c1",
+        "@agent go",
+        human,
+        Some("me"),
+        Some("cli"),
+        30,
+    );
+    say(
+        &mut chats,
+        "no-account",
+        "n1",
+        "@agent go",
+        human,
+        None,
+        None,
+        40,
+    );
+
+    assert_eq!(
+        unread_threads_for(&chats, &unnamed(&["me"], false)),
+        ["mine"],
+        "a post with no account is not yours where such posts don't count."
+    );
+    assert_eq!(
+        unread_threads_for(&chats, &unnamed(&["me"], true)),
+        ["no-account", "mine"],
+        "in your own workspace a post with no account is yours."
+    );
+    assert_eq!(
+        unread_threads_for(&chats, &terminal(&["me"], false)),
+        ["no-account", "cli", "theirs", "mine"],
+        "an agent you run reads unread threads as before."
+    );
+}
+
+#[test]
+fn a_local_home_with_no_accounts_asks_unnamed_agents_as_before_for_posts_in_the_app() {
+    let (_scratch, mut store) = open_store();
+    base_chat(&mut store);
+    let mut chats = LinkedChatStore::new(&mut store);
+    let human = ChatActorKind::Human;
+    say(
+        &mut chats,
+        "asks",
+        "ask",
+        "@agent tidy up",
+        human,
+        None,
+        None,
+        10,
+    );
+    say(
+        &mut chats,
+        "posted",
+        "hello",
+        "Done",
+        ChatActorKind::Agent,
+        None,
+        None,
+        20,
+    );
+    say(
+        &mut chats, "posted", "reply", "Thanks", human, None, None, 30,
+    );
+    say(&mut chats, "quiet", "note", "No ask", human, None, None, 40);
+
+    let reader = unnamed(&[], true);
+    assert_eq!(requests_for(&chats, &reader), ["ask", "reply"]);
+    assert_eq!(
+        unread_threads_for(&chats, &reader),
+        ["quiet", "posted", "asks"]
+    );
+}
+
 fn bookmark_fixture(store: &mut EngineStore) -> String {
     let mut chats = LinkedChatStore::new(store);
     start(&mut chats, "thread", "message", ChatActorKind::Human, 10);

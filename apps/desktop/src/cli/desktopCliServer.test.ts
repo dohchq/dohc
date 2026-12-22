@@ -51,7 +51,7 @@ import {
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
-import type { RegistryEntry } from "../workspaces/registryStore";
+import type { JoinedSharedChannel, RegistryEntry } from "../workspaces/registryStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import { createChatWrites } from "../workspaces/chatWrites";
@@ -550,6 +550,24 @@ describe("desktop CLI workspace context", () => {
     );
     expect(f.dependencies.stopWorkspaceSync).toHaveBeenCalledOnce();
   });
+});
+
+// An agent run without an id takes requests only from the accounts the
+// registry row records for this computer's person, as an agent you run does.
+it("gives an unnamed agent the accounts you post as here", async () => {
+  const f = fixture();
+  f.rows.set(f.workspace.workspaceId, {
+    ...f.workspace,
+    sharedChannels: [{ recipientUserId: "me-in-group" } as JoinedSharedChannel],
+  });
+  const own = await f.create().openCliWorkspace(f.workspace);
+  expect(own.requesters).toEqual({
+    requesters: ["owner", "me-in-group"],
+    unattributedCounts: true,
+  });
+  const j = joinedFixture();
+  const joined = await j.create().openCliWorkspace(j.joined);
+  expect(joined.requesters).toEqual({ requesters: ["me"], unattributedCounts: false });
 });
 
 describe("raw fileWrite socket requests", () => {
