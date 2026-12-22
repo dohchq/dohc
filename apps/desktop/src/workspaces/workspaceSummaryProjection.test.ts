@@ -77,10 +77,20 @@ describe("workspace summary projection", () => {
       ).toBe(true);
     }
     const whole = { paths: [], versionId: null, access: "view", wholeWorkspace: true };
+    // An unreadable pin claims nothing.
     for (const selector of [goodSelector, whole, { ...goodSelector, versionId: "" }])
       expect(
         workspaceSummaryFor(entry({ shareView: shareView(selector) })).shareView?.savedVersion,
       ).toBeUndefined();
+    // A readable version pin on a marker damaged otherwise still takes comments away.
+    const lostIdentity = {
+      ...shareView({ ...goodSelector, versionId: "v1" }),
+      recipientUserId: undefined,
+    };
+    expect(workspaceSummaryFor(entry({ shareView: lostIdentity })).shareView).toMatchObject({
+      damaged: true,
+      savedVersion: true,
+    });
   });
 
   // Chats offers posting in a Group only where the write gate takes it.

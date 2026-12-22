@@ -1260,8 +1260,8 @@ function View(props: SharedWorkspaceViewProps) {
                       )}
                     </>
                   ) : (
-                    // The file's comments, as on the owner's canvas. Main and the
-                    // relay decide who may write them.
+                    // The file's comments, as on the owner's canvas, except in a
+                    // saved version. Main and the relay decide who may write them.
                     <FileWithCommentsUnlessSaved
                       key={`${workspaceId}:${selected}`}
                       savedVersion={savedVersion}

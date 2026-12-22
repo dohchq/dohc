@@ -305,6 +305,9 @@ it("shows a saved version's files without comments, and names it in the banner",
       // Edit keeps its words beside Send changes.
       expect(within(banner).getByText("Edit")).toBeTruthy();
       expect(within(banner).queryByText("Saved version")).toBeNull();
+      expect(banner.textContent).toContain(
+        "Shared view from Grace (granter@dohc.test). Pages and lists send automatically.",
+      );
       continue;
     }
     expect(within(banner).getByText("Saved version")).toBeTruthy();
