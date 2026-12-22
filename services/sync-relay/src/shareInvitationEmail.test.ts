@@ -16,6 +16,7 @@ import {
   jsonBody,
   logOp,
   request,
+  resetOpSeq,
   testHandler,
   testStorage,
   RELAY_EXCHANGE_KEY,
@@ -49,6 +50,7 @@ function attempts(storage: SyncRelayStorage, inviter: string): number {
 }
 
 async function fixture(overrides: HandlerOverrides = {}) {
+  resetOpSeq();
   const storage = await testStorage();
   const sent: EmailMessage[] = [];
   const clock = { nowMs: 1_000_000 };

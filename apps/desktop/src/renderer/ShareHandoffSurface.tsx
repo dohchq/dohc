@@ -297,10 +297,7 @@ export function ShareHandoffSurface(
 
   if (props.status.status === "waiting-for-sign-in") {
     return (
-      <HandoffCard
-        title={invitation ? "Open a canvas" : "Open a share"}
-        onBack={props.onBack}
-      >
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p className="m-0 text-xs leading-relaxed text-muted">
           {invitation
             ? "Sign in with the email address the invitation was sent to."
@@ -426,10 +423,7 @@ export function ShareHandoffSurface(
 
   if (receivedShare.kind === "missing" && receivedShare.shareId === shareId) {
     return (
-      <HandoffCard
-        title={invitation ? "Open a canvas" : "Open a share"}
-        onBack={props.onBack}
-      >
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p
           role="alert"
           className="m-0 text-xs leading-relaxed text-danger [overflow-wrap:anywhere]"

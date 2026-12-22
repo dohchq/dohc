@@ -54,7 +54,11 @@ import {
   useInvitationResend,
 } from "../sharePerson";
 import { shareSenderParts } from "../ShareSender";
-import { BROWSER_INVITATION_SECRET, INVITATION_SECRET, SHARE_CODE_SECRET } from "../shareCopySecrets";
+import {
+  BROWSER_INVITATION_SECRET,
+  INVITATION_SECRET,
+  SHARE_CODE_SECRET,
+} from "../shareCopySecrets";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "../shareSkipNotice";
 import type { ShareRemovalNotices } from "../shell/useShareRemovalNotices";
 import { ShellNoticeClear } from "../shell/useShellError";

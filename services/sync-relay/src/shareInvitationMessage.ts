@@ -110,8 +110,7 @@ export function shareInvitationMessage(input: {
   const subject = `${inviter} ${invited}`;
   const role = ROLES.get(input.access);
   const canvasUrl = input.canvasInvitationUrl && webUrl(input.canvasInvitationUrl);
-  const browserUrl =
-    !canvasUrl && input.browserInvitationUrl && webUrl(input.browserInvitationUrl);
+  const browserUrl = !canvasUrl && input.browserInvitationUrl && webUrl(input.browserInvitationUrl);
   const browserFirst = browserUrl && !input.canvas;
   const filesOnly = "This shows the canvas's files only, without its layout or Room.";
   const code = input.shareCode;

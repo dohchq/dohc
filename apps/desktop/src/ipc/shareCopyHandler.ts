@@ -33,7 +33,10 @@ function createInvitationReader<Workspace extends CopyWorkspace>(
     remoteForWorkspace: dependencies.remoteForWorkspace,
     credentialGeneration: dependencies.currentCredentialGeneration,
   });
-  return (operation: CopyOperation<Workspace>, input: ShareCopyInput): Promise<InvitationCopyResult> =>
+  return (
+    operation: CopyOperation<Workspace>,
+    input: ShareCopyInput,
+  ): Promise<InvitationCopyResult> =>
     read(
       operation,
       async (operation, credentials, session) => {

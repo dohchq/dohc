@@ -56,9 +56,7 @@ function sameIntent(left: PendingShareIntent | null, right: PendingShareIntent):
   if (left === null) return false;
   if ("code" in left)
     return "code" in right && left.code === right.code && left.relayUrl === right.relayUrl;
-  return (
-    "shareId" in right && left.shareId === right.shareId && left.serverUrl === right.serverUrl
-  );
+  return "shareId" in right && left.shareId === right.shareId && left.serverUrl === right.serverUrl;
 }
 
 export function classifyShareHandoffArguments(

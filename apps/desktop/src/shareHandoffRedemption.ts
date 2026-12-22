@@ -1,4 +1,7 @@
-import type { CanvasInvitationLink, ShareHandoffIntent } from "@dohc/workspace-contracts/deep-links";
+import type {
+  CanvasInvitationLink,
+  ShareHandoffIntent,
+} from "@dohc/workspace-contracts/deep-links";
 import type { ShareHandoffIntentSlot } from "./shareHandoffIngress";
 import type { ShareHandoffStatus } from "./ipc/bridgeContract";
 import { relayUrlsMatch } from "./workspaces/syncCode";

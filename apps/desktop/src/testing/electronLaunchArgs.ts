@@ -22,6 +22,8 @@ export function electronLaunchArgs(input: {
   userDataDir: string;
   /** Extra Chromium switches a test needs, such as `--disable-gpu`. */
   switches?: string[];
+  /** A dohc:// link to open, passed as the OS passes one to an app it starts. */
+  link?: string;
   platform?: NodeJS.Platform;
 }): string[] {
   const platform = input.platform ?? process.platform;
@@ -31,8 +33,9 @@ export function electronLaunchArgs(input: {
     // Chromium's sandbox needs privileges the CI containers do not grant.
     ...(platform === "linux" ? ["--no-sandbox"] : []),
     ...(input.switches ?? []),
-    // Electron takes the first non-switch argument as the app to run, so the
-    // entry stays last.
+    // Electron takes the first non-switch argument as the app to run, so only
+    // the link follows the entry.
     input.mainEntry,
+    ...(input.link === undefined ? [] : [input.link]),
   ];
 }
