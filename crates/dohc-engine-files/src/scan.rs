@@ -517,7 +517,10 @@ impl Scanner {
         let mut files: Vec<Candidate> = Vec::new();
         let mut skipped: Vec<SkippedPath> = Vec::new();
         let mut failed: Vec<FailedPath> = Vec::new();
+        #[cfg(unix)]
         let mut has_hard_linked_files = false;
+        #[cfg(not(unix))]
+        let has_hard_linked_files = false;
         // Total filesystem entries traversed (files + skipped + directories +
         // anything else iterated). Bounds the DFS working set so a
         // directory-heavy tree cannot grow the stack unbounded.
