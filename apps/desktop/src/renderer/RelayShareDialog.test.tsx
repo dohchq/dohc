@@ -1266,15 +1266,17 @@ codex mcp login dohc-share`);
 describe("people and links on one surface", () => {
   const PLAN: RelayShareTarget = { kind: "paths", paths: ["docs/plan.md"] };
 
-  it("copies a canvas invitation as its share code and gives its browser link second; a file's leads with the link", async () => {
+  it("copies a canvas invitation as the address that opens it and gives its browser link second; a file's leads with the link", async () => {
     bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
     const code = "dohc-share:share-ana:http://relay.test";
     const browser = "https://share.dohc.test/s/edit/ana";
+    const address = "https://share.dohc.test/s/canvas/share-ana";
     const canvas = "canvas-11111111-2222-4333-8444-555555555555";
     bridgeMock.getShareCopyDetails.mockResolvedValue({
       status: "active",
       shareCode: code,
       browserInvitationUrl: browser,
+      canvasInvitationUrl: address,
     });
     bridgeMock.listSharingAccess.mockResolvedValue(
       sharingAccess([
@@ -1299,7 +1301,7 @@ describe("people and links on one surface", () => {
     );
     const row = await screen.findByTestId("share-invited-ana");
     await choosePersonOption(user, row, "Copy invitation");
-    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(code));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(address));
     await choosePersonOption(user, row, "Copy browser link");
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(browser));
     expect(screen.queryByRole("menuitem", { name: "Copy share code", hidden: true })).toBeNull();

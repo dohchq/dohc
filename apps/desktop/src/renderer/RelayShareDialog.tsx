@@ -72,7 +72,7 @@ type GrantsOfScope = { scope: string; grantIds: readonly string[] };
 const grantsIn = (held: GrantsOfScope, scope: string) =>
   held.scope === scope ? held.grantIds : [];
 
-// A canvas's invitation is its share code; "browser" is its browser link, and never falls back to the code.
+// A canvas's invitation is the address that opens it, or its share code on an older server; "browser" is its browser link, and never falls back to the code.
 type InvitationPart = "invitation" | "code" | "browser";
 
 type InvitationClick = {
@@ -110,9 +110,11 @@ function useInvitation(
             click?.resolve(
               click.part === "browser"
                 ? details.browserInvitationUrl!
-                : click.part === "code" || canvas
+                : click.part === "code"
                   ? details.shareCode
-                  : (details.browserInvitationUrl ?? details.shareCode),
+                  : canvas
+                    ? (details.canvasInvitationUrl ?? details.shareCode)
+                    : (details.browserInvitationUrl ?? details.shareCode),
             );
         }
         return details.status;
@@ -544,7 +546,7 @@ function InvitedPersonRow(props: {
   const invitationCopy = useCopy({
     getText: () => invitation("invitation"),
     words: { copied: "Invitation copied" },
-    sensitive: canvas ? SHARE_CODE_SECRET : INVITATION_SECRET,
+    sensitive: INVITATION_SECRET,
   });
   const secondCopy = useCopy({
     getText: () => invitation(second),

@@ -1,6 +1,10 @@
 import type { SendEmail } from "@dohc/workspace-auth/smtp";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
-import { shareCodeForRelay, shareInvitationMessage } from "./shareInvitationMessage";
+import {
+  canvasInvitationUrlFor,
+  shareCodeForRelay,
+  shareInvitationMessage,
+} from "./shareInvitationMessage";
 import type { SyncRelayStorage } from "./storage";
 import { canvasShareOf } from "./storage/canvasShares";
 import type { StorageContext } from "./storage/context";
@@ -49,6 +53,7 @@ export function createShareInvitationEmailer(options: {
   lookupVerifiedUserEmail: ((userId: string) => Promise<string | null> | string | null) | undefined;
   lookupUserDisplayName?: LookupUserDisplayName;
   relayPublicOrigin: string | undefined;
+  shareWebOrigin?: string | undefined;
   timeoutMs?: number;
 }): (invitation: ShareInvitation) => Promise<ShareInvitationEmailAnswer> {
   const { sendEmail, timeoutMs = SHARE_INVITATION_EMAIL_TIMEOUT_MS } = options;
@@ -107,6 +112,8 @@ export function createShareInvitationEmailer(options: {
       try {
         if (!recipientEmail || !ONE_MAILBOX.test(recipientEmail))
           throw new Error("not one mailbox");
+        const canvas =
+          canvasShareOf(options.storage as StorageContext, invitation.shareId)?.part === "canvas";
         const message = shareInvitationMessage({
           workspace: invitation.kind === "workspace",
           recipientEmail,
@@ -116,8 +123,13 @@ export function createShareInvitationEmailer(options: {
           access: granted.access,
           browserInvitationUrl: granted.browserInvitationUrl,
           shareCode: shareCodeForRelay(invitation.shareId, options.relayPublicOrigin),
-          canvas:
-            canvasShareOf(options.storage as StorageContext, invitation.shareId)?.part === "canvas",
+          canvas,
+          canvasInvitationUrl: canvas
+            ? canvasInvitationUrlFor(invitation.shareId, {
+                relay: options.relayPublicOrigin,
+                browser: options.shareWebOrigin,
+              })
+            : null,
         });
         assertInTime();
         sending = true;

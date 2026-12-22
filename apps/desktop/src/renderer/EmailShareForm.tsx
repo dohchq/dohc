@@ -26,7 +26,7 @@ import { FieldError, PrimaryButton, RetryRow } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { nextInvitationCopy } from "./invitationCopy";
 import { SHARE_ACCESS_DESCRIPTIONS, ShareAccessMenu } from "./shareAccess";
-import { INVITATION_SECRET, SHARE_CODE_SECRET } from "./shareCopySecrets";
+import { INVITATION_SECRET } from "./shareCopySecrets";
 import { useRequestSequence } from "./useRequestSequence";
 import { isEmail } from "./workbench/memberPicker";
 
@@ -426,12 +426,12 @@ export function EmailShareForm(props: {
             key={invited.result.grantId}
             label="Copy invitation"
             copiedLabel="Invitation copied"
-            sensitive={canvas ? SHARE_CODE_SECRET : INVITATION_SECRET}
+            sensitive={INVITATION_SECRET}
             testId="share-invitation-copy"
             getText={() => {
               nextInvitationCopy();
               return canvas
-                ? invited.result.shareCode
+                ? (invited.result.canvasInvitationUrl ?? invited.result.shareCode)
                 : (invited.result.browserInvitationUrl ?? invited.result.shareCode);
             }}
           />

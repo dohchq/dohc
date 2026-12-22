@@ -22,6 +22,8 @@ export type NamedShare = {
 export type NamedInvitations = {
   namedBrowserInvitation: ReturnType<typeof createShareSummaries>["namedBrowserInvitation"];
   emailShareInvitation: ReturnType<typeof createShareInvitationEmailer>;
+  /** A canvas share's own address, when this server has one. */
+  canvasInvitation?: (shareId: string) => { canvasInvitationUrl?: string };
 };
 
 /** Reads `recipientUserId`, refusing a share with oneself. */
@@ -87,6 +89,7 @@ export async function namedInvitationReply(
   );
   return {
     ...browserInvitation,
+    ...invitations.canvasInvitation?.(share.shareId),
     generation: 1,
     createdAtMs: share.createdAtMs,
     ...(email === null

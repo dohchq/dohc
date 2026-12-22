@@ -178,6 +178,7 @@ export function createRealShareMountHarness(input: {
     sharesChanged: unexpected,
     receivedSharesChanged: unexpected,
     reconcileReceivedShares: unexpected,
+    openShareCopy: () => null,
   });
   registerOperations(
     {

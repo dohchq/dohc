@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { defaultWorkspaceMode } from "@dohc/workspace-core";
 import { CHANNELS } from "./channels";
@@ -163,6 +164,18 @@ describe("registered workspace registry handlers", () => {
     for (const segment of ["../outside", "..", "a/b", ""]) {
       expect(await freeFolder(base, segment), segment).toBeNull();
     }
+  });
+
+  it("offers a share a folder an earlier copy left nothing in", async () => {
+    const h = await registryHarness();
+    const root = () => h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "share-1" });
+    const first = (await root()) as string;
+    expect(first.endsWith("/shared/share-1")).toBe(true);
+    await mkdir(first, { recursive: true });
+    await writeFile(join(first, "keep.md"), "kept");
+    const next = (await root()) as string;
+    expect(next).toBe(`${first} 2`);
+    expect(h.roots.usableRoot(next)).toBeTruthy();
   });
 
   it("shares exact root approval with later consumers and refuses sibling spellings", async () => {

@@ -23,6 +23,7 @@ import {
   credentialScopedOperation,
   requireCredentials,
 } from "../workspaces/credentialScopedOperation";
+import { openShareCopy } from "../workspaces/openShareCopy";
 import { parseShareCode, relayUrlsMatch } from "../workspaces/syncCode";
 import {
   RelayUnauthorizedError,
@@ -456,7 +457,20 @@ export function registerSharedViewsIpcHandlers<
   // before local state exists, the token only ever goes to the signed-in
   // relay, and a failed first pull rolls the whole thing back. A membership
   // keeps what its first pull brought instead, unless it ended.
-  async function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
+  // Two presses on one invitation make one copy: the second waits for the first.
+  const reopening = new Map<string, ReturnType<typeof openShareAsView>>();
+  function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
+    if (!input.reopen) return openShareAsView(input, context);
+    const running = reopening.get(input.shareCode);
+    if (running) return running;
+    const opening = openShareAsView(input, context).finally(() =>
+      reopening.delete(input.shareCode),
+    );
+    reopening.set(input.shareCode, opening);
+    return opening;
+  }
+
+  async function openShareAsView(input: OpenSharedViewPayload, context?: { event: Event }) {
     const parsed = parseShareCode(input.shareCode);
     if (!parsed) {
       throw new Error("That doesn't look like a share code. Copy it again and retry.");
@@ -516,6 +530,14 @@ export function registerSharedViewsIpcHandlers<
       throw new Error("This code is for a shared group. Join it from Chats instead of opening it.");
     }
     const grantedSelector = info.selector;
+    const copy = input.reopen
+      ? openShareCopy(listWorkspaces(), {
+          shareId: parsed.shareId,
+          relayUrl: credentials.relayUrl,
+          userId: credentials.userId,
+        })
+      : undefined;
+    if (copy) return { workspace: workspaceSummaryFor(copy) };
     const rootPath = usableRoot(input.rootPath);
     // A membership's first pull can be long. One that failed kept what arrived
     // in this folder, and opening the same folder again continues it.
@@ -664,11 +686,15 @@ export function registerSharedViewsIpcHandlers<
       failure: (error) => {
         if (error instanceof ShareUnavailableError) {
           return new Error(
-            `This share ended before it could be opened. Files stay in ${rootPath}. Ask the owner to share again, then choose another empty folder.`,
+            input.reopen
+              ? "This share ended before it could be opened. Ask the owner to share again."
+              : `This share ended before it could be opened. Files stay in ${rootPath}. Ask the owner to share again, then choose another empty folder.`,
           );
         }
         return new Error(
-          `dohc could not open the share. Files stay in ${rootPath}. Check your connection, then choose another empty folder.`,
+          input.reopen
+            ? "dohc could not open the share. Check your connection, then try again."
+            : `dohc could not open the share. Files stay in ${rootPath}. Check your connection, then choose another empty folder.`,
         );
       },
     });

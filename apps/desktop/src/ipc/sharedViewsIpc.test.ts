@@ -280,6 +280,63 @@ describe("registered received-view handlers", () => {
     expect(h.createFolder).not.toHaveBeenCalled();
   });
 
+  describe("opening an invitation again", () => {
+    const channel = sharedViewAccessOperations.openSharedView.channel;
+
+    it("answers with this account's copy, and makes no other", async () => {
+      const h = await harness();
+      await expect(h.invoke(channel, { ...h.openPayload, reopen: true })).resolves.toMatchObject({
+        workspace: { workspaceId: "existing" },
+      });
+      expect(h.fetchInfo).toHaveBeenCalledOnce();
+      expect(h.createFolder).not.toHaveBeenCalled();
+      // Without `reopen` the same share still makes a second copy.
+      await h.invoke(channel, h.openPayload);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["ended", { ended: true }],
+      ["another account's", { recipientUserId: "someone-else" }],
+      ["another server's", { relayUrl: "https://other.example.test" }],
+      ["another share's", { shareId: "other" }],
+    ])("leaves an %s copy alone and opens a new one", async (_whose, change) => {
+      const h = await harness();
+      h.workspace.shareView = { ...h.workspace.shareView!, ...change };
+      const opened = (await h.invoke(channel, { ...h.openPayload, reopen: true })) as {
+        workspace: { workspaceId: string };
+      };
+      expect(opened.workspace.workspaceId).not.toBe("existing");
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("makes one copy for two presses at once", async () => {
+      const h = await harness();
+      h.registry.clear();
+      const payload = { ...h.openPayload, reopen: true };
+      const [first, second] = await Promise.all([
+        h.invoke(channel, payload),
+        h.invoke(channel, payload),
+      ]);
+      expect(second).toEqual(first);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("never tells the person to choose a folder they were not shown", async () => {
+      const h = await harness();
+      h.registry.clear();
+      h.createFolder.mockRejectedValueOnce(new Error("disk"));
+      const failure = await Promise.resolve(
+        h.invoke(channel, { ...h.openPayload, reopen: true }),
+      ).then(
+        () => "",
+        (error: Error) => error.message,
+      );
+      expect(failure).not.toBe("");
+      expect(failure).not.toContain("folder");
+    });
+  });
+
   describe("a refresh after the owner changed this person's level", () => {
     const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger?: "background" | "manual") =>
       h.invoke(sharedViewAccessOperations.refreshSharedView.channel, {

@@ -1084,6 +1084,8 @@ export function createRelaySharesIpcHandlers<
     // An authenticated account listing, applied to this machine's received
     // shares so a share the owner restored resumes.
     reconcileReceivedShares(listing: unknown): Promise<void>;
+    /** The workspace holding this account's open copy of a share, or null. */
+    openShareCopy(share: { shareId: string; relayUrl: string; userId: string }): string | null;
   },
 ): OperationHandlers<typeof relayShareOperations & typeof liveNoteOperations, Event, Operation> {
   type Handlers = OperationHandlers<
@@ -1269,7 +1271,16 @@ export function createRelaySharesIpcHandlers<
         relayUrl: credentials.relayUrl!,
       }),
     });
-    return GetRelayReceivedShareResult.parse({ found: true, share: received });
+    const openWorkspaceId = dependencies.openShareCopy({
+      shareId: input.shareId,
+      relayUrl: credentials.relayUrl!,
+      userId: credentials.userId,
+    });
+    return GetRelayReceivedShareResult.parse({
+      found: true,
+      share: received,
+      ...(openWorkspaceId === null ? {} : { openWorkspaceId }),
+    });
   };
 
   const revokeRelayShare: Handlers["revokeRelayShare"] = async (input) => {

@@ -54,7 +54,7 @@ import {
   useInvitationResend,
 } from "../sharePerson";
 import { shareSenderParts } from "../ShareSender";
-import { BROWSER_INVITATION_SECRET, SHARE_CODE_SECRET } from "../shareCopySecrets";
+import { BROWSER_INVITATION_SECRET, INVITATION_SECRET, SHARE_CODE_SECRET } from "../shareCopySecrets";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "../shareSkipNotice";
 import type { ShareRemovalNotices } from "../shell/useShareRemovalNotices";
 import { ShellNoticeClear } from "../shell/useShellError";
@@ -118,7 +118,7 @@ export type SharingFocus = {
   // Open this share once shown, as a failed Open's Try again asked.
   open?: { workspaceId: string; name: string };
 };
-export type CopyWhat = "code" | "invitation";
+export type CopyWhat = "code" | "invitation" | "canvas";
 export type ChangedAccess = { access: ShareAccess; generation: number };
 export type AccessChange = { asked: ShareAccess | null; answered: ChangedAccess | null };
 export type AccessChanges = Readonly<Record<string, AccessChange>>;
@@ -917,7 +917,7 @@ function PersonRow(props: {
   const browserLink = invitable({ ...grant, access: confirmedLevel(grant, props.change) });
   const invitation = props.invitations && browserLink;
   const invited = grant.via === "named";
-  // A canvas's invitation is its share code; its browser link comes second.
+  // A canvas's invitation is the address that opens it; its browser link comes second.
   const canvas = sharesCanvas(filesOf(grant)?.paths ?? []);
   const [copiedLast, setCopiedLast] = useState<CopiedPart>("invitation");
   const newestCopyOf = (part: CopiedPart, what: CopyWhat) => async () => {
@@ -933,9 +933,16 @@ function PersonRow(props: {
   };
   const browserFirst = invitation && !canvas;
   const invitationCopy = useCopy({
-    getText: newestCopyOf("invitation", browserFirst ? "invitation" : "code"),
+    getText: newestCopyOf(
+      "invitation",
+      browserFirst ? "invitation" : canvas && invited ? "canvas" : "code",
+    ),
     words: { copied: invited ? "Invitation copied" : "Share code copied" },
-    sensitive: browserFirst ? BROWSER_INVITATION_SECRET : SHARE_CODE_SECRET,
+    sensitive: browserFirst
+      ? BROWSER_INVITATION_SECRET
+      : canvas && invited
+        ? INVITATION_SECRET
+        : SHARE_CODE_SECRET,
   });
   const codeCopy = useCopy({
     getText: newestCopyOf("code", canvas ? "invitation" : "code"),
@@ -3115,6 +3122,7 @@ export function SharingView(props: {
       return null;
     }
     if (what === "code") return details.shareCode;
+    if (what === "canvas") return details.canvasInvitationUrl ?? details.shareCode;
     if (!details.browserInvitationUrl)
       throw new Error("This server does not support browser invitations.");
     return details.browserInvitationUrl;

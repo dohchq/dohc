@@ -1057,6 +1057,7 @@ async function runRenameRepro(
       sharesChanged: unexpected,
       receivedSharesChanged: unexpected,
       reconcileReceivedShares: unexpected,
+      openShareCopy: () => null,
     });
     registerOperations(
       {
@@ -2182,6 +2183,7 @@ async function runDeleteRepro(
       sharesChanged: unexpected,
       receivedSharesChanged: unexpected,
       reconcileReceivedShares: unexpected,
+      openShareCopy: () => null,
     });
     registerOperations(
       {

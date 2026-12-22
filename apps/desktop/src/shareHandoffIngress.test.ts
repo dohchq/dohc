@@ -2,6 +2,7 @@ import { parseShareHandoffUrl } from "@dohc/workspace-contracts/deep-links";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  classifyShareHandoffArguments,
   createShareHandoffIntentSlot,
   receiveShareHandoffArguments,
   registerShareHandoffProtocol,
@@ -82,6 +83,22 @@ describe("share handoff URL parser", () => {
 });
 
 describe("share handoff delivery", () => {
+  it("keeps the newest thing asked for, a share link or a canvas invitation", () => {
+    const slot = createShareHandoffIntentSlot();
+    const invitation = `dohc://canvas/share-1?server=${encodeURIComponent(RELAY_A)}`;
+    expect(classifyShareHandoffArguments(["dohc.exe", invitation])).toBe("accepted");
+    expect(classifyShareHandoffArguments([`${invitation}&x=1`])).toBe("rejected");
+    receiveShareHandoffArguments([VALID_URL], slot);
+    expect(receiveShareHandoffArguments(["dohc.exe", invitation], slot)).toBe(true);
+    const first = slot.snapshot();
+    expect(first.intent).toEqual({ shareId: "share-1", serverUrl: RELAY_A });
+    receiveShareHandoffArguments([invitation], slot);
+    expect(slot.snapshot().generation).toBe(first.generation);
+    receiveShareHandoffArguments([invitation.replace("share-1", "share-2")], slot);
+    expect(slot.settle(first.intent!)).toBe(false);
+    expect(slot.pending()).toEqual({ shareId: "share-2", serverUrl: RELAY_A });
+  });
+
   it("does not write accepted or rejected protocol arguments to console recorders", () => {
     const recorders = [
       vi.spyOn(console, "debug").mockImplementation(() => undefined),

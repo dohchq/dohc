@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { createShareCopyHandler } from "./shareCopyHandler";
+import { ShareCopyResult } from "@dohc/workspace-contracts/share-copy";
+import { createShareCopyHandler, createShareCopyReader } from "./shareCopyHandler";
 import { shareCopyOperations } from "./shareCopyOperations";
 import { operationBridge, registerOperations } from "./operationTable";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
@@ -113,4 +114,17 @@ it("rejects untrusted senders and received workspaces before reading credentials
   await expect(h.bridge.getShareCopyDetails(input)).rejects.toThrow("original workspace");
   expect(h.remote).not.toHaveBeenCalled();
   expect(h.relay).not.toHaveBeenCalled();
+});
+it("gives the window a canvas's address, and the CLI only the fields it already knows", async () => {
+  const h = harness();
+  const canvasInvitationUrl = "https://share.test/s/canvas/share";
+  h.relay.mockResolvedValue({ ...active, canvasInvitationUrl });
+  await expect(h.bridge.getShareCopyDetails(input)).resolves.toMatchObject({ canvasInvitationUrl });
+  const forCli = await createShareCopyReader({
+    remoteForWorkspace: h.remote,
+    currentCredentialGeneration: () => 1,
+    relayJson: h.relay,
+  })({ workspace: h.workspace, assertCurrent: () => undefined }, input);
+  expect(forCli).not.toHaveProperty("canvasInvitationUrl");
+  expect(ShareCopyResult.parse(forCli)).toMatchObject({ status: "active" });
 });

@@ -108,6 +108,7 @@ function harness() {
   const sendRendererActivity = vi.fn();
   const sharesChanged = vi.fn<(workspaceId: string | null) => void>();
   const reconcileReceivedShares = vi.fn<(listing: unknown) => Promise<void>>(async () => undefined);
+  const openShareCopy = vi.fn<Dependencies["openShareCopy"]>(() => null);
   let enrolled = true;
   const localStops = vi.fn<Dependencies["listOwnerLiveStops"]>(async () => []);
   const noteBytes = vi.fn<Dependencies["noteBytes"]>(async () => null);
@@ -198,6 +199,7 @@ function harness() {
     receivedSharesChanged: vi.fn(),
     sendRendererActivity,
     reconcileReceivedShares,
+    openShareCopy,
   };
   const ownerHandlers = createRelaySharesIpcHandlers<Sender, Event, Workspace, Operation>(
     ownerHandlersDependencies,
@@ -229,6 +231,7 @@ function harness() {
     remote,
     request,
     accountRequest,
+    openShareCopy,
     polls,
     handlers,
     warm,
@@ -527,5 +530,37 @@ describe("sharing a canvas", () => {
       );
     expect(h.pushRecorded).not.toHaveBeenCalled();
     expect(h.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("looking up a canvas invitation", () => {
+  const channel = relayShareOperations.getRelayReceivedShare.channel;
+  const row = {
+    shareId: "share",
+    granterEmail: "ana@dohc.test",
+    genericChatWritable: true,
+    grantId: "grant",
+    generation: 1,
+    createdAtMs: 1,
+    selector: { paths: ["canvases/launch"], versionId: null },
+    access: "view",
+    roomShareId: "room-share",
+  };
+
+  it("says the share is a canvas, and which copy of it is open here", async () => {
+    const h = harness();
+    h.request.mockResolvedValue({ kind: "found", body: row });
+    const found = (await h.invoke(channel, { shareId: "share" })) as Record<string, unknown>;
+    expect(found).toMatchObject({ found: true, share: { roomShareId: "room-share" } });
+    expect(found).not.toHaveProperty("openWorkspaceId");
+    h.openShareCopy.mockReturnValue("open-here");
+    expect(await h.invoke(channel, { shareId: "share" })).toMatchObject({
+      openWorkspaceId: "open-here",
+    });
+    expect(h.openShareCopy).toHaveBeenLastCalledWith({
+      shareId: "share",
+      relayUrl: h.credentials.relayUrl,
+      userId: h.credentials.userId,
+    });
   });
 });

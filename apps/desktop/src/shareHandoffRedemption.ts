@@ -1,4 +1,4 @@
-import type { ShareHandoffIntent } from "@dohc/workspace-contracts/deep-links";
+import type { CanvasInvitationLink, ShareHandoffIntent } from "@dohc/workspace-contracts/deep-links";
 import type { ShareHandoffIntentSlot } from "./shareHandoffIngress";
 import type { ShareHandoffStatus } from "./ipc/bridgeContract";
 import { relayUrlsMatch } from "./workspaces/syncCode";
@@ -19,7 +19,8 @@ export interface ShareHandoffCredentialSnapshot {
 export interface ShareHandoffRedemptionCoordinator {
   status(): ShareHandoffStatus;
   pendingCodeChanged(): void;
-  credentialsChanged(): void;
+  /** `settled` is false while a session is still being read. */
+  credentialsChanged(settled?: boolean): void;
   accept(statusId: string): void;
   retry(): void;
   dismiss(statusId: string): void;
@@ -51,7 +52,11 @@ function sameStatus(left: ShareHandoffStatus, right: ShareHandoffStatus): boolea
   if (left.status === "idle") return true;
   if (right.status === "idle" || left.statusId !== right.statusId) return false;
   if (left.status === "done") {
-    return right.status === "done" && left.shareId === right.shareId;
+    return (
+      right.status === "done" &&
+      left.shareId === right.shareId &&
+      left.invitation?.email === right.invitation?.email
+    );
   }
   if (left.status === "waiting-for-acceptance") {
     return right.status === "waiting-for-acceptance" && left.email === right.email;
@@ -131,7 +136,7 @@ export function createShareHandoffRedemptionCoordinator(
     credentialGeneration: number;
   } | null {
     const pending = options.intent.snapshot();
-    if (pending.intent === null) return null;
+    if (pending.intent === null || !("code" in pending.intent)) return null;
     const credentialSnapshot = options.credentialSnapshot();
     const credentials = credentialSnapshot.credentials;
     const identity = visibleIdentity;
@@ -163,9 +168,42 @@ export function createShareHandoffRedemptionCoordinator(
     });
   }
 
+  // An invitation is addressed to an account, so there is nothing to redeem.
+  // It stays pending, under one status id, until the person dismisses it or
+  // opens the canvas, so it survives signing in and changing accounts.
+  function showInvitation(link: CanvasInvitationLink, pendingGeneration: number): void {
+    if (visibleIdentity?.pendingGeneration !== pendingGeneration) visibleIdentity = null;
+    const statusId =
+      visibleIdentity?.statusId ??
+      statusIdFor(pendingGeneration, options.credentialSnapshot().generation);
+    const { credentials } = options.credentialSnapshot();
+    const invitation = { serverUrl: link.serverUrl };
+    if (!credentials?.relayUrl) {
+      publish({ status: "waiting-for-sign-in", statusId, invitation });
+    } else if (!relayUrlsMatch(link.serverUrl, credentials.relayUrl)) {
+      publish({
+        status: "failed-wrong-server",
+        statusId,
+        linkRelayUrl: link.serverUrl,
+        invitation,
+      });
+    } else {
+      publish({
+        status: "done",
+        statusId,
+        shareId: link.shareId,
+        invitation: { ...invitation, email: credentials.email },
+      });
+    }
+  }
+
   function showCurrent(): void {
     const pending = options.intent.snapshot();
     if (pending.intent === null) return;
+    if (!("code" in pending.intent)) {
+      showInvitation(pending.intent, pending.generation);
+      return;
+    }
     const credentialSnapshot = options.credentialSnapshot();
     if (
       visibleIdentity?.pendingGeneration === pending.generation &&
@@ -279,7 +317,12 @@ export function createShareHandoffRedemptionCoordinator(
     pendingCodeChanged() {
       showCurrent();
     },
-    credentialsChanged() {
+    credentialsChanged(settled = true) {
+      const { intent } = options.intent.snapshot();
+      if (intent !== null && !("code" in intent)) {
+        if (settled) showCurrent();
+        return;
+      }
       visibleIdentity = null;
       acceptedIdentity = null;
       showCurrent();

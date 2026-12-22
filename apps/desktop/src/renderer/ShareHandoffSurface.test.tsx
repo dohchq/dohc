@@ -6,6 +6,7 @@ import { ShareHandoffSurface } from "./ShareHandoffSurface";
 
 const bridgeMock = {
   cloudStatus: vi.fn(),
+  getWorkspaceRegistry: vi.fn(),
   getRelayReceivedShare: vi.fn(),
   listRelayShares: vi.fn(),
   acceptShareHandoff: vi.fn(),
@@ -29,8 +30,13 @@ vi.mock("./bridge", () => ({
 }));
 
 vi.mock("./CloudLogin", () => ({
-  CloudLogin: (props: { onConnected?: () => void }) => (
-    <button type="button" data-testid="existing-cloud-login" onClick={props.onConnected}>
+  CloudLogin: (props: { onConnected?: () => void; initialServerUrl?: string }) => (
+    <button
+      type="button"
+      data-testid="existing-cloud-login"
+      data-server={props.initialServerUrl}
+      onClick={props.onConnected}
+    >
       Complete existing login
     </button>
   ),
@@ -210,5 +216,110 @@ describe("ShareHandoffSurface", () => {
       consoleError.mockRestore();
       consoleLog.mockRestore();
     }
+  });
+});
+
+describe("a canvas invitation", () => {
+  const SERVER = "https://drive.example";
+  const invitation = { serverUrl: SERVER, email: "sam@dohc.test" };
+  const done = { status: "done" as const, statusId: "s", shareId: "share-exact", invitation };
+  const canvas = {
+    ...receivedShare("share-exact", "the-code"),
+    subjectName: "Launch plan",
+    roomShareId: "room-share",
+  };
+  function show(status: Parameters<typeof ShareHandoffSurface>[0]["status"]) {
+    const calls = { onWorkspaceReady: vi.fn(), onBack: vi.fn(), onOpened: vi.fn() };
+    const view = render(<ShareHandoffSurface status={status} {...calls} />);
+    return {
+      ...calls,
+      update: (next: typeof status) =>
+        view.rerender(<ShareHandoffSurface status={next} {...calls} />),
+    };
+  }
+
+  it("says who shared what, then opens it with one press and no folder", async () => {
+    bridgeMock.getRelayReceivedShare.mockResolvedValue({ found: true, share: canvas });
+    const h = show(done);
+    expect((await screen.findByTestId("canvas-invitation")).textContent).toBe(
+      "Ana (granter@dohc.test) shared Launch plan with you. You can view it.",
+    );
+    expect(screen.queryByText(/Share code|Folder|How to open/)).toBeNull();
+    expect(bridgeMock.openSharedView).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
+    await waitFor(() => expect(h.onWorkspaceReady).toHaveBeenCalledWith(SHARED_VIEW));
+    expect(bridgeMock.openSharedView).toHaveBeenCalledExactlyOnceWith({
+      shareCode: "the-code",
+      rootPath: "/home/sam/dohc/shared/share-exact",
+      reopen: true,
+    });
+    expect(h.onOpened).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the invitation when opening fails, so the person can press again", async () => {
+    bridgeMock.getRelayReceivedShare.mockResolvedValue({ found: true, share: canvas });
+    bridgeMock.openSharedView.mockRejectedValueOnce(new Error("Check your connection."));
+    const h = show(done);
+    await userEvent.click(await screen.findByRole("button", { name: "Open canvas" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Check your connection.");
+    expect(h.onOpened).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
+    await waitFor(() => expect(h.onOpened).toHaveBeenCalledOnce());
+  });
+
+  it("goes straight to the copy already open here", async () => {
+    bridgeMock.getRelayReceivedShare.mockResolvedValue({
+      found: true,
+      share: canvas,
+      openWorkspaceId: SHARED_VIEW.workspaceId,
+    });
+    bridgeMock.getWorkspaceRegistry.mockResolvedValue({ workspaces: [SHARED_VIEW] });
+    const h = show(done);
+    await waitFor(() => expect(h.onWorkspaceReady).toHaveBeenCalledExactlyOnceWith(SHARED_VIEW));
+    expect(h.onOpened).toHaveBeenCalledOnce();
+    expect(bridgeMock.openSharedView).not.toHaveBeenCalled();
+  });
+
+  it("signs in at the inviting server, and names it when signed in to another", () => {
+    const h = show({ status: "waiting-for-sign-in", statusId: "s", invitation });
+    expect(screen.getByText(/email address the invitation was sent to/)).toBeTruthy();
+    expect(screen.getByTestId("existing-cloud-login").dataset.server).toBe(SERVER);
+    h.update({
+      status: "failed-wrong-server",
+      statusId: "s",
+      linkRelayUrl: SERVER,
+      invitation,
+    });
+    expect(screen.getByRole("alert").textContent).toContain(`This invitation is on ${SERVER}.`);
+    expect(screen.getByTestId("existing-cloud-login").dataset.server).toBe(SERVER);
+  });
+
+  it("tells the wrong account, offers another, and looks again when it signs in", async () => {
+    bridgeMock.getRelayReceivedShare.mockResolvedValueOnce({ found: false });
+    const h = show(done);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This invitation isn’t for sam@dohc.test, or it has ended.",
+    );
+    expect(screen.getByTestId("existing-cloud-login")).toBeTruthy();
+    bridgeMock.getRelayReceivedShare.mockResolvedValueOnce({ found: true, share: canvas });
+    h.update({ ...done, invitation: { ...invitation, email: "samuel@dohc.test" } });
+    expect(await screen.findByTestId("canvas-invitation")).toBeTruthy();
+  });
+
+  it("says when the owner removed access", async () => {
+    bridgeMock.getRelayReceivedShare.mockResolvedValue({
+      found: false,
+      removed: { message: "The owner removed your access." },
+    });
+    show(done);
+    expect((await screen.findByRole("alert")).textContent).toBe("The owner removed your access.");
+    expect(screen.queryByTestId("existing-cloud-login")).toBeNull();
+  });
+
+  it("opens a share that isn't a canvas the way a share link does", async () => {
+    const { roomShareId: _none, ...folder } = canvas;
+    bridgeMock.getRelayReceivedShare.mockResolvedValue({ found: true, share: folder });
+    show(done);
+    expect(await screen.findByTestId("open-shared-view")).toBeTruthy();
   });
 });
