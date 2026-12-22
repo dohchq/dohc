@@ -703,35 +703,31 @@ export function logHasMoreThan(
   );
 }
 
+/** Newest first: the rows above `afterRelaySeq`, and below `beforeRelaySeq` when it is set. */
 export function fetchLogPageDescending(
   storage: StorageContext,
   input: {
     workspaceId: string;
+    afterRelaySeq: number;
     beforeRelaySeq: number | null;
     limit: number;
   },
 ): SyncRelayLogRow[] {
-  const rows =
-    input.beforeRelaySeq === null
-      ? storage.db
-          .prepare(
-            `SELECT workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, relay_seq, admitted_author_snapshot_json, settlement_admission_json, relay_admission
-               FROM sync_relay_log
-               WHERE workspace_id = ?
-               ORDER BY relay_seq DESC
-               LIMIT ?`,
-          )
-          .all(input.workspaceId, input.limit)
-      : storage.db
-          .prepare(
-            `SELECT workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, relay_seq, admitted_author_snapshot_json, settlement_admission_json, relay_admission
-               FROM sync_relay_log
-               WHERE workspace_id = ? AND relay_seq < ?
-               ORDER BY relay_seq DESC
-               LIMIT ?`,
-          )
-          .all(input.workspaceId, input.beforeRelaySeq, input.limit);
-  return rows.map(rowToLogRow);
+  return storage.db
+    .prepare(
+      `SELECT workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms, relay_seq, admitted_author_snapshot_json, settlement_admission_json, relay_admission
+         FROM sync_relay_log
+         WHERE workspace_id = ? AND relay_seq > ? AND relay_seq < ?
+         ORDER BY relay_seq DESC
+         LIMIT ?`,
+    )
+    .all(
+      input.workspaceId,
+      input.afterRelaySeq,
+      input.beforeRelaySeq ?? Number.MAX_SAFE_INTEGER,
+      input.limit,
+    )
+    .map(rowToLogRow);
 }
 
 export function fetchLogCoordinate(

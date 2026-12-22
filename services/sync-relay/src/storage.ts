@@ -2733,6 +2733,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   fetchLogPageDescending(input: {
     workspaceId: string;
+    afterRelaySeq: number;
     beforeRelaySeq: number | null;
     limit: number;
   }): SyncRelayLogRow[] {
