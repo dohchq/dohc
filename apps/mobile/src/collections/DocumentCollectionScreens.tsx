@@ -359,7 +359,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     });
   }, [collectionPath, data, filesRef, follow, shownRef]);
   useEffect(() => {
-    if (reading !== null || !changedAgain.current) return;
+    // A read can start before this runs, as when a view is picked: it isn't cut short, and one more follows it.
+    if (reading !== null || readingNow.current !== null || !changedAgain.current) return;
     changedAgain.current = false;
     if (focused && loadedRef.current) void load("changed");
   }, [focused, load, reading]);
@@ -405,6 +406,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (
       !scrollsToToday.current ||
       !laidOut.current ||
+      // The list on screen is about to be replaced: the next one opens at today.
+      reading !== readingNow.current ||
       // Changes made elsewhere can come faster than they're read, so a read for them doesn't hold this up.
       (reading !== null && reading !== "changed") ||
       view?.kind !== "calendar" ||
@@ -816,7 +819,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           {...listProps}
           // Once someone touches or scrolls the calendar, it stays where it is, so the row under a finger keeps its tap.
           onTouchStart={() => {
-            scrollsToToday.current = false;
+            if (sections.list.length) scrollsToToday.current = false;
           }}
           onScrollBeginDrag={() => {
             scrollsToToday.current = false;
