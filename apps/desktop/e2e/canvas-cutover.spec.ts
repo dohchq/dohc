@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -460,6 +460,141 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
     await expect(page.getByLabel("Search library")).toHaveCount(0, { timeout: 3000 });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in the smallest window at every zoom", async () => {
+  test.setTimeout(120_000);
+  const temp = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await createCanvas(page);
+    await createCanvas(page);
+    const tab = page.locator(".cv-tabs [aria-current]");
+    await tab.dblclick();
+    await page.getByLabel("Canvas name").fill("Weekend pickleball tournament");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(tab).toContainText("Weekend pickleball tournament");
+    // The window stops at its smallest size.
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      window.unmaximize();
+      window.setSize(1, 1);
+    });
+    const innerWidth = () => page.evaluate(() => window.innerWidth);
+    await expect.poll(innerWidth).toBeLessThanOrEqual(720);
+    const width = await innerWidth();
+    const room = page.getByRole("article", { name: "Room", exact: true });
+    const notices = page.getByTestId("notice-toasts");
+    const start = (name: string) => page.locator(".cv-welcome").getByRole("button", { name });
+    const removeRoom = async () => {
+      await room.getByRole("button", { name: "Widget settings" }).click();
+      await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+      await expect(room).toHaveCount(0);
+    };
+    const zoom = (label: string) =>
+      app.evaluate(({ Menu }, name) => {
+        const view = Menu.getApplicationMenu()!.items.find((item) => item.label === "View")!;
+        view.submenu!.items.find((item) => item.label === name)!.click();
+      }, label);
+    const dismissNotice = () =>
+      page.getByRole("button", { name: "Dismiss workspace notice" }).click();
+    const fillWindowWithRoom = async () => {
+      await room.locator(".cv-grip").press("Enter");
+      await expect(room).toHaveAttribute("data-cv-expanded");
+    };
+    const footer = () =>
+      page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const [row, current, strip, tools] = [
+          box(".cv-tabs"),
+          box(".cv-tabs [aria-current]"),
+          box(".cv-strip"),
+          box(".cv-actions"),
+        ];
+        return {
+          tabInView:
+            current.width > 0 && current.left >= row.left - 1 && current.right <= row.right + 1,
+          clearOfTools: strip.right <= tools.left || strip.bottom <= tools.top,
+        };
+      });
+    for (let level = 0; level <= 5; level++) {
+      await expect.poll(innerWidth).toBeLessThan(width / 1.2 ** level + 2);
+      await expect.poll(footer, `zoom ${level}`).toEqual({ tabInView: true, clearOfTools: true });
+      if (level === 3) {
+        // The Room and a notice stay clear of the tabs too.
+        const top = (await page.locator(".cv-strip").boundingBox())!.y;
+        const bottom = async (target: Locator) => {
+          const box = (await target.boundingBox())!;
+          return box.y + box.height;
+        };
+        await page.getByRole("button", { name: "Fit to canvas" }).click();
+        await expect.poll(() => bottom(room)).toBeLessThan(top);
+        await removeRoom();
+        await expect(notices).toContainText("Removed from canvas.");
+        expect(await bottom(notices)).toBeLessThan(top);
+        // Above a full-size Room's message box, the notice stays in the window.
+        await page.getByRole("button", { name: "Add", exact: true }).hover();
+        await page.getByRole("group", { name: "Quick add" }).getByText("Room").click();
+        await fillWindowWithRoom();
+        await expect(notices).toContainText("Removed from canvas.");
+        expect((await notices.boundingBox())!.y).toBeGreaterThanOrEqual(0);
+        await removeRoom();
+        await dismissNotice();
+      }
+      if (level >= 3) {
+        // The tabs leave an empty canvas and the drawing tools in reach.
+        await start("Library").click({ trial: true });
+        await page.getByRole("button", { name: "Draw on canvas" }).click();
+        await page.getByRole("button", { name: "Done drawing" }).click();
+        // A full-size Room keeps space for its content.
+        await start("Room").click();
+        await fillWindowWithRoom();
+        const head = (await room.locator(".cv-head").boundingBox())!;
+        expect((await room.boundingBox())!.height - head.height).toBeGreaterThan(50);
+        await page.getByRole("button", { name: "Back to canvas" }).click({ trial: true });
+        await removeRoom();
+        await dismissNotice();
+        await expect.poll(footer).toEqual({ tabInView: true, clearOfTools: true });
+      }
+      if (level === 5) break;
+      // Tabs under the pointer never scroll, so keep it off their row.
+      await page.mouse.move(1, 1);
+      await zoom("Zoom in");
+    }
+    // A taller window shows the canvas title again, still clear of the tabs.
+    const small = await page.evaluate(() => window.innerHeight);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 1030));
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeGreaterThan(small + 100);
+    await start("Room").click({ trial: true });
+    await start("Library").click({ trial: true });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1, 1));
+    await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeLessThanOrEqual(small);
+    // The canvas list still opens while a full-size widget has the tabs' place.
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Settle canvas" }).click();
+    await dismissNotice();
+    await fillWindowWithRoom();
+    await expect(page.locator(".cv-strip")).toBeHidden();
+    // Beside Windows' window controls, the header tools cover the right of this button at +5.
+    await page
+      .getByRole("button", { name: "Workspace menu" })
+      .click({ position: { x: 12, y: 12 } });
+    await page.getByRole("menuitem", { name: "Settled canvases" }).click();
+    const list = page.getByRole("group", { name: "Settled canvases" });
+    await expect(list).toBeInViewport({ ratio: 1 });
+    // However long the list is, its Back button stays below the header at every zoom.
+    await list.evaluate((element) => (element.style.height = "100vh"));
+    for (let level = 5; level >= 1; level--) {
+      await expect.poll(innerWidth).toBeGreaterThan(width / 1.2 ** level - 2);
+      await list.getByRole("button", { name: "Back" }).click({ trial: true });
+      if (level > 1) await zoom("Zoom out");
+    }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
   }
 });
 
