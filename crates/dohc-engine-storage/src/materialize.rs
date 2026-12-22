@@ -953,7 +953,7 @@ pub(crate) fn path_is_displaced(
 }
 
 /// Whether the store holds content with this hash, as a text or binary blob.
-pub(crate) fn holds_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
+pub fn holds_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
     conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM blobs WHERE sha256 = ?1) \
              OR EXISTS (SELECT 1 FROM binary_blobs WHERE sha256 = ?1)",

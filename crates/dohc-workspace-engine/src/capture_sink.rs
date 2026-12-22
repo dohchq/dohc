@@ -1855,7 +1855,8 @@ impl CaptureSink for StoreCaptureSink {
         // e.g. a fresh or reset manifest) stale disk bytes are
         // indistinguishable from a genuine edit, so a foreign head is left
         // intact — the path is still tracked (so the next real edit is seen
-        // as `Changed` and captured), just not overwritten now.
+        // as `Changed` and captured), just not overwritten now. The store
+        // still records bytes it holds nowhere over a head dohc placed there.
         let claim_foreign_head = matches!(reason, IngestReason::Changed);
         let provenance = self.provenance.for_path(path).for_ingest(reason);
         // Plan hashes and sizes describe the scan observation only. Re-read the

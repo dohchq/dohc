@@ -354,7 +354,8 @@ pub struct CaptureIngest {
     /// authoritative for file content. On first sight of a path
     /// (`Added`, e.g. after a fresh/reset manifest) capture cannot tell a
     /// user edit from stale disk bytes, so it must not claim a foreign head
-    /// and silently revert that writer.
+    /// and silently revert that writer. The store itself takes the edit when
+    /// it can tell: dohc placed that head on disk and holds the bytes nowhere.
     pub claim_foreign_head: bool,
 }
 
