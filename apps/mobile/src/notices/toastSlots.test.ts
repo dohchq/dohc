@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { clearWorkspaceToasts, NO_TOASTS, showToast } from "./toastSlots";
+import { captureFeedback, clearWorkspaceToasts, NO_TOASTS, showToast } from "./toastSlots";
 
 const capture = { tone: "failure", title: "Paper bags", workspaceId: "shop" } as const;
 const undo = {
@@ -28,4 +28,35 @@ it("keeps account-wide notices when switching homes", () => {
     shown: notice,
     waiting: null,
   });
+});
+
+it("keeps an unread refusal in Notices even when the owner has switched homes", () => {
+  const event = {
+    workspaceId: "shop",
+    seq: 1,
+    kind: "refused",
+    title: "Paper bags",
+    reason: "Incoming is occupied.",
+  } as const;
+  const list = {
+    status: "ready",
+    workspaces: [
+      { workspaceId: "shop", name: "Print fair", role: "owner", canOpen: true, showOnPhone: true },
+    ],
+    pending: new Set<string>(),
+    problem: null,
+  } as const;
+  for (const current of ["shop", "other", null]) {
+    const { notice, toast } = captureFeedback(event, current, list);
+    expect(notice).toMatchObject({ read: false, folder: "Print fair", failed: true });
+    expect(notice?.body).toContain("Incoming is occupied.");
+    expect(notice?.body).toContain("All work");
+    if (current === "shop")
+      expect(toast).toMatchObject({ workspaceId: "shop", tone: "failure", body: notice?.body });
+    else expect(toast).toBeUndefined();
+  }
+  for (const kind of ["queued", "saved"] as const) {
+    expect(captureFeedback({ ...event, kind }, "other", list)).toEqual({});
+    expect(captureFeedback({ ...event, kind }, "shop", list).toast?.tone).toBe("success");
+  }
 });

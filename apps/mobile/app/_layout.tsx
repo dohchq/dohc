@@ -36,6 +36,7 @@ import {
   type ToastMessage,
 } from "../src/notices/Toast";
 import {
+  captureFeedback,
   clearWorkspaceToasts,
   closeToast,
   hideToast,
@@ -71,7 +72,7 @@ const sampleToast: ToastMessage | null =
     : null;
 
 function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
-  const { currentWorkspaceId, captureQueue } = useAccount();
+  const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
   const show = useShowToast();
   const notices = useOptionalNoticesActions();
   const prevWorkspace = useRef(currentWorkspaceId);
@@ -87,48 +88,10 @@ function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
     const ev = captureState.lastEvent;
     if (!ev || ev.seq <= seenSeq.current) return;
     seenSeq.current = ev.seq;
-    const { workspaceId } = ev;
-    if (workspaceId !== currentWorkspaceId) return;
-    if (ev.kind === "saved") {
-      show({
-        workspaceId,
-        id: `capture:saved:${ev.seq}`,
-        tone: "success",
-        title: workspaceWords.captureSaved,
-      });
-    } else if (ev.kind === "queued") {
-      show({
-        workspaceId,
-        id: `capture:queued:${ev.seq}`,
-        tone: "success",
-        title: workspaceWords.captureQueued,
-        body: workspaceWords.captureQueuedBody,
-      });
-    } else {
-      const id = `capture:refused:${ev.seq}`;
-      const title = workspaceWords.captureFailed(ev.title ?? "Captured item");
-      const body = ev.reason ?? "";
-      show({
-        workspaceId,
-        id,
-        tone: "failure",
-        title,
-        body: [body, workspaceWords.captureRecovery].filter(Boolean).join(" "),
-      });
-      notices?.add({
-        id,
-        senderKind: null,
-        senderLabel: "",
-        title,
-        body,
-        minutesAgo: 0,
-        atMs: Date.now(),
-        read: false,
-        dismissible: true,
-        failed: true,
-      });
-    }
-  }, [captureState.lastEvent, currentWorkspaceId, notices, show]);
+    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces);
+    if (toast) show(toast);
+    if (notice) notices?.add(notice);
+  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show]);
   return null;
 }
 

@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { TOUCH } from "../touch";
 import { useAccountStores } from "../account/AccountProvider";
@@ -17,6 +17,8 @@ import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
 import { useTheme } from "../theme";
 import { SheetModal } from "./FileNameSheet";
 
+const noSubscribe = () => () => {};
+
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
@@ -29,17 +31,25 @@ export function QuickCaptureSheet(props: CaptureProps) {
 
 // Return the sheet itself so the canvas picker can change content inside the same native modal.
 export function useQuickCaptureSheet(props: CaptureProps) {
-  const { open, draft, onClose } = props;
+  const { open, onClose } = props;
+  const draft = open ? props.draft : null;
   const theme = useTheme();
   const { data, signIn, captureQueue } = useAccountStores();
   const { current } = useWorkspaces();
   const showing = useShowing(open);
+  // A 404 stops the store even when the workspace stays selected until Retry.
+  const live = useSyncExternalStore(
+    open && data ? data.subscribeFeed : noSubscribe,
+    () => !!(open && data?.isOpen()),
+  );
   const writable =
+    live &&
+    signIn?.isCurrent() &&
     !!data &&
     current?.id === data.workspaceId &&
     current.role === "owner" &&
     canWriteFiles(data, current);
-  const allowed = useLatest(open && writable);
+  const allowed = useLatest(writable);
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
@@ -50,7 +60,7 @@ export function useQuickCaptureSheet(props: CaptureProps) {
   const pending = useRef(false);
   useLayoutEffect(() => {
     pending.current = false;
-    if (!open) return;
+    // Clear on dismissal so the next native input mounts blank and editable for autofocus.
     setNote(draft?.body ?? "");
     setTitle(draft?.title ?? "");
     setLink(draft?.url ?? "");
@@ -114,12 +124,12 @@ export function useQuickCaptureSheet(props: CaptureProps) {
     try {
       await captureQueue.enqueue({ ...payload, requestId: sentId });
       if (draft && draft.requestId !== sentId) void captureQueue.discard(draft.requestId);
-      if (!stillOpen() || !data.isOpen() || !signIn.isCurrent()) return;
+      if (!stillOpen() || !signIn.isCurrent()) return;
       requestId.current = null;
       haptics.landed();
       onClose();
     } catch {
-      if (!stillOpen() || !data.isOpen() || !signIn.isCurrent()) return;
+      if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
       setSaving(false);
       fail(workspaceWords.captureCouldntKeep);
