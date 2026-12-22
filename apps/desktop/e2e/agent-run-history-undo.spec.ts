@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -28,6 +29,7 @@ const REPORT = "done: checked the exports";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
 const EMPTY_SCENE = `${JSON.stringify({ type: "excalidraw", version: 2, source: "dohc", elements: [], appState: {}, files: {} })}\n`;
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
+const mcpServer = resolve(desktopRoot, "../../packages/mcp/bin/dohc-mcp.js");
 // Screenshots for a PR, when set.
 const shotDir = process.env.UNDO_RUN_SHOT_DIR;
 
@@ -483,6 +485,192 @@ test("Undo run leaves out the person's own saves made just before and during the
     ]) {
       await expect(source(path, 0)).toContainText("Sam");
     }
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+// Writes a file through dohc's MCP server as an agent the person runs outside
+// dohc: no run secret, and the name its MCP client gives.
+async function writeThroughOutsideMcp(
+  temp: TempWorkspace,
+  clientName: string,
+  path: string,
+  content: string,
+): Promise<void> {
+  const {
+    DOHC_RUN_SECRET: _secret,
+    DOHC_RUN_ID: _run,
+    DOHC_CHAT_THREAD: _thread,
+    ...env
+  } = process.env;
+  const child = spawn(
+    process.execPath,
+    [mcpServer, "--workspace", temp.rootPath, "--home", temp.homeDir],
+    {
+      cwd: temp.rootPath,
+      env: { ...env, DOHC_STATE_DIR: temp.homeDir, DOHC_TEST_HOME: temp.homeDir },
+      stdio: ["pipe", "pipe", "inherit"],
+      windowsHide: true,
+    },
+  );
+  const send = (message: object) =>
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  try {
+    const result = await new Promise<{ isError?: boolean; content?: unknown }>((done, fail) => {
+      let buffer = "";
+      child.on("exit", (code) => fail(new Error(`dohc-mcp exited early: ${code}`)));
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        buffer += chunk;
+        for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+          const message = JSON.parse(buffer.slice(0, end)) as {
+            id?: number;
+            result?: { isError?: boolean; content?: unknown };
+            error?: unknown;
+          };
+          buffer = buffer.slice(end + 1);
+          if (message.id === 1) {
+            send({ method: "notifications/initialized" });
+            send({
+              id: 2,
+              method: "tools/call",
+              params: { name: "dohc_write_file", arguments: { path, content } },
+            });
+          } else if (message.id === 2) {
+            if (message.error) fail(new Error(JSON.stringify(message.error)));
+            else done(message.result ?? {});
+          }
+        }
+      });
+      send({
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: clientName, version: "0" },
+        },
+      });
+    });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  } finally {
+    // The bin starts the server as its own process, which shares this stdin and
+    // ends with it. Killing only the bin would leave the server in the folder.
+    child.removeAllListeners("exit");
+    const exited = new Promise<void>((done) => {
+      if (child.exitCode !== null || child.signalCode !== null) done();
+      else child.once("exit", () => done());
+    });
+    child.stdin.end();
+    const stopped = await Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((done) => setTimeout(() => done(false), 10_000)),
+    ]);
+    if (!stopped) child.kill();
+  }
+}
+
+test("Undo run leaves out what an agent you run outside dohc saves during a Room's run", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const outside = ["notes/outside-one.md", "notes/outside-two.md", "notes/outside.txt"];
+  try {
+    await seedWorkspaceManifest(temp, "agent-run-undo-outside-agent-e2e");
+    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
+    const gate = join(temp.baseDir, "run-gate");
+    await mkdir(gate, { recursive: true });
+    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
+    const page = desktop.page;
+    const room = await openAgentRoom(page);
+    await waitForCliEndpoint(temp.homeDir);
+    const layout = await canvasLayoutPath(temp);
+    const recorded = async (path: string) =>
+      (
+        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
+          count: number;
+        }
+      ).count;
+    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("update the plan");
+    await composer.press("Enter");
+
+    // While Nova is running, another agent saves through the CLI and through MCP.
+    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
+    for (const path of outside.slice(0, 2)) {
+      await runDohcCli(temp, [
+        "document",
+        "create",
+        path,
+        "--text",
+        "From Helper",
+        "--agent",
+        "Helper",
+      ]);
+    }
+    await writeThroughOutsideMcp(temp, "Scout", outside[2]!, "From Scout\n");
+    for (const path of outside) {
+      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
+    }
+    await writeFile(join(gate, "go"), "");
+    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
+    await expect(reply).toHaveCount(1);
+    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
+
+    let history = await openHomeHistory(page);
+    await shot(page, "outside-agent-history");
+    await closeHistory(history);
+    const details = await openRunDetails(page, reply);
+    await details.getByTestId("chats-run-undo").click();
+    const dialog = page.getByTestId("agent-run-undo-dialog");
+    await expect(dialog).toContainText("Undo changes from Nova");
+    await expect(dialog.getByTestId("agent-run-undo-confirm")).toBeVisible();
+    await shot(page, "outside-agent-undo-dialog");
+
+    // The run's plan, from an agent's CLI and the window alike, names only Nova's file.
+    const runId = (await details.getByTestId("chats-run-id").textContent())!;
+    const plan = JSON.parse(
+      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
+    ) as PlanUndoAgentRunResult;
+    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
+    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
+    await expect(dialog.getByTestId("agent-run-undo-restorable-item")).toHaveCount(1);
+    for (const path of outside) {
+      await expect(
+        dialog.locator(`[data-undo-path="${path}"], [data-skip-path="${path}"]`),
+      ).toHaveCount(0);
+    }
+    await dialog.getByTestId("agent-run-undo-confirm").click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
+      .toBe("Initial plan\n");
+    for (const path of outside) expect(existsSync(join(temp.rootPath, path))).toBe(true);
+    expect(await readFile(join(temp.rootPath, outside[2]!), "utf8")).toBe("From Scout\n");
+
+    // History keeps the other agent's saves as its own, in no run.
+    for (const path of outside) {
+      const { changes } = JSON.parse(
+        (await runDohcCli(temp, ["--json", "history", "list", path])).stdout,
+      ) as { changes: Array<{ authors?: Array<{ kind: string; agentRunId?: string }> }> };
+      expect(changes.length).toBeGreaterThan(0);
+      for (const { authors } of changes) {
+        expect(authors).toEqual([expect.objectContaining({ kind: "agent" })]);
+        expect(authors![0]!.agentRunId).toBeUndefined();
+      }
+    }
+    history = await openHomeHistory(page);
+    // Each file's oldest row is the save that made it.
+    const source = (path: string) =>
+      history
+        .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
+        .last()
+        .getByTestId("engine-moment-source");
+    for (const path of outside.slice(0, 2)) await expect(source(path)).toContainText("Helper");
+    await expect(source(outside[2]!)).toContainText("Scout");
+    await shot(page, "outside-agent-history-after");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

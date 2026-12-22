@@ -35,7 +35,11 @@ export interface SocketWriter {
     // each other forever.
     readonly depth: number;
     // The run the agent's writes name: the one holding the slot, unless the
-    // agent is one you run or the run is the runner's self-test.
+    // agent is one you run, the run is the runner's self-test, or a person
+    // started the run in a Room and the agent can't prove it is that run. A
+    // Room's run proves itself with its run secret, and is kept off the
+    // person's own dohc servers, so another agent writing then is not the
+    // run, and the run's Undo run must not take its work.
     readonly runId: string | null;
   };
 }
@@ -56,7 +60,13 @@ export function admitWriter(input: {
       id: connected?.agentId ?? run?.agentId ?? UNNAMED_AGENT_ID,
       onBehalfOf: personId,
       depth,
-      runId: connected || !slot || slot.run.dispatch === "self-test" ? null : slot.run.agentRunId,
+      runId:
+        connected ||
+        !slot ||
+        slot.run.dispatch === "self-test" ||
+        (!run && !!slot.run.room && depth === 0)
+          ? null
+          : slot.run.agentRunId,
     },
   };
 }
