@@ -23,18 +23,29 @@ pub(crate) fn search_policy_for_connection(
         .map(|root| read_engine_search_policy(&root))
 }
 
+// FTS5 scans every row to match its unindexed columns, so find the rowids in
+// the content table's key index and delete those through FTS5.
+const DELETE_FILE_SEARCH_ROW: &str = "DELETE FROM engine_search_files_fts \
+    WHERE rowid IN (SELECT id FROM engine_search_files_fts_content \
+        WHERE c0=?1 AND c1=?2 AND c2=?3)";
+
+/// Deletes a document's rows in every version. The key index leads with the
+/// workspace and version, so this names each version the workspace has.
+pub(crate) const DELETE_DOCUMENT_SEARCH_ROWS: &str = "DELETE FROM engine_search_files_fts \
+    WHERE rowid IN (SELECT id FROM engine_search_files_fts_content \
+        WHERE c0=?1 AND c1 IN (SELECT version_id FROM versions WHERE workspace_id=?1) \
+            AND c2=?2)";
+
 pub(crate) fn delete_file_search_index(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
     object_id: &str,
 ) -> Result<(), SyncError> {
-    tx.execute(
-        "DELETE FROM engine_search_files_fts \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![workspace_id, version_id, object_id],
-    )
-    .map_err(SyncError::persist)?;
+    tx.prepare_cached(DELETE_FILE_SEARCH_ROW)
+        .map_err(SyncError::persist)?
+        .execute(params![workspace_id, version_id, object_id])
+        .map_err(SyncError::persist)?;
     Ok(())
 }
 
@@ -102,7 +113,144 @@ mod tests {
     use dohc_engine_testkit::ScratchDir;
     use serde_json::json;
 
-    use super::{search_policy_for_store, upsert_file_search_index};
+    use super::{
+        DELETE_DOCUMENT_SEARCH_ROWS, DELETE_FILE_SEARCH_ROW, delete_file_search_index,
+        search_policy_for_store, upsert_file_search_index,
+    };
+
+    #[test]
+    fn deletes_find_their_rows_through_the_key_index() {
+        let (_scratch, _path, store) = dohc_engine_testkit::open_store();
+        for (sql, bound) in [
+            (DELETE_FILE_SEARCH_ROW, &["ws", "main", "object"][..]),
+            (DELETE_DOCUMENT_SEARCH_ROWS, &["ws", "object"][..]),
+        ] {
+            let plan = store
+                .read_with(|conn| {
+                    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(bound), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .expect("query plan");
+            assert!(
+                plan.iter().any(|line| line.contains(
+                    "USING COVERING INDEX idx_engine_search_files_key (c0=? AND c1=? AND c2=?)"
+                )),
+                "{plan:?}"
+            );
+            // FTS5 names a lookup by rowid `0:=` and a scan of every row `0:`.
+            assert!(
+                plan.iter()
+                    .all(|line| !line.ends_with("VIRTUAL TABLE INDEX 0:")),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn replicated_changes_leave_exactly_the_right_search_rows() {
+        let (_scratch, path, mut store) = dohc_engine_testkit::open_store();
+        let dohc_dir = path.parent().unwrap().parent().unwrap();
+        std::fs::write(
+            dohc_dir.join("visibility.toml"),
+            "[[rule]]\npath = \"private/**\"\nvisibility = \"hidden\"\n",
+        )
+        .expect("write visibility");
+        let policy = search_policy_for_store(&store).expect("search policy");
+        let matches = |store: &EngineStore, term: &str| {
+            store
+                .read_with(|conn| {
+                    conn.prepare(
+                        "SELECT workspace_id||'/'||version_id||'/'||object_id||'/'||path \
+                         FROM engine_search_files_fts \
+                         WHERE engine_search_files_fts MATCH ?1 ORDER BY 1",
+                    )?
+                    .query_map([term], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .expect("search rows")
+        };
+        let upsert = |store: &mut EngineStore,
+                      version: &str,
+                      object: &str,
+                      path: &str,
+                      text: Option<&str>| {
+            store
+                .write_with(&NoFaults, |tx| {
+                    upsert_file_search_index(tx, "ws", version, object, path, text, Some(&policy))
+                })
+                .expect("index file");
+        };
+        // Neighbours share every key column but one, and `file` is indexed twice.
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute_batch(
+                    "INSERT INTO versioned_workspaces (workspace_id,main_version_id) \
+                       VALUES ('ws','main'),('other','main');
+                     INSERT INTO versions (workspace_id,version_id,kind,name,created_at_ms) \
+                       VALUES ('ws','main','main','main',1),('ws','branch','named','branch',1), \
+                              ('other','main','main','main',1);
+                     INSERT INTO engine_search_files_fts \
+                       (workspace_id,version_id,object_id,path,text) VALUES \
+                       ('ws','main','file','old.md','original'), \
+                       ('ws','main','file','old.md','original'), \
+                       ('ws','branch','file','old.md','original'), \
+                       ('ws','main','neighbour','near.md','original'), \
+                       ('other','main','file','far.md','original');",
+                )
+                .map_err(crate::SyncError::persist)
+            })
+            .expect("seed rows");
+        let others = [
+            "other/main/file/far.md",
+            "ws/branch/file/old.md",
+            "ws/main/neighbour/near.md",
+        ];
+
+        upsert(&mut store, "main", "file", "old.md", Some("updated"));
+        assert_eq!(matches(&store, "original"), others);
+        assert_eq!(matches(&store, "updated"), ["ws/main/file/old.md"]);
+
+        upsert(&mut store, "main", "file", "new.md", Some("updated"));
+        assert_eq!(matches(&store, "updated"), ["ws/main/file/new.md"]);
+
+        upsert(
+            &mut store,
+            "main",
+            "file",
+            "private/new.md",
+            Some("updated"),
+        );
+        assert!(matches(&store, "updated").is_empty(), "hidden path");
+
+        upsert(&mut store, "main", "file", "new.md", Some("updated"));
+        upsert(&mut store, "main", "file", "new.md", None);
+        assert!(matches(&store, "updated").is_empty(), "binary file");
+
+        upsert(&mut store, "main", "file", "new.md", Some("updated"));
+        store
+            .write_with(&NoFaults, |tx| {
+                delete_file_search_index(tx, "ws", "main", "file")
+            })
+            .expect("delete file");
+        assert!(matches(&store, "updated").is_empty(), "deleted file");
+        assert_eq!(matches(&store, "original"), others);
+
+        upsert(&mut store, "main", "file", "new.md", Some("updated"));
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(DELETE_DOCUMENT_SEARCH_ROWS, ["ws", "file"])
+                    .map_err(crate::SyncError::persist)
+            })
+            .expect("delete document");
+        assert!(matches(&store, "updated").is_empty(), "every version");
+        assert_eq!(
+            matches(&store, "original"),
+            ["other/main/file/far.md", "ws/main/neighbour/near.md"]
+        );
+    }
 
     #[test]
     fn replicated_write_indexes_only_excalidraw_text() {
