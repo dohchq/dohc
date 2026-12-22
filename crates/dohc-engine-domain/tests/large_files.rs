@@ -5,9 +5,8 @@ use dohc_engine_domain::{
     CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CreateNamedVersion, DomainError,
     DuplicateFile, ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MergeTextFileFromVersion,
     MergeTextFileResult, MomentRecord, NoFaults, RenameTextFile, VersionedTextStore, WriteBinary,
-    captures_large_file, duplicate_file_in_tx, write_published_binary_in_tx,
+    duplicate_file_in_tx, write_published_binary_in_tx,
 };
-use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
 use dohc_engine_storage::{
     EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts,
 };
@@ -115,25 +114,38 @@ fn fork(store: &mut EngineStore) {
         .unwrap();
 }
 
+fn renaming(from: &str, to: &str, now_ms: i64) -> RenameTextFile {
+    RenameTextFile {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        from_path: from.into(),
+        to_path: to.into(),
+        moment_id: "rename".into(),
+        request_id: None,
+        metadata_origin: "api".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+    }
+}
+
 fn rename(store: &mut EngineStore, from: &str, to: &str, now_ms: i64) {
     VersionedTextStore::new(store)
-        .rename_text_file(
-            &RenameTextFile {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                from_path: from.into(),
-                to_path: to.into(),
-                moment_id: "rename".into(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms,
-            },
-            &NoFaults,
-        )
+        .rename_text_file(&renaming(from, to, now_ms), &NoFaults)
         .unwrap();
+}
+
+fn duplicate(to: &str) -> DuplicateFile {
+    DuplicateFile {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        from_path: PATH.into(),
+        to_path: to.into(),
+        operation_id: "dohc-operation:copy".into(),
+        author_json: None,
+        now_ms: 110,
+    }
 }
 
 fn history(store: &mut EngineStore) -> Vec<MomentRecord> {
@@ -317,6 +329,8 @@ fn a_name_that_changed_in_case_stays_tracked_where_disks_ignore_case() {
     delete(&mut store, PATH, 20);
     let respelled = capture(&mut store, "Film.mov", &content(LARGE, 1), 21);
     assert_eq!(respelled.is_ok(), cfg!(any(windows, target_os = "macos")));
+    // No disk takes a full-width letter for the plain one.
+    capture(&mut store, "ｆilm.mov", &content(LARGE, 1), 22).unwrap_err();
 }
 
 #[test]
@@ -352,18 +366,7 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
 
         store
             .write_with(&NoFaults, |tx| {
-                duplicate_file_in_tx(
-                    tx,
-                    &DuplicateFile {
-                        workspace_id: WS.into(),
-                        version_id: "main".into(),
-                        from_path: PATH.into(),
-                        to_path: "copy.mov".into(),
-                        operation_id: "dohc-operation:copy".into(),
-                        author_json: None,
-                        now_ms: 110,
-                    },
-                )
+                duplicate_file_in_tx(tx, &duplicate("copy.mov"))
             })
             .unwrap();
         capture(&mut store, "copy.mov", &content(LARGE, 3), 120).unwrap();
@@ -396,40 +399,16 @@ fn large_content_is_not_written_to_a_text_path() {
         })
         .unwrap_err();
     assert!(matches!(error, DomainError::InvalidInput { .. }));
-}
-
-/// A held file belongs to the version it was left from, not the active one.
-#[test]
-fn a_held_file_is_tracked_as_the_file_it_was_held_for() {
-    let (_scratch, mut store) = enabled_store();
-    fork(&mut store);
-    let tracked = track_in(&mut store, "draft", &content(LARGE, 1));
-    let captures = |store: &EngineStore| {
-        store
-            .read_with(|conn| captures_large_file(conn, WS, "main", PATH))
-            .unwrap()
-    };
-    assert!(!captures(&store));
-    store
+    let error = store
         .write_with(&NoFaults, |tx| {
-            capture_file_holds::record_in(
-                tx,
-                &CaptureFileHold {
-                    workspace_id: WS.into(),
-                    source_version_id: "draft".into(),
-                    object_id: tracked.object_id.clone(),
-                    path: PATH.into(),
-                    observed_sha256: tracked.binary_sha256.clone(),
-                    observed_size: LARGE as u64,
-                    reason: capture_file_holds::NOT_REPRESENTABLE.into(),
-                    observed_at_ms: 20,
-                    attempt_count: 1,
-                    retry_requested: false,
-                },
-            )
+            duplicate_file_in_tx(tx, &duplicate("notes.md"))
         })
-        .unwrap();
-    assert!(captures(&store));
+        .unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
+    let error = VersionedTextStore::new(&mut store)
+        .rename_text_file(&renaming(PATH, "notes.md", 30), &NoFaults)
+        .unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
 }
 
 #[test]

@@ -2973,18 +2973,11 @@ pub fn captures_large_file(
     version_id: &str,
     path: &str,
 ) -> Result<bool, DomainError> {
-    use dohc_engine_storage::{
-        capture_file_holds, deleted_large_file_paths, has_large_file_tables, is_large_file,
-    };
+    use dohc_engine_storage::{deleted_large_file_paths, has_large_file_tables, is_large_file};
     if !has_large_file_tables(conn)? {
         return Ok(false);
     }
-    // A held file belongs to the version it was left from.
-    let object_id = match capture_file_holds::hold_in(conn, workspace_id, path)? {
-        Some(hold) => Some(hold.object_id),
-        None => alias_object_id(conn, workspace_id, version_id, path)?,
-    };
-    if let Some(object_id) = object_id {
+    if let Some(object_id) = alias_object_id(conn, workspace_id, version_id, path)? {
         return Ok(is_large_file(conn, workspace_id, &object_id)?);
     }
     // A deleted file that came back takes its old object again, or a new one
@@ -2999,7 +2992,7 @@ pub fn captures_large_file(
     // file, and capture deletes the old spelling first.
     let key = |path: &str| {
         if cfg!(any(windows, target_os = "macos")) {
-            dohc_engine_files::floor::path_collision_key(path)
+            path.to_lowercase()
         } else {
             path.to_owned()
         }
@@ -3008,6 +3001,24 @@ pub fn captures_large_file(
     Ok(deleted_large_file_paths(conn, workspace_id, version_id)?
         .iter()
         .any(|deleted| key(deleted) == wanted))
+}
+
+/// Refuse to put a large file's content at a text file's name. Text keeps its
+/// cap, so capture would record a deletion there.
+pub(crate) fn refuse_large_content_at_text_path(
+    conn: &Connection,
+    binary_sha256: Option<&str>,
+    path: &str,
+) -> Result<(), DomainError> {
+    if let Some(sha256) = binary_sha256
+        && is_text_media_type(media_type_for_path(path), path)
+        && dohc_engine_storage::is_stored_in_parts(conn, sha256)?
+    {
+        return Err(DomainError::InvalidInput {
+            reason: "a large file cannot take the name of a text file",
+        });
+    }
+    Ok(())
 }
 
 /// Derive the stable workspace-scoped object id for a captured version-local

@@ -7,9 +7,9 @@ use crate::records::{
 use crate::store::{
     VersionedTextStore, delete_text_in_tx, get_version, hash_author_fields, hash_fields,
     hash_optional_text_fields, lookup_request, moment_exists, next_moment_order, record_request,
-    require_unarchived_version, validate_delete_input, validate_identifier, validate_moment_id,
-    validate_moment_metadata, validate_path, validate_write_input, version_is_active,
-    write_revived_text_in_tx, write_text_in_tx,
+    refuse_large_content_at_text_path, require_unarchived_version, validate_delete_input,
+    validate_identifier, validate_moment_id, validate_moment_metadata, validate_path,
+    validate_write_input, version_is_active, write_revived_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -1541,6 +1541,7 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
     };
     // Only a tracked file's content is in parts, so its copies are tracked too.
     if is_stored_in_parts(tx, &input.binary_sha256)? {
+        refuse_large_content_at_text_path(tx, Some(&input.binary_sha256), &input.path)?;
         track_large_file(tx, &input.workspace_id, &object_id)?;
     }
 

@@ -8,7 +8,6 @@ use super::{
 use crate::conflicts::{WriteBinaryFile, write_binary_file_with_reuse_in_tx};
 use crate::error::DomainError;
 use crate::records::{BinaryWriteResult, MomentOp, WriteBinary};
-use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_storage::{
     FaultInjector, Preimage, is_large_file, is_stored_in_parts, put_binary_blob, put_file_blob,
     track_large_file,
@@ -153,12 +152,6 @@ pub fn write_published_binary_in_tx(
         None => false,
     };
     if is_stored_in_parts(tx, &sha256).map_err(DomainError::from)? {
-        if is_text_media_type(media_type_for_path(&path), &path) {
-            // Text keeps its cap, and capture would record a deletion here.
-            return Err(DomainError::InvalidInput {
-                reason: "a large file cannot take the name of a text file",
-            });
-        }
         put_file_blob(
             tx,
             &sha256,

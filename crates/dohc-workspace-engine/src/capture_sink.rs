@@ -2233,31 +2233,34 @@ fn read_contained_current(
     // last-known-good rather than false-deleting live user data behind an
     // operational scan bound.
     let text_media = is_text_media_type(media_type, path);
+    let tracked_large =
+        !text_media && metadata.len() > MAX_CAPTURE_BINARY_BYTES && is_large_file()?;
     let content_cap = if text_media {
         MAX_CAPTURE_TEXT_BYTES
-    } else if metadata.len() > MAX_CAPTURE_BINARY_BYTES && is_large_file()? {
+    } else if tracked_large {
         dohc_engine_storage::MAX_BLOB_BYTES as u64
     } else {
         MAX_CAPTURE_BINARY_BYTES
     };
     // A tracked file that grew after the scan listed it keeps its last version
     // until the next look.
-    let too_large = || {
-        if !text_media && is_large_file()? {
+    if metadata.len() > content_cap {
+        return if tracked_large {
             Err(READ_FAILED)
         } else {
             Ok(CurrentContent::NonOwnable)
-        }
-    };
-    if metadata.len() > content_cap {
-        return too_large();
+        };
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(content_cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| READ_FAILED)?;
     if bytes.len() as u64 > content_cap {
-        return too_large();
+        return if tracked_large || !text_media && is_large_file()? {
+            Err(READ_FAILED)
+        } else {
+            Ok(CurrentContent::NonOwnable)
+        };
     }
     if !text_media {
         return Ok(CurrentContent::Binary(bytes));

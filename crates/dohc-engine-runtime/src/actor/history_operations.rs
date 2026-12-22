@@ -483,9 +483,22 @@ fn undo_job_ids(ws: &str, version: &str, m: &OperationMoment) -> Vec<String> {
 fn probe_undo_source(
     probe: &dohc_engine_files::ProjectionProbe,
     path: &str,
+    kind: dohc_engine_files::ProjectionTargetKind,
 ) -> dohc_engine_files::ProjectionTargetState {
-    // Undo compares what it reads with a digest History holds.
-    probe.probe(path, dohc_engine_files::ProjectionTargetKind::LargeFile)
+    probe.probe(path, kind)
+}
+
+/// Undo compares what it reads with a digest History holds, so it may read
+/// any file as large as this store can hold.
+fn undo_source_kind(
+    conn: &rusqlite::Connection,
+) -> Result<dohc_engine_files::ProjectionTargetKind, RuntimeError> {
+    use dohc_engine_files::ProjectionTargetKind;
+    Ok(if dohc_engine_storage::has_large_file_tables(conn)? {
+        ProjectionTargetKind::LargeFile
+    } else {
+        ProjectionTargetKind::Plaintext
+    })
 }
 
 fn check_undo_ownership(
@@ -837,6 +850,41 @@ mod tests {
                 .map_err(StorageError::persist_public)?;
             Ok::<_, StorageError>(())
         }).unwrap();
+    }
+    /// Only a store with large files reads a source past the capture cap.
+    #[test]
+    fn undo_of_a_large_rename_still_refuses_without_large_files() {
+        for enabled in [false, true] {
+            let (root, mut store) = fixture();
+            if enabled {
+                store.enable_large_files(1).unwrap();
+            }
+            let bytes = vec![0xff; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];
+            VersionedTextStore::new(&mut store)
+                .write_binary(
+                    &dohc_engine_domain::WriteBinary {
+                        workspace_id: WS.into(),
+                        version_id: "main".into(),
+                        object_id: "film".into(),
+                        path: "old.mov".into(),
+                        bytes: bytes.clone(),
+                        moment_id: "film".into(),
+                        metadata_origin: "api".into(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 2,
+                        request_id: None,
+                    },
+                    &NoFaults,
+                )
+                .unwrap();
+            std::fs::write(root.join("old.mov"), bytes).unwrap();
+            rename(&mut store, root.path(), "old.mov", "new.mov", "move", OP);
+            let undone = undo(&mut store, root.path(), "undo", Arc::new(NoFaults));
+            assert_eq!(undone.is_ok(), enabled, "{undone:?}");
+            assert_eq!(root.join("old.mov").exists(), enabled);
+        }
     }
     /// Moving the page back would leave its owner binding behind.
     #[tokio::test]

@@ -53,7 +53,8 @@ pub fn duplicate_file_in_tx(
         return Err(DomainError::TargetPathExists);
     }
     let source = alias_object_id(tx, ws, version, from)?.ok_or(DomainError::FileNotFound)?;
-    get_snapshot_meta(tx, ws, version, &source)?.ok_or(DomainError::FileNotFound)?;
+    let head = get_snapshot_meta(tx, ws, version, &source)?.ok_or(DomainError::FileNotFound)?;
+    refuse_large_content_at_text_path(tx, head.binary_sha256.as_deref(), to)?;
     let object = format!(
         "duplicate_{}",
         hash_fields(&[ws.as_bytes(), operation.as_bytes()])

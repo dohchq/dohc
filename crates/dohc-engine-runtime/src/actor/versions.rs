@@ -1062,7 +1062,9 @@ fn plan_plaintext_switch(
     let large_files: HashSet<&str> = large_files.iter().map(String::as_str).collect();
     let mut large_case_files = None;
     let mut kind = |path: &str| {
-        if projection_target_contains(root_dir, path, &large_files, &mut large_case_files) {
+        if !large_files.is_empty()
+            && projection_target_contains(root_dir, path, &large_files, &mut large_case_files)
+        {
             ProjectionTargetKind::LargeFile
         } else {
             ProjectionTargetKind::Plaintext
