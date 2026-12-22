@@ -1742,6 +1742,9 @@ fn classify_http_error(status: u16, code: Option<&str>, context: RequestContext)
         404 => unavailable(context),
         409 => RelayError::Conflict,
         413 => RelayError::PayloadTooLarge,
+        // The relay names its own refusals with a code. Without one, a proxy
+        // in front of it answered because it could not reach it.
+        502..=504 => RelayError::Partitioned,
         500..=599 => RelayError::ServerInternal,
         other => RelayError::HttpStatus(other),
     }
@@ -2568,5 +2571,25 @@ mod tests {
         ] {
             assert_eq!(map_transport_error(error), RelayError::Partitioned);
         }
+    }
+
+    // A server that is down behind a proxy is as unreachable as one that
+    // refuses the connection. An answer with the relay's own code is not.
+    #[test]
+    fn a_proxy_that_cannot_reach_the_relay_is_a_partition() {
+        for status in [502, 503, 504] {
+            assert_eq!(
+                classify_http_error(status, None, RequestContext::Workspace),
+                RelayError::Partitioned
+            );
+        }
+        assert_eq!(
+            classify_http_error(503, Some("server_busy"), RequestContext::Workspace),
+            RelayError::ServerBusy
+        );
+        assert_eq!(
+            classify_http_error(500, None, RequestContext::Workspace),
+            RelayError::ServerInternal
+        );
     }
 }
