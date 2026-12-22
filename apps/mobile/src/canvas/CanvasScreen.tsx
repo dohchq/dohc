@@ -150,14 +150,9 @@ function Overview() {
   const { home, openRoom } = useCanvasSession();
   const { data, currentWorkspaceId, workspaces, choosingWorkspace, reloadWorkspaces } =
     useAccount();
-  // No home of the person's own to open yet: the empty screen reads the account's list again.
+  // Nothing to open yet: the empty screen reads the account's list again.
   const waitingForHome =
-    !sampleBuild &&
-    workspaces.status === "ready" &&
-    (currentWorkspaceId === null ||
-      (data?.joined &&
-        workspaces.workspaces.some((w) => w.role === "owner") &&
-        !workspaces.workspaces.some((w) => w.role === "owner" && w.canOpen && w.showOnPhone)));
+    !sampleBuild && workspaces.status === "ready" && currentWorkspaceId === null;
   const signIn = useSignIn();
   const active =
     workspaces.status === "ready"
@@ -433,7 +428,7 @@ function Overview() {
             {waitingForHome ? (
               <ActionPill label={noticesWords.tryAgain} onPress={reloadWorkspaces} />
             ) : null}
-            {!sampleBuild && (!data || waitingForHome) ? (
+            {!sampleBuild && !data ? (
               <ActionPill label={accountWords.settings} onPress={() => router.push("/settings")} />
             ) : null}
           </View>

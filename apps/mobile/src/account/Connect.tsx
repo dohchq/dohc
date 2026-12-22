@@ -99,8 +99,7 @@ export function Connect() {
   useEffect(() => {
     if (Platform.OS !== "android" || phase.kind === "form") return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      account.cancelSignIn();
-      setPhase({ kind: "form" });
+      cancel();
       return true;
     });
     return () => sub.remove();

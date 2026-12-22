@@ -112,6 +112,45 @@ describe("signing in", () => {
     expect(server.paths().filter((path) => path.endsWith("/token"))).toHaveLength(1);
   });
 
+  it("keeps trying the account read after the spent code expires", async () => {
+    let clock = 0;
+    const server = testServer();
+    const tokens = memoryStore(null);
+    const account = createAccount({
+      store: tokens.store,
+      fetch: server.fetch,
+      now: () => clock,
+      sleep: async (ms) => void (clock += ms),
+    });
+    await account.restore();
+    serveSignIn(server);
+    server.on("GET", "/api/auth/get-session", "offline", "offline", () => {
+      expect(clock).toBeGreaterThan(20_000);
+      return { status: 200, body: { user: { id: "u-1", email: SAVED.email } } };
+    });
+    server.on("POST", "/api/auth/device/code", {
+      status: 200,
+      body: { device_code: "d", user_code: "ABCD", interval: 5, expires_in: 6 },
+    });
+    expect(await account.signIn(server.origin, vi.fn())).toBe("signed-in");
+    expect(tokens.current()?.userId).toBe("u-1");
+  });
+
+  it("ends a cancelled attempt's session once the server answers again", async () => {
+    const { server, tokens, account } = setup(null);
+    await account.restore();
+    serveSignIn(server);
+    server.on("GET", "/api/auth/get-session", "offline");
+    serveSessionEnd(server);
+    server.on("GET", "/sync/account/sessions", "offline", "offline", SESSIONS);
+    const cancelled = await account.signIn(server.origin, vi.fn(), () => account.cancelSignIn());
+    expect(cancelled).toBe("cancelled");
+    await vi.waitFor(() =>
+      expect(server.paths().filter((path) => path.endsWith("/revoke"))).toHaveLength(1),
+    );
+    expect(tokens.current()).toBeNull();
+  });
+
   it("cancels a reconnect without polling again or saving a session", async () => {
     const { server, tokens, account } = setup(null);
     await account.restore();

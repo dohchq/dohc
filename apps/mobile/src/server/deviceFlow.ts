@@ -36,7 +36,7 @@ interface Runtime {
 
 /** Keep the current approval through a brief outage. Never start a new device code here. */
 export async function retryConnection<T>(
-  runtime: Runtime,
+  runtime: Omit<Runtime, "fetch">,
   expiresAtMs: number,
   intervalMs: number,
   request: () => Promise<T>,

@@ -205,10 +205,13 @@ export function createAccount(options: {
     });
   }
 
-  /** Deletes the token, then ends its session on the server. Never rejects. */
+  /** Deletes the token, then ends its session on the server, trying again through a short outage. Never rejects. */
   async function endToken(origin: string, token: string): Promise<void> {
     await forget(origin, token);
-    await revoke(origin, token).catch(() => undefined);
+    const runtime = { signal: new AbortController().signal, now, sleep: options.sleep ?? sleep };
+    await retryConnection(runtime, Infinity, REVOKE_TIMEOUT_MS, () => revoke(origin, token)).catch(
+      () => undefined,
+    );
   }
 
   function signedIn(
@@ -399,7 +402,8 @@ export function createAccount(options: {
           fetch,
           signal: attempt.signal,
         });
-        const account = await retryConnection(runtime, start.expiresAtMs, start.intervalMs, () =>
+        // The code is spent, so its expiry no longer bounds this read.
+        const account = await retryConnection(runtime, Infinity, start.intervalMs, () =>
           readAccount(client),
         );
         if (!isCurrent()) throw new ServerError("cancelled");
