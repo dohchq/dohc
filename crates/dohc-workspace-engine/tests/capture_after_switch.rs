@@ -964,14 +964,23 @@ async fn a_switch_leaves_protected_text_history_holds_missed() {
     home.close().await;
 }
 
-/// Where dohc cannot save a missed edit to a protected file, it refuses to
-/// change versions rather than replace the file later, and nothing changes.
+/// Where dohc cannot save a missed edit to a protected file, because it is
+/// too large or the key is lost, it refuses to change versions rather than
+/// replace the file later, and nothing changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_protected_file_it_cannot_record_refuses_a_version_change() {
-    let large = vec![b'k'; 2 << 20];
-    for (edit, key_lost) in [(&large[..], false), (b"KEY=typed while closed\n", true)] {
+    let (large, over) = (vec![b'k'; 2 << 20], vec![b'k'; (1 << 20) + 1]);
+    for (edit, reason) in [
+        (
+            &large[..],
+            ".env is too large to save in History (2.0 MB, limit 1 MB). \
+             Move it out of the folder, then try again.",
+        ),
+        (&over[..], "(1048577 bytes, limit 1 MB)"),
+        (b"KEY=typed while closed\n", "pre-version-reconcile-failed"),
+    ] {
         let (home, draft) = protected_missed_in_draft(edit).await;
-        if key_lost {
+        if edit.len() < 1 << 20 {
             std::fs::remove_file(home.root().join(".dohc/engine/secret.key")).expect("lose key");
         }
         let versions = home.call("versions.list", json!({})).await;
@@ -985,10 +994,7 @@ async fn a_protected_file_it_cannot_record_refuses_a_version_change() {
         ];
         for refusal in refusals {
             let refusal = refusal.expect_err("refuse the version change");
-            assert!(
-                refusal.contains("pre-version-reconcile-failed"),
-                "{refusal}"
-            );
+            assert!(refusal.contains(reason), "{refusal}");
         }
         assert_eq!(home.active().await, draft);
         assert_eq!(home.call("versions.list", json!({})).await, versions);

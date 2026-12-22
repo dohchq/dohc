@@ -38,6 +38,22 @@ pub(super) fn map_switch_reconcile_error(
         capture_driver::SwitchReconcileError::ApplyFailed => {
             WireError::new(ErrorCode::Internal, "pre-version-reconcile-failed")
         }
+        capture_driver::SwitchReconcileError::TooLarge { path, bytes } => {
+            const MB: usize = 1 << 20;
+            // A size that rounds to the limit shows in bytes.
+            let size = match format!("{:.1}", bytes as f64 / MB as f64) {
+                rounded if rounded == "1.0" => format!("{bytes} bytes"),
+                rounded => format!("{rounded} MB"),
+            };
+            WireError::new(
+                ErrorCode::Internal,
+                format!(
+                    "{path} is too large to save in History ({size}, limit {} MB). \
+                     Move it out of the folder, then try again.",
+                    dohc_engine_domain::MAX_SECRET_FILE_BYTES / MB
+                ),
+            )
+        }
     }
 }
 

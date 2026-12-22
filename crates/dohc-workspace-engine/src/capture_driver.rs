@@ -34,7 +34,9 @@ use crate::{
     EngineEvents,
 };
 use dohc_engine_collab::LeaseRegistry;
-use dohc_engine_domain::{COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry};
+use dohc_engine_domain::{
+    COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry, MAX_SECRET_FILE_BYTES,
+};
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
     FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
@@ -662,6 +664,12 @@ pub(crate) enum SwitchReconcileError {
     Unavailable,
     Degraded(Vec<String>),
     ApplyFailed,
+    /// The save failed, and this protected file is over the size History
+    /// takes in.
+    TooLarge {
+        path: String,
+        bytes: u64,
+    },
 }
 
 /// How often the driver polls the dirty flag. Cheap when converged (one
@@ -3232,6 +3240,7 @@ pub(crate) async fn reconcile_full_for_switch(
         }
         Ok(run) => {
             let has_ops = matches!(&run, ReconcileRun::Completed(plan) if !plan.ops.is_empty());
+            let failure = oversized_secret(&run).unwrap_or(SwitchReconcileError::ApplyFailed);
             let context = ApplyRunContext {
                 root,
                 actor,
@@ -3265,7 +3274,7 @@ pub(crate) async fn reconcile_full_for_switch(
                 Err(_) => true,
             };
             if !applied || deferred {
-                Err(SwitchReconcileError::ApplyFailed)
+                Err(failure)
             } else {
                 Ok(manifest_changed)
             }
@@ -3273,6 +3282,27 @@ pub(crate) async fn reconcile_full_for_switch(
     };
     files.close().await;
     result
+}
+
+/// The first protected file in `run` that History cannot take in. Saving its
+/// text always fails, so a failed save names it.
+fn oversized_secret(run: &ReconcileRun) -> Option<SwitchReconcileError> {
+    let ReconcileRun::Completed(plan) = run else {
+        return None;
+    };
+    plan.ops.iter().find_map(|op| match op {
+        CaptureOp::Ingest { path, size, .. }
+            if *size > MAX_SECRET_FILE_BYTES as u64
+                && dohc_engine_files::policy::classify_engine_file_path(path)
+                    == dohc_engine_files::policy::PathClassification::Secret =>
+        {
+            Some(SwitchReconcileError::TooLarge {
+                path: path.clone(),
+                bytes: *size,
+            })
+        }
+        _ => None,
+    })
 }
 
 /// Record an edit capture missed in the version about to be left. The scan
