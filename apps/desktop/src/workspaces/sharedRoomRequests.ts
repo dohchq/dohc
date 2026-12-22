@@ -146,10 +146,18 @@ export function withoutSharedRoomRequests<S extends Partial<Reads>>(
   rooms: AgentRooms,
 ): S {
   // The rows whose message, sent at `at`, may ask the agent. Sharing is read
-  // once every row is placed.
-  const asking = async <T>(rows: T[], place: (row: T) => { threadId: string; at: number }) => {
+  // once every row is placed. Each row left out goes to `out`.
+  const asking = async <T>(
+    rows: T[],
+    place: (row: T) => { threadId: string; at: number },
+    out?: (row: T) => void,
+  ) => {
     const found = await Promise.all(rows.map((row) => rooms.roomOf(place(row).threadId)));
-    return rows.filter((row, index) => rooms.open(found[index], place(row).at));
+    return rows.filter((row, index) => {
+      const open = rooms.open(found[index], place(row).at);
+      if (!open) out?.(row);
+      return open;
+    });
   };
   const request = (row: { threadId: string; createdAtMs: number }) => ({
     threadId: row.threadId,
@@ -174,8 +182,7 @@ export function withoutSharedRoomRequests<S extends Partial<Reads>>(
       const leftOut: string[] = [];
       for (let after = input.after; ;) {
         const page = await full.listAgentRequestsPage({ ...input, ...(after && { after }) });
-        const requests = await asking(page.requests, request);
-        for (const row of page.requests) if (!requests.includes(row)) leftOut.push(row.messageId);
+        const requests = await asking(page.requests, request, (row) => leftOut.push(row.messageId));
         const last = page.requests.at(-1);
         if (requests.length || !page.more || !last) {
           const answer = { ...page, requests };

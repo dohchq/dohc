@@ -911,12 +911,8 @@ export interface CliServerOptions {
   // Without it, every Room reads as shared.
   roomHome?(workspaceId: string): RoomWorkspace | null;
   // Asks for a home's Rooms to be checked again when dohc can't tell whether
-  // one is shared, as after a pull. A home runs one check at a time, each
-  // with one listing. While an agent still waits, the next starts 2, 5, then
-  // 15 s after the last, and then a minute after; a listing that lets the
-  // Rooms be checked starts over. After a listing with nothing usable, only
-  // the paced listing a minute later checks them. Checks stop once no agent
-  // waits.
+  // one is shared, as after a pull. See `checkRoom` in shareRoster.ts for
+  // how checks are paced.
   relistRoom?(workspaceId: string): void;
   // An agent waits on a home's Rooms until it calls the function this returns.
   waitRoom?(workspaceId: string): () => void;

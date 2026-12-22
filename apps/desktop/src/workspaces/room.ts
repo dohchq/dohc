@@ -157,8 +157,9 @@ export function agentRoomStanding(
   room: Room,
 ): "open" | "shared" | "unchecked" {
   const pulled = !!workspace?.roster?.pulled && !!(workspace.remote || workspace.pausedRemote);
-  if (roomSharing(workspace, room) === "private" && !pulled) return "open";
-  if (!workspace || roomSharing(workspace, room) !== "shared") return "unchecked";
+  const sharing = roomSharing(workspace, room);
+  if (sharing === "private" && !pulled) return "open";
+  if (!workspace || sharing !== "shared") return "unchecked";
   if (workspace.shareView !== undefined) return "shared";
   if (joinedSharedChannelForWireId(workspace.sharedChannels, room.wireId)) return "shared";
   return workspace.roster?.pulled ? "unchecked" : "shared";

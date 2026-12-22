@@ -132,7 +132,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
   const roomWaits = new Map<string, () => void>();
   const waitOnRooms = (workspaceId: string, waits: boolean) => {
     const waiting = roomWaits.get(workspaceId);
-    if (waits && !waiting && !stopped) {
+    if (waits && !waiting) {
       const done = dependencies.waitRoom?.(workspaceId);
       if (done) roomWaits.set(workspaceId, done);
     } else if (!waits && waiting) {
@@ -293,7 +293,10 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       const [stuckIn, agentId] = key.split("\n");
       if (stuckIn === workspaceId && agentId && !serving.has(agentId)) say(agentId, null);
     }
-    if (!workspace) return true;
+    if (!workspace) {
+      waitOnRooms(workspaceId, false);
+      return true;
+    }
     let reached = true;
     const rooms = dependencies.rooms?.(workspaceId);
     const asked = rooms?.asked() ?? 0;

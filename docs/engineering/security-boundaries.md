@@ -736,13 +736,12 @@ dohc reads sharing from what this computer last listed. After it pulls changes, 
 tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
 runs one check at a time, each with one listing, and only a listing no pull overlapped wakes them.
 While a pull keeps overlapping, the next check starts 2, 5 and then 15 seconds after the last, and
-then once a minute. A listing that wakes them starts the gaps over. After a listing that answers
-with nothing usable, only the paced listing a minute later checks again. Checks stop once no agent
-waits. With a pull every 1.5 seconds, a waiting request arrived within 3.6 seconds with 300 ms
-listings and within 8.8 seconds with 1 s listings. An agent's write lists first, at most once every
-15 seconds while listings get no usable answer. A message forwarded to an agent's thread, or a
-delete, checks the Room again just before it goes. After a share ends, what was asked while it
-lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
+then once a minute. A usable answer starts the gaps over. With no usable answer, only the paced
+listing a minute later checks again. Checks stop once no agent waits. The checks of every home on
+one relay account share one allowance: 10 at once, then one every 4 seconds. An agent's write lists
+first, at most once every 15 seconds with no usable answer. A message forwarded to an agent's
+thread, or a delete, checks the Room again just before it goes. After a share ends, what was asked
+while it lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
 
 Your own CLI commands work in the Room as before, except while an automation's run works in that
 home. dohc can't then tell your commands from the run's, so they get an agent's view and stay out

@@ -10,6 +10,7 @@ import type {
 import type { ListedGrant } from "@dohc/automation-executor/roster-listing";
 import {
   createChatWrites,
+  deriveChatActorKey,
   type ChatWriter,
   type PersonWriter,
   type ChatWriteStore,
@@ -1406,20 +1407,26 @@ describe("chat writes", () => {
       const rosters = realRoster(test, list);
       await rosters.requestRefresh("workspace");
       rosters.pullStarting("workspace")();
+      const reply = () =>
+        test.writes.sendMessage(test.place, {
+          writer: AGENT,
+          threadId: "thread",
+          body: "Done",
+          resolveAttachments: test.attachments,
+        });
       for (let write = 0; write < 150; write++) {
-        await expect(
-          test.writes.sendMessage(test.place, {
-            writer: AGENT,
-            threadId: "thread",
-            body: "Done",
-            resolveAttachments: test.attachments,
-          }),
-        ).rejects.toThrow("dohc couldn't check");
+        await expect(reply()).rejects.toThrow("dohc couldn't check");
         await vi.advanceTimersByTimeAsync(100);
       }
-      expect(list.mock.calls.length).toBeGreaterThanOrEqual(1);
-      expect(list.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(list).toHaveBeenCalledOnce();
       expectNothingWritten(test);
+      // The server answers again, and the first write 15 s on lists and posts.
+      list.mockImplementation(async () => ({
+        kind: "answered",
+        listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+      }));
+      await expect(reply()).resolves.toBeDefined();
+      expect(list).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
@@ -1555,6 +1562,27 @@ describe("chat writes", () => {
 });
 
 describe("ActorKey local admission", () => {
+  it("counts as an agent's own a message it wrote before this computer signed in, or under this account, and no other", async () => {
+    const test = fixture();
+    const key = (credentials: CloudCredentials | null) =>
+      deriveChatActorKey({
+        credentials,
+        installationId: "local-id",
+        workspaceId: "workspace",
+        writer: { via: "cli", actor: "agent", agentId: "terminal" },
+        displayName: "",
+      });
+    const wrote = (authorActorKey: string | null) =>
+      test.writes.agentWrote(
+        "workspace",
+        { authorAgentId: "terminal", authorActorKey: authorActorKey ?? undefined },
+        "terminal",
+      );
+    expect(await wrote(key(null))).toBe(true);
+    expect(await wrote(key(signedIn("user-1")))).toBe(true);
+    expect(await wrote(key(signedIn("user-2")))).toBe(false);
+  });
+
   it("keeps signed-out rows separate after sign-in and account replacement", async () => {
     const test = fixture();
     test.setCredentials(null);

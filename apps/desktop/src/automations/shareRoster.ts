@@ -22,12 +22,17 @@ export const SHARE_ROSTER_FRESH_MS = 60_000;
 const SHARE_ROSTER_FRESH_FOR_MS = SHARE_ROSTER_REFRESH_MS + SHARE_ROSTER_FRESH_MS;
 // How long a share's check waits for a running pull before it lists.
 const SHARE_PULL_WAIT_MS = 10_000;
-// While listings get no answer, a Room check lists again at most this often.
+// While listings get no usable answer, a Room's write lists again at most this often.
 const ROOM_UNANSWERED_RELIST_MS = 15_000;
 // While agents wait on a home's Rooms, each check starts at least the next of
 // these after the one before, and then a minute after. A listing that lets
 // the Rooms be checked starts them over.
 export const ROOM_CHECK_GAPS_MS = [2_000, 5_000, 15_000, 60_000] as const;
+// The Room checks of every home on one relay account share an allowance: this
+// many at once, then one each ROOM_CHECK_REFILL_MS. The relay limits each
+// owner's listings of their webhooks to 30 at once, then one a second.
+const ROOM_CHECK_BURST = 10;
+const ROOM_CHECK_REFILL_MS = 4_000;
 const NOT_OPEN: ReachRoster = {
   kind: "unknown",
   problem: { kind: "unchecked", next: "Open this workspace, then try again." },
@@ -117,10 +122,12 @@ interface RosterState {
   again: boolean;
   // The listing a paced request scheduled. `settle` resolves its waiters with
   // whichever listing replaces it, or with unavailable when the roster closes.
+  // `room` is true while only agents waiting on a Room want it.
   retry: {
     timer: ReturnType<typeof setTimeout>;
     listed: Promise<"requested" | "unavailable">;
     settle: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
+    room: boolean;
   } | null;
   changeGeneration: number;
   checkedAtMs: number | null;
@@ -131,19 +138,27 @@ interface RosterState {
   parsed: RosterListing | null;
   // The Room check under way or due, when the last one started, when the
   // next may start and how many ran since a usable listing. Whether an agent
-  // asked since the last wake, and since the last check started, and how many
-  // wait. Whether checks wait for the paced listing because the last one gave
-  // no usable answer, and whether that listing answered with nothing usable.
+  // asked since the last wake, and how many wait. Whether checks wait for the
+  // paced listing because the last one gave no usable answer, and whether
+  // that listing answered with nothing usable.
   roomCheck: Promise<unknown> | null;
   roomNext: ReturnType<typeof setTimeout> | null;
   roomCheckedAtMs: number | null;
   roomNextAtMs: number;
   roomChecks: number;
   roomWaits: boolean;
-  roomAsked: boolean;
   roomWaiters: number;
   roomPaced: boolean;
   answeredUnusable: boolean;
+}
+
+// One relay account's Room checks: what is left of its allowance, when that
+// was counted, and the checks waiting their turn.
+interface RoomAllowance {
+  left: number;
+  atMs: number;
+  turns: Array<{ state: RosterState; take: () => void }>;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 /**
@@ -193,6 +208,7 @@ export function createShareRosters(dependencies: {
   const context = dependencies.context ?? (() => null);
   const nowMs = dependencies.nowMs ?? (() => performance.now());
   const states = new Map<string, RosterState>();
+  const allowances = new Map<string, RoomAllowance>();
 
   function stateFor(workspaceId: string): RosterState {
     let state = states.get(workspaceId);
@@ -222,7 +238,6 @@ export function createShareRosters(dependencies: {
         roomNextAtMs: -Infinity,
         roomChecks: 0,
         roomWaits: false,
-        roomAsked: false,
         roomWaiters: 0,
         roomPaced: false,
         answeredUnusable: false,
@@ -344,21 +359,26 @@ export function createShareRosters(dependencies: {
     return "requested";
   }
 
-  // Whether an agent still waits on a Room check: one holds a wait, or one
-  // asked since the last check started.
+  // Whether an agent waits on a home's Rooms.
   function roomWanted(state: RosterState): boolean {
-    return state.roomWaiters > 0 || state.roomAsked;
+    return state.roomWaiters > 0;
   }
 
+  // Clears the next Room check due, and a paced listing only agents waiting
+  // on a Room wanted.
   function stopRoomChecks(state: RosterState): void {
     if (state.roomNext) clearTimeout(state.roomNext);
     state.roomNext = null;
+    if (!state.retry?.room) return;
+    clearTimeout(state.retry.timer);
+    state.retry.settle("unavailable");
+    state.retry = null;
   }
 
   // After a listing: a roster fresh with no pull since its listing wakes the
-  // agents that asked. While one still waits, a roster a pull followed is
-  // checked again after the gap, and one with no usable answer is left to
-  // the paced listing.
+  // agents that asked, and clears the checks due. While one still waits, a
+  // roster a pull followed is checked again after the gap, and one with no
+  // usable answer is left to the paced listing.
   function roomListed(workspaceId: string, state: RosterState): void {
     if (state.retired) return;
     const { freshness, pulled } = observation(workspaceId);
@@ -366,6 +386,7 @@ export function createShareRosters(dependencies: {
     if (!state.roomPaced && !pulled) {
       state.roomChecks = 0;
       state.roomNextAtMs = (state.roomCheckedAtMs ?? -Infinity) + ROOM_CHECK_GAPS_MS[0];
+      stopRoomChecks(state);
       if (!state.roomWaits) return;
       state.roomWaits = false;
       dependencies.onRoomListed?.(workspaceId);
@@ -376,17 +397,23 @@ export function createShareRosters(dependencies: {
       state.roomWaits = false;
       return stopRoomChecks(state);
     }
-    if (!state.roomPaced) return startRoomCheck(workspaceId, state);
-    stopRoomChecks(state);
-    scheduleRetry(workspaceId, state);
+    startRoomCheck(workspaceId, state);
   }
 
-  // Starts a Room check while an agent waits, or the next one once its gap
-  // has passed. Once none waits, the next one due is cleared.
-  function startRoomCheck(workspaceId: string, state: RosterState): void {
-    if (state.roomCheck || state.roomNext || state.retired) return;
+  // Starts a Room check for an agent that asks, or while one waits, once its
+  // gap has passed. While the last listing gave no usable answer, the paced
+  // listing checks instead, and only while an agent waits. Starts nothing
+  // while a check runs, and clears what is due once none waits.
+  function startRoomCheck(workspaceId: string, state: RosterState, asked = false): void {
+    if (state.roomCheck || state.retired) return;
+    if (!roomWanted(state) && !asked) return stopRoomChecks(state);
+    if (state.roomPaced) {
+      if (roomWanted(state)) scheduleRetry(workspaceId, state, true);
+      return;
+    }
     const wait = state.roomNextAtMs - nowMs();
     if (wait > 0) {
+      if (state.roomNext || !roomWanted(state)) return;
       state.roomNext = setTimeout(() => {
         state.roomNext = null;
         startRoomCheck(workspaceId, state);
@@ -394,7 +421,8 @@ export function createShareRosters(dependencies: {
       state.roomNext.unref?.();
       return;
     }
-    state.roomAsked = false;
+    if (state.roomNext) clearTimeout(state.roomNext);
+    state.roomNext = null;
     state.roomCheckedAtMs = nowMs();
     state.roomNextAtMs =
       state.roomCheckedAtMs +
@@ -404,20 +432,72 @@ export function createShareRosters(dependencies: {
       .catch((error: unknown) => dependencies.logError(workspaceId, error))
       .finally(() => {
         state.roomCheck = null;
-        // Asked again as it ended, or a pull overlapped its listing.
+        // An agent waits on, or a pull overlapped its listing.
         roomListed(workspaceId, state);
       });
   }
 
-  // One Room check: after a listing under way and any running pull, one
-  // listing unless the roster is fresh with no pull since. Each wait lasts at
-  // most the relay's timeout.
+  // One Room check: one listing, after any running pull, unless the roster is
+  // fresh with no pull since. A check that meets a listing under way takes
+  // its outcome instead. The listing waits its turn in its relay account's
+  // allowance; any other wait lasts at most the relay's timeout.
   async function checkRoomOnce(workspaceId: string, state: RosterState): Promise<void> {
-    if (state.running) await bounded(state.running);
-    await bounded(pullsSettled(state));
-    const { freshness, pulled } = observation(workspaceId);
-    if (state.retired || (freshness === "fresh" && !pulled)) return;
-    await bounded(state.running ?? refresh(workspaceId));
+    if (!state.running) await bounded(pullsSettled(state));
+    if (state.running) return await bounded(state.running);
+    const due = () => {
+      const { freshness, pulled } = observation(workspaceId);
+      return !state.retired && (freshness !== "fresh" || pulled === true);
+    };
+    if (!due()) return;
+    await roomTurn(workspaceId, state);
+    if (state.running) return await bounded(state.running);
+    if (due()) await bounded(refresh(workspaceId));
+  }
+
+  // The relay account a home's listings count against: its server and owner.
+  function accountOf(workspaceId: string): string | null {
+    const entry = dependencies.findWorkspace(workspaceId);
+    const remote = entry?.remote ?? entry?.pausedRemote;
+    return remote ? `${remote.serverUrl}\n${remote.ownerUserId}` : null;
+  }
+
+  // Resolves when a Room check may list, taking the homes on its relay
+  // account in turn, or when its home closes first.
+  function roomTurn(workspaceId: string, state: RosterState): Promise<void> {
+    const account = accountOf(workspaceId);
+    if (account === null) return Promise.resolve();
+    let allowance = allowances.get(account);
+    if (!allowance) {
+      allowance = { left: ROOM_CHECK_BURST, atMs: nowMs(), turns: [], timer: null };
+      allowances.set(account, allowance);
+    }
+    const waiting = allowance;
+    return new Promise((take) => {
+      waiting.turns.push({ state, take });
+      serveTurns(waiting);
+    });
+  }
+
+  function serveTurns(allowance: RoomAllowance): void {
+    const now = nowMs();
+    allowance.left = Math.min(
+      ROOM_CHECK_BURST,
+      allowance.left + (now - allowance.atMs) / ROOM_CHECK_REFILL_MS,
+    );
+    allowance.atMs = now;
+    while (allowance.left >= 1 && allowance.turns.length > 0) {
+      allowance.left -= 1;
+      allowance.turns.shift()!.take();
+    }
+    if (allowance.turns.length === 0 || allowance.timer) return;
+    allowance.timer = setTimeout(
+      () => {
+        allowance.timer = null;
+        serveTurns(allowance);
+      },
+      Math.ceil((1 - allowance.left) * ROOM_CHECK_REFILL_MS),
+    );
+    allowance.timer.unref?.();
   }
 
   // Pace Access requests independently of immediate share-change and pull
@@ -433,12 +513,17 @@ export function createShareRosters(dependencies: {
     return wait ? joined(retry.listed) : Promise.resolve("paced");
   }
 
-  // Lists again a minute after the last listing started, unless one is due sooner.
+  // Lists again a minute after the last listing started, unless one is due
+  // sooner. `room` is true when it is only for agents waiting on a Room.
   function scheduleRetry(
     workspaceId: string,
     state: RosterState,
+    room = false,
   ): NonNullable<RosterState["retry"]> {
-    if (state.retry) return state.retry;
+    if (state.retry) {
+      state.retry.room &&= room;
+      return state.retry;
+    }
     let settle!: (status: Promise<"requested" | "unavailable"> | "unavailable") => void;
     const listed = new Promise<"requested" | "unavailable">((resolve) => {
       settle = resolve;
@@ -448,7 +533,7 @@ export function createShareRosters(dependencies: {
       Math.max(0, SHARE_ROSTER_FRESH_MS - (nowMs() - state.lastAttemptMs!)),
     );
     timer.unref?.();
-    state.retry = { timer, listed, settle };
+    state.retry = { timer, listed, settle, room };
     return state.retry;
   }
 
@@ -478,8 +563,13 @@ export function createShareRosters(dependencies: {
     return running;
   }
 
+  // Whether a Room's write or a pull that brought changes may list now: at
+  // most every 15 s while listings get no usable answer.
   function relistable(state: RosterState): boolean {
-    return state.noAnswer === null || nowMs() - state.lastAttemptMs! >= ROOM_UNANSWERED_RELIST_MS;
+    return (
+      (state.noAnswer === null && !state.answeredUnusable) ||
+      nowMs() - state.lastAttemptMs! >= ROOM_UNANSWERED_RELIST_MS
+    );
   }
 
   function due(state: RosterState): boolean {
@@ -526,11 +616,8 @@ export function createShareRosters(dependencies: {
     const state = stateFor(workspaceId);
     const fresh = () =>
       observation(workspaceId).freshness === "fresh" && !pulledSinceListing(workspaceId, state);
-    const paced = () =>
-      (state.noAnswer !== null || state.answeredUnusable) &&
-      nowMs() - state.lastAttemptMs! < ROOM_UNANSWERED_RELIST_MS;
     if (state.running) await bounded(state.running, signal);
-    else if (!fresh() && !paced()) await bounded(refresh(workspaceId), signal);
+    else if (!fresh() && relistable(state)) await bounded(refresh(workspaceId), signal);
     // A pull that overlapped that listing may have brought what it didn't see.
     if (
       !fresh() &&
@@ -689,8 +776,12 @@ export function createShareRosters(dependencies: {
       }
       state.timer = null;
       state.retry = null;
-      if (state.roomNext) clearTimeout(state.roomNext);
-      state.roomNext = null;
+      stopRoomChecks(state);
+      for (const allowance of allowances.values())
+        allowance.turns = allowance.turns.filter((turn) => {
+          if (turn.state === state) turn.take();
+          return turn.state !== state;
+        });
       state.changeGeneration += 1;
       state.invalidated = true;
       state.again = false;
@@ -773,23 +864,28 @@ export function createShareRosters(dependencies: {
     /**
      * Checks a home's Rooms again for an agent that one keeps out until then.
      * One check runs at a time per home, with one listing, each the next of
-     * ROOM_CHECK_GAPS_MS after the last. Checks go on only while an agent
-     * waits: one holds `waitRoom`, or asked since the last check started.
-     * After a listing with no usable answer, the paced listing checks instead.
-     * A usable listing calls `onRoomListed`.
+     * ROOM_CHECK_GAPS_MS after the last; a usable listing starts them over.
+     * The checks of the homes on one relay account share an allowance of 10
+     * at once, then one every 4 s. An agent that only asks gets a check once
+     * its gap has passed; checks go on only while one holds `waitRoom`. After
+     * a listing with no usable answer, only the paced listing checks, a
+     * minute after it. A usable listing calls `onRoomListed`.
      */
     checkRoom(workspaceId: string): void {
       const state = stateFor(workspaceId);
       state.roomWaits = true;
-      state.roomAsked = true;
-      if (state.roomPaced) void pacedRefresh(workspaceId);
-      else startRoomCheck(workspaceId, state);
+      startRoomCheck(workspaceId, state, true);
     },
 
-    /** An agent waits on a home's Rooms until it calls the function this returns. */
+    /**
+     * An agent waits on a home's Rooms, which are checked as `checkRoom`
+     * says, until it calls the function this returns.
+     */
     waitRoom(workspaceId: string): () => void {
       const state = stateFor(workspaceId);
       state.roomWaiters += 1;
+      state.roomWaits = true;
+      startRoomCheck(workspaceId, state);
       let waiting = true;
       return () => {
         if (!waiting) return;

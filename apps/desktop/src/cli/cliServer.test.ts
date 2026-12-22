@@ -1475,6 +1475,106 @@ describe("CLI socket server", () => {
       expect(getThread).toHaveBeenCalledTimes(2);
     });
 
+    it("forwards a Room's request a check after a pass that outlasts the check it asked for", async () => {
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      let overlapped = 0;
+      const sent: string[] = [];
+      let forwarding: ReturnType<typeof createForwarding> | undefined;
+      const rosters = createShareRosters({
+        findWorkspace: () =>
+          ({
+            workspaceId: WORKSPACE_ID,
+            rootPath: workspaceRoot,
+            kind: "personal",
+            mode: "local-first",
+            ...chatRow,
+          }) as RegistryEntry,
+        saveRoster: (_id, saved, pulledAfter, listedAtMs) => {
+          chatRow.shareRoster = {
+            ...saved,
+            version: 1,
+            listedAtMs,
+            ...(pulledAfter ? { pulledAfter: true } : {}),
+          };
+        },
+        markRosterPulled: () => {
+          if (chatRow.shareRoster)
+            chatRow.shareRoster = { ...chatRow.shareRoster, pulledAfter: true };
+        },
+        listRoster: async () => {
+          await sleep(300);
+          if (overlapped > 0) {
+            overlapped--;
+            rosters.pullStarting(WORKSPACE_ID)();
+          }
+          return {
+            kind: "answered",
+            listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
+          } as RosterAnswer;
+        },
+        localUserId: async () => null,
+        localPersonId: async () => null,
+        syncHistory: async () => "never-synced",
+        logError: () => {},
+        // As main wires it: the wake signals a chat write, which wakes forwarding.
+        onRoomListed: (workspaceId) => void forwarding?.wake(workspaceId),
+      });
+      serverOptions.roomHome = (workspaceId) =>
+        workspaceId === WORKSPACE_ID
+          ? { ...chatRow, roster: rosters.observation(workspaceId) }
+          : null;
+      await rosters.forRoom(WORKSPACE_ID);
+      await ownerAsks();
+      forwarding = createForwarding({
+        cli: { program: "dohc", notes: [] },
+        workspace: async () => ({
+          name: "Home",
+          agents: [
+            {
+              id: "terminal",
+              threadId: "t3-thread",
+              whileBusy: "line",
+              note: null,
+              reader: {
+                kind: "connected",
+                agentId: "terminal",
+                handle: "terminal",
+                ...workspaceRequesters(chatRow),
+              },
+            },
+          ],
+        }),
+        chats: context.store,
+        rooms: (workspaceId) =>
+          agentRooms(
+            context.store,
+            workspaceId,
+            () => serverOptions.roomHome?.(workspaceId) ?? null,
+            { relist: () => rosters.checkRoom(workspaceId) },
+          ),
+        waitRoom: (workspaceId) => rosters.waitRoom(workspaceId),
+        tool: {
+          // General's forward outlasts the Room's check.
+          forward: async (input) => {
+            await sleep(900);
+            sent.push(input.message.includes("in General") ? "general" : "room");
+          },
+        },
+        onProblem: () => {},
+      });
+      // A pull starts, and another overlaps the listing the pass asks for. Pulls then stop.
+      rosters.pullStarting(WORKSPACE_ID)();
+      overlapped = 1;
+      const started = Date.now();
+      await forwarding.wake(WORKSPACE_ID);
+      expect(sent).toEqual(["general"]);
+      await vi.waitFor(() => expect(sent).toEqual(["general", "room"]), { timeout: 6_000 });
+      // The check after the first's 2 s gap, then the Room's forward.
+      expect(Date.now() - started).toBeLessThan(2_000 + 300 + 900 + 1_000);
+      forwarding.stop();
+      rosters.close(WORKSPACE_ID);
+    }, 15_000);
+
     it("forwards nothing from a shared Room to its thread, nor lists its mentions there", async () => {
       await homeListing({ grants: [share()] });
       const { thread, general } = await ownerAsks();
@@ -1969,6 +2069,34 @@ describe("CLI socket server", () => {
         expect(released).toBe(1);
       });
 
+      it("takes no wait on the home's Rooms for a walk that ends after its watch did", async () => {
+        const home = await homeListing({});
+        await ownerAsks();
+        const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
+        let waits = 0;
+        serverOptions.waitRoom = () => {
+          waits++;
+          return () => void waits--;
+        };
+        home.pulledFrom({});
+        const walked = deferred<void>();
+        const page = context.store.listAgentRequestsPage.bind(context.store);
+        vi.spyOn(context.store, "listAgentRequestsPage").mockImplementation(async (input) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const found = await page(input);
+          setTimeout(() => walked.resolve(), 50);
+          return found;
+        });
+        const watching = await invoke("watch", {
+          ...terminal(),
+          timeoutMs: 100,
+          cursor: first.cursor,
+        });
+        expect(watching.messages).toEqual([]);
+        await walked.promise;
+        expect(waits).toBe(0);
+      });
+
       it("hands a waiting watch a Room's request a listing after a pull, not a paced minute later", async () => {
         const { asked, delivered } = await watchAfterPull(await homeListing({}));
         expect(delivered).toEqual([cliMessageId(asked.id)]);
@@ -1981,6 +2109,42 @@ describe("CLI socket server", () => {
         expect(delivered).toEqual([cliMessageId(asked.id)]);
         expect(listings).toBe(4);
       });
+
+      it("hands a waiting watch a Room's request a check after a walk whose second page outlasts the check it asked for", async () => {
+        const home = await homeListing({});
+        const { thread, message } = await ownerAsks();
+        const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
+        serverOptions.relistRoom = (workspaceId) => home.rosters.checkRoom(workspaceId);
+        serverOptions.waitRoom = (workspaceId) => home.rosters.waitRoom(workspaceId);
+        home.pulledFrom({});
+        home.overlapListings(1);
+        const asked = await ask(thread.id, "@terminal and the cups");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const listed = listings;
+        // The first walk meets one Room request, and its second page comes
+        // once the check it asked for has listed.
+        const page = context.store.listAgentRequestsPage.bind(context.store);
+        let pages = 0;
+        vi.spyOn(context.store, "listAgentRequestsPage").mockImplementation(async (input) => {
+          pages++;
+          if (pages === 1) {
+            const found = await page(input);
+            const requests = found.requests.filter((row) => row.messageId !== message.id);
+            return { ...found, requests, more: true };
+          }
+          if (pages > 2) return await page(input);
+          await vi.waitFor(() => expect(listings).toBe(listed + 1));
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return { requests: [], more: false };
+        });
+        const watching = await invoke("watch", {
+          ...terminal(),
+          timeoutMs: 8_000,
+          cursor: first.cursor,
+        });
+        expect(ids(watching.messages)).toEqual([cliMessageId(asked.id)]);
+        expect(listings).toBe(listed + 2);
+      }, 15_000);
 
       it("asks for no listing that can't let it into a Room", async () => {
         // A share ended at a time the fresh listing doesn't give.

@@ -17,7 +17,8 @@ export interface SocketWriter {
   // actor it claimed. So is every request while a run an automation started
   // holds the slot, as disk edits during the run are: an agent that names
   // itself a person would otherwise write at depth 0 and start the chain
-  // over. Any other request is the actor it claimed.
+  // over. So is a request carrying a run's secret, even for a run no longer
+  // live. Any other request is the actor it claimed.
   readonly actor: CliActor;
   // The agent the request's edits are recorded as, whatever actor it
   // claimed: a person types in the window, never through this socket.
