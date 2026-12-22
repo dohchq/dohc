@@ -5,6 +5,7 @@ import {
   isShareAccessValue,
   isShareablePathList,
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
 } from "@dohc/security-contract/share-selector";
 import {
   ShareUnavailableError,
@@ -26,6 +27,10 @@ export interface ShareViewSelector {
   // with no paths and no version. The relay states it as
   // `{kind: "workspace"}`.
   wholeWorkspace?: true;
+  // The Document Collections a canvas share includes, one that ended too, so
+  // the pin never changes while the relay decides which are still shared.
+  // `paths` keeps naming the canvas alone.
+  collectionFolders?: string[];
 }
 
 export type WorkspaceRole = "admin" | "member";
@@ -105,6 +110,7 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
     kind?: unknown;
     paths?: unknown;
     versionId?: unknown;
+    collections?: unknown;
   };
   if (record.kind === "chat") return null;
   if (record.kind === "workspace") {
@@ -166,11 +172,25 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
   if (!isShareAccessValue(access)) {
     throw new ShareSelectorInvalidError(shareId);
   }
+  if (record.collections !== undefined && !isSharedCollectionFolders(record.collections)) {
+    throw new ShareSelectorInvalidError(shareId);
+  }
   return {
     paths: record.paths as string[],
     versionId,
     access,
+    ...(record.collections === undefined ? {} : { collectionFolders: record.collections }),
   };
+}
+
+/** Whether `value` is a list of folders the relay could have stated as a canvas share's Document Collections. */
+export function isSharedCollectionFolders(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_CANVAS_SHARE_LISTS &&
+    isShareablePathList(value)
+  );
 }
 
 function readWorkspaceRole(selector: unknown): WorkspaceRole | null {

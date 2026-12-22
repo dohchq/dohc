@@ -6,7 +6,11 @@ import {
   parseListedReach,
   type ListedReach,
 } from "@dohc/security-contract/listed-reach";
-import { shareAccessRank, type ShareAccess } from "@dohc/security-contract/share-selector";
+import {
+  shareAccessRank,
+  sharedCollectionLevel,
+  type ShareAccess,
+} from "@dohc/security-contract/share-selector";
 import { isRecord } from "@dohc/workspace-core/records";
 import { shareViewIdentityIsIntact } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
@@ -156,12 +160,17 @@ export function grantLevels(
   // member level it may have narrowed.
   if (reach === null) return { ...NO_LEVELS, member };
   if (reach === undefined) {
+    // An included list's records take the share's level, its definition View,
+    // and everything else in its folder none.
+    const lists = selector.collectionFolders ?? [];
+    const beside = (path: string) => lists.some((folder) => path.startsWith(`${folder}/`));
     return {
       member,
       postsInSomeGroup: takesPosts(selector.access),
       highest: member,
-      at: () => member,
-      in: () => member,
+      at: (path) =>
+        beside(path) && member !== null ? sharedCollectionLevel(lists, path, member) : member,
+      in: (folder) => (beside(folder) && !lists.includes(folder) ? null : member),
       group: () => selector.access,
     };
   }

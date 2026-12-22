@@ -27,12 +27,16 @@ export const prepareSharePath = (path: string) => PreparedSharePath.prepare(path
  * the engine applies the same reach; the relay never reads it from a client.
  * It names no paths and no version, or it selects nothing.
  *
+ * `collectionFolders` are the Document Collections a canvas share includes, as
+ * the recipient's copy keeps them. They select what `sharedCollectionOf` does.
+ *
  * No scope selects a folder marker. Only the relay writes one.
  */
 export interface ShareFileScope {
   paths: readonly string[];
   versionId: string | null;
   wholeWorkspace?: boolean;
+  collectionFolders?: readonly string[];
   levelAt?: (path: string) => ShareAccess | null;
 }
 
@@ -55,9 +59,12 @@ export function visibleSharePath(
       ? selector.versionId !== null
       : selector.paths.some(
           (granted) => normalized === granted || normalized.startsWith(`${granted}/`),
-        );
+        ) || sharedCollectionOf(selector.collectionFolders ?? [], normalized) !== null;
   return selected ? normalized : null;
 }
+
+/** The most lists, of both kinds, one canvas share includes. */
+export const MAX_CANVAS_SHARE_LISTS = 64;
 
 /** The file that makes a folder a Document Collection. */
 export const SHARED_COLLECTION_DEFINITION = "collection.yaml";
@@ -92,10 +99,7 @@ export function sharedCollectionLevel(
 }
 
 /** Whether a chat link's path names a file the scope covers, spelled exactly as the scope reads it. No scope covers nothing. */
-export function shareCoversLinkPath(
-  selector: { paths: readonly string[]; versionId: string | null } | null,
-  path: string,
-): boolean {
+export function shareCoversLinkPath(selector: ShareFileScope | null, path: string): boolean {
   const prepared = selector ? prepareSharePath(path) : null;
   return (
     prepared !== null && prepared.path === path && visibleSharePath(selector!, prepared) !== null

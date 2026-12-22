@@ -1,6 +1,7 @@
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
+import { MAX_CANVAS_SHARE_LISTS } from "@dohc/security-contract/share-selector";
 import { jsonResponse } from "@dohc/service-http";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { RelayDatasetHost } from "./datasetHost";
@@ -69,7 +70,7 @@ export function canvasShareActivity(
   };
 }
 
-const MAX_LISTS = 64;
+const MAX_LISTS = MAX_CANVAS_SHARE_LISTS;
 const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists", "collections"];
 const RECIPIENT = ["recipientUserId", "recipientEmail"];
 class RecipientFenced extends Error {}

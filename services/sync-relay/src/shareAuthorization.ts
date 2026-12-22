@@ -285,14 +285,7 @@ function validateCurrentShareGrant(
     return { ok: false, reason: "gauntlet" };
   }
 
-  if (
-    selectorTargetsBlockedChannel(
-      storage,
-      share.workspaceId,
-      storedSelector,
-      use,
-    )
-  ) {
+  if (selectorTargetsBlockedChannel(storage, share.workspaceId, storedSelector, use)) {
     return { ok: false, reason: "gauntlet" };
   }
   if (workspaceRole !== undefined) {

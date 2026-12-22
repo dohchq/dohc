@@ -51,6 +51,7 @@ import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
 import {
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
@@ -371,6 +372,13 @@ export const WorkspaceSummary = z.object({
       // none of their comments. The shell shows no comments for it and names it
       // at View and Comment.
       savedVersion: z.literal(true).optional(),
+      // The folders of the Document Collections a canvas share includes. Their
+      // records take the share's level, and their definitions stay the owner's.
+      // Main and the relay enforce it either way.
+      collectionFolders: z
+        .array(z.string().min(1).max(4096))
+        .max(MAX_CANVAS_SHARE_LISTS)
+        .optional(),
       // A membership's role as the relay last named it. It shows admin actions
       // before the next check; the relay decides each one.
       role: z.enum(["admin", "member"]).optional(),
