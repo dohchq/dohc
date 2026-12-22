@@ -21,6 +21,7 @@ import {
 } from "./linkAuthority";
 import { linkRefusal } from "./linkRefusal";
 import type { LinkEgressRateLimiter } from "./linkSecurity";
+import { type BlobSource, matchesSource, projectLayouts, readSharedLayout } from "./sharedLayout";
 import { assertSha256, parseCursor, parseLimit, parseLinkLogHold } from "./requestInputs";
 import { authorizeLinkChatAction } from "./shareAuthorization";
 import { pathLevel, targetVersionId, type ShareSelector } from "./shareFilter";
@@ -52,6 +53,10 @@ export function createLinkReadRoutes(
     | "currentFileBlobByteLength"
     | "currentFileBlobContentKind"
     | "getBlob"
+    | "indexSharedLayouts"
+    | "sharedLayoutHash"
+    | "movedLayout"
+    | "sharedLayoutSources"
     | "automationSwitchableFolder"
     | "currentFileObjectId"
     | "indexReceivedWorkTargets"
@@ -162,6 +167,7 @@ export function createLinkReadRoutes(
     const capability = isAccountRequest(request)
       ? await linkAuthority.requireMember(request, capabilityRateLimiter, grantRateLimiter)
       : linkAuthority.require(request, capabilityRateLimiter, grantRateLimiter);
+    const owner = capability.credential.kind === "owner";
     const requireFresh = () => linkAuthority.fresh(capability);
     if (request.method !== "GET") throw relayError("method_not_allowed");
     // The owner's read names their workspace and holds no share.
@@ -219,6 +225,7 @@ export function createLinkReadRoutes(
         capability.credential.kind === "member"
           ? await levelChangedBy(share.workspaceId, capability.credential.userId)
           : {};
+      const layouts = projectLayouts(storage, share.workspaceId, owner);
       const observed: Parameters<SyncRelayStorage["indexReceivedWorkTargets"]>[0][number][] = [];
       const read = () => {
         const snapshot = storage.readCurrentFileState({
@@ -255,7 +262,12 @@ export function createLinkReadRoutes(
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
         const files = visible.map((file) => {
           const path = presentation.projectPath(file.path);
-          if (path === null) throw notFound();
+          const blobSha256 = layouts.project(
+            file.path,
+            file.blobSha256,
+            targetVersionId(fresh.effectiveSelector),
+          );
+          if (path === null || !blobSha256) throw notFound();
           return {
             path,
             objectId: identity.object(
@@ -267,7 +279,7 @@ export function createLinkReadRoutes(
                 path: file.path,
               }),
             ),
-            blobSha256: file.blobSha256,
+            blobSha256,
             contentKind: file.contentKind,
             ...(readsAsAccount(fresh.credential)
               ? { access: pathLevel(fresh.effectiveSelector, file.path) }
@@ -306,6 +318,7 @@ export function createLinkReadRoutes(
         });
       };
       const response = readsAsAccount(capability.credential) ? storage.readShareTx(read) : read();
+      layouts.save();
       // The owner holds no grant to file these under.
       if (capability.credential.kind !== "owner") storage.indexReceivedWorkTargets(observed);
       return response;
@@ -340,6 +353,8 @@ export function createLinkReadRoutes(
         ["link", capability.grantId],
         currentOnly,
         epochLogFloor,
+        undefined,
+        owner,
       );
       if (
         hold > 0 &&
@@ -377,6 +392,8 @@ export function createLinkReadRoutes(
                       ["link", capability.grantId],
                       currentOnly,
                       currentEpochLogFloor,
+                      undefined,
+                      owner,
                     );
                     if (checked.ops.length > 0 || checked.hasMore) return false;
                     scanSince = checked.nextCursor;
@@ -408,6 +425,8 @@ export function createLinkReadRoutes(
             ["link", capability.grantId],
             currentOnly,
             currentEpochLogFloor,
+            undefined,
+            owner,
           );
           scanSince = page.nextCursor;
           if (
@@ -443,6 +462,8 @@ export function createLinkReadRoutes(
           ["link", capability.grantId],
           currentOnly,
           currentEpochLogFloor,
+          undefined,
+          owner,
         );
         freshRead();
         return linkJsonResponse(
@@ -469,35 +490,59 @@ export function createLinkReadRoutes(
 
     assertSha256(route.sha256);
     // A current file first, then an earlier revision of a file still in the share.
-    const blobLookup = (selector: ShareSelector) => ({
+    const blobLookup = (selector: ShareSelector, sha256: string, source: BlobSource) => ({
       workspaceId: share.workspaceId,
       versionId: targetVersionId(selector),
       selectorPaths: selector.paths,
-      sha256: route.sha256,
+      sha256,
       epochLogFloor,
-      visible: (path: string) => visibleSharePath(selector, path) !== null,
-      // A share that leaves folders out pages past their files.
-      ...(selector.levelAt ? { pastHidden: true as const } : {}),
+      visible: (path: string) =>
+        matchesSource(
+          storage,
+          share.workspaceId,
+          targetVersionId(selector),
+          sha256,
+          path,
+          source,
+        ) && visibleSharePath(selector, path) !== null,
+      // Page past hidden folders and files of the other source kind.
+      pastHidden: true as const,
     });
-    const currentByteLength = storage.currentFileBlobByteLength(
-      blobLookup(capability.effectiveSelector),
-    );
-    const byteLength =
-      currentByteLength ??
-      (readsAsAccount(capability.credential) || capability.access === "edit"
-        ? linkRevisionByteLength(
-            share.workspaceId,
-            () => requireFresh().effectiveSelector,
-            route.sha256,
-            epochLogFloor,
-          )
-        : null);
-    if (
-      byteLength === null ||
-      !Number.isSafeInteger(byteLength) ||
-      byteLength < 0 ||
-      byteLength > MAX_BLOB_BYTES
-    ) {
+    const permitted = (sha: string, source: BlobSource) => {
+      const current = storage.currentFileBlobByteLength(
+        blobLookup(capability.effectiveSelector, sha, source),
+      );
+      if (current !== null) return { current: true, length: current };
+      if (!readsAsAccount(capability.credential) && capability.access !== "edit") return null;
+      const previous = linkRevisionByteLength(
+        share.workspaceId,
+        () => requireFresh().effectiveSelector,
+        sha,
+        epochLogFloor,
+        source,
+      );
+      return previous === null ? null : { current: false, length: previous };
+    };
+    const findBlob = () => {
+      const ordinary = permitted(route.sha256, owner ? "owner" : "ordinary");
+      if (ordinary) return { ...ordinary, source: null };
+      if (!owner)
+        for (const source of storage.sharedLayoutSources(
+          share.workspaceId,
+          route.sha256,
+          targetVersionId(capability.effectiveSelector),
+          readsAsAccount(capability.credential) || capability.access === "edit",
+        )) {
+          const layout = permitted(source.sha256, "layout");
+          if (layout)
+            return { current: layout.current, length: source.byteLength, source: source.sha256 };
+        }
+      return null;
+    };
+    const allowed = storage.readShareTx(findBlob);
+    if (!allowed) throw notFound();
+    const { length: byteLength, current, source } = allowed;
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > MAX_BLOB_BYTES) {
       throw notFound();
     }
 
@@ -514,14 +559,12 @@ export function createLinkReadRoutes(
     }
     let streamOwnsAdmission = false;
     try {
-      const blob = storage.getBlob(share.workspaceId, route.sha256);
+      const blob = source
+        ? readSharedLayout(storage.getBlob(share.workspaceId, source), route.sha256)
+        : storage.getBlob(share.workspaceId, route.sha256);
       if (!blob || blob.byteLength !== byteLength) throw notFound();
       const fresh = requireFresh();
-      if (
-        currentByteLength === null &&
-        !readsAsAccount(fresh.credential) &&
-        fresh.access !== "edit"
-      )
+      if (!current && !readsAsAccount(fresh.credential) && fresh.access !== "edit")
         throw notFound();
       const etag = `"${route.sha256}"`;
       if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) return notModified(etag);
@@ -545,9 +588,11 @@ export function createLinkReadRoutes(
           etag,
           "cache-control": "private, no-cache",
           "x-dohc-content-kind":
-            currentByteLength === null
+            !current || source
               ? "text"
-              : (storage.currentFileBlobContentKind(blobLookup(fresh.effectiveSelector)) ?? "text"),
+              : (storage.currentFileBlobContentKind(
+                  blobLookup(fresh.effectiveSelector, route.sha256, owner ? "owner" : "ordinary"),
+                ) ?? "text"),
         },
         guard ? { signal: request.signal, guard } : undefined,
       );

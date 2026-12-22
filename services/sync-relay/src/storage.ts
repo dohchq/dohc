@@ -454,6 +454,89 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   ) {
     return workReferenceStorage.prepareWorkReferenceRegistration(this, input);
   }
+  // A replica may return a revision that has since moved or changed on the relay.
+  isLayoutRevision(workspaceId: string, objectId: string, sha256: string) {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM sync_relay_layout_revisions WHERE workspace_id=? AND blob_sha256=? AND object_id=?",
+      )
+      .get(workspaceId, sha256, objectId);
+  }
+  // A rename keeps the object and content. A separate file containing the
+  // same bytes has a different object, so it stays independently shareable.
+  movedLayout(
+    workspaceId: string,
+    versionId: string,
+    path: string,
+    sha256: string,
+    relaySeq?: number,
+  ) {
+    // Filtered payloads omit object IDs. Use the exact source row, or the
+    // current file's producing row when reading a listing or a file by path.
+    return !!this.db
+      .prepare(`WITH revision(seq) AS (
+      SELECT coalesce(?, (SELECT state_relay_seq FROM sync_relay_current_files
+        WHERE workspace_id=? AND version_id=? AND path=? AND blob_sha256=?))
+    )
+    SELECT 1 FROM sync_relay_layout_revisions r
+    WHERE r.workspace_id=? AND r.blob_sha256=? AND EXISTS (
+      SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=(SELECT seq FROM revision)
+        AND l.workspace_id=r.workspace_id AND (
+          (l.op_kind='moment.append' AND json_extract(l.payload_json, '$.objectId')=r.object_id)
+          OR (l.op_kind='version.create' AND EXISTS (
+            SELECT 1 FROM json_each(l.payload_json, '$.forkSnapshots') file
+            WHERE file.type='object' AND json_extract(file.value, '$.path')=?
+              AND json_extract(file.value, '$.blobSha256')=r.blob_sha256
+              AND json_extract(file.value, '$.objectId')=r.object_id
+          ))
+        )
+    ) LIMIT 1`)
+      .get(relaySeq ?? null, workspaceId, versionId, path, sha256, workspaceId, sha256, path);
+  }
+  sharedLayoutHash(workspaceId: string, original: string) {
+    const row = this.db
+      .prepare(
+        "SELECT projected FROM sync_relay_shared_layouts_v1 WHERE workspace_id=? AND original=?",
+      )
+      .get(workspaceId, original);
+    return row ? String(row.projected) : null;
+  }
+  indexSharedLayouts(
+    workspaceId: string,
+    layouts: Parameters<SyncRelayStorage["indexSharedLayouts"]>[1],
+  ) {
+    if (!layouts.size) return;
+    this.tx(() => {
+      const insert = this.db
+        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
+        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+      for (const [original, layout] of layouts)
+        insert.run(layout.sha256, layout.byteLength, workspaceId, original);
+    });
+  }
+  *sharedLayoutSources(
+    workspaceId: string,
+    projected: string,
+    versionId: string,
+    history: boolean,
+  ) {
+    // Private changes can all produce the same public bytes. Walk matching
+    // sources lazily until the reader is authorized for a revision.
+    const condition = history
+      ? `EXISTS (SELECT 1 FROM sync_relay_object_moments m WHERE m.workspace_id=layout.workspace_id
+          AND m.version_id=? AND m.blob_sha256=layout.original)
+        OR EXISTS (SELECT 1 FROM sync_relay_version_snapshot_blobs s WHERE s.workspace_id=layout.workspace_id
+          AND s.version_id=? AND s.blob_sha256=layout.original)`
+      : `EXISTS (SELECT 1 FROM sync_relay_current_files f WHERE f.workspace_id = layout.workspace_id
+          AND f.version_id = ? AND f.blob_sha256 = layout.original)`;
+    for (const row of this.db
+      .prepare(`SELECT original, byte_length FROM sync_relay_shared_layouts_v1 layout
+        WHERE layout.workspace_id = ? AND layout.projected = ? AND (${condition})
+        ORDER BY rowid DESC`)
+      .iterate(workspaceId, projected, versionId, ...(history ? [versionId] : [])))
+      yield { sha256: String(row.original), byteLength: Number(row.byte_length) };
+  }
+
   indexReceivedWorkTargets(rows: Parameters<SyncRelayStorage["indexReceivedWorkTargets"]>[0]) {
     workReferenceStorage.indexReceivedWorkTargets(this, rows);
   }
@@ -2127,6 +2210,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    source?: import("./sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return objectIndexStorage.listObjectMomentLogRowsByBlob(this, input);
@@ -2425,6 +2509,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    source?: import("./sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return currentFilesStorage.listLinkRevisionLogRows(this, input);

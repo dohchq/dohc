@@ -53,13 +53,13 @@ function widgetRows(
   for (const card of cards) {
     const { reference } = card;
     if (!isKnownCard(card)) {
-      rows.set(card.id, { name: "Unknown widget", detail: "Needs a newer dohc" });
+      rows.set(card.id, { name: "Unknown widget", detail: "Left out · needs a newer dohc" });
       continue;
     }
     if (isBrowserCard(card)) {
       rows.set(card.id, {
         name: new URL(card.browser.url).hostname,
-        detail: "Address visible · page won’t open",
+        detail: "Web widget left out",
       });
       continue;
     }
@@ -230,8 +230,8 @@ export function CanvasInvitation({ paths, access, lists, included }: Props) {
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Layout</strong> · You control the arrangement.
-          They see web addresses, saved searches and filters even for widgets they can’t open.
-          Filters don’t limit access to records.
+          Updated servers leave out web widgets, saved searches and filters. Older servers and
+          existing copies may still show them. People can see all records their access allows.
         </p>
         <p className="m-0">
           Only selected lists are shared. After inviting, use Manage apps to include a built app.

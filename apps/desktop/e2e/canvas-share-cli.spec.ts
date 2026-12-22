@@ -85,7 +85,8 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
       ).datasets.find((entry) => entry.name === "Stock");
 
     const title = await createCanvas(owner.page);
-    await createCanvasList(owner.page, "Stock");
+    const widget = await createCanvasList(owner.page, "Stock");
+    await widget.getByRole("searchbox", { name: "Search records" }).fill("Only for the owner");
     const folder = `canvas-${await owner.page.locator("[data-current-canvas]").getAttribute("data-current-canvas")}`;
     const layoutPath = join(ownerTemp.rootPath, folder, "canvas.dohc.json");
     const cards = await owner.page.locator("[data-cv-id]").count();
@@ -96,10 +97,9 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     const { datasetId, datasetPath } = (await stock())!;
     // The canvas, its Room and the list were only just made, and sync hasn't
     // sent them yet. Sharing sends what this computer recorded first, so the
-    // person gets the layout as it is now, with the list's widget on it.
-    const layoutSha = createHash("sha256")
-      .update(await readFile(layoutPath))
-      .digest("hex");
+    // person gets the list widget without the owner's search.
+    await expect.poll(() => readFile(layoutPath, "utf8")).toContain("Only for the owner");
+    const original = await readFile(layoutPath, "utf8");
     const shared = await cli<"shareCanvas">(
       "share",
       "canvas",
@@ -124,7 +124,19 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     const layouts = log.ops.filter(
       (op) => op.payload.payloadAfterPath === `${folder}/canvas.dohc.json`,
     );
-    expect(layouts.at(-1)?.payload.payloadAfterBlobSha256).toBe(layoutSha);
+    const hash = layouts.at(-1)?.payload.payloadAfterBlobSha256;
+    const response = await fetch(
+      `${relay.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/blobs/${hash}`,
+      { headers: { authorization: `Bearer test:${RECIPIENT}` } },
+    );
+    expect(response.status).toBe(200);
+    const delivered = await response.text();
+    expect(createHash("sha256").update(delivered).digest("hex")).toBe(hash);
+    expect(delivered).not.toContain("Only for the owner");
+    expect(JSON.parse(delivered).cards.map((c: { id: string }) => c.id)).toEqual(
+      JSON.parse(original).cards.map((c: { id: string }) => c.id),
+    );
+    expect(await readFile(layoutPath, "utf8")).toBe(original);
 
     // Below Edit, a list's writes are refused before the relay is asked.
     const { dataset: described } = await dataset<{

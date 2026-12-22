@@ -982,6 +982,12 @@ as choice or the app's own pressed Sign in or Sign out changes the visitor. See
 the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
 and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.test.ts).
 
+## Canvas layouts in a share
+
+When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
+
+The copy has its own content hash. A download must still pass the original revision's access checks. A rename that preserves the file identity and contents keeps the layout protected. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+
 ## Share history needs Edit
 
 A View or Comment grant reads current files only, by link or by name.

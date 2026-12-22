@@ -1,3 +1,5 @@
+import { isCanvasLayoutPath } from "./canvasPaths";
+import { sharedLayout } from "./sharedLayout";
 import {
   serverOperationArgsSchemas,
   type CliResultByVerb,
@@ -388,7 +390,7 @@ async function answer(
   member: PhoneMember | null,
 ): Promise<AccountOperationResult> {
   const chats = serverChats(storage, replica, workspaceId, member);
-  const files = () => serverFiles(replica, workspaceId, member);
+  const files = () => serverFiles(storage, replica, workspaceId, member);
   try {
     switch (request.operation) {
       case "listFiles":
@@ -833,6 +835,8 @@ function serverDocuments(
       )
         throw new PageTooLarge();
       if (file?.contentKind !== "text" || typeof file.text !== "string") throw missing;
+      if (member && storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
+        throw missing;
       onObjectId?.(file.objectId);
       if (isLossyMarkdown(file.text)) return { path, markdown: file.text };
       const live =
@@ -860,6 +864,7 @@ function serverDocuments(
  * body is fetched.
  */
 function serverFiles(
+  storage: SyncRelayStorage,
   replica: AutomationReplica,
   workspaceId: string,
   member: PhoneMember | null,
@@ -894,7 +899,13 @@ function serverFiles(
       if (file.contentKind !== "text") return { kind: "binary" };
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
-      return { kind: "text", text: file.text };
+      const text =
+        member &&
+        (isCanvasLayoutPath(path) ||
+          storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
+          ? sharedLayout(Buffer.from(file.text)).toString("utf8")
+          : file.text;
+      return { kind: "text", text };
     },
     errorDetail: "operation-only",
   };

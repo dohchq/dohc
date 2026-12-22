@@ -751,6 +751,25 @@ export type CommittedLiveUpdateResult =
   | { readonly kind: "retry"; readonly reason: "host-unavailable" };
 
 export interface SyncRelayStorage {
+  isLayoutRevision(workspaceId: string, objectId: string, sha256: string): boolean;
+  movedLayout(
+    workspaceId: string,
+    versionId: string,
+    path: string,
+    sha256: string,
+    relaySeq?: number,
+  ): boolean;
+  sharedLayoutHash(workspaceId: string, original: string): string | null;
+  indexSharedLayouts(
+    workspaceId: string,
+    layouts: ReadonlyMap<string, { sha256: string; byteLength: number }>,
+  ): void;
+  sharedLayoutSources(
+    workspaceId: string,
+    projected: string,
+    versionId: string,
+    history: boolean,
+  ): Iterable<{ sha256: string; byteLength: number }>;
   indexReceivedWorkTargets(
     rows: Parameters<typeof import("./workReferences").indexReceivedWorkTargets>[1],
   ): void;
@@ -1797,6 +1816,7 @@ export interface SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    source?: import("../sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[];
   captureReadRevisionMatches(): () => boolean;
@@ -2088,6 +2108,7 @@ export interface SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    source?: import("../sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[];
   // version.create snapshot candidates use their own exact-hash index. The

@@ -1,7 +1,7 @@
 import { PHONE_READS, type PhoneReadName } from "@dohc/workspace-contracts/phone-reads";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { streamsRequestBody } from "./relayRoutes";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
@@ -35,7 +35,18 @@ import { startServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_WAKE_CONFIRM_MS, chatWakeId } from "./storage/chatWakes";
 import type { StorageContext } from "./storage/context";
-import { closeTestStorages, denialBytes, json, testHandler, testStorage } from "./testing";
+import { newCanvas, marker, print } from "@dohc/workspace-contracts/canvas";
+import {
+  appendLog,
+  resetOpSeq,
+  moment,
+  putBlob,
+  closeTestStorages,
+  denialBytes,
+  json,
+  testHandler,
+  testStorage,
+} from "./testing";
 import { PhoneWriteEngine, seedPhoneChats } from "./testing/phoneWriteEngine";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -1359,6 +1370,7 @@ describe("an account's chat writes through the server's copy", () => {
 });
 
 describe("a Member's phone reads in a workspace they joined", () => {
+  beforeEach(resetOpSeq);
   const RULE = parseAccessRule("people:\n  cara@dohc.test: edit\n")!;
   async function joined() {
     const fixture = await relay();
@@ -1401,6 +1413,114 @@ describe("a Member's phone reads in a workspace they joined", () => {
   const asBen = signedIn("ben");
   const files = (result: Record<string, unknown>) =>
     (result.files as Array<{ path: string }>).map((file) => file.path);
+
+  function phoneLayout() {
+    const plan = newCanvas("Shop");
+    const path = marker(plan.id);
+    const card = {
+      id: plan.id,
+      reference: "r".repeat(43),
+      bounds: { x: 0, y: 0, width: 440, height: 320 },
+      z: 1,
+    };
+    const original = print({
+      ...plan,
+      cards: [{ ...card, view: { kind: "table", search: "owner-only" } }],
+    });
+    const clean = print({ ...plan, cards: [{ ...card, view: { kind: "table" } }] });
+    return { path, original, clean };
+  }
+
+  it("keeps private canvas searches out of a member's phone text and byte reads", async () => {
+    const { engine, h } = await joined();
+    const { path, original, clean } = phoneLayout();
+    engine.files.seedTextFile({
+      workspace: "trip",
+      path,
+      text: original,
+      objectId: "object-layout",
+    });
+    await putBlob(h, "ana", "trip", original);
+    await appendLog(h, "ana", "trip", [moment(path, original, { objectId: "object-layout" })], {
+      replicationEpoch: "epoch",
+      streamIdentity: "stream",
+    });
+    for (const [headers, expected] of [
+      [signedIn("ana"), original],
+      [asBen, clean],
+    ] as const) {
+      const bytes = await h(
+        new Request("http://relay.test/sync/trip/ops/fileBytes?path=" + encodeURIComponent(path), {
+          headers,
+        }),
+      );
+      expect(bytes.status).toBe(200);
+      expect.soft(await bytes.text()).toBe(expected);
+      const conditional = new Headers(headers);
+      conditional.set("if-none-match", bytes.headers.get("etag")!);
+      expect(
+        (
+          await h(
+            new Request(
+              "http://relay.test/sync/trip/ops/fileBytes?path=" + encodeURIComponent(path),
+              { headers: conditional },
+            ),
+          )
+        ).status,
+      ).toBe(304);
+      const text = await answer(await h(op("trip", "readText", { path }, headers)), "readText");
+      expect.soft(text).toMatchObject({ text: expected });
+    }
+  });
+  it.each(["readText", "documentRead"] as const)(
+    "uses the revision returned by the copy when a renamed layout changes during %s",
+    async (operation) => {
+      const { engine, h } = await joined();
+      const { path: layout, original, clean } = phoneLayout();
+      const path = "docs/backup.md";
+      const objectId = "object-layout";
+      const identity = { replicationEpoch: "epoch", streamIdentity: "stream" };
+      engine.files.seedTextFile({ workspace: "trip", path, text: original, objectId });
+      await putBlob(h, "ana", "trip", original);
+      await putBlob(h, "ana", "trip", "updated");
+      await appendLog(
+        h,
+        "ana",
+        "trip",
+        [
+          moment(layout, original, { objectId }),
+          moment(path, original, {
+            operation: "rename",
+            objectId,
+            beforePath: layout,
+            beforeContent: original,
+          }),
+        ],
+        identity,
+      );
+      const send = engine.sendRequest.bind(engine);
+      let changed = false;
+      vi.spyOn(engine, "sendRequest").mockImplementation(async (req) => {
+        const result = await send(req);
+        if (!changed && req.method === "versionedText.read") {
+          changed = true;
+          await appendLog(
+            h,
+            "ana",
+            "trip",
+            [moment(path, "updated", { objectId, beforePath: path, beforeContent: original })],
+            identity,
+          );
+        }
+        return result;
+      });
+      const result = await answer(await h(op("trip", operation, { path }, asBen)), operation);
+      expect(changed).toBe(true);
+      expect(result).toMatchObject(
+        operation === "readText" ? { text: clean } : { ok: false, refusal: "missing" },
+      );
+    },
+  );
 
   it("lists, reads and comments only within the Member's reach", async () => {
     const { h, onBudget } = await joined();

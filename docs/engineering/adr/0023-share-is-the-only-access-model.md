@@ -32,7 +32,9 @@ Lists come through operations, not their files. An Edit recipient can't change a
 
 The person invited sees the Room's whole history, including messages that quote lists or files the owner didn't include. The Share sheet says so in one line. It is not a confirm step.
 
-The canvas's layout file comes with its folder as it is. It holds each widget's saved search and filter text and each web widget's address, including widgets for lists the owner didn't include. The Share sheet says this in one line too. The person invited can't rearrange the canvas in the first version, even at Edit: the relay refuses a recipient's change to the layout file, because a raw layout edit can cut the owner's canvas off from its Room. Edit recipients still edit pages on the canvas and rows in included lists.
+The owner chose on 2026-12-22 to keep saved searches, filters and web widgets out of recipient copies, including earlier layouts that Edit can read. This applies to new deliveries on existing shares too. Recipients can filter for themselves. Two views of the same list can start with the same rows. A saved filter never restricts the records a person may read. The owner keeps the original layout and its history. Older servers and copies already delivered can still show those details.
+
+The person invited can't rearrange the canvas in the first version, even at Edit: the relay refuses a recipient's change to the layout file, because a raw layout edit can cut the owner's canvas off from its Room. Edit recipients still edit pages on the canvas and rows in included lists.
 
 A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share.
 
@@ -67,7 +69,6 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
   - Lists on a canvas shared by link.
   - Document Collections.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
-  - A trimmed layout for recipients, without saved searches, filters and web addresses on widgets the owner didn't include.
   - Rearranging a shared canvas as a recipient, through a narrow arrange operation rather than raw layout edits.
   - Sharing an app back to the owner. The nearest path today is a Change proposal of the app's folder.
   - A way to remove or detach a copy whose share or membership ended.

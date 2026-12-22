@@ -6,7 +6,7 @@ import {
 } from "@dohc/security-contract/share-discussion";
 
 export const SHARED_BLOB_CANDIDATE_LIMIT = 64;
-// Moments with one content hash that a link's earlier-revision read examines.
+// Matching moments of one source kind that enter a link history lookup.
 // Past it the read refuses rather than scanning further.
 export const LINK_REVISION_SCAN_LIMIT = 1_024;
 

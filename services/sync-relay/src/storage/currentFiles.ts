@@ -1,3 +1,4 @@
+import { layoutSourceSql } from "./layoutRevisions";
 import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
 import type {
   SqliteDb,
@@ -585,10 +586,9 @@ export function currentFileBlobByteLengthQuery(
 // The log rows that produced `sha256` for objects still in the share, newest
 // first: per object, its latest moment with this content above the epoch floor
 // at a selected path, kept only when the object's latest moment in the version
-// is the current file at a selected path. The scan reads at most
-// LINK_REVISION_SCAN_LIMIT moments with this content, so a link request's work
-// does not grow with how often the content recurs. Membership is checked
-// before the result is capped.
+// is the current file at a selected path. The scan keeps at most
+// LINK_REVISION_SCAN_LIMIT moments with this content and source kind. It can
+// pass other kinds on the way. Check membership before capping the result.
 export function listLinkRevisionLogRows(
   storage: StorageContext,
   input: {
@@ -597,6 +597,7 @@ export function listLinkRevisionLogRows(
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    source?: import("../sharedLayout").BlobSource;
     // Leave list folders out before the limit, for a share that leaves them out.
     outsideCanvasLists?: true;
   },
@@ -618,9 +619,10 @@ export function listLinkRevisionLogRows(
     .prepare(
       `WITH scanned AS MATERIALIZED (
            SELECT object_id, relay_seq, path
-           FROM sync_relay_object_moments
+           FROM sync_relay_object_moments AS m
              INDEXED BY idx_sync_relay_object_moments_blob_lookup
            WHERE workspace_id = ? AND version_id = ? AND blob_sha256 = ?
+           ${layoutSourceSql("m", input.source)}
            LIMIT ?
          ),
          revisions AS (

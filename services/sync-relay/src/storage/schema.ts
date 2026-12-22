@@ -1,3 +1,4 @@
+import { initializeLayoutRevisions } from "./layoutRevisions";
 import { initializeAccountPlanSchema } from "./accountPlans";
 import { initializeWorkReferenceSchema } from "./workReferenceSchema";
 import { initializeHostedSettlementSchema, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
@@ -1472,6 +1473,19 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
           ON DELETE CASCADE
       );
 
+      -- Derived cache only. Change the version and drop the old cache when the projection changes.
+      CREATE TABLE IF NOT EXISTS sync_relay_shared_layouts_v1 (
+        workspace_id TEXT NOT NULL,
+        original TEXT NOT NULL,
+        projected TEXT NOT NULL,
+        byte_length INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, original),
+        FOREIGN KEY (workspace_id, original)
+          REFERENCES sync_relay_blobs(workspace_id, sha256) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS idx_sync_relay_shared_layouts_v1_projected
+        ON sync_relay_shared_layouts_v1(workspace_id, projected);
+
       CREATE TABLE IF NOT EXISTS sync_relay_key_envelopes (
         workspace_id TEXT PRIMARY KEY,
         envelope_json TEXT NOT NULL,
@@ -1733,6 +1747,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeAccessRuleSchema(db);
   initializeAccountEmails(db);
   initializeWorkReferenceSchema(db);
+  initializeLayoutRevisions(db);
   initializeCollectionWriteSchema(db);
   initializeAutomationPressSchema(db);
   initializeAutomationWorkspaceSchema(db);

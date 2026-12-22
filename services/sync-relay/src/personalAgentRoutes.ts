@@ -1,3 +1,4 @@
+import { matchesSource, projectLayouts, readSharedLayout, type BlobSource } from "./sharedLayout";
 import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/workspace-members";
@@ -564,7 +565,8 @@ export function createPersonalAgentToolRoutes(input: {
   function files(authority: PersonalAuthority, body: Record<string, unknown>): Response {
     fields(body, ["workspaceId"], []);
     const workspaceId = parseWorkspaceId(body.workspaceId);
-    const reach = workspaceFileReach(reachIn(authority, workspaceId).selector);
+    const access = reachIn(authority, workspaceId);
+    const reach = workspaceFileReach(access.selector);
     const snapshot = storage.readCurrentFileState({
       workspaceId,
       versionId: MAIN_VERSION_ID,
@@ -572,10 +574,17 @@ export function createPersonalAgentToolRoutes(input: {
       limit: input.maxFiles,
       visible: (path) => pathLevel(reach, path) !== null,
     });
+    const layouts = projectLayouts(storage, workspaceId, access.owned);
+    const files = snapshot.files.map((file) => {
+      const blobSha256 = layouts.project(file.path, file.blobSha256, MAIN_VERSION_ID);
+      if (!blobSha256) throw notFound();
+      return { ...file, blobSha256 };
+    });
+    layouts.save();
     return jsonResponse({
       ok: true,
       workspaceId,
-      files: snapshot.files,
+      files,
       truncated: snapshot.tooMany,
     });
   }
@@ -593,32 +602,53 @@ export function createPersonalAgentToolRoutes(input: {
     const workspaceId = parseWorkspaceId(body.workspaceId);
     if (typeof body.sha256 !== "string" || !SHA256.test(body.sha256))
       throw badRequest("sha256 is invalid");
-    const sha256 = body.sha256;
-    const blobLookup = (reach: PersonalReach) => {
-      const files = workspaceFileReach(reach.selector);
+    const requested = body.sha256;
+    const reach = reachIn(authority, workspaceId);
+    const lookup = (current: PersonalReach, sha256: string, source: BlobSource) => {
+      const files = workspaceFileReach(current.selector);
       return {
         workspaceId,
         versionId: MAIN_VERSION_ID,
         selectorPaths: [] as readonly string[],
         sha256,
         epochLogFloor: storage.getEpochLogFloor(workspaceId),
-        visible: (path: string) => pathLevel(files, path) !== null,
+        visible: (path: string) =>
+          current.owned === reach.owned &&
+          pathLevel(files, path) !== null &&
+          matchesSource(storage, workspaceId, MAIN_VERSION_ID, sha256, path, source),
         pastHidden: true as const,
       };
     };
-    const reach = reachIn(authority, workspaceId);
-    const byteLength = storage.currentFileBlobByteLength(blobLookup(reach));
-    const contentKind =
-      byteLength === null ? null : storage.currentFileBlobContentKind(blobLookup(reach));
-    return stream(
-      authority,
-      workspaceId,
-      sha256,
-      byteLength,
-      contentKind ? { "x-dohc-content-kind": contentKind } : {},
-      signal,
-      (current) => storage.currentFileBlobByteLength(blobLookup(current)) === byteLength,
-    );
+    const serve = (sha256: string, source: BlobSource) => {
+      const query = lookup(reach, sha256, source);
+      const byteLength = storage.currentFileBlobByteLength(query);
+      if (byteLength === null) return null;
+      const contentKind = storage.currentFileBlobContentKind(query);
+      return stream(
+        authority,
+        workspaceId,
+        sha256,
+        byteLength,
+        contentKind ? { "x-dohc-content-kind": contentKind } : {},
+        signal,
+        (current) =>
+          storage.currentFileBlobByteLength(lookup(current, sha256, source)) === byteLength,
+        source === "layout" ? requested : undefined,
+      );
+    };
+    const direct = serve(requested, reach.owned ? "owner" : "ordinary");
+    if (direct) return direct;
+    if (!reach.owned)
+      for (const source of storage.sharedLayoutSources(
+        workspaceId,
+        requested,
+        MAIN_VERSION_ID,
+        false,
+      )) {
+        const response = serve(source.sha256, "layout");
+        if (response) return response;
+      }
+    throw notFound();
   }
 
   function file(
@@ -647,7 +677,8 @@ export function createPersonalAgentToolRoutes(input: {
         epochLogFloor: storage.getEpochLogFloor(workspaceId),
         visible: (candidate) => candidate === path,
       });
-    if (!reads(reachIn(authority, workspaceId))) throw notFound();
+    const access = reachIn(authority, workspaceId);
+    if (!reads(access)) throw notFound();
     const [found] = storage.readCurrentFileState({
       workspaceId,
       versionId: MAIN_VERSION_ID,
@@ -655,6 +686,10 @@ export function createPersonalAgentToolRoutes(input: {
       limit: 1,
     }).files;
     if (found?.path !== path) throw notFound();
+    const layouts = projectLayouts(storage, workspaceId, access.owned);
+    const served = layouts.project(path, found.blobSha256, MAIN_VERSION_ID);
+    if (!served) throw notFound();
+    layouts.save();
     return stream(
       authority,
       workspaceId,
@@ -662,7 +697,8 @@ export function createPersonalAgentToolRoutes(input: {
       holds(found.blobSha256),
       { "x-dohc-content-kind": found.contentKind },
       signal,
-      (reach) => reads(reach) && holds(found.blobSha256) !== null,
+      (reach) => reach.owned === access.owned && reads(reach) && holds(found.blobSha256) !== null,
+      served === found.blobSha256 ? undefined : served,
     );
   }
 
@@ -674,6 +710,7 @@ export function createPersonalAgentToolRoutes(input: {
     headers: Record<string, string>,
     signal: AbortSignal,
     reached: (reach: PersonalReach) => boolean,
+    projected?: string,
   ): Response {
     if (
       byteLength === null ||
@@ -697,13 +734,15 @@ export function createPersonalAgentToolRoutes(input: {
         kind: "stream",
         terminate: () => terminateStream?.(),
       });
-      const bytes = storage.getBlob(workspaceId, sha256);
-      if (!bytes || bytes.byteLength !== byteLength) throw notFound();
+      const raw = storage.getBlob(workspaceId, sha256);
+      if (!raw || raw.byteLength !== byteLength) throw notFound();
+      const bytes = projected ? readSharedLayout(raw, projected) : raw;
+      if (!bytes) throw notFound();
       let fresh = authority;
       const response = guardedStreamResponse(
         bytes,
         {
-          "content-length": String(byteLength),
+          "content-length": String(bytes.byteLength),
           "content-type": "application/octet-stream",
           ...headers,
         },
