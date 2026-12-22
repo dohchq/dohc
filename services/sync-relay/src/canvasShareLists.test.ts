@@ -4,7 +4,11 @@ import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { enrolledPathCoverage } from "./storage/serviceHostEnrollment";
-import { discoverServiceHostDocuments, serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
+import {
+  discoverServiceHostDocuments,
+  serviceHostEnrollmentRefusals,
+  serviceHostSharePaths,
+} from "./serviceHostEnrollmentRoutes";
 import { isCanvasLayoutPath } from "./canvasPaths";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
@@ -1121,6 +1125,7 @@ it("hosts a canvas's pages for live editing and never its layout", async () => {
       payloadAfterByteLength: Buffer.byteLength(content),
     },
   });
+  const moved = `${CANVAS}/old.md`;
   await appendLog(
     h,
     OWNER,
@@ -1128,7 +1133,7 @@ it("hosts a canvas's pages for live editing and never its layout", async () => {
     [
       moment(LAYOUT, original, { objectId: "object-layout", ...text(original) }),
       moment(PAGE, "plan one", { objectId: "object-plan", ...text("plan one") }),
-      moment(`${CANVAS}/old.md`, original, {
+      moment(moved, original, {
         operation: "rename",
         objectId: "object-layout",
         beforePath: LAYOUT,
@@ -1138,11 +1143,25 @@ it("hosts a canvas's pages for live editing and never its layout", async () => {
     ],
     stream,
   );
-  await createShare(h, OWNER, WORKSPACE, {
+  const shareId = await createShare(h, OWNER, WORKSPACE, {
     recipientUserId: RECIPIENT,
     paths: [CANVAS],
     access: "edit",
   });
+  // Asked for by its path, a layout is refused as any file that is not a current page.
+  expect(() =>
+    storage.ensureOwnedLiveDocument({
+      intent: "share",
+      workspaceId: WORKSPACE,
+      ownerUserId: OWNER,
+      shareId,
+      path: moved,
+      nowMs: Date.now(),
+      guard: storage.captureStanding(),
+    }),
+  ).toThrow("Service host enrollment requires a current main document.");
+  // It does not hold back the share's pages.
+  expect(serviceHostEnrollmentRefusals(storage, WORKSPACE, OWNER).refusals).toEqual([]);
   discoverServiceHostDocuments(storage);
   expect(storage.listServiceHostEnrollments().map((page) => page.path)).toEqual([PAGE]);
 });
