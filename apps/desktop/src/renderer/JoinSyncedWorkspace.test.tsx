@@ -72,9 +72,11 @@ async function fillJoinForm(user: ReturnType<typeof userEvent.setup>) {
 
 describe("JoinSyncedWorkspace", () => {
   it("offers Drive and a server address on a fresh computer", async () => {
+    const user = userEvent.setup();
     bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
     render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
-    expect(await screen.findByRole("button", { name: "Connect to dohc Drive" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Sign in to dohc Drive" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Use your own server" }));
     expect(screen.getByLabelText("Server address")).toBeTruthy();
   });
 
@@ -87,12 +89,30 @@ describe("JoinSyncedWorkspace", () => {
     const home = await screen.findByRole("button", { name: "Studio" });
     expect(screen.getByText("https://account.example.test")).toBeTruthy();
     expect(screen.getByTestId("cloud-disconnect")).toBeTruthy();
+    // The only home is already chosen, and nothing downloads until Join.
+    expect(home.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId<HTMLButtonElement>("join-workspace-start").disabled).toBe(false);
+    expect(bridgeMock.cloudJoinWorkspace).not.toHaveBeenCalled();
     await user.click(home);
     expect(home.getAttribute("aria-pressed")).toBe("true");
     expect(screen.queryByTestId("join-sync-code")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Use a workspace code" }));
     expect((screen.getByTestId("join-sync-code") as HTMLInputElement).value).toBe("");
     expect(home.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("asks which home when the account has more than one", async () => {
+    bridgeMock.listCloudSyncedHomes.mockResolvedValue({
+      homes: ["Studio", "Trips"].map((name) => ({
+        workspaceId: `ws-${name.toLowerCase()}`,
+        name,
+        relayUrl: "https://relay.example.test",
+      })),
+    });
+    render(<JoinSyncedWorkspace onWorkspaceReady={vi.fn()} onBack={vi.fn()} />);
+    const home = await screen.findByRole("button", { name: "Studio" });
+    expect(home.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId<HTMLButtonElement>("join-workspace-start").disabled).toBe(true);
   });
 
   it("keeps an explicit folder while entering or correcting a manual code", async () => {
@@ -125,7 +145,7 @@ describe("JoinSyncedWorkspace", () => {
       }),
     );
     expect(screen.queryByText("Studio")).toBeNull();
-    expect(await screen.findByLabelText("Server address")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Sign in to dohc Drive" })).toBeTruthy();
     expect(bridgeMock.listCloudSyncedHomes).toHaveBeenCalledOnce();
   });
 

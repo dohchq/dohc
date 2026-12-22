@@ -1303,11 +1303,15 @@ export async function openDesktopApproval(
     };
   });
   try {
-    await desktop.page.getByTestId("cloud-server-url").fill(origin);
+    // Settings opens on the address. Every other sign-in offers Drive first.
+    const address = desktop.page.getByTestId("cloud-server-url");
+    const ownServer = desktop.page.getByTestId("cloud-own-server");
+    await expect(address.or(ownServer)).toBeVisible();
+    if (await ownServer.isVisible()) await ownServer.click();
+    await address.fill(origin);
     await desktop.page.getByTestId("cloud-connect-start").click();
     await expect(desktop.page.getByTestId("cloud-user-code")).toBeVisible();
-    await desktop.page.getByTestId("cloud-open-browser").click();
-    // Opening the approval URL uses the same external-link confirmation as a
+    // The browser opens by itself. Opening the approval URL uses the same external-link confirmation as a
     // person sees. Accept it before observing the test OS-open seam.
     const openLink = desktop.page.getByRole("button", { name: "Open link", exact: true });
     const captured = () =>

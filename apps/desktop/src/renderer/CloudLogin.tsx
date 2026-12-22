@@ -69,6 +69,25 @@ function DriveInfoLink() {
   );
 }
 
+function ChoiceButton(props: {
+  testId: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      className="mt-3 block w-fit text-[12px] text-muted underline underline-offset-2 transition-colors hover:text-ink"
+    >
+      {props.children}
+    </button>
+  );
+}
+
 export function DriveConnectionHelp() {
   return (
     <span className="block text-[12px] leading-relaxed text-muted">
@@ -106,9 +125,9 @@ function checkServerAddress(value: string): { origin: string } | { problem: stri
   return { problem: "Enter a server address like https://dohc.example.com." };
 }
 
-// Connecting a server: one server address, then the device-authorization
-// flow. Show a short code, send the user to the browser to approve it, poll
-// until the session lands. The token never reaches this process — main stores
+// Signing in: dohc Drive first, or your own server by its address, then the
+// device-authorization flow. Open the browser to approve it, show the short
+// code to compare, poll until the session lands. The token never reaches this process — main stores
 // it encrypted; we only ever render status, server, and email. Main discovers
 // the sync relay from the server, so there is no relay field here. Local work
 // needs none of this: this panel only ever adds sync and sharing on top.
@@ -119,19 +138,26 @@ export function CloudLogin(
   props: {
     // Fired when a device-flow login completes inside this panel (the join
     // surface re-checks its own gate on it; the shell moves on to Settings).
-    onConnected?: () => void;
+    // `attempt` names the sign-in that finished, for a host that syncs next.
+    onConnected?: (attempt?: number) => void;
     // Also fire onConnected when the first check finds a session already here.
     // The shell's dialog uses it to hand an existing session to Settings, where
     // its account row and sync switch live.
     handOffSession?: boolean;
     // Sign in again to the server of the session already here, for a session
-    // the server stopped accepting. The first check starts the same sign-in as
-    // Connect server, with no Disconnect first, and its approval replaces the
-    // session. Every retry stays at that server. Ahead of handOffSession.
+    // the server stopped accepting, or to initialServerUrl while signed out of
+    // it. The first check starts the sign-in, with no Disconnect first, and
+    // its approval replaces the session. Every retry stays at that server.
+    // Ahead of handOffSession.
     renew?: boolean;
+    // Open on the address field, for a host whose own button was "Use your own
+    // server".
+    ownServer?: boolean;
+    // What signing in here does, above the choice.
+    note?: ReactNode;
     // Nested inside another elevated card (join/open-shared/handoff signed-out
-    // gates): drop this panel's own frame so cards never stack elevation, drop
-    // the dohc Drive note, and leave focus to the host.
+    // gates): drop this panel's own frame so cards never stack elevation, offer
+    // dohc Drive only with showDrive, and leave focus to the host.
     embedded?: boolean;
     showDrive?: boolean;
     // The host already titles the step (a step title, a section header): drop
@@ -151,6 +177,13 @@ export function CloudLogin(
   const [addressProblem, setAddressProblem] = useState<string | null>(null);
   const [serverUrlTouched, setServerUrlTouched] = useState(false);
   const [serverUrl, setServerUrl] = useState(props.initialServerUrl ?? "");
+  // Drive needs no address, so the field waits until someone picks their own
+  // server. A host that names a server decides, and so does the last one here.
+  const drivePinned = props.initialServerUrl === DRIVE_SERVER_ORIGIN;
+  const canChoose =
+    !props.initialServerUrl && !props.ownServer && (!props.embedded || props.showDrive === true);
+  const startsOwn = !drivePinned && !canChoose;
+  const [own, setOwn] = useState(startsOwn);
   // Reported by the server itself: whether it answers from the open internet
   // or only from a private network.
   const [networkAccess, setNetworkAccess] = useState<"private" | "public" | null>(null);
@@ -165,6 +198,7 @@ export function CloudLogin(
   // starts.
   const recheckRef = useRef(false);
   const serverUrlInput = useRef<HTMLInputElement | null>(null);
+  const driveButton = useRef<HTMLButtonElement | null>(null);
   const serverUrlId = useId();
   const sessionRef = useRequestSequence();
   // Used only when nothing above this panel owns connection notices, so a
@@ -203,7 +237,12 @@ export function CloudLogin(
   // reports it, so a status without one leaves what the user typed in place
   // to retry with.
   function applyStatus(status: CloudStatusResult, email?: string) {
-    if (status.serverUrl) setServerUrl(status.serverUrl);
+    if (status.serverUrl) {
+      const drive = status.serverUrl === DRIVE_SERVER_ORIGIN;
+      // The field is for your own server, so it never holds Drive's address.
+      setServerUrl(drive && !status.connected ? "" : status.serverUrl);
+      if (!props.initialServerUrl && !props.ownServer) setOwn(!drive);
+    }
     setNetworkAccess(status.networkAccess ?? null);
     setPhase(
       status.connected
@@ -223,14 +262,16 @@ export function CloudLogin(
     setAddressProblem(null);
     setServerUrlTouched(false);
     setServerUrl(props.initialServerUrl ?? "");
+    setOwn(startsOwn);
     setNetworkAccess(null);
     void bridge()
       .cloudStatus()
       .then((status) => {
         if (!sessionRef.isCurrent(session)) return;
-        if (props.renew && !renewedRef.current && status.connected && status.serverUrl) {
-          setRenewOrigin(status.serverUrl);
-          void connect(status.serverUrl);
+        const renewAt = status.connected ? status.serverUrl : props.initialServerUrl;
+        if (props.renew && !renewedRef.current && renewAt) {
+          setRenewOrigin(renewAt);
+          void connect(renewAt);
           return;
         }
         applyStatus(status);
@@ -274,7 +315,7 @@ export function CloudLogin(
                 // poll. A browser approval that did not leave a session on
                 // this machine has to read as disconnected.
                 applyStatus(status, result.email ?? status.email ?? "");
-                if (status.connected) props.onConnected?.();
+                if (status.connected) props.onConnected?.(attempt);
               })
               .catch((cause: unknown) => {
                 if (!sessionRef.isCurrent(session)) return;
@@ -356,6 +397,7 @@ export function CloudLogin(
         userCode: started.userCode,
         verificationUri: started.verificationUri,
       });
+      void openLinkExternally(started.verificationUri);
       pollUntilDone(session, origin, started.attempt);
     } catch (cause) {
       if (!sessionRef.isCurrent(session)) return;
@@ -388,11 +430,27 @@ export function CloudLogin(
   const connecting = phase.kind === "connecting";
   const driveFailed = phase.kind === "disconnected" && phase.driveFailed;
 
-  // In its own dialog the address is the first field, so it takes focus when
-  // the form appears. A host that embeds the panel decides its own focus.
+  // In its own dialog the first step takes focus when it appears. A host that
+  // embeds the panel decides its own focus.
   useEffect(() => {
-    if (!props.embedded && phase.kind === "disconnected") serverUrlInput.current?.focus();
+    if (props.embedded || phase.kind !== "disconnected") return;
+    (serverUrlInput.current ?? driveButton.current)?.focus();
   }, [phase.kind, props.embedded]);
+  // The button that was pressed goes away, so focus moves to what replaced it.
+  const choseRef = useRef(false);
+  useEffect(() => {
+    if (!choseRef.current) return;
+    choseRef.current = false;
+    (serverUrlInput.current ?? driveButton.current)?.focus();
+  }, [own]);
+  function choose(next: boolean) {
+    choseRef.current = true;
+    if (serverUrl === DRIVE_SERVER_ORIGIN) setServerUrl("");
+    setAddressProblem(null);
+    setServerUrlTouched(false);
+    if (driveFailed || phase.kind === "refused") setPhase({ kind: "disconnected" });
+    setOwn(next);
+  }
 
   const panel = (
     <div
@@ -474,92 +532,118 @@ export function CloudLogin(
               {phase.reason}
             </p>
           ) : null}
-          <form
-            noValidate
-            onSubmit={(event) => {
-              event.preventDefault();
-              submitConnect();
-            }}
-          >
-            <label htmlFor={serverUrlId} className="mb-2 mt-3 block w-fit text-[12px] text-muted">
-              Server address
-            </label>
-            {/* While it connects, the address stays in view as the one being tried. */}
-            <input
-              ref={serverUrlInput}
-              id={serverUrlId}
-              readOnly={connecting}
-              spellCheck={false}
-              aria-invalid={addressProblem !== null ? true : undefined}
-              aria-describedby={addressProblem !== null ? "cloud-connection-error" : undefined}
-              data-testid="cloud-server-url"
-              // A typed address keeps the dialog open on a click outside it.
-              data-unsaved={serverUrl.trim() !== "" && !connecting ? "" : undefined}
-              value={serverUrl}
-              onChange={(event) => {
-                if (driveFailed) setPhase({ kind: "disconnected" });
-                setServerUrlTouched(true);
-                setServerUrl(event.currentTarget.value);
-                setAddressProblem(null);
-              }}
-              onBlur={() => {
-                if (connecting) return;
-                if (!serverUrlTouched && serverUrl.trim() === "") return;
-                const address = checkServerAddress(serverUrl);
-                setAddressProblem("problem" in address ? address.problem : null);
-              }}
-              placeholder="https://dohc.example.com"
-              className={`w-full rounded-md border bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle read-only:text-muted ${
-                addressProblem !== null
-                  ? "border-danger focus:border-danger!"
-                  : "border-line focus:border-ink"
-              }`}
-            />
-            {/* The one error that stays inline: the field in front of the user
-                is the thing to fix. */}
-            {addressProblem ? (
-              <FieldError
-                id="cloud-connection-error"
-                testId="cloud-connection-error"
-                className="mt-2"
+          {props.note ? (
+            <p className="mb-0 mt-2 text-[12px] leading-relaxed text-muted">{props.note}</p>
+          ) : null}
+          {own ? (
+            <>
+              <form
+                noValidate
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  submitConnect();
+                }}
               >
-                {addressProblem}
-              </FieldError>
-            ) : null}
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              <PrimaryButton type="submit" data-testid="cloud-connect-start" disabled={connecting}>
-                {connecting ? "Connecting…" : "Connect server"}
-              </PrimaryButton>
-              <button
-                type="button"
-                data-testid="cloud-setup-guide"
-                onClick={() => void openLinkExternally(SETUP_GUIDE_URL)}
-                className="flex items-center gap-1 text-[12px] text-muted underline underline-offset-2 transition-colors hover:text-ink"
-              >
-                <ExternalLink size={12} aria-hidden />
-                How to set up a server
-              </button>
-            </div>
-          </form>
-          {(props.embedded && !props.showDrive) || props.initialServerUrl ? null : (
-            <div data-testid="cloud-drive" className="mt-4 border-t border-line pt-3">
-              <p className="m-0 flex items-center gap-1.5 text-[12px] font-semibold text-ink">
-                dohc Drive
-              </p>
-              <p className="m-0 mt-1 text-[12px] leading-relaxed text-muted">
-                dohc handles hosting, setup, and maintenance.
-              </p>
-              <div className="mt-3 flex flex-wrap items-center gap-3">
-                <SecondaryButton
+                <label
+                  htmlFor={serverUrlId}
+                  className="mb-2 mt-3 block w-fit text-[12px] text-muted"
+                >
+                  Server address
+                </label>
+                {/* While it connects, the address stays in view as the one being tried. */}
+                <input
+                  ref={serverUrlInput}
+                  id={serverUrlId}
+                  readOnly={connecting}
+                  spellCheck={false}
+                  aria-invalid={addressProblem !== null ? true : undefined}
+                  aria-describedby={addressProblem !== null ? "cloud-connection-error" : undefined}
+                  data-testid="cloud-server-url"
+                  // A typed address keeps the dialog open on a click outside it.
+                  data-unsaved={serverUrl.trim() !== "" && !connecting ? "" : undefined}
+                  value={serverUrl}
+                  onChange={(event) => {
+                    if (driveFailed) setPhase({ kind: "disconnected" });
+                    setServerUrlTouched(true);
+                    setServerUrl(event.currentTarget.value);
+                    setAddressProblem(null);
+                  }}
+                  onBlur={() => {
+                    if (connecting) return;
+                    if (!serverUrlTouched && serverUrl.trim() === "") return;
+                    const address = checkServerAddress(serverUrl);
+                    setAddressProblem("problem" in address ? address.problem : null);
+                  }}
+                  placeholder="https://dohc.example.com"
+                  className={`w-full rounded-md border bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle read-only:text-muted ${
+                    addressProblem !== null
+                      ? "border-danger focus:border-danger!"
+                      : "border-line focus:border-ink"
+                  }`}
+                />
+                {/* The one error that stays inline: the field in front of the user
+                    is the thing to fix. */}
+                {addressProblem ? (
+                  <FieldError
+                    id="cloud-connection-error"
+                    testId="cloud-connection-error"
+                    className="mt-2"
+                  >
+                    {addressProblem}
+                  </FieldError>
+                ) : null}
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <PrimaryButton
+                    type="submit"
+                    data-testid="cloud-connect-start"
+                    disabled={connecting}
+                  >
+                    {connecting ? "Connecting…" : "Connect server"}
+                  </PrimaryButton>
+                  <button
+                    type="button"
+                    data-testid="cloud-setup-guide"
+                    onClick={() => void openLinkExternally(SETUP_GUIDE_URL)}
+                    className="flex items-center gap-1 text-[12px] text-muted underline underline-offset-2 transition-colors hover:text-ink"
+                  >
+                    <ExternalLink size={12} aria-hidden />
+                    How to set up a server
+                  </button>
+                </div>
+              </form>
+              {canChoose ? (
+                <ChoiceButton
+                  testId="cloud-use-drive"
+                  disabled={connecting}
+                  onClick={() => choose(false)}
+                >
+                  Use dohc Drive instead
+                </ChoiceButton>
+              ) : null}
+            </>
+          ) : (
+            <div data-testid="cloud-drive" className="mt-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <PrimaryButton
+                  ref={driveButton}
                   data-testid="cloud-drive-connect"
                   title={DRIVE_SERVER_ORIGIN}
                   onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
                   disabled={connecting}
                 >
-                  Connect to dohc Drive
-                </SecondaryButton>
+                  {connecting ? "Opening your browser…" : "Sign in to dohc Drive"}
+                </PrimaryButton>
                 {driveFailed ? null : <DriveInfoLink />}
               </div>
+              {props.initialServerUrl ? null : (
+                <ChoiceButton
+                  testId="cloud-own-server"
+                  disabled={connecting}
+                  onClick={() => choose(true)}
+                >
+                  Use your own server
+                </ChoiceButton>
+              )}
             </div>
           )}
         </>
@@ -568,7 +652,7 @@ export function CloudLogin(
       {phase.kind === "code" ? (
         <div data-testid="cloud-login-pending">
           <p className="mb-0 mt-2 text-xs leading-relaxed text-muted">
-            Approve this device in your browser.
+            Sign in and approve this computer in your browser. Check that it shows this code.
           </p>
           <div className="my-3 flex items-center justify-between gap-2 rounded-md border border-line bg-panel-2 px-3 py-2">
             <p
@@ -585,14 +669,14 @@ export function CloudLogin(
             />
           </div>
           <div className="flex items-center gap-2">
-            <PrimaryButton
+            <SecondaryButton
               data-testid="cloud-open-browser"
               onClick={() => void openLinkExternally(phase.verificationUri)}
               className="flex items-center gap-1.5"
             >
               <ExternalLink size={12} aria-hidden />
               Open browser
-            </PrimaryButton>
+            </SecondaryButton>
             <SecondaryButton data-testid="cloud-login-cancel" onClick={cancelCode}>
               Cancel
             </SecondaryButton>

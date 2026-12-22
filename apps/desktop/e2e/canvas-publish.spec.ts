@@ -503,8 +503,9 @@ window.addEventListener("message",event=>{
       await expect(dialog.getByRole("button", { name: /Copy app link|End link/ })).toHaveCount(0);
       expect(await ownerCount(name)).toBe(0);
       await dialog.getByRole("button", { name: "Disconnect", exact: true }).click();
+      // This account's own server stays filled in, with Drive one step away.
       await expect(dialog.getByLabel("Server address")).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "Connect to dohc Drive" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Use dohc Drive instead" })).toBeVisible();
       await page.screenshot({ path: info.outputPath("sign-in.png") });
       await closePanel();
       await quitOwner();

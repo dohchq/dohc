@@ -1310,17 +1310,21 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     await openCanvasSyncSettings(page);
     const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
     await sharing.click();
+    await runDohcCli(temp, ["version", "switch", "Draft"]);
+    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
+    await expect(sharing).toHaveAttribute("aria-selected", "true");
+    // A home that never synced turns sync on first, on the Sync tab.
     await page
       .getByTestId("sharing-granted")
       .getByRole("button", { name: "Connect server" })
       .click();
+    await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
+    await page.getByTestId("settings-cloud-connect").click();
     const signIn = page.getByTestId("cloud-sync-panel");
     await expect(signIn).toBeVisible();
-    await runDohcCli(temp, ["version", "switch", "Draft"]);
-    await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
     await page.keyboard.press("Escape");
     await expect(signIn).toHaveCount(0);
-    await expect(sharing).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
     await closeCanvasSyncSettings(page);
 
     // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.

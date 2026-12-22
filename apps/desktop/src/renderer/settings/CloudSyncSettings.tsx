@@ -74,8 +74,12 @@ export type CloudSettings = {
   // Reads the status again. The shell ignores a call made for a workspace
   // it no longer shows.
   onChanged: () => void;
-  // Opens server sign-in, at the given server when there is one.
+  // Signs in to the given server, or asks for your own server's address.
   onConnect: (serverUrl?: string) => void;
+  // A sign-in to your own server that this page asked for just finished, so
+  // this home syncs with it. Taken once.
+  signedInToSync?: number | null;
+  onSignedInToSyncTaken?: () => void;
   // The server stopped accepting this computer's sign-in, which only the
   // workspace's sync status knows: the saved session still matches.
   signInExpired?: boolean;
@@ -370,6 +374,16 @@ export function CloudSyncSettings(props: {
     }
   }
 
+  // Your own server's address is asked for above this page. Its sign-in ends
+  // here the way Drive's does, with this home syncing.
+  const signedInToSync = props.cloud.signedInToSync ?? null;
+  useEffect(() => {
+    if (signedInToSync === null || !status?.settled || !status.connected) return;
+    props.cloud.onSignedInToSyncTaken?.();
+    if (!props.sharedView && !status.workspaceSynced)
+      void enableSync({ loginAttempt: signedInToSync });
+  }, [signedInToSync, status]);
+
   // A local pause: main keeps the workspace's relay claim, shares, and history,
   // and turning sync on again resumes it.
   async function stopSync() {
@@ -478,9 +492,7 @@ export function CloudSyncSettings(props: {
         ) : drive.kind === "failed" ? (
           <DriveConnectionHelp />
         ) : !props.sharedView && !status.workspaceSynced ? (
-          <>
-            Turning on Drive signs you in and uploads {home}. You choose what to share separately.
-          </>
+          <>Signing in uploads {home} and keeps it in sync. You choose what to share separately.</>
         ) : undefined
       }
     >
@@ -509,7 +521,7 @@ export function CloudSyncSettings(props: {
             disabled={drive.kind === "starting"}
             onClick={() => props.cloud.onConnect()}
           >
-            Use a different server
+            Use your own server
           </SecondaryButton>
           <PrimaryButton
             ref={connectButton}

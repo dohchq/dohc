@@ -616,4 +616,19 @@ describe("Turn on dohc Drive", () => {
     fireEvent.click(screen.getByTestId("settings-cloud-connect"));
     expect(settings.onConnect).toHaveBeenCalledWith("https://dohc.hollis.studio");
   });
+
+  it("syncs this home once a sign-in to your own server finishes", async () => {
+    const taken = vi.fn();
+    const settings = cloud(SIGNED_OUT, { signedInToSync: 9, onSignedInToSyncTaken: taken });
+    const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(taken).not.toHaveBeenCalled();
+    const signedIn = { ...settings, status: { ...SIGNED_IN, sessionKey: "approved" } };
+    await act(async () => rerender(<CloudSyncSettings workspaceId="ws-1" cloud={signedIn} />));
+    expect(taken).toHaveBeenCalledOnce();
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "ws-1",
+      expectedSessionKey: "approved",
+      loginAttempt: 9,
+    });
+  });
 });

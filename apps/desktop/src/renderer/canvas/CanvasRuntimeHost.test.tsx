@@ -430,7 +430,7 @@ const CANVAS_TARGETS: {
   "sync-settings": { target: { to: "sync-settings" }, opens: { surface: "canvas-sync-sheet" } },
   "server-connection": {
     target: { to: "server-connection" },
-    opens: { surface: "cloud-sync-panel" },
+    opens: { surface: "canvas-sync-sheet" },
   },
   "privacy-settings": {
     target: { to: "privacy-settings" },
@@ -967,6 +967,30 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(screen.getByTestId("trigger-automation-target"));
     const autoModal = await screen.findByTestId("canvas-file-modal");
     expect(autoModal.textContent).toContain("tasks/collection.yaml");
+  });
+
+  it("signs a home that syncs back in to its own server, with no address to type", async () => {
+    const cloudLoginStart = vi.fn(async () => ({
+      userCode: "ABCD",
+      verificationUri: "https://dohc.example.test/device",
+      attempt: 1,
+    }));
+    const cloudStatus = vi.fn(async () => ({
+      connected: false,
+      settled: true,
+      workspaceSynced: true,
+      workspaceSyncOwned: true,
+      workspaceServerUrl: "https://dohc.example.test",
+    }));
+    setupBridge({ cloudStatus, cloudLoginStart, openExternalUrl: vi.fn(async () => undefined) });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
+    await act(async () => {});
+    act(() => runtime!.openNoticeTarget({ to: "server-connection" }));
+    expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
+    expect(cloudLoginStart).toHaveBeenCalledWith({ serverUrl: "https://dohc.example.test" });
+    expect(screen.queryByTestId("cloud-server-url")).toBeNull();
   });
 
   it.each(Object.entries(CANVAS_TARGETS))(

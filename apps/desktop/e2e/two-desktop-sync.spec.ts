@@ -182,8 +182,8 @@ test("@second-desktop offers Drive and self-host on a clean installation", async
     const open = page.getByTestId("first-run-join-synced");
     await open.click();
     const panel = page.getByTestId("join-synced-workspace");
-    await expect(panel.getByTestId("cloud-server-url")).toBeEditable();
     await expect(panel.getByTestId("cloud-drive-connect")).toBeEnabled();
+    await expect(panel.getByTestId("cloud-server-url")).toHaveCount(0);
     await expect(panel.getByTestId("join-sync-code")).toHaveCount(0);
     await test.info().attach("Connect a second desktop", {
       body: await panel.screenshot(),

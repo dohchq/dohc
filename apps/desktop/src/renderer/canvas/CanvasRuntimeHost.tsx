@@ -470,15 +470,20 @@ export function CanvasRuntimeHost(props: {
     },
     [setDialog],
   );
+  // A failed sign-in opens again at its server. Otherwise this home decides:
+  // one that already syncs signs in to its own server, and any other turns
+  // sync on in Settings, where dohc Drive comes first.
+  const homeServer = useRef<string | undefined>(undefined);
   const openConnectServer = useCallback(
     (serverUrl?: string) => {
-      setDialog("cloud", {
-        serverUrl: typeof serverUrl === "string" ? serverUrl : "",
-        renew: false,
-      });
+      if (typeof serverUrl === "string") setDialog("cloud", { serverUrl, renew: false });
+      else if (homeServer.current)
+        setDialog("cloud", { serverUrl: homeServer.current, renew: true });
+      else openSyncSheet("sync");
     },
-    [setDialog],
+    [setDialog, openSyncSheet],
   );
+  const [signedInToSync, setSignedInToSync] = useState<number | null>(null);
   const openSignInAgain = useCallback(() => {
     setDialog("cloud", { serverUrl: "", renew: true });
   }, [setDialog]);
@@ -817,6 +822,7 @@ export function CanvasRuntimeHost(props: {
     refreshCloudStatus,
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
+  homeServer.current = cloudStatus?.workspaceServerUrl;
   useEffect(() => {
     const ref = refreshCloudStatusRef;
     ref.current = refreshCloudStatus;
@@ -1136,7 +1142,14 @@ export function CanvasRuntimeHost(props: {
         void refreshCloudStatus();
         refreshSyncStatus();
       },
-      onConnect: (serverUrl?: string) => openConnectServer(serverUrl),
+      onConnect: (serverUrl?: string) =>
+        setDialog("cloud", {
+          serverUrl: serverUrl ?? "",
+          renew: serverUrl !== undefined,
+          ownServer: serverUrl === undefined,
+        }),
+      signedInToSync,
+      onSignedInToSyncTaken: () => setSignedInToSync(null),
       signInExpired: syncStatus?.state === "sign-in-expired",
       notOnServer: syncStatus?.syncFailure?.cause === "workspace-unavailable",
       protectedFiles: syncStatus?.protectedFiles,
@@ -1162,7 +1175,8 @@ export function CanvasRuntimeHost(props: {
       cloudStatusUnreadable,
       refreshCloudStatus,
       refreshSyncStatus,
-      openConnectServer,
+      setDialog,
+      signedInToSync,
       syncStatus?.state,
       syncStatus?.syncFailure?.cause,
       syncStatus?.protectedFiles,
@@ -1737,16 +1751,25 @@ export function CanvasRuntimeHost(props: {
           <LazyCloudLogin
             initialServerUrl={dialog.cloud.serverUrl}
             renew={dialog.cloud.renew}
+            ownServer={dialog.cloud.ownServer}
+            note={
+              dialog.cloud.ownServer
+                ? `Signing in uploads “${workspaceName(workspace)}” to your server and keeps it in sync. You choose what to share separately.`
+                : undefined
+            }
             onClose={() => {
               closeDialog("cloud");
               shareAfterSetup.cancel();
               void refreshCloudStatus();
             }}
-            onConnected={() => {
+            onConnected={(attempt) => {
+              // Settings syncs this home next, and Share returns after that.
+              const syncsNext = dialog.cloud?.ownServer && attempt !== undefined;
+              if (syncsNext) setSignedInToSync(attempt);
               closeDialog("cloud");
               void refreshCloudStatus();
               refreshSyncStatus();
-              shareAfterSetup.signedIn();
+              if (!syncsNext) shareAfterSetup.signedIn();
             }}
           />
         </Overlay>

@@ -99,7 +99,6 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await approveDesktop(ownerPage, account);
     await expect(left.page.getByTestId("settings-row-account")).toContainText(account.email);
     const syncSwitch = left.page.getByRole("switch", { name: "Sync this workspace" });
-    await syncSwitch.click();
     await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
     await expect(left.page.getByTestId("cloud-sync-code")).toBeVisible();
     const syncCode = await holdSystemClipboard(test.info(), async (remainingMs) => {

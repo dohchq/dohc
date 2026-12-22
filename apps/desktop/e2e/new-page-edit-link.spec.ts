@@ -99,7 +99,6 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     await approveDesktop(approvalPage, ownerAccount);
     await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
     const syncSwitch = page.getByRole("switch", { name: "Sync this workspace" });
-    await syncSwitch.click();
     await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
     await closeCanvasSyncSettings(page);
     await waitForWorkspaceFile(page, workspaceId, existing);

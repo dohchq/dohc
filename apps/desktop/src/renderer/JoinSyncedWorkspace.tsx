@@ -299,7 +299,7 @@ export function JoinSyncedWorkspace(
       <div className="flex flex-col">
         <Step
           number={1}
-          title={signedIn ? "Connected account" : "Connect to dohc Drive or your own server"}
+          title={signedIn ? "Signed in" : "Sign in"}
           state={joining && signedIn ? "done" : "current"}
           summary={gate.kind === "signed-in" ? gate.email : undefined}
         >
@@ -334,6 +334,11 @@ export function JoinSyncedWorkspace(
               account={gate.account}
               selected={manual ? "" : code}
               disabled={joining || picking}
+              onOnlyHome={(only) => {
+                if (manual || code) return;
+                selectCode(only.code);
+                setHome(only);
+              }}
               onPick={(picked) => {
                 if (!manual && picked.code === code) return;
                 setManual(false);
