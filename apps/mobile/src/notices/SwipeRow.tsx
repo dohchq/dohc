@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
-import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { Platform, StyleSheet, useWindowDimensions, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
@@ -134,7 +134,7 @@ export function SwipeRow({
     activeOffsetX: swipesRight ? [-10, 10] : -10,
     failOffsetX: swipesRight ? undefined : 10,
     // Android doesn't cancel this once the list is scrolling, so a scroll that drifts sideways would swipe a row.
-    failOffsetY: [-10, 10],
+    failOffsetY: Platform.OS === "android" ? [-10, 10] : undefined,
     onActivate: (event) => {
       if (leaving.value) return;
       cancelAnimation(x);
@@ -152,9 +152,14 @@ export function SwipeRow({
     onDeactivate: (event) => {
       if (leaving.value) return;
       const lands = event.canceled ? 0 : x.value + event.velocityX * TOSS;
-      // A flick that sends the row home from one side never does the other's action.
+      // A flick that sends the row home from one side never does the other's action. One so quick that the row hasn't
+      // moved yet still counts.
       const side =
-        x.value < 0 && lands < -SWIPE_ARMS_AT ? -1 : x.value > 0 && lands > SWIPE_ARMS_AT ? 1 : 0;
+        x.value <= 0 && lands < -SWIPE_ARMS_AT
+          ? -1
+          : swipesRight && x.value >= 0 && lands > SWIPE_ARMS_AT
+            ? 1
+            : 0;
       // A flick let go before the threshold is felt as it passes it.
       if (side !== 0 && side !== armed.value) scheduleOnRN(tick);
       if (side === -1) {

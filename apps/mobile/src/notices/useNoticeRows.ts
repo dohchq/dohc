@@ -34,6 +34,61 @@ export function holdLeaving<Row extends { readonly id: string }>(
   return rows;
 }
 
+/**
+ * How far each row that stays moves, once per distance: up by the dismissed rows gone from above it, down by the ones
+ * come back. `heights` has only those rows.
+ */
+export function gapMoves(
+  before: readonly { readonly id: string }[],
+  next: readonly { readonly id: string }[],
+  heights: ReadonlyMap<string, number>,
+): readonly number[] {
+  const now = new Set(next.map((row) => row.id));
+  const lostAbove = new Map<string, number>();
+  let lost = 0;
+  for (const { id } of before) {
+    if (now.has(id)) lostAbove.set(id, lost);
+    else lost += heights.get(id) ?? 0;
+  }
+  const moves = new Set<number>();
+  let regained = 0;
+  for (const { id } of next) {
+    const above = lostAbove.get(id);
+    if (above === undefined) regained += heights.get(id) ?? 0;
+    else if (regained !== above) moves.add(regained - above);
+  }
+  return [...moves];
+}
+
+/** The slides the list may make now: by one of `moves`, plus what a row still sliding for the last gap has left. */
+export interface Gap {
+  readonly moves: readonly number[];
+  readonly min: number;
+  readonly max: number;
+  readonly at: number;
+}
+export const NO_GAP: Gap = { moves: [], min: 0, max: 0, at: 0 };
+
+export function openGap(last: Gap, moves: readonly number[], at: number): Gap {
+  "worklet";
+  // All of the last gap at first, since its rows may not have started, then less until its time is up.
+  const left = Math.min(1, Math.max(0, (GAP_MS - (at - last.at)) / (GAP_MS / 2)));
+  return {
+    moves,
+    min: left * (Math.min(0, ...last.moves) + last.min),
+    max: left * (Math.max(0, ...last.moves) + last.max),
+    at,
+  };
+}
+
+export function gapSlides(gap: Gap, moved: number, at: number): boolean {
+  "worklet";
+  return (
+    at - gap.at < GAP_MS &&
+    gap.moves.some((move) => moved >= move + gap.min - 1 && moved <= move + gap.max + 1)
+  );
+}
+
 export interface NoticeRowMotion {
   /** The person dismissed this row. While it `travels`, it keeps its slot until `gone`. */
   leave(id: string, height: number, travels: boolean): void;
@@ -52,9 +107,9 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
   // The height of each row dismissed here, by ID, until it comes back.
   const heights = useRef(new Map<string, number>());
   const returning = useRef({ ids: new Set<string>(), until: 0 });
-  // While open, a row the list moves by `min` to `max` slides there. Everything else it moves, such as a row measured, a
-  // title expanded or a slot handed to a row further down, goes straight to its place.
-  const gap = useSharedValue({ min: 0, max: 0, until: 0 });
+  // Everything else the list moves, such as a row measured, a title expanded or a slot handed to a row further down,
+  // goes straight to its place.
+  const gap = useSharedValue(NO_GAP);
 
   const sync = useCallback(() => {
     const before = shown.current;
@@ -62,6 +117,7 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
     if (next === before) return;
     const was = new Set(before.map((row) => row.id));
     const now = new Set(next.map((row) => row.id));
+    const moves = gapMoves(before, next, heights.current);
     let lost = 0;
     for (const row of before) {
       if (now.has(row.id)) continue;
@@ -70,26 +126,15 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
       if (row.relayId === undefined) heights.current.delete(row.id);
     }
     if (lost > 0 && next.length < before.length && !reduced) onLosing(lost);
-    let regained = 0;
     const back = [...now].filter((id) => !was.has(id) && heights.current.has(id));
-    for (const id of back) {
-      regained += heights.current.get(id) ?? 0;
-      heights.current.delete(id);
-    }
+    for (const id of back) heights.current.delete(id);
     if (back.length > 0) returning.current = { ids: new Set(back), until: Date.now() + GAP_MS };
     // Before the list commits: a plain write would reach the UI thread after the rows had already jumped.
-    if (lost !== regained && !reduced)
-      runOnUISync((shift: number) => {
+    if (moves.length > 0 && !reduced)
+      runOnUISync((by: readonly number[]) => {
         "worklet";
-        const at = Date.now();
-        // Rows still sliding for the last gap have up to all of it left to go.
-        const { min, max } = at < gap.value.until ? gap.value : { min: 0, max: 0 };
-        gap.value = {
-          min: shift + Math.min(0, min),
-          max: shift + Math.max(0, max),
-          until: at + GAP_MS,
-        };
-      }, regained - lost);
+        gap.value = openGap(gap.value, by, Date.now());
+      }, moves);
     shown.current = next;
     setRows(next);
   }, [gap, reduced, onLosing]);
@@ -118,8 +163,7 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
       "worklet";
       const from = values.currentOriginY;
       const to = values.targetOriginY;
-      const { min, max, until } = gap.value;
-      const slides = Date.now() < until && to - from >= min - 1 && to - from <= max + 1;
+      const slides = gapSlides(gap.value, to - from, Date.now());
       const place = {
         originX: values.targetOriginX,
         width: values.targetWidth,
