@@ -42,7 +42,8 @@ function note(props: {
 
 async function openMenu(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: "Widget settings" }));
-  return within(screen.getByRole("menu", { name: "Widget settings" }));
+  // jsdom counts the open popover menu as hidden.
+  return within(screen.getByRole("menu", { name: "Widget settings", hidden: true }));
 }
 
 beforeEach(() => {
@@ -61,23 +62,23 @@ it("a note widget shows only its … button, which holds every action in order",
   expect(screen.getAllByRole("button")).toHaveLength(1);
 
   let menu = await openMenu(user);
-  expect(menu.getAllByRole("menuitem").map((row) => row.textContent)).toEqual([
+  expect(menu.getAllByRole("menuitem", { hidden: true }).map((row) => row.textContent)).toEqual([
     "Source",
     "Copy as Markdown",
     "Export",
     "Share file",
   ]);
-  await user.click(menu.getByRole("menuitem", { name: "Source" }));
+  await user.click(menu.getByRole("menuitem", { name: "Source", hidden: true }));
   expect(first).not.toHaveBeenCalled();
   expect(latest).toHaveBeenCalledOnce();
 
   menu = await openMenu(user);
-  await user.click(menu.getByRole("menuitem", { name: "Share file" }));
+  await user.click(menu.getByRole("menuitem", { name: "Share file", hidden: true }));
   expect(onShare).toHaveBeenCalledOnce();
 
   menu = await openMenu(user);
-  await user.click(menu.getByRole("menuitem", { name: "Export" }));
-  await user.click(menu.getByRole("menuitem", { name: "Export as Markdown…" }));
+  await user.click(menu.getByRole("menuitem", { name: "Export", hidden: true }));
+  await user.click(menu.getByRole("menuitem", { name: "Export as Markdown…", hidden: true }));
   await waitFor(() =>
     expect(exportDocumentFile).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "markdown", content: "# Plan\n" }),
@@ -89,7 +90,7 @@ it("a note widget reports a copy or export it can't make, since its menu has clo
   const user = userEvent.setup();
   render(note({ markdown: null }));
   let menu = await openMenu(user);
-  await user.click(menu.getByRole("menuitem", { name: "Copy as Markdown" }));
+  await user.click(menu.getByRole("menuitem", { name: "Copy as Markdown", hidden: true }));
   await waitFor(() =>
     expect(report).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -98,8 +99,8 @@ it("a note widget reports a copy or export it can't make, since its menu has clo
     ),
   );
   menu = await openMenu(user);
-  await user.click(menu.getByRole("menuitem", { name: "Export" }));
-  await user.click(menu.getByRole("menuitem", { name: "Export as PDF…" }));
+  await user.click(menu.getByRole("menuitem", { name: "Export", hidden: true }));
+  await user.click(menu.getByRole("menuitem", { name: "Export as PDF…", hidden: true }));
   await waitFor(() =>
     expect(report).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: "dohc could not export Plan because it is not open." }),
@@ -130,12 +131,12 @@ it("a CSV widget chooses Table or Raw and imports from its … menu", async () =
   );
   expect(screen.queryByRole("radiogroup")).toBeNull();
   let menu = await openMenu(user);
-  expect(menu.getByRole("menuitemradio", { name: "Table" }).getAttribute("aria-checked")).toBe(
+  expect(menu.getByRole("menuitemradio", { name: "Table", hidden: true }).getAttribute("aria-checked")).toBe(
     "true",
   );
-  await user.click(menu.getByRole("menuitemradio", { name: "Raw" }));
+  await user.click(menu.getByRole("menuitemradio", { name: "Raw", hidden: true }));
   expect(onModeChange).toHaveBeenCalledWith("raw");
   menu = await openMenu(user);
-  await user.click(menu.getByRole("menuitem", { name: "Import to SQLite" }));
+  await user.click(menu.getByRole("menuitem", { name: "Import to SQLite", hidden: true }));
   expect(onImport).toHaveBeenCalledOnce();
 });
