@@ -84,9 +84,10 @@ function job(options: { heartbeatUrl?: string } = {}) {
 describe("snapshot job notifications", () => {
   it("pings the heartbeat only after a successful snapshot", async () => {
     const j = job({ heartbeatUrl: "https://heartbeat.invalid/ping" });
-    await j.pass();
+    // The schedule reads this answer.
+    expect(await j.pass()).toBe(true);
     j.fail("broken");
-    await j.pass();
+    expect(await j.pass()).toBe(false);
     expect(j.pings).toEqual(["https://heartbeat.invalid/ping"]);
   });
 
