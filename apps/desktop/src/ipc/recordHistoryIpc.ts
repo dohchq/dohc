@@ -1,4 +1,5 @@
 import type { CollectionGetRecordResult } from "@dohc/workspace-contracts";
+import type { RegistryEntry } from "../workspaces/registryStore";
 import type { GetCollectionRecordHistoryResult } from "./bridgeContract";
 
 type HistoryEntry = CollectionGetRecordResult["history"][number];
@@ -21,6 +22,21 @@ export interface RecordHistoryAuthors {
 /** Device-local identities stay on this computer; the owner's rows need no person label. */
 export function recordHistoryPersonIsNamed(userId: string, ownerId: string | null = null): boolean {
   return !userId.startsWith("local:") && userId !== ownerId;
+}
+
+/**
+ * Whether History in this workspace names the person. Pausing sync keeps the
+ * owner's account. A workspace that never synced has only its owner's changes,
+ * even ones made under an account since signed out.
+ */
+export function workspaceHistoryPersonIsNamed(
+  userId: string,
+  workspace: Pick<RegistryEntry, "remote" | "pausedRemote" | "shareView"> | null,
+  localUserId: string,
+): boolean {
+  const remote = workspace?.remote ?? workspace?.pausedRemote;
+  if (!remote && !workspace?.shareView) return false;
+  return recordHistoryPersonIsNamed(userId, remote?.ownerUserId ?? localUserId);
 }
 
 /**

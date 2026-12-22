@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { engineMomentDetailForIpc } from "../../ipc/engineHistoryIpc";
 import type { WorkspaceEngineMomentDetail } from "../../workspaces/workspaceEngineCapture";
@@ -35,7 +35,10 @@ const textDetail: WorkspaceEngineMomentDetail = {
   moment: { ...base, payload: { before: null, after: text } },
 };
 
-async function open(detail: WorkspaceEngineMomentDetail) {
+async function open(
+  detail: WorkspaceEngineMomentDetail,
+  desktop: Partial<NonNullable<typeof window.dohcDesktop>> = {},
+) {
   const moment = engineMomentDetailForIpc(detail, {
     named: () => "Someone you shared with",
     agent: () => "Owner",
@@ -44,7 +47,10 @@ async function open(detail: WorkspaceEngineMomentDetail) {
     automationPerson: () => null,
     presentations: neutralHistoryPresentations,
   });
-  vi.stubGlobal("dohcDesktop", { readEngineMoment: vi.fn().mockResolvedValue({ moment }) });
+  vi.stubGlobal("dohcDesktop", {
+    readEngineMoment: vi.fn().mockResolvedValue({ moment }),
+    ...desktop,
+  });
   render(
     <EngineMomentDiffPage
       workspaceId="workspace"
@@ -129,6 +135,26 @@ it("offers Stop and restore only for a change a person the owner shared with, or
     target: { kind: "link", grantId: "grant-link" },
     label: "Edit link",
   });
+});
+
+it("names who pressed a Button once their account name arrives", async () => {
+  let namesChanged: (event: { workspaceId: string }) => void = noop;
+  const { moment } = await open(textDetail, {
+    onHistoryNamesChanged: (listener) => {
+      namesChanged = listener;
+      return noop;
+    },
+  });
+  const named = (person: string) => ({
+    moment: { ...moment, automationAuthor: { name: "Finish", collection: "Tasks", person } },
+  });
+  const read = vi.mocked(window.dohcDesktop!.readEngineMoment);
+  read.mockResolvedValue(named("Someone you shared with"));
+  await act(async () => namesChanged({ workspaceId: "workspace" }));
+  expect(await screen.findByText(/Finish in Tasks for Someone you shared with/)).toBeTruthy();
+  read.mockResolvedValue(named("ana@example.com"));
+  await act(async () => namesChanged({ workspaceId: "workspace" }));
+  expect(await screen.findByText(/Finish in Tasks for ana@example\.com/)).toBeTruthy();
 });
 
 it("offers Undo run and Undo restore batch in diff header, and hides both when readOnly or mounted-share path", async () => {

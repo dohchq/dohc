@@ -64,7 +64,7 @@ import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLin
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
-import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
+import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
@@ -11408,18 +11408,16 @@ function registerIpcHandlers(): AgentDoors {
       };
     },
     recordHistoryPersonName: (workspaceId, userId, sender) => {
-      const workspace = findWorkspace(workspaceId);
-      if (!recordHistoryPersonIsNamed(userId, workspace?.remote?.ownerUserId ?? localUserId()))
+      if (!workspaceHistoryPersonIsNamed(userId, findWorkspace(workspaceId), localUserId()))
         return null;
       return historyLabelsFor(sender).person(workspaceId, userId);
     },
     prepareRecordHistoryPeople: (workspaceId, userIds, sender) => {
       const workspace = findWorkspace(workspaceId);
-      const ownerId = workspace?.remote?.ownerUserId ?? localUserId();
       historyLabelsFor(sender).prepare(
         workspaceId,
         userIds
-          .filter((userId) => recordHistoryPersonIsNamed(userId, ownerId))
+          .filter((userId) => workspaceHistoryPersonIsNamed(userId, workspace, localUserId()))
           .map((userId) => ({ userId })),
       );
     },

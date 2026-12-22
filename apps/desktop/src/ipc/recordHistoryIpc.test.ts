@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CollectionGetRecordResult } from "@dohc/workspace-contracts";
-import { recordHistoryForIpc, type RecordHistoryAuthors } from "./recordHistoryIpc";
+import {
+  recordHistoryForIpc,
+  workspaceHistoryPersonIsNamed,
+  type RecordHistoryAuthors,
+} from "./recordHistoryIpc";
 
 const change = (actorKind: "human" | "agent"): CollectionGetRecordResult["history"][number] => ({
   historyId: 1,
@@ -21,6 +25,29 @@ const names = (): RecordHistoryAuthors => ({
   agent: () => "Agent",
   automationName: () => null,
   runAvailable: async () => false,
+});
+
+describe("who History names", () => {
+  const remote = { serverUrl: "https://sync.example", ownerUserId: "owner" } as never;
+  const shareView = {} as never;
+
+  it.each([
+    ["syncing", { remote }],
+    ["paused, then signed out", { pausedRemote: remote }],
+  ])("names other people but never the owner while %s", (_state, workspace) => {
+    expect(workspaceHistoryPersonIsNamed("ana", workspace, "local:here")).toBe(true);
+    expect(workspaceHistoryPersonIsNamed("owner", workspace, "local:here")).toBe(false);
+    expect(workspaceHistoryPersonIsNamed("local:other", workspace, "local:here")).toBe(false);
+  });
+
+  it("names nobody in a workspace that never synced", () => {
+    expect(workspaceHistoryPersonIsNamed("earlier-account", {}, "local:here")).toBe(false);
+  });
+
+  it("names everyone but the viewer in a received share", () => {
+    expect(workspaceHistoryPersonIsNamed("sharer", { shareView }, "viewer")).toBe(true);
+    expect(workspaceHistoryPersonIsNamed("viewer", { shareView }, "viewer")).toBe(false);
+  });
 });
 
 describe("Record History live authors", () => {
