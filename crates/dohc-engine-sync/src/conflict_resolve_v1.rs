@@ -1747,7 +1747,6 @@ fn preserve_unreviewed_local_text(
             &payload.paths[payload.current.path_ref()],
             claim,
             &local,
-            0,
             envelope.recorded_at_ms,
             search_policy,
         )?;

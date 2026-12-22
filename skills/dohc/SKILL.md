@@ -14,6 +14,7 @@ Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` 
 - Search across pages, records and chat with `dohc_search_workspace`. Resolve work links with `dohc_links_work` or `dohc links work -- <reference>`.
 - Use `dohc_create_document`, `dohc_read_document` and `dohc_edit_document` for live Markdown (`dohc document create|read|edit`). In your own workspace, use `dohc_write_file` for ordinary files so History credits you.
 - For `.excalidraw` use drawing tools (`dohc drawing create|read|edit`). Read before edits. Pass each element’s `version` as `expectedVersion`, reread on conflict and reuse `requestId` on retries. For a run dohc started, History’s Undo run skips newly agent-created and open drawings.
+- On a canvas you own, read it with `dohc_read_canvas`, then set widgets up yourself with `dohc_place_widget`, `dohc_update_widget` and `dohc_remove_widget` (`dohc canvas show|place|update|remove`) instead of telling the person what to click. Choose the view that answers their question, keep fields and words few, and set `bounds` that don’t overlap other widgets or `occupied`. If a `revision` is refused, someone changed that widget: read the canvas again before deciding.
 - Never read or copy secret files such as `.env*` into workspace apps or databases.
 
 In a received canvas, use the desktop’s MCP file tools while you have access. At Edit, change existing Markdown pages with `dohc_edit_document`. For one existing ordinary text file, pass the `sha256` from `dohc_read_file` as `expectedSha256` to `dohc_write_file`. A `recipientCopy` result means you saved a local draft. Tell the recipient to use **Send changes** to request the owner’s review. Leave the layout, app source and list files alone. Use granted list operations for records.
@@ -32,7 +33,7 @@ Read [automations](references/automations.md) before editing `automations.yaml` 
 
 ## Build and publish
 
-A Personal app is private to you in a joined workspace. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
+A Personal app is private to you, in a workspace you joined or on a canvas shared with you by name. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
 
 Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 

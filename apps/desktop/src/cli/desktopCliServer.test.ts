@@ -591,6 +591,62 @@ it("gives an unnamed agent the accounts you post as here", async () => {
   expect(joined.requesters).toEqual({ requesters: ["me"], unattributedCounts: false });
 });
 
+it("lets Personal apps run in a joined workspace or a named share, until it ends", async () => {
+  const f = fixture();
+  expect((await f.create().openCliWorkspace(f.workspace)).personalApps).toBe(false);
+  const canvas = { paths: ["canvas-1"], versionId: null, access: "view" };
+  const named = { grantedSelector: canvas, fromLink: false };
+  for (const [change, allowed] of [
+    // A joined member needs no word on links.
+    [{}, true],
+    [named, true],
+    [{ ...named, ended: true }, false],
+    [{ ...named, recipientUserId: undefined }, false],
+    [{ ...named, fromLink: true }, false],
+    // Until the server says whether the copy came from a link, it builds none.
+    [{ grantedSelector: canvas }, false],
+  ] as const) {
+    const j = joinedFixture("view");
+    Object.assign(j.joined.shareView!, change);
+    expect((await j.create().openCliWorkspace(j.joined)).personalApps).toBe(allowed);
+  }
+});
+
+describe("a home whose first download hasn't finished", () => {
+  const unfinished =
+    "This home hasn't finished its first download, so files may be missing. Open it in dohc. If the download stopped, choose this home, then Finish download. Run this again once the home opens.";
+  const pendingHome = async () => {
+    const f = fixture(await createTestScratch("unfinished-home-"));
+    f.rows.set("workspace", { ...f.workspace, joinBootstrapPending: true });
+    await f.create().startDesktopCliServer();
+    return { ...f, finish: () => f.rows.set("workspace", f.workspace) };
+  };
+
+  it("opens for an agent only once the download finishes", async () => {
+    const f = await pendingHome();
+    await expect(f.options().openWorkspace(f.workspace)).rejects.toThrow(unfinished);
+    expect(f.dependencies.openWorkspaceActivity).not.toHaveBeenCalled();
+    f.finish();
+    await expect(f.options().openWorkspace(f.workspace)).resolves.toBeDefined();
+  });
+
+  it("answers a read only once the download finishes", async () => {
+    const f = await pendingHome();
+    const read = async () => await f.options().reads!.linksWork!(f.workspace, { references: [] });
+    await expect(read()).rejects.toThrow(unfinished);
+    expect(f.dependencies.reads.linksWork).not.toHaveBeenCalled();
+    f.finish();
+    await expect(read()).resolves.toEqual({ links: [] });
+  });
+
+  it("still gives its sync status", async () => {
+    const f = await pendingHome();
+    await expect(
+      f.options().readWorkspaceStatus!(f.workspace, { mountedShare: false }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+});
+
 describe("raw fileWrite socket requests", () => {
   async function setup() {
     const root = await createTestScratch("dohc-cli-file-write-");

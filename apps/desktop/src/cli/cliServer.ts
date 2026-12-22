@@ -55,7 +55,9 @@ import {
   keepCanvasLayout,
   listCanvases,
   nameRoomCanvas,
+  removeWidget,
   roomCanvas,
+  updateWidget,
   withRoomLayout,
   type RoomBuild,
 } from "./canvas";
@@ -706,6 +708,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   dispatchStore: AwaitableAgentDispatchStore;
   readOnly: boolean;
   joined?: boolean;
+  // A share that builds Personal apps (personalAppsAllowed): joined, or a named share still open.
+  personalApps?: boolean;
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
@@ -928,6 +932,8 @@ export interface CliServerOptions {
   anyRoomRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
   browser?(): CliBrowser | undefined;
+  // Whether a canvas widget's app is open; undefined before the windows can say.
+  appOpen?(workspaceId: string, widgetId: string): boolean | undefined;
   agentRunWorkspace(runId: string): string | undefined;
   // The live run holding this run secret across attached workspaces, or null.
   agentRunBySecret(runSecret: string): AgentRunSlot;
@@ -2816,6 +2822,10 @@ const DECLARED_WRITERS: {
       (origin) => drawings.create({ path, elements, origin }),
     );
   },
+  canvasUpdate: ({ args: { widgetId, revision, canvas, view, bounds } }, context, options) =>
+    updateWidget(context, options, { widgetId, revision, canvas, view, bounds }),
+  canvasRemove: ({ args: { widgetId, revision, canvas } }, context, options) =>
+    removeWidget(context, options, { widgetId, revision, canvas }),
   drawingEdit: async (request, context, options, completion) => {
     const drawings = context.drawings;
     if (!drawings) return { ok: false as const, reason: "Drawings are unavailable." };
@@ -2902,6 +2912,8 @@ async function dispatchWorkspace(
       return roomCanvas(context, options, {
         reference: request.args.reference,
         ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
+        ...(request.args.view !== undefined ? { view: request.args.view } : {}),
+        ...(request.args.bounds !== undefined ? { bounds: request.args.bounds } : {}),
       });
     case "link":
       return await makeLink(request.args.target, context, chats);
@@ -3007,7 +3019,7 @@ async function dispatchWorkspace(
     case "appPublication": {
       if (
         (context.readOnly &&
-          !(context.joined && PERSONAL_APP_ACTIONS.has(request.args.request.action)) &&
+          !(context.personalApps && PERSONAL_APP_ACTIONS.has(request.args.request.action)) &&
           // Any received share verifies its apps offline.
           request.args.request.action !== "verifyFrontend") ||
         !context.appPublication
@@ -4968,7 +4980,7 @@ async function dispatchDeclaredRead(
     actor: _actor,
     agentId: _agentId,
     ...input
-  } = (paths ? rule(request, paths, workspace.joined === true) : request).args;
+  } = (paths ? rule(request, paths, workspace) : request).args;
   const answer = await read(workspace, input);
   return paths ? paths.result(answer) : answer;
 }

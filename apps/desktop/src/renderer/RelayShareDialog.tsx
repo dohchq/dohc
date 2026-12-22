@@ -699,7 +699,7 @@ function ShareSetup(props: {
         >
           <p className="m-0">
             {props.canvas
-              ? "Sync uploads your whole home to your server. You’ll return here to choose who can access this canvas."
+              ? "Sync uploads your whole home to your server: every canvas and Room, and your files with their History. Your files stay on this computer too. Lists move to the server and stay there if you turn sync off, with a copy here for working offline. The person you invite gets only this canvas. You’ll choose who to invite next."
               : "Sharing needs sync."}
           </p>
         </SetupBand>

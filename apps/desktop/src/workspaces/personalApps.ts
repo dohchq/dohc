@@ -34,6 +34,7 @@ import {
 } from "./localDatasetApps";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createServerDatasetApps, localDatasetAppId } from "./serverDatasetApps";
+import { personalAppsAllowed } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
 import { shareViewWriteLevel, shareViewWriteScopeOf } from "./shareWriteGate";
 
@@ -167,11 +168,22 @@ export function personalAppSource(
   };
 }
 
-/** The member's level on a Collection's folder, which caps what a Personal app does with its records. */
-function personalAppAccess(shareView: unknown, datasetPath: string) {
+const joinedWorkspace = (shareView: unknown) =>
+  recordedShareSelector((shareView as { grantedSelector?: unknown } | null)?.grantedSelector)
+    ?.wholeWorkspace === true;
+
+/**
+ * The level that caps what a Personal app does with a Collection's records: in a joined workspace,
+ * the member's level on its folder; in a share, the grant's one level, which every list it
+ * includes takes.
+ */
+function personalAppAccess(shareView: unknown, datasetPath: string | undefined) {
   const scope = shareViewWriteScopeOf(shareView, null);
+  if (scope === null || !personalAppsAllowed(shareView)) return null;
+  if (!scope.membership) return shareViewWriteLevel(scope, "somewhere");
+  if (datasetPath === undefined) return null;
   const folder = datasetPath.slice(0, Math.max(0, datasetPath.lastIndexOf("/")));
-  return scope === null ? null : shareViewWriteLevel(scope, { folder });
+  return shareViewWriteLevel(scope, { folder });
 }
 
 /**
@@ -232,16 +244,25 @@ export async function readCollectionRules(
   };
 }
 
-/** Whether the member's level on a Collection's folder lets a Personal app change its records. */
-export const personalAppEdits = (shareView: unknown, datasetPath: string) =>
-  personalAppAccess(shareView, datasetPath) === "edit";
+/**
+ * Whether a Personal app may change a Collection's records. A member's level is on its folder, so
+ * only a joined workspace looks up the Collection's path.
+ */
+export async function personalAppEdits(
+  shareView: unknown,
+  datasetPath: () => Promise<string | undefined>,
+) {
+  const membership = shareViewWriteScopeOf(shareView, null)?.membership === true;
+  return personalAppAccess(shareView, membership ? await datasetPath() : undefined) === "edit";
+}
 
 /** What a Personal app may do with a Collection: what it declares, within what the member's own grant shows them. */
 export function memberDatasetCapability(
   reference: AppDatasetReference,
   datasetId: string,
   description: DatasetDescription,
-  edits: boolean,
+  // Whether the app may change records, or what to do so it can.
+  edits: boolean | string,
   alias?: string,
 ): AppDatasetCapability {
   if (description.datasetId !== datasetId)
@@ -265,9 +286,11 @@ export function memberDatasetCapability(
     );
     if (!found || found.access === "owner" || found.access === "webhook")
       throw new Error(`${key} is not an action you can use in ${description.name}.`);
-    if (!found.readOnly && !edits)
+    if (!found.readOnly && edits !== true)
       throw new Error(
-        `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
+        typeof edits === "string"
+          ? `${key} changes records. ${edits}`
+          : `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
       );
     const { operationId, name, access, readOnly } = found;
     return { operationId, name, access, readOnly };
@@ -515,11 +538,16 @@ export function createPersonalAppPublication<
     signal: AbortSignal,
   ) => {
     const access = personalAppAccess(workspace.shareView, reference.datasetPath);
+    const description = await (await deps.data(workspace, signal)).describe(datasetId);
     return {
       datasetPath: reference.datasetPath,
-      description: await (await deps.data(workspace, signal)).describe(datasetId),
+      description,
       access,
-      edits: access === "edit",
+      // A member's level is on a Collection's folder, which only its path names.
+      edits:
+        reference.datasetPath === undefined && joinedWorkspace(workspace.shareView)
+          ? `Name ${description.name} by its dataset.json path in app.publish.json to change records.`
+          : access === "edit",
     };
   };
   const appSource = (workspace: Workspace, adapter: VersionedLiveAdapter) =>
@@ -581,6 +609,11 @@ export function createPersonalAppPublication<
       }),
       async approvedArtifacts(datasetId) {
         const { datasetPath, description } = bindings.get(datasetId)!;
+        // A share includes a list through its actions, never its rule files.
+        if (datasetPath === undefined || !joinedWorkspace(workspace.shareView))
+          throw new CollectionRulesUnavailableError(
+            `${description.name}'s rules aren't available to people it's shared with, so dohc can't check this app on an empty copy. Prepare and approve it to run it on the shared records.`,
+          );
         const read = await artifacts(datasetPath, description.revision).catch(() => {
           signal.throwIfAborted();
           return null;
@@ -616,17 +649,14 @@ export function createPersonalAppPublication<
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
   });
-  const member = (workspace: Workspace) =>
-    recordedShareSelector(
-      (workspace.shareView as { grantedSelector?: unknown } | null)?.grantedSelector,
-    )?.wholeWorkspace === true;
+  const member = (workspace: Workspace) => joinedWorkspace(workspace.shareView);
   const publication = async (
     input: OwnerAppPublicationRequest,
     callerKey: string,
     operation: Operation,
     agent: ApprovalAgent | null,
   ) => {
-    if (!member(operation.workspace)) return null;
+    if (!personalAppsAllowed(operation.workspace.shareView)) return null;
     if (input.action !== "personalFolder") return handler(input, callerKey, operation, agent);
     const folder = await openPersonalAppFolder(folderOf(operation.workspace));
     if (input.open) await deps.openFolder(folder.path);
@@ -637,6 +667,8 @@ export function createPersonalAppPublication<
     folder: (workspace: Workspace) => (member(workspace) ? folderOf(workspace) : null),
     /** Captures a Personal app as Review captures it, for sharing with members instead of approving it here. */
     async prepare(operation: Operation, appRoot: string) {
+      if (!member(operation.workspace))
+        throw new Error("Share Personal apps in a workspace you joined.");
       const callerKey = `member-app-share:${randomUUID()}`;
       const result = await publication(
         { action: "prepareLocal", workspaceId: operation.workspace.workspaceId, appRoot },

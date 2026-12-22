@@ -1472,6 +1472,53 @@ describe("a Member's phone reads in a workspace they joined", () => {
       expect.soft(text).toMatchObject({ text: expected });
     }
   });
+  it("lists a canvas layout without its size to a Member, at its own path or renamed", async () => {
+    const { engine, h } = await joined();
+    const { path: layout, original } = phoneLayout();
+    const { path: moved, original: movedText } = phoneLayout();
+    const renamed = "docs/backup.md";
+    const seeded = [
+      { path: layout, text: original, objectId: "object-layout" },
+      { path: renamed, text: movedText, objectId: "object-moved" },
+    ];
+    for (const file of seeded) {
+      engine.files.seedTextFile({ workspace: "trip", ...file });
+      await putBlob(h, "ana", "trip", file.text);
+    }
+    await appendLog(
+      h,
+      "ana",
+      "trip",
+      [
+        moment(layout, original, { objectId: "object-layout" }),
+        moment(moved, movedText, { objectId: "object-moved" }),
+        moment(renamed, movedText, {
+          operation: "rename",
+          objectId: "object-moved",
+          beforePath: moved,
+          beforeContent: movedText,
+        }),
+      ],
+      { replicationEpoch: "epoch", streamIdentity: "stream" },
+    );
+    const sizes = async (headers: Record<string, string>) => {
+      const result = await answer(await h(op("trip", "listFiles", {}, headers)), "listFiles");
+      return new Map(
+        (result.files as Array<{ path: string; byteLength: number | null }>).map((file) => [
+          file.path,
+          file.byteLength,
+        ]),
+      );
+    };
+    const [ana, ben] = [await sizes(signedIn("ana")), await sizes(asBen)];
+    for (const { path, text } of seeded) {
+      expect.soft(ana.get(path)).toBe(Buffer.byteLength(text));
+      expect.soft(ben.get(path)).toBeNull();
+    }
+    expect(ben.get("docs/plan.md")).toBe(ana.get("docs/plan.md"));
+    expect(ben.get("docs/plan.md")).toEqual(expect.any(Number));
+  });
+
   it.each(["readText", "documentRead"] as const)(
     "uses the revision returned by the copy when a renamed layout changes during %s",
     async (operation) => {

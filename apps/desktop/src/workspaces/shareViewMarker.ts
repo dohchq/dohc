@@ -85,3 +85,22 @@ export function shareViewGranterEmail(shareView: unknown): string | null {
   if (typeof email !== "string") return null;
   return email.length >= 3 && email.length <= 320 ? email : null;
 }
+
+/**
+ * Who builds Personal apps: a member of a joined workspace, or the person a share named, until it
+ * ends. A copy opened from a share link builds none, and neither does a saved version, since
+ * Personal apps run on Main. Whether a list is included is the server's answer.
+ */
+export function personalAppsAllowed(shareView: unknown) {
+  if (!isRecord(shareView)) return false;
+  const selector = recordedShareSelector(shareView.grantedSelector);
+  return (
+    (shareView.ended === undefined || shareView.ended === false) &&
+    selector !== null &&
+    // A joined workspace is a membership. Any other share builds them once the server says a
+    // person was named on it, not handed its link.
+    (selector.wholeWorkspace === true || shareView.fromLink === false) &&
+    selector.versionId === null &&
+    shareViewIdentityIsIntact(shareView)
+  );
+}

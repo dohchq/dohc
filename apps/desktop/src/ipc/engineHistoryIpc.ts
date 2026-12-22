@@ -40,6 +40,8 @@ export interface EngineMomentAuthorNames {
   agent(author: Extract<MomentAuthor, { kind: "agent" }>): string | undefined;
   person(author: Extract<MomentAuthor, { kind: "human" }>): string | undefined;
   automation(automationId: string): { name: string; collection?: string } | null;
+  /** Who an automation ran for, or null for the workspace owner and device-local people. */
+  automationPerson(userId: string): string | null;
   named(author: Extract<MomentAuthor, { kind: "named" }>): string;
   presentations(authors: readonly MomentAuthor[]): ActorPresentation[];
 }
@@ -92,11 +94,11 @@ function authorLabel(author: MomentAuthor, names: EngineMomentAuthorNames): stri
     case "public":
       return `Link holder ${author.principalId.replace(/^public_/, "").slice(0, 8)}`;
     case "automation": {
-      const automation = names.automation(author.automationId);
+      const automation = automationAuthorOf(author, names);
       if (!automation) return "Automation";
-      return automation.collection === undefined
-        ? automation.name
-        : `${automation.name} in ${automation.collection}`;
+      const { name, collection, person } = automation;
+      const label = collection === undefined ? name : `${name} in ${collection}`;
+      return person === undefined ? label : `${label} for ${person}`;
     }
   }
 }
@@ -161,6 +163,8 @@ function engineMomentBaseForIpc(
     author?.kind === "human" && !("humanName" in author) ? names.person(author) : undefined;
   const liveAuthorName =
     author !== undefined && isSnapshotPerson(author) ? authorLabel(author, names) : undefined;
+  const automationAuthor =
+    author?.kind === "automation" ? automationAuthorOf(author, names) : undefined;
   return {
     id: moment.id,
     versionId: moment.versionId,
@@ -178,7 +182,7 @@ function engineMomentBaseForIpc(
     // Only a grant's Edit link wrote directly; a snapshot's link holder never
     // offers Stop and restore.
     ...(author?.kind === "link" && "grantId" in author ? { linkAuthor: author } : {}),
-    ...automationAuthorOf(author, names),
+    ...(automationAuthor ? { automationAuthor } : {}),
     ...(author?.kind === "named"
       ? { namedAuthor: { userId: author.userId, label: names.named(author) } }
       : {}),
@@ -196,10 +200,14 @@ function engineMomentBaseForIpc(
   };
 }
 
-function automationAuthorOf(author: MomentAuthor | undefined, names: EngineMomentAuthorNames) {
-  const automationAuthor =
-    author?.kind === "automation" ? names.automation(author.automationId) : null;
-  return automationAuthor === null ? {} : { automationAuthor };
+function automationAuthorOf(
+  author: Extract<MomentAuthor, { kind: "automation" }>,
+  names: EngineMomentAuthorNames,
+): EngineMomentRecord["automationAuthor"] {
+  const automation = names.automation(author.automationId);
+  if (automation === null) return undefined;
+  const person = author.onBehalfOf === undefined ? null : names.automationPerson(author.onBehalfOf);
+  return { ...automation, ...(person === null ? {} : { person }) };
 }
 
 export function engineMomentForIpc(

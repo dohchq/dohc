@@ -11,6 +11,7 @@ const names: EngineMomentAuthorNames = {
     automationId.startsWith("collection:")
       ? { name: `Named ${automationId}`, collection: "Tasks" }
       : null,
+  automationPerson: (userId) => (userId === "owner" ? null : `${userId}@example.com`),
   named: (author) => `${author.userId}@example.com (Edit)`,
   presentations: (authors) =>
     authors.map((author, index) => ({ group: `${author.kind}-${index}`, hue: null, self: false })),
@@ -81,6 +82,35 @@ describe("engineMomentDetailForIpc per-side content kinds", () => {
         authorLabels: ["owner", "You"],
       });
     }
+  });
+});
+
+describe("automation authors", () => {
+  const finish = { kind: "automation", automationId: "collection:tasks#finish", depth: 1 } as const;
+  const record = (authors: VersionedTextMoment["authors"]) => {
+    const detail = detailWith({ before: null, after: textSide("new") });
+    if (detail.protected) throw new Error("Expected a plaintext moment");
+    detail.moment.authors = authors;
+    return EngineMomentDetailRecord.parse(engineMomentDetailForIpc(detail, names));
+  };
+  const named = { name: "Named collection:tasks#finish", collection: "Tasks" };
+
+  it("names who pressed a Button, but not the owner or an automation that ran for nobody", () => {
+    expect(record([{ ...finish, onBehalfOf: "maya" }]).automationAuthor).toEqual({
+      ...named,
+      person: "maya@example.com",
+    });
+    expect(record([{ ...finish, onBehalfOf: "owner" }]).automationAuthor).toEqual(named);
+    expect(record([finish]).automationAuthor).toEqual(named);
+  });
+
+  it("names them when the change has several authors", () => {
+    expect(
+      record([
+        { ...finish, onBehalfOf: "maya" },
+        { kind: "human", humanId: "local" },
+      ]).authorLabels,
+    ).toEqual(["Named collection:tasks#finish in Tasks for maya@example.com", "Ice"]);
   });
 });
 

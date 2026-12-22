@@ -669,6 +669,50 @@ it("captures remote schema changes without opening the fenced local store and bi
   await expect(f.handler("owner", input)).rejects.toThrow(/review expired/);
 });
 
+it("previews one list again and again, and approves only the latest preview", async () => {
+  const f = await fixture();
+  const rename = (n: number) => f.prepare({ kind: "renameCollection", name: `Guests ${n}` });
+  const earlier: Array<Awaited<ReturnType<typeof rename>>> = [];
+  for (let n = 1; n <= 8; n++) earlier.push(await rename(n));
+  const latest = await rename(9);
+  for (const review of earlier) await expect(approve(f, review)).rejects.toThrow(/review expired/);
+  expect(f.host.describe(id(1)).revision).toBe(1);
+  const changed = await approve(f, latest);
+  expect(changed.revision.definition.name).toBe("Guests 9");
+});
+
+it("keeps a review while the host has not replaced it", async () => {
+  const f = await fixture();
+  const review = await f.prepare({ kind: "renameCollection", name: "Guests" });
+  const prepareFiles = (datasetPath: string) =>
+    f.handler("owner", { action: "prepareMigration", workspaceId: "w", datasetPath });
+  // The host refuses rules that do not compile before it drops the earlier review.
+  const rules = f.files.get("people/operations.js")!;
+  f.files.set("people/operations.js", "globalThis.operations = {");
+  await expect(prepareFiles("people/dataset.json")).rejects.toThrow(/syntax error/);
+  f.files.set("people/operations.js", rules);
+  // A review of another list leaves this one alone.
+  const places: DatasetDefinition = {
+    ...structuredClone(definition),
+    datasetId: id(31),
+    name: "Places",
+    schemaPath: "places/schema.sql",
+    operationsPath: "places/operations.js",
+  };
+  for (const [path, source] of Object.entries(generateDatasetSources(places).files))
+    f.files.set(path, source);
+  const first = await f.host.prepare({ descriptorPath: "places/dataset.json", adapter: f.adapter });
+  await f.host.approve({
+    preparationId: first.preparationId,
+    revisionSha256: first.revision.revisionSha256,
+  });
+  await expect(prepareFiles("places/dataset.json")).resolves.toMatchObject({
+    kind: "migration-prepared",
+  });
+  const changed = await approve(f, review);
+  expect(changed.revision.definition.name).toBe("Guests");
+});
+
 it.each(["changeCredentials"] as const)("refuses a saved review after %s", async (change) => {
   const f = await fixture(definition, true);
   const review = await f.prepare({ kind: "renameCollection", name: "Remote people" });

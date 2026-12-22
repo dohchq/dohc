@@ -469,7 +469,12 @@ fn restore_test(
         return Ok(false);
     }
 
-    for table in COMPARED_TABLES {
+    let large_files: &[&str] = if store.read_with(crate::large_file::has_large_file_tables)? {
+        crate::large_file::LARGE_FILE_TABLES
+    } else {
+        &[]
+    };
+    for table in COMPARED_TABLES.iter().chain(large_files) {
         let source_count = store.table_row_count(table)?;
         let copy_count: i64 = copy
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))

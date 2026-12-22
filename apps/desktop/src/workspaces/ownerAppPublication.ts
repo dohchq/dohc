@@ -668,6 +668,10 @@ async function selectAppSources(
   return { declared, schemaPath, metadata };
 }
 
+/** Why an app outside a Personal app folder can't name a Collection by its id. */
+export const namedByDatasetId = (appRoot: string) =>
+  `${appRoot}/app.publish.json names a Collection by datasetId. Name it by its dataset.json path.`;
+
 async function prepareAppSources(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot">,
   versionId: string,
@@ -751,20 +755,25 @@ async function prepareAppSources(
   if (datasetBindings.length > 0) {
     if (!dependencies.resolveDatasetRevision && !dependencies.resolveDatasetCapability)
       throw new Error("This app's Collection is unavailable. Open the Collection and try again.");
-    const descriptors = datasetBindings.map((entry) => entry.reference.datasetPath);
+    const descriptors = datasetBindings.flatMap((entry) => entry.reference.datasetPath ?? []);
     dependencies.onSelected?.(descriptors, "descriptor");
     assertSourcePathsNotDeferred(dependencies.deferredWrites, descriptors);
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {
+      // Only a Personal app names a list by id: its grant, not a file here, says it exists.
+      if (reference.datasetPath === undefined && !dependencies.resolveDatasetCapability)
+        throw new Error(namedByDatasetId(input.appRoot));
       const datasetId = dependencies.sharedDatasetId
         ? await dependencies.sharedDatasetId(reference, dependencies.datasetAdapter ?? adapter)
-        : await resolveDatasetAddress(
-            dependencies.datasetAdapter ?? adapter,
-            input.workspaceId,
-            reference.datasetPath,
-            signal,
-            versionId,
-          );
+        : reference.datasetPath === undefined
+          ? reference.datasetId
+          : await resolveDatasetAddress(
+              dependencies.datasetAdapter ?? adapter,
+              input.workspaceId,
+              reference.datasetPath,
+              signal,
+              versionId,
+            );
       assertCurrent();
       signal.throwIfAborted();
       if (seenDatasetIds.has(datasetId)) {

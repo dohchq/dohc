@@ -2247,7 +2247,7 @@ fn read_contained_current(
     }
 }
 
-fn absent_error(err: &std::io::Error) -> bool {
+pub(crate) fn absent_error(err: &std::io::Error) -> bool {
     matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 

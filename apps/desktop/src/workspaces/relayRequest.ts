@@ -19,7 +19,7 @@ export async function relayRequest(input: {
   // Status to the error it means here. Read after 401, which is answered
   // first and the same way everywhere.
   errors?: Record<number, (response: Response) => Error | Promise<Error>>;
-  // Names the request in the fallback: `${label} failed (503)`.
+  // Names the request in the fallback, which carries its status: `${label} failed (503)`.
   label: string;
 }): Promise<Response> {
   const headers = new Headers(input.init?.headers);
@@ -37,7 +37,9 @@ export async function relayRequest(input: {
         ? await mapped(response)
         : response.ok
           ? undefined
-          : new Error(`${input.label} failed (${response.status})`);
+          : Object.assign(new Error(`${input.label} failed (${response.status})`), {
+              status: response.status,
+            });
   if (!error) return response;
   // Nobody reads a refused response, so its connection is released here. The
   // refusal is still what the caller hears if releasing fails.

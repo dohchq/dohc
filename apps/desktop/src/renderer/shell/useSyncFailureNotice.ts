@@ -60,8 +60,8 @@ export function forgetSyncFailureNoticesForTests(): void {
 // except a busy server's, whose toast and row wait out BUSY_SERVER_NOTICE_MS.
 // One failure toasts once, however many passes fail before it ends; later passes
 // only update the row. A retry the person asked for that fails toasts again.
-// Recovery clears the row and any open toast. Try again runs a pass now;
-// coming back online does the same without a toast of its own.
+// Recovery clears the row and any open toast. Try again runs a pass now.
+// Coming back online checks the server without a toast of its own.
 export function useSyncFailureNotice(input: {
   workspaceId: string;
   // `undefined` while the status is still loading: unknown, not recovered.
@@ -185,11 +185,11 @@ export function useSyncFailureNotice(input: {
     file({ ...syncFailureNotice(current), detail: current.detail, toast }, key);
   }, [attempts, busyWaitsEnded, cause, clear, detail, file, known, sinceMs, workspaceId]);
 
-  // Back online after an outage: try now instead of waiting out the backoff.
-  // Its outcome arrives as status, like any automatic pass.
+  // Back online: a failing sync tries now instead of waiting out the backoff,
+  // and a healthy one asks its server for changes it may have missed. The
+  // outcome arrives as status, like any automatic pass.
   useEffect(() => {
     const onOnline = () => {
-      if (!failureRef.current) return;
       void retryCloudSync(workspaceRef.current, "reconnect").catch(() => undefined);
     };
     window.addEventListener("online", onOnline);

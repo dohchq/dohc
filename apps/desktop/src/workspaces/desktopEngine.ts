@@ -17,10 +17,12 @@ import {
 import {
   CAPTURE_INITIAL_SETTLED_EVENT,
   CAPTURE_MOMENT_RECORDED_EVENT,
+  CAPTURE_OPEN_FILE_MOVED_EVENT,
+  CAPTURE_WRITE_DEFERRED_EVENT,
   COLLECTIONS_PROJECTED_EVENT,
   bridgeCaptureEventsToRenderer,
+  bridgeHeldFile,
   bridgeNoAtomicPlacement,
-  bridgeWriteDeferred,
   scopeOf,
 } from "./captureActivityBridge";
 import { bridgeAutomationClaimsToExecutors } from "./automationClaimsBridge";
@@ -96,6 +98,7 @@ interface DesktopEngineDependencies<State extends EngineAuthorityState> {
   // to replace a file.
   noteNoAtomicPlacement(workspaceId: string): void;
   noteWriteDeferred(workspaceId: string, path: string): void;
+  noteOpenFileMoved(workspaceId: string, path: string): void;
   backgroundLiveStart?: Pick<BackgroundLiveStart, "note" | "pause" | "resume">;
   launchMarks: Pick<typeof launchMarksImplementation, "daemonReady">;
   desktopMarks: Pick<typeof desktopMarksImplementation, "markOnce">;
@@ -437,7 +440,16 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       // The first placement that falls back on a drive without atomic
       // renames announces it at once; the capture health poll is a backstop.
       bridgeNoAtomicPlacement(rustEngineDaemon, dependencies.noteNoAtomicPlacement);
-      bridgeWriteDeferred(rustEngineDaemon, dependencies.noteWriteDeferred);
+      bridgeHeldFile(
+        rustEngineDaemon,
+        CAPTURE_WRITE_DEFERRED_EVENT,
+        dependencies.noteWriteDeferred,
+      );
+      bridgeHeldFile(
+        rustEngineDaemon,
+        CAPTURE_OPEN_FILE_MOVED_EVENT,
+        dependencies.noteOpenFileMoved,
+      );
       rustEngineDaemon.onEvent((event) => {
         if (event.name === "sync.refusalsChanged") dependencies.onRefusalsChanged?.();
         if (event.name === CAPTURE_MOMENT_RECORDED_EVENT && dependencies.backgroundLiveStart) {

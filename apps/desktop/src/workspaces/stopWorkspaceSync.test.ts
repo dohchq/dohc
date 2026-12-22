@@ -293,6 +293,20 @@ describe("stop one workspace's sync", () => {
     await h.service.close(h.workspace, h.state);
   });
 
+  it("refuses a home whose first download hasn't finished, and says how to finish it", async () => {
+    const h = await fixture();
+    const operation = {
+      ...h.operation(),
+      workspace: { ...h.operation().workspace, joinBootstrapPending: true as const },
+    };
+    await expect(h.stop(operation)).rejects.toThrow(
+      "If the download stopped, choose this home, then Finish download.",
+    );
+    expect(h.steps).toEqual([]);
+    expect(h.pauseRemote).not.toHaveBeenCalled();
+    await h.service.close(h.workspace, h.state);
+  });
+
   it("keeps a paused workspace pinned to its owner on resume", async () => {
     const h = await fixture();
     await h.stop(h.operation());

@@ -123,6 +123,38 @@ describe("workspaceActivity capture hooks", () => {
     await service.stop(state);
   });
 
+  it("counts a person's retry as an attempt, and only reconnects after a wake", async () => {
+    const service = createPhysicalWorkspaceActivity(() => {}, {
+      observationFor: idleObservation,
+      captureFor: () => ({
+        shareView: false,
+        capture: {
+          start: vi.fn(),
+          stop: vi.fn(async () => {}),
+          settleAndCloseAllLiveSessions: vi.fn(async () => {}),
+        } as never,
+      }),
+    });
+    const state = new WorkspaceActivityState();
+    await service.open(workspace(), state);
+    const retryNow = vi.fn(async (_options: { countsAsAttempt: boolean }) => undefined);
+    const reconnect = vi.fn(async () => undefined);
+    state.entry!.engine = {
+      retryNow,
+      reconnect,
+      snapshot: () => ({}),
+      stop: async () => {},
+    } as never;
+
+    await service.retryCloudSync(state, "reconnect");
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(retryNow).not.toHaveBeenCalled();
+    await service.retryCloudSync(state, "person");
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(retryNow.mock.calls).toEqual([[{ countsAsAttempt: true }]]);
+    await service.stop(state);
+  });
+
   it.each([false, true])(
     "drains and resyncs failed observation before closing live sessions (%s)",
     async (fails) => {
@@ -473,6 +505,7 @@ describe("workspaceActivity cloud sync nudge", () => {
       queueWatchedUpload: () => {},
       queuePull: () => {},
       retryNow: async () => undefined,
+      reconnect: async () => undefined,
       pushRecorded: async () => undefined,
       drainRecorded: async () => undefined,
       catchUp: async () => undefined,
@@ -551,6 +584,7 @@ describe("workspaceActivity cloud sync nudge", () => {
       queueWatchedUpload: () => {},
       queuePull: () => {},
       retryNow: async () => undefined,
+      reconnect: async () => undefined,
       pushRecorded: async () => undefined,
       drainRecorded,
       catchUp: async () => undefined,
@@ -606,6 +640,7 @@ describe("workspaceActivity cloud sync nudge", () => {
           queueWatchedUpload: () => {},
           queuePull: () => {},
           retryNow: async () => undefined,
+          reconnect: async () => undefined,
           pushRecorded: async () => undefined,
           drainRecorded: async () => undefined,
           catchUp: async () => undefined,
@@ -656,6 +691,7 @@ describe("workspaceActivity cloud sync nudge", () => {
       queueWatchedUpload: () => {},
       queuePull: () => {},
       retryNow: async () => undefined,
+      reconnect: async () => undefined,
       pushRecorded: async () => undefined,
       drainRecorded: async () => undefined,
       catchUp: async () => undefined,
@@ -734,6 +770,7 @@ describe("workspaceActivity cloud sync nudge", () => {
           queueWatchedUpload: () => {},
           queuePull: () => undefined,
           retryNow: async () => undefined,
+          reconnect: async () => undefined,
           pushRecorded: async () => undefined,
           drainRecorded: async () => undefined,
           catchUp: async () => undefined,

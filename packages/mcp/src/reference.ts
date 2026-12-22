@@ -385,7 +385,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_create_document: { cli: "documentCreate" },
     dohc_held_note_change: { cli: "heldNoteChange" },
     dohc_search_files:
-      "`{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[] }`",
+      "`{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[], skippedCount }`. `skipped` lists the first 100 skipped paths. `skippedCount` counts every path skipped before the search ended.",
     dohc_write_file:
       "`{ ok: true, path, bytes, sha256, recipientCopy? }`. In a received canvas, recipientCopy explains how to send the local change for review. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.",
     dohc_create_directory:

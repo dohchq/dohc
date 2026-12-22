@@ -123,6 +123,7 @@ export type ActiveUndoHandler = {
 type MomentCredit = {
   namedAuthor: EngineMomentDetailRecord["namedAuthor"];
   authorLabels: EngineMomentDetailRecord["authorLabels"];
+  automationAuthor: EngineMomentDetailRecord["automationAuthor"];
   syncRecordOnly: EngineMomentDetailRecord["syncRecordOnly"];
 };
 
@@ -290,6 +291,7 @@ export function EngineMomentDiffPage({
         const credit: MomentCredit = {
           namedAuthor: next?.namedAuthor,
           authorLabels: next?.authorLabels,
+          automationAuthor: next?.automationAuthor,
           syncRecordOnly: next?.syncRecordOnly,
         };
         setState((current) => {

@@ -591,6 +591,32 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(edit(2)).toEqual({ accepted: true });
   });
 
+  it("lets go of a page moved outside dohc only when nothing is unsaved", async () => {
+    const edit = (h: ReturnType<typeof harness>, sender: FakeSender) =>
+      h.ipc.applyUpdate(sender, {
+        sessionId: openPayload.sessionId,
+        update: new Uint8Array([1]),
+        lineageGeneration: 1,
+        requestId: "11111111-1111-4111-8111-111111111111",
+        seq: 1,
+      });
+    const sender = new FakeSender(7);
+    const saved = harness();
+    await saved.ipc.open(sender, openPayload);
+    // The watcher can report the old path gone first.
+    saved.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(saved.session.close).not.toHaveBeenCalled();
+    saved.ipc.noteMovedOutside(AUTHORITY_ID, openPayload.path);
+    expect(saved.session.close).toHaveBeenCalledOnce();
+    expect(edit(saved, sender)).toEqual({ accepted: false, reason: "deleted" });
+
+    const unsaved = harness();
+    await unsaved.ipc.open(sender, openPayload);
+    expect(edit(unsaved, sender)).toEqual({ accepted: true });
+    unsaved.ipc.noteMovedOutside(AUTHORITY_ID, openPayload.path);
+    expect(unsaved.session.close).not.toHaveBeenCalled();
+  });
+
   it("derives asset access from the exact sender, generation, and pinned descriptor", async () => {
     const pinned = asset("image");
     const sender = new FakeSender(7);

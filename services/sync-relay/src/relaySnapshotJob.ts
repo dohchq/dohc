@@ -1,7 +1,9 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 
-const day = 24 * 60 * 60 * 1000;
+const minute = 60 * 1000,
+  hour = 60 * minute,
+  day = 24 * hour;
 
 /** Notification memory survives restarts so a crash loop cannot repeat the failure email. */
 export interface SnapshotJobState {
@@ -182,6 +184,36 @@ export function createSnapshotJob(
     await save(current);
     return failure === undefined;
   };
+}
+
+/**
+ * One snapshot an hour. A failed one is retried after 5 minutes, then after twice as long each time
+ * up to an hour, because every attempt copies the whole relay. Runs until `wait` rejects.
+ */
+export async function repeatSnapshots(
+  pass: () => Promise<boolean>,
+  deps: {
+    wait(milliseconds: number): Promise<void>;
+    now(): number;
+    log(message: string): void;
+  },
+): Promise<never> {
+  let failures = 0;
+  for (;;) {
+    const started = deps.now();
+    let succeeded = false;
+    try {
+      succeeded = await pass();
+    } catch (error) {
+      deps.log(`The snapshot pass failed. ${reason(error)}`);
+    }
+    failures = succeeded ? 0 : failures + 1;
+    await deps.wait(
+      succeeded
+        ? Math.max(0, started + hour - deps.now())
+        : Math.min(hour, 5 * minute * 2 ** (failures - 1)),
+    );
+  }
 }
 
 export async function pingHeartbeat(url: string): Promise<void> {

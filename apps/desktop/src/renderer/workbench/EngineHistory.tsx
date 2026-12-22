@@ -194,7 +194,7 @@ export function engineOriginLabel(origin: EngineMomentRecord["origin"]): string 
 // A moment authored by a dohc-tracked agent run displays as
 // "the agent name" (the same formatting rule the chat rail uses via
 // chatAuthorLabel), and one a Collection automation authored as the
-// automation's name and its Collection. An Edit link's direct file write
+// automation's name, its Collection and whoever it ran for. An Edit link's direct file write
 // names the link and a short id for its holder; an app submission names the
 // holder with the same short id, so it never reads like an Edit link's write. A
 // restore names this computer's person who made it; their other edits read as a local file
@@ -260,8 +260,9 @@ function sourceName(moment: SourcedMoment): string | undefined {
     return `Link holder ${moment.publicAuthor.principalId.replace(/^public_/, "").slice(0, 8)}`;
   if (moment.linkAuthor) return `Edit link · holder ${moment.linkAuthor.principalId.slice(0, 8)}`;
   if (moment.automationAuthor) {
-    const { name, collection } = moment.automationAuthor;
-    return collection === undefined ? name : `${name} in ${collection}`;
+    const { name, collection, person } = moment.automationAuthor;
+    const automation = collection === undefined ? name : `${name} in ${collection}`;
+    return person === undefined ? automation : `${automation} for ${person}`;
   }
   if (moment.namedAuthor) return moment.namedAuthor.label;
   return moment.agentAuthorName !== undefined

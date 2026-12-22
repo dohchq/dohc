@@ -35,6 +35,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { isInside } from "../security/pathContainment";
 import { isReceivedListRequest } from "@dohc/cli/dataset";
+import { isPersonalAppRequest } from "@dohc/cli/app-publication";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
@@ -1092,7 +1093,12 @@ type CallerPaths = Awaited<ReturnType<typeof callerPaths>>;
 
 // How a verb reads its paths from the caller's folder, rebased onto the
 // workspace root. Its answer names them as the caller spelled them.
-type PathRule<Request> = (request: Request, paths: CallerPaths, joined: boolean) => Request;
+// `share` says whether the workspace is a joined one, and whether it builds Personal apps.
+type PathRule<Request> = (
+  request: Request,
+  paths: CallerPaths,
+  share: { joined?: boolean; personalApps?: boolean },
+) => Request;
 
 const answerOnly = <Request>(request: Request) => request;
 const at =
@@ -1219,14 +1225,18 @@ const PATH_RULES: {
       throw new CliCommandError("History cannot record secret files. Choose another file.");
     return duplicate;
   },
-  appPublication: (request, paths, joined) => {
+  appPublication: (request, paths, share) => {
     const input = request.args.request;
     return {
       ...request,
       args: {
         ...request.args,
         request:
-          "appRoot" in input && typeof input.appRoot === "string" && !joined
+          // A Personal app is named from the Personal app folder, not the caller's.
+          "appRoot" in input &&
+          typeof input.appRoot === "string" &&
+          !share.joined &&
+          !(share.personalApps && isPersonalAppRequest(input))
             ? {
                 ...input,
                 appRoot: paths.rebase(input.appRoot, "read"),
@@ -1297,7 +1307,7 @@ export async function withCallerPaths(
   let rebased: CliRequest;
   try {
     validateRequestPathSpellings(request);
-    rebased = rule(request, paths, context.joined === true);
+    rebased = rule(request, paths, context);
   } catch (error) {
     const reason = error instanceof Error ? error.message : "path rejected";
     if (request.verb === "moments" || request.verb === "appPublication" || request.verb === "link")
@@ -1309,7 +1319,8 @@ export async function withCallerPaths(
   }
   try {
     const result = parseCliResult(request.verb, await run(rebased));
-    return request.verb === "appPublication" && context.joined
+    return request.verb === "appPublication" &&
+      (context.joined || (context.personalApps && isPersonalAppRequest(request.args.request)))
       ? result
       : paths.result(result, request.verb === "moment");
   } catch (error) {

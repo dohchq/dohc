@@ -27,6 +27,7 @@ import {
   adjust,
   edges,
   fitCamera,
+  footerRoom,
   snapTo,
   viewport,
   world,
@@ -89,6 +90,8 @@ interface Props {
   onNewNote?(at: Point): void;
   onPaste?(text: string, files: File[]): void;
   dropLabel?: string;
+  // False where no canvas tabs show below the stage.
+  tabs?: boolean;
   renderBody(placement: Placement): ReactNode;
   renderTitle(placement: Placement): ReactNode;
 }
@@ -361,7 +364,7 @@ function CanvasStageInner(props: Props) {
     if (measured.width > 0 && measured.height > 0) cachedRect.current = measured;
     return measured;
   };
-  const center = () => viewport(rect()).center;
+  const center = () => viewport(rect(), props.tabs).center;
   const local = ({ x, y }: Point) => {
     const r = rect();
     return { x: x - r.left, y: y - r.top };
@@ -411,28 +414,29 @@ function CanvasStageInner(props: Props) {
   const drawingBounds = useRef<Bounds | undefined>(undefined);
   const allBounds = () =>
     drawingBounds.current ? [...placements, { bounds: drawingBounds.current }] : placements;
-  const fit = () => change(fitCamera(rect(), allBounds()), true);
-  const fitWidget = (p: Placement) => change(fitCamera(rect(), [p], 3));
-  const centerOn = (bounds: Bounds) => change(fitCamera(rect(), [{ bounds }], live.current.zoom));
+  const fit = () => change(fitCamera(rect(), allBounds(), 1, props.tabs), true);
+  const fitWidget = (p: Placement) => change(fitCamera(rect(), [p], 3, props.tabs));
+  const centerOn = (bounds: Bounds) =>
+    change(fitCamera(rect(), [{ bounds }], live.current.zoom, props.tabs));
   useImperativeHandle(props.ref, () => ({
     restore(position) {
       const area = rect();
       if (!area.width || !area.height) return;
-      const { center } = viewport(area);
+      const { center } = viewport(area, props.tabs);
       const next = position
         ? {
             x: center.x - position.center.x * position.zoom,
             y: center.y - position.center.y * position.zoom,
             zoom: position.zoom,
           }
-        : fitCamera(area, allBounds());
+        : fitCamera(area, allBounds(), 1, props.tabs);
       live.current = next;
       props.onCamera(next, position);
       paint(next);
     },
     centerOn,
     reveal(bounds, frame = bounds) {
-      const { center: middle, width, height } = viewport(rect());
+      const { center: middle, width, height } = viewport(rect(), props.tabs);
       const c = live.current;
       const { zoom } = c;
       const mid = world(c, middle);
@@ -869,7 +873,8 @@ function CanvasStageInner(props: Props) {
     const b = target.getBoundingClientRect();
     if (!b.width || !b.height) return;
     const dx = Math.max(area.left + 16 - b.left, Math.min(0, area.right - 16 - b.right));
-    const dy = Math.max(area.top + 64 - b.top, Math.min(0, area.bottom - 82 - b.bottom));
+    const floor = area.bottom - footerRoom(area.width, props.tabs) - 8;
+    const dy = Math.max(area.top + 64 - b.top, Math.min(0, floor - b.bottom));
     const c = live.current;
     if (dx || dy) change({ ...c, x: c.x + dx, y: c.y + dy });
   }

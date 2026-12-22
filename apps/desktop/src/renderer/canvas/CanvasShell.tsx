@@ -74,6 +74,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { z } from "zod";
+import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
@@ -82,9 +83,10 @@ import { deferCalendarDate, removedCalendar } from "../collections/calendarDateC
 import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
-import { useDismiss } from "../ui/useDismiss";
+import { closeTopMenu, useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
+import { hasBlockingModal } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
@@ -177,7 +179,7 @@ import {
   startView,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
-import { takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import { endTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
@@ -1408,6 +1410,22 @@ function Desk({
     setExpanded(null);
     return true;
   }
+  function openCanvasNumber(number: number) {
+    // A list's filter or another small dialog holds unfinished input too, even
+    // with focus out of it.
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    if (sheet || hasBlockingModal()) return;
+    if (dialogs.some((dialog) => dialog.checkVisibility({ visibilityProperty: true }))) return;
+    const tab = tabs[number - 1];
+    if (!tab) return;
+    if (tab.id === id) return setExpanded(null);
+    // What a press on the tab does before it switches: menus close, typing held
+    // for a new note ends, and focus leaves the note, app or page it was in.
+    closeTopMenu();
+    endTypeAhead();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    select(tab.id);
+  }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || sheet || document.querySelector('[aria-modal="true"]')) return;
@@ -1435,6 +1453,18 @@ function Desk({
       window.removeEventListener("keydown", key);
     };
   }, [sheet, confirm, id, list, menu, expanded]);
+  // Heard on the way down, since some fields in a note, such as a callout's
+  // title, keep their keys from the window.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const number = canvasNumberKey(e, bridge().platform);
+      if (number === null || e.defaultPrevented || sheet || hasBlockingModal()) return;
+      e.preventDefault();
+      deskCallbackRef.current.openCanvasNumber(number);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [sheet]);
   // Background changes belong to the Room that asked. Reveal a new widget
   // when that canvas is visible, keeping the composer and its focus intact.
   const knownCards = useRef(
@@ -2464,6 +2494,7 @@ function Desk({
     closeSync: runtime.syncSettings?.close,
     openSearch,
     closeTop,
+    openCanvasNumber,
   };
   const deskCallbackRef = useRef(deskCallbacks);
   deskCallbackRef.current = deskCallbacks;
@@ -2489,6 +2520,7 @@ function Desk({
       },
       openSearch: () => deskCallbackRef.current.openSearch(),
       closeTop: () => deskCallbackRef.current.closeTop(),
+      openCanvasNumber: (number) => deskCallbackRef.current.openCanvasNumber(number),
       closeSheets: () => {
         deskCallbackRef.current.close();
       },

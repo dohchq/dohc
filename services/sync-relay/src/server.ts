@@ -1802,7 +1802,8 @@ export function createSyncRelayHandler({
         const granted = requireShareAction(route.shareId, actor.userId, "read");
         if (
           granted.grant.principalKind !== "user" ||
-          granted.grant.principalUserId !== actor.userId
+          granted.grant.principalUserId !== actor.userId ||
+          granted.grant.parentGrantId !== null
         )
           throw notFound();
         const auth = {

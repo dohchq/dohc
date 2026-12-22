@@ -50,7 +50,7 @@ export const CANVAS_DECLARATIONS = {
       levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
       description:
-        "Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.",
+        "Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views, revisions or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.",
     },
   },
 } as const satisfies OperationFamily;

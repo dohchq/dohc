@@ -1,6 +1,7 @@
 import { AGENT_RUN_UNDO_WRITE_DECLARATIONS } from "./agentRunUndoWriteDeclarations";
 import { AGENT_SETUP_WRITE_DECLARATIONS } from "./agentSetupWriteDeclarations";
 import { AUTOMATION_CHANGE_WRITE_DECLARATIONS } from "./automationChangeWriteDeclarations";
+import { CANVAS_WRITE_DECLARATIONS } from "./canvasWriteDeclarations";
 import { DRAWING_WRITE_DECLARATIONS } from "./drawingWriteDeclarations";
 import { INBOX_WRITE_DECLARATIONS } from "./inboxWriteDeclarations";
 import { LIVE_NOTE_WRITE_DECLARATIONS } from "./liveNoteWriteDeclarations";
@@ -22,6 +23,7 @@ export const WRITE_DECLARATION_FAMILIES = {
   liveNote: LIVE_NOTE_WRITE_DECLARATIONS,
   memberApps: MEMBER_APPS_WRITE_DECLARATIONS,
   drawing: DRAWING_WRITE_DECLARATIONS,
+  canvas: CANVAS_WRITE_DECLARATIONS,
   agentSetup: AGENT_SETUP_WRITE_DECLARATIONS,
   update: UPDATE_WRITE_DECLARATIONS,
   automationChange: AUTOMATION_CHANGE_WRITE_DECLARATIONS,

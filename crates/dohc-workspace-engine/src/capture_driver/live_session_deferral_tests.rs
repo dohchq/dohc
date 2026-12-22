@@ -66,6 +66,7 @@ struct Harness {
     status: Arc<DriverStatus>,
     self_writes: SelfWriteSuppression,
     author_json: Option<String>,
+    probe: CaptureApplyProbe,
     _store_scratch: ScratchDir,
     _capture_scratch: ScratchDir,
 }
@@ -89,6 +90,7 @@ impl Harness {
             status: Arc::new(DriverStatus::default()),
             self_writes: SelfWriteSuppression::default(),
             author_json: None,
+            probe: CaptureApplyProbe::default(),
             _store_scratch: store_scratch,
             _capture_scratch: capture_scratch,
         }
@@ -111,6 +113,7 @@ impl Harness {
         );
         context.author_json = self.author_json.clone();
         context.events = self.events.clone();
+        context.apply_probe = Some(self.probe.clone());
         apply_run(context, files, run, &CancellationToken::new())
             .await
             .clean
@@ -217,6 +220,135 @@ async fn a_deleted_file_a_live_session_holds_is_retired_once_released() {
     assert_eq!(head_count(&harness.db, path), 0, "retired once released");
     assert_eq!(files.handle().stats().await.expect("stats").deferred, 0);
 
+    files.close().await;
+    harness.close();
+}
+
+fn object_at(db: &Path, path: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    rusqlite::Connection::open(db)
+        .expect("open database observer")
+        .query_row(
+            "SELECT object_id FROM snapshots WHERE workspace_id = ?1 AND path = ?2",
+            [WORKSPACE_ID, path],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("read the object at a path")
+}
+
+// A file is renamed outside dohc while a page has it open. Capture names the
+// file, and a page that lets it go in time keeps its history at the new path.
+// One that keeps it, as a page with unsaved edits does, leaves the paths apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_lets_a_moved_file_go_keeps_its_history() {
+    for lets_go in [true, false] {
+        let harness = Harness::new();
+        let (from, to) = (NOTE, "notes/renamed.md");
+        std::fs::write(harness.root.join(from), SEED).expect("the note");
+        std::fs::File::options()
+            .write(true)
+            .open(harness.root.join(from))
+            .and_then(|file| {
+                file.set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(3_600),
+                )
+            })
+            .expect("backdate the note");
+        let files = FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
+            .await
+            .expect("files actor");
+        let files = FilesActorCloseGuard::new(files);
+        assert!(harness.capture(&files.handle()).await);
+        let note = object_at(&harness.db, from).expect("the note is recorded");
+        let lease = harness
+            .leases
+            .acquire(&harness.key(&note))
+            .expect("a page opens the note");
+        let mut events = harness.events.subscribe();
+
+        std::fs::rename(harness.root.join(from), harness.root.join(to)).expect("rename outside");
+        files.handle().request_rescan();
+        let page = async {
+            loop {
+                let event = events.recv().await.expect("an engine event");
+                if event.name == CAPTURE_OPEN_FILE_MOVED_EVENT {
+                    assert_eq!(event.payload["path"], from);
+                    break;
+                }
+            }
+            if lets_go {
+                drop(lease);
+                None
+            } else {
+                Some(lease)
+            }
+        };
+        let handle = files.handle();
+        let (_, lease) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::join!(harness.capture(&handle), page)
+        })
+        .await
+        .expect("capture ends its wait");
+
+        let moved = object_at(&harness.db, to).expect("the new path is recorded");
+        assert_eq!(moved == note, lets_go);
+        assert_eq!(object_at(&harness.db, from).is_none(), lets_go);
+        drop(lease);
+        files.close().await;
+        harness.close();
+    }
+}
+
+// An editor saves by renaming the old file aside, writing the new one and
+// deleting the old one. The page open on that file is not asked to let it go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_that_renames_the_old_file_aside_leaves_its_page_open() {
+    let harness = Harness::new();
+    let aside = harness.root.join("notes/plan-saving.md");
+    let note_file = harness.root.join(NOTE);
+    std::fs::write(&note_file, SEED).expect("the note");
+    std::fs::File::options()
+        .write(true)
+        .open(&note_file)
+        .and_then(|file| {
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3_600))
+        })
+        .expect("backdate the note");
+    let files = FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
+        .await
+        .expect("files actor");
+    let files = FilesActorCloseGuard::new(files);
+    assert!(harness.capture(&files.handle()).await);
+    let note = object_at(&harness.db, NOTE).expect("the note is recorded");
+    let lease = harness
+        .leases
+        .acquire(&harness.key(&note))
+        .expect("a page opens the note");
+    let mut events = harness.events.subscribe();
+
+    std::fs::rename(&note_file, &aside).expect("rename the old file aside");
+    files.handle().request_rescan();
+    let handle = files.handle();
+    let save = async {
+        while harness.probe.second_look_count() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        std::fs::write(&note_file, "Saved by the editor.\n").expect("write the new file");
+        std::fs::remove_file(&aside).expect("delete the old file");
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(harness.capture(&handle), save)
+    })
+    .await
+    .expect("capture takes a second look");
+
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event.name, CAPTURE_OPEN_FILE_MOVED_EVENT);
+    }
+    assert_eq!(object_at(&harness.db, NOTE), Some(note));
+    assert_eq!(object_at(&harness.db, "notes/plan-saving.md"), None);
+    drop(lease);
     files.close().await;
     harness.close();
 }

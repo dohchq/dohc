@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { JournalExportRecord } from "@dohc/app-backend-runtime/journal";
-import { createRemoteDatasetReplicaSource } from "./remoteDatasetReplica";
+import { createRemoteDatasetReplicaSource, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -60,14 +60,12 @@ function fixture() {
               : { through: head, after: head, records: [] },
           ),
   );
-  const onAccessLost = vi.fn();
   const options = {
     workspaceId: "w",
     datasetId,
     origin: "https://relay",
     credentials,
     relayResponse,
-    onAccessLost,
     signal: controller.signal,
     credentialGeneration: 1,
     currentCredentialGeneration: () => generation,
@@ -79,14 +77,13 @@ function fixture() {
     options,
     source: createRemoteDatasetReplicaSource(options),
     relayResponse,
-    onAccessLost,
     controller,
     switchOwner: () => {
       generation++;
     },
   };
 }
-it("ends access only on the relay's own refusal, not on a session to renew or a front's answer", async () => {
+it("reports a refusal only for the relay's own answer, not on a session to renew or a front's answer", async () => {
   const f = fixture();
   const relay = (status: number, code: string) =>
     Response.json({ ok: false, error: code, code }, { status });
@@ -105,14 +102,16 @@ it("ends access only on the relay's own refusal, not on a session to renew or a 
     Response.json({ ok: false, code: "Forbidden" }, { status: 403 }),
   ]) {
     f.relayResponse.mockResolvedValueOnce(answer);
-    await expect(f.source.capture()).rejects.not.toThrow(/no longer available/);
+    await expect(f.source.capture()).rejects.not.toBeInstanceOf(DatasetCopyRefusedError);
   }
-  expect(f.onAccessLost).not.toHaveBeenCalled();
-  f.relayResponse.mockResolvedValueOnce(relay(403, "share_op_rejected"));
-  await expect(f.source.capture()).rejects.toThrow(/no longer available/);
-  expect(f.onAccessLost).toHaveBeenCalledOnce();
+  for (const answer of [relay(403, "share_op_rejected"), relay(404, "not_found")]) {
+    f.relayResponse.mockResolvedValueOnce(answer);
+    await expect(f.source.capture()).rejects.toBeInstanceOf(DatasetCopyRefusedError);
+  }
+  // It can be asked again: a server put back in order answers.
+  expect(await f.source.capture()).toMatchObject({ head: f.head });
 });
-it("retries a throttled chunk once and cancels waiting reads when access ends", async () => {
+it("retries a throttled chunk once and cancels a waiting read", async () => {
   const f = fixture();
   const chunk = { record: f.checkpoint, offset: 0, length: 3 };
   f.relayResponse.mockResolvedValueOnce(new Response(null, { status: 429 }));
@@ -125,13 +124,9 @@ it("retries a throttled chunk once and cancels waiting reads when access ends", 
   );
   const pending = expect(f.source.blob(chunk)).rejects.toMatchObject({ name: "AbortError" });
   await waiting.promise;
-  f.relayResponse.mockResolvedValueOnce(
-    Response.json({ ok: false, code: "not_found", error: "gone" }, { status: 404 }),
-  );
-  await expect(f.source.blob(chunk)).rejects.toThrow("no longer available");
+  f.controller.abort();
   await pending;
-  expect(f.onAccessLost).toHaveBeenCalledOnce();
-  expect(f.relayResponse).toHaveBeenCalledTimes(4);
+  expect(f.relayResponse).toHaveBeenCalledTimes(3);
 });
 it("rejects cursor substitution and oversized bodies", async () => {
   const f = fixture();

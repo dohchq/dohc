@@ -234,7 +234,8 @@ it("verifies a received share's app offline against the share's Collection rules
     expect.objectContaining({ result: { caller: "named", access: "edit" } }),
     expect.objectContaining({ result: { access: "edit" } }),
   ]);
-  expect(edit.personalPublication).toHaveBeenCalledOnce();
+  // Only a request that says "personal" asks for a Personal app.
+  expect(edit.personalPublication).not.toHaveBeenCalled();
   expect(edit.relay).not.toHaveBeenCalled();
 
   const view = receivedShare({
@@ -280,6 +281,18 @@ it("reads no Collection outside the share to find the app's one", async () => {
     ok: true,
   });
   expect(JSON.stringify(share.requests)).not.toContain("other/");
+}, 60_000);
+
+it("says a list named by id has no rule files in the share", async () => {
+  const share = receivedShare({
+    paths: ["trip", "trips"],
+    files: app({ dataset: { kind: "dataset", datasetId: id(1), operations: ["read"] } }),
+  });
+  expect(await share.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
+    ok: false,
+    diagnostics: [{ code: "collection_rules_not_shared" }],
+  });
+  expect(share.runBrowser).not.toHaveBeenCalled();
 }, 60_000);
 
 it("takes no change from a received share that ended or whose record is damaged", async () => {
@@ -334,8 +347,12 @@ it("refuses everything else a received share asks of app publication", async () 
   ] as const)
     await expect(share.invoke(request)).rejects.toThrow(refusal);
   const joined = receivedShare({ paths: [], wholeWorkspace: true, files: app({}) });
+  // Without "personal", an app root names an app in the shared folder.
   await expect(joined.invoke({ action: "verifyFrontend", appRoot: "trip" })).rejects.toThrow(
-    /Only the original workspace/,
+    'To verify a Personal app, add "personal": true.',
+  );
+  await expect(share.invoke({ action: "verifyFrontend", appRoot: "board" })).rejects.toThrow(
+    `board isn't in this share. To verify a Personal app, add "personal": true.`,
   );
   const external = receivedShare({
     paths: ["trip"],

@@ -190,6 +190,7 @@ node tools/self-host/bootstrap.mjs start
 ```
 
 The job takes the first snapshot after the relay is healthy, then one every hour.
+If a snapshot fails, the job tries again after 5 minutes. It doubles the wait after each further failure, up to an hour.
 Each upload uses a new object name, `hourly/NAMESPACE/FILE` or `daily/NAMESPACE/FILE`, where `NAMESPACE` is the deployment's namespace.
 The storage provider can read each object name, which holds the deployment's namespace, the time and the stamp.
 The stamp counts the relay's accepted writes.
@@ -452,7 +453,7 @@ The stopped copy in this drill simulates replacement on one machine. It proves n
 
 ### Check an account standby before promotion
 
-The two standby cases in the same command use separate Postgres containers and data volumes on that Docker engine.
+The three standby cases in the same command use separate Postgres containers and data volumes on that Docker engine.
 With replay paused, the drill observes the removal waiting inside Postgres and the HTTP request still pending.
 It resumes replay, records the primary's flushed WAL position after the response and kills the primary without a clean shutdown.
 The unpromoted survivor must match the cluster, timeline and deployment, have replayed through that position, retain the other session and lack the ended session.
@@ -461,7 +462,11 @@ Unrelated writes can advance this position. Treat a shortfall as insufficient ev
 The negative control deliberately permits local commits and disconnects replication.
 It must observe a successful response and reject the matching but stale survivor that still contains the ended session.
 The witness and this refusal belong to the test client. The services do not enforce them.
-Neither case promotes a server, exercises an interrupted replication wait or establishes independent physical storage, relay durability or safe failover.
+
+The third case disconnects the standby and cancels the replication wait of a session removal, a sign-out and a sign-in.
+Postgres keeps such a commit, reports success and only warns that the copy may lack it. The services refuse to report it as done.
+Treat that refusal as an unknown outcome. The change took effect on the primary and can still be lost with it, and a retry that finds nothing left to change does not prove otherwise.
+No case promotes a server or establishes independent physical storage, relay durability or safe failover.
 
 ## Upgrade without rolling back authority
 

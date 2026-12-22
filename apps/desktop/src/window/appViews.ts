@@ -29,6 +29,7 @@ import {
   type AppNetworkLookup,
 } from "../security/appNetworkGuard";
 import { isInside } from "../security/pathContainment";
+import { canvasNumberInput } from "../shortcuts/canvasNumberKey";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import {
   LocalAppNeedsApprovalError,
@@ -152,7 +153,7 @@ type Shortcut = Extract<AppViewEvent, { kind: "shortcut" }>;
 export function appViewShortcut(
   input: Pick<
     Input,
-    "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isComposing"
+    "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isAutoRepeat" | "isComposing"
   >,
   platform: string = process.platform,
 ): Omit<Shortcut, "viewId" | "kind"> | null {
@@ -188,7 +189,12 @@ export function appViewShortcut(
     !input.control &&
     !input.meta &&
     !input.shift;
-  return shell || (bare && ["F5", "F6"].includes(input.key)) || reload || inspector || history
+  return shell ||
+    (bare && ["F5", "F6"].includes(input.key)) ||
+    reload ||
+    inspector ||
+    history ||
+    canvasNumberInput(input, platform) !== null
     ? key
     : null;
 }
@@ -718,7 +724,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     guest.on("before-input-event", (event, input) => {
       if (placementId && input.type === "keyDown" && !input.isComposing && input.key === "Escape")
         canvasInput("cancel");
-      const shortcut = appViewShortcut(input, process.platform);
+      // An app received through a share has no canvases to switch, so it keeps those keys.
+      const shortcut =
+        entry.received && canvasNumberInput(input, process.platform) !== null
+          ? null
+          : appViewShortcut(input, process.platform);
       if (shortcut) {
         event.preventDefault();
         if (placementId && input.key === "F6") return canvasInput("heading");
@@ -1454,6 +1464,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   return {
     appView,
     closeOwner,
+    /** Whether any window has the app of this canvas widget running or starting. */
+    placementOpen: (workspaceId: string, placementId: string) =>
+      [...issuedByOwner.values()].some((entries) =>
+        [...entries.values()].some(
+          (entry) => entry.workspaceId === workspaceId && entry.canvasPlacementId === placementId,
+        ),
+      ),
     /** Rebuilds each live-reloading app whose source changed. No paths: anything may have changed. */
     filesChanged(workspaceId: string, paths: readonly string[] | null) {
       for (const entries of issuedByOwner.values())

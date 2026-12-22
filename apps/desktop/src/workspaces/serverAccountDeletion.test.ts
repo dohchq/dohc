@@ -135,6 +135,13 @@ describe("server account deletion", () => {
     expect(h.disconnect).toHaveBeenCalledTimes(3);
   });
 
+  it("says a deletion the server could not confirm may still happen", async () => {
+    const message = "The server could not confirm the deletion. Your account may still be deleted.";
+    const h = await reviewed(() => json(503, { code: "DELETION_UNCONFIRMED", message }));
+    await expect(h.deletion.delete(deleteInput)).rejects.toThrow(message);
+    expect(h.disconnect).not.toHaveBeenCalled();
+  });
+
   it("passes on the server's words when the account has no password yet", async () => {
     const h = await reviewed(() =>
       json(400, {

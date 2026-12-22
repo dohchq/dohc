@@ -64,7 +64,7 @@ import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLin
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
-import { recordHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
+import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
@@ -3937,11 +3937,9 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
         capture?.removalInProgress(event.path) !== false
       )
         continue;
-      // Only a file still gone when checked: an editor's replace-on-save is not a delete.
-      void lstat(join(workspace.rootPath, event.path)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR")
-          engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path);
-      });
+      whenFileGone(workspace.rootPath, event.path, () =>
+        engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path),
+      );
     }
     const paths = events.map((event) => event.path);
     phoneAppSender?.filesChanged(workspace.workspaceId, paths);
@@ -3972,6 +3970,14 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     );
   },
 });
+
+// An editor's replace-on-save takes a file away for a moment, so only one
+// still gone when checked is gone.
+function whenFileGone(rootPath: string, path: string, act: () => void): void {
+  void lstat(join(rootPath, path)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") act();
+  });
+}
 
 function withWorkspaceActivityState<Result>(
   workspaceId: string,
@@ -4148,21 +4154,23 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.syncSnapshot(lease.state.activity),
     ),
-  retryFailingCloudSyncs: (): void => {
+  reconnectCloudSyncs: (which: "all" | "failing"): void => {
     for (const workspaceId of workspaceAuthorities.workspaceIds()) {
       // Started inside the promise, so a workspace closing under the loop
       // fails its own retry and not the others.
       void Promise.resolve()
         .then(() => {
-          const failing = withWorkspaceActivityState(
-            workspaceId,
-            (lease, workspace) =>
-              workspaceActivity.getStatus(workspace, lease.state.activity).syncFailure,
-          );
-          return failing ? activity.retryCloudSync(workspaceId, "reconnect") : undefined;
+          const wanted =
+            which === "all" ||
+            withWorkspaceActivityState(
+              workspaceId,
+              (lease, workspace) =>
+                workspaceActivity.getStatus(workspace, lease.state.activity).syncFailure,
+            );
+          return wanted ? activity.retryCloudSync(workspaceId, "reconnect") : undefined;
         })
         .catch((error: unknown) => {
-          console.error(`[desktop] sync retry after wake failed for ${workspaceId}:`, error);
+          console.error(`[desktop] sync retry on reconnecting failed for ${workspaceId}:`, error);
         });
     }
   },
@@ -7825,7 +7833,6 @@ async function openOwnerCopy(
     currentCredentialGeneration: () => credentialCacheGeneration,
     assertCurrent: () => sourceSignal.throwIfAborted(),
     relayResponse: relayShareResponseWithCredentials,
-    onAccessLost: () => copy.accessLost(),
     onCollectionFileMissing: (missing) => copy.setCollectionFileMissing(missing),
   });
   return { copy, source };
@@ -8419,7 +8426,7 @@ const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessi
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   sharesChanged: notifySharesChanged,
-  serverAnswered: () => activity.retryFailingCloudSyncs(),
+  serverAnswered: () => activity.reconnectCloudSyncs("failing"),
 });
 // Workspace apps and Member apps, for the window and for agents through the CLI and MCP.
 const memberApps = createMemberAppsActions<
@@ -8438,7 +8445,7 @@ const memberApps = createMemberAppsActions<
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
-  serverAnswered: () => activity.retryFailingCloudSyncs(),
+  serverAnswered: () => activity.reconnectCloudSyncs("failing"),
   personalFolder: (workspace) => personalMemberApps?.folder(workspace) ?? null,
   preparePersonalApp: (operation, appRoot) => {
     if (!personalMemberApps) throw new Error("Personal apps are not ready. Try again.");
@@ -8590,7 +8597,11 @@ const describeWorkReferences = createDescribeWorkReferencesHandler<
   DesktopWorkspaceOperation["workspace"],
   DesktopWorkspaceOperation
 >({ withEngineAdapter });
-async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requested?: string[]) {
+async function receivedCanvasForAgent(
+  operation: DesktopWorkspaceOperation,
+  requested?: string[],
+  onlyList?: string,
+) {
   const { workspace, signal } = operation;
   const scope = (await receivedScopes(workspace)).find((entry) => !entry.pathPrefix);
   operation.assertCurrent();
@@ -8627,6 +8638,7 @@ async function receivedCanvasForAgent(operation: DesktopWorkspaceOperation, requ
       describeList: (id) => data.describe(id),
     },
     requested,
+    onlyList,
   );
   return { ...result, data, assertCurrent: scope.assertCurrent };
 }
@@ -8698,6 +8710,7 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
   };
 }
 const cliOptions = (doors: AgentDoors): CliOptions => ({
+  appOpen: (workspaceId, widgetId) => appViews?.placementOpen(workspaceId, widgetId),
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
   receivedFiles: receivedFilesForAgent,
   saveReceivedFile: async (operation, file) => {
@@ -9466,6 +9479,17 @@ const desktopEngine = createDesktopEngine({
   collectionAutomations: { current: collectionAutomationsOf },
   noteWriteDeferred: (workspaceId, path) =>
     activity.engineCaptureFor(workspaceId)?.noteWriteDeferred(path),
+  noteOpenFileMoved: (workspaceId, path) => {
+    try {
+      withWorkspaceActivityState(workspaceId, (_lease, { rootPath, attachmentId }) =>
+        whenFileGone(rootPath, path, () =>
+          engineYDocSessionIpc.noteMovedOutside(attachmentId, path),
+        ),
+      );
+    } catch {
+      // The workspace closed; it has no pages open.
+    }
+  },
   backgroundLiveStart,
   launchMarks,
   desktopMarks,
@@ -10152,8 +10176,9 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           if (process.platform === "darwin")
             rememberChromeTheme(nativeTheme.shouldUseDarkColors ? "dark" : "light");
         });
-        // A backoff can outlast a sleep. On wake, try each failing sync now.
-        powerMonitor.on("resume", () => activity.retryFailingCloudSyncs());
+        // A backoff or a dead connection can outlast a sleep. On wake, every
+        // sync checks its server now.
+        powerMonitor.on("resume", () => activity.reconnectCloudSyncs("all"));
         powerMonitor.on("resume", finalizeOpenWorkSummaries);
         powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
         for (const workspace of listWorkspaces()) {
@@ -11408,18 +11433,16 @@ function registerIpcHandlers(): AgentDoors {
       };
     },
     recordHistoryPersonName: (workspaceId, userId, sender) => {
-      const workspace = findWorkspace(workspaceId);
-      if (!recordHistoryPersonIsNamed(userId, workspace?.remote?.ownerUserId ?? localUserId()))
+      if (!workspaceHistoryPersonIsNamed(userId, findWorkspace(workspaceId), localUserId()))
         return null;
       return historyLabelsFor(sender).person(workspaceId, userId);
     },
     prepareRecordHistoryPeople: (workspaceId, userIds, sender) => {
       const workspace = findWorkspace(workspaceId);
-      const ownerId = workspace?.remote?.ownerUserId ?? localUserId();
       historyLabelsFor(sender).prepare(
         workspaceId,
         userIds
-          .filter((userId) => recordHistoryPersonIsNamed(userId, ownerId))
+          .filter((userId) => workspaceHistoryPersonIsNamed(userId, workspace, localUserId()))
           .map((userId) => ({ userId })),
       );
     },
@@ -12476,7 +12499,7 @@ function registerIpcHandlers(): AgentDoors {
   >({
     ...datasetDependencies,
     receivedListData: async (operation, request) => {
-      const { lists, data } = await receivedCanvasForAgent(operation);
+      const { lists, data } = await receivedCanvasForAgent(operation, undefined, request.datasetId);
       const list = lists.get(request.datasetId);
       if (
         !list ||
@@ -12678,15 +12701,15 @@ function registerIpcHandlers(): AgentDoors {
             data: (dataSignal) => datasetDependencies.namedDataForWorkspace(current(), dataSignal),
             edits: async (datasetId, editSignal) => {
               const signal = AbortSignal.any([editSignal ?? operation.signal, operation.signal]);
-              const data = await datasetDependencies.namedDataForWorkspace(current(), signal);
-              const description = await data.describe(datasetId);
-              const [address] =
-                (await withEngineAdapter(bound, (adapter) =>
-                  addressDatasets(adapter, bound.workspaceId, [description], signal),
-                )) ?? [];
-              return (
-                !!address?.datasetPath && personalAppEdits(current().shareView, address.datasetPath)
-              );
+              return personalAppEdits(current().shareView, async () => {
+                const data = await datasetDependencies.namedDataForWorkspace(current(), signal);
+                const description = await data.describe(datasetId);
+                const [address] =
+                  (await withEngineAdapter(bound, (adapter) =>
+                    addressDatasets(adapter, bound.workspaceId, [description], signal),
+                  )) ?? [];
+                return address?.datasetPath ?? undefined;
+              });
             },
           });
           operation.signal.addEventListener("abort", () => void apps.close(), { once: true });

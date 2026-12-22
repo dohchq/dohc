@@ -101,6 +101,8 @@
   "canvas.list",
   "canvas.read",
   "canvas.widget.place",
+  "canvas.widget.remove",
+  "canvas.widget.update",
   "capture.held.retry",
   "capture.history.retry",
   "capture.outside.keep",

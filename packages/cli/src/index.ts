@@ -552,6 +552,8 @@ function buildCliRequest(
           actor: common.actor,
           reference: command.reference,
           ...(command.canvas !== undefined ? { canvas: command.canvas } : {}),
+          ...(command.view !== undefined ? { view: command.view } : {}),
+          ...(command.bounds !== undefined ? { bounds: command.bounds } : {}),
         },
       };
     case "link":

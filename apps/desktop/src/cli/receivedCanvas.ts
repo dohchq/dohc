@@ -2,8 +2,14 @@ import { lstat } from "node:fs/promises";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { LinksWorkResult, WorkReferenceView } from "@dohc/workspace-contracts/links";
+import {
+  RelayApiVersionError,
+  RelayUnauthorizedError,
+  ShareUnavailableError,
+} from "@dohc/workspace-contracts/relay";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { isWorkCard, sharedSource, workReferences } from "../canvasLayout";
+import { SERVER_SESSION_ENDED } from "../workspaces/relayShareResponses";
 import { readCanvasLayout } from "../workspaces/roomLayout";
 import type { ShareViewInfo } from "../workspaces/shareViewInfo";
 import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
@@ -61,9 +67,39 @@ export function projectCanvasList(
   };
 }
 
+const statusOf = (error: unknown) =>
+  error instanceof Error && "status" in error && typeof error.status === "number"
+    ? error.status
+    : null;
+
+// The server's answer that this account can't have what it asked for. An
+// archived list answers 409. Any other failure, such as a lost connection or a
+// busy server, says nothing about access.
+const refused = (error: unknown) =>
+  error instanceof ShareUnavailableError || [403, 404, 409, 410].includes(statusOf(error) ?? 0);
+
+// Why the server didn't confirm something. Nothing is returned either way.
+function unchecked(error: unknown, words: string): Error {
+  if (error instanceof RelayUnauthorizedError) return new CliCommandError(SERVER_SESSION_ENDED);
+  if (error instanceof RelayApiVersionError) return new CliCommandError(error.message);
+  // The caller stopped waiting.
+  if (error instanceof Error && error.name === "AbortError") return error;
+  const status = statusOf(error);
+  if (status !== null && (status === 429 || status >= 500))
+    return new CliCommandError(`${words} The server is busy. Wait a moment, then try again.`);
+  if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
+    return new CliCommandError(`${words} Check your connection, then try again.`);
+  return new CliCommandError(`${words} Try again. If it keeps failing, update dohc.`);
+}
+
 // A local projection can outlive access. Check the same recipient and grant
 // the engine pulled, including its generation, before returning any results.
-export async function readReceivedCanvas(session: ReceivedCanvasSession, requested?: string[]) {
+// `onlyList` leaves the canvas's other lists unread.
+export async function readReceivedCanvas(
+  session: ReceivedCanvasSession,
+  requested?: string[],
+  onlyList?: string,
+) {
   const { scope, shareId, rootPath } = session;
   const { selector, pin } = scope;
   const folder = selector.paths[0];
@@ -79,10 +115,14 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
     throw unavailable();
   const check = async () => {
     scope.assertCurrent();
-    const info = await session.fetchInfo(shareId).catch(() => null);
+    const info = await session.fetchInfo(shareId).catch((error: unknown) => {
+      scope.assertCurrent();
+      throw refused(error)
+        ? unavailable()
+        : unchecked(error, "dohc could not check this shared canvas with the server.");
+    });
     scope.assertCurrent();
     if (
-      !info ||
       info.shareId !== shareId ||
       info.receivedIdentity?.grantId !== pin.grantId ||
       info.receivedIdentity.generation !== pin.generation ||
@@ -123,8 +163,16 @@ export async function readReceivedCanvas(session: ReceivedCanvasSession, request
         // A previously pulled reference can remain after the owner removes
         // the list grant. Only a live description can authorize this table.
         const { datasetId, tableId } = source;
+        if (onlyList !== undefined && datasetId !== onlyList) continue;
         if (!descriptions.has(datasetId))
-          descriptions.set(datasetId, await session.describeList(datasetId).catch(() => null));
+          descriptions.set(
+            datasetId,
+            await session.describeList(datasetId).catch((error: unknown) => {
+              if (refused(error)) return null;
+              scope.assertCurrent();
+              throw unchecked(error, "dohc could not load a list on this canvas.");
+            }),
+          );
         const list = descriptions.get(datasetId);
         if (
           !list ||

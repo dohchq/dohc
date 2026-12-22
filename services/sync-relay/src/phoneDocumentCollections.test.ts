@@ -337,6 +337,41 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       expect((await h(postOp("ws", "documentRecordLinks", "ana", { ids }))).status).toBe(400);
   });
 
+  it("answers 50 records at first, and up to 200 at once when asked", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolveAccountSession,
+      serverCopies: () => ({ endHold() {} }) as never,
+    });
+    await claimWorkspace(h, "ana", "many");
+    const path = (n: number) => `Tasks/Task ${String(n).padStart(3, "0")}.md`;
+    await seedTextFiles(h, "many", [
+      { path: "Tasks/collection.yaml", text: "name: Tasks\nfields:\n  Status:\n    type: text\n" },
+      ...Array.from({ length: 201 }, (_, n) => ({
+        path: path(n),
+        text: `---\nStatus: S${n}\n---\n`,
+      })),
+    ]);
+    const read = async (args: object) => {
+      const answer = await h(
+        postOp("many", "documentCollectionRecords", "ana", { collectionPath: "Tasks", ...args }),
+      );
+      expect(answer.status).toBe(200);
+      return (
+        (await answer.json()) as { result: { records: { path: string }[]; nextPath: string } }
+      ).result;
+    };
+    const first = await read({});
+    expect([first.records.length, first.nextPath]).toEqual([50, path(49)]);
+    const all = await read({ limit: 200 });
+    expect(all.records.map((record) => record.path)).toEqual(
+      Array.from({ length: 200 }, (_, n) => path(n)),
+    );
+    expect(all.nextPath).toBe(path(199));
+    const last = await read({ limit: 200, afterPath: all.nextPath });
+    expect([last.records.map((record) => record.path), last.nextPath]).toEqual([[path(200)], null]);
+  });
+
   it("refuses invalid query arguments and allows deleteFile inside collection.yaml while blocking dataset.json", async () => {
     const storage = (await testStorage()) as StorageContext;
     const h = testHandler(storage, {
@@ -358,7 +393,7 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     expect(
       (
         await h(
-          postOp("v", "documentCollectionRecords", "ana", { collectionPath: "Tasks", limit: 99 }),
+          postOp("v", "documentCollectionRecords", "ana", { collectionPath: "Tasks", limit: 201 }),
         )
       ).status,
     ).toBe(400);

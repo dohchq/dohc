@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -666,6 +666,64 @@ describe("persistent dataset worker", () => {
       ).resolves.toBeDefined();
     });
   }, 60_000);
+
+  it("refuses a saved copy with a damaged page or an index that disagrees with its table", async () => {
+    await fixture(async ({ root, open }) => {
+      const indexed =
+        "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL); CREATE INDEX items_value ON items(value);";
+      const writer = await open({ schemaSql: indexed });
+      // About 3 MiB, more than SQLite's default page cache holds.
+      const cursor = await writer.finalize(
+        event(
+          await writer.prepare({
+            ...operation(),
+            source: `globalThis.operations={run(ctx){
+              ctx.db.execute("INSERT INTO items SELECT x, printf('record-%08d-%040d',x,x) FROM (WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20000) SELECT x FROM n)");return 1}}`,
+          }),
+        ),
+      );
+      const path = join(root, "saved.sqlite");
+      await writer.snapshot(path);
+      const saved = await readFile(path);
+      const reopen = async (name: string, bytes: Uint8Array) => {
+        const checkpointPath = join(root, name);
+        await writeFile(checkpointPath, bytes);
+        return open({ schemaSql: indexed, checkpointPath, cursor });
+      };
+      await expect(reopen("intact.sqlite", saved)).resolves.toBeDefined();
+
+      // Change one record's value in the table's page and leave its index entry alone.
+      const mismatched = Buffer.from(saved);
+      const value = Buffer.from(`record-00010000-${"10000".padStart(40, "0")}`);
+      const first = saved.indexOf(value),
+        second = saved.indexOf(value, first + 1);
+      expect(second).toBeGreaterThan(first);
+      expect(saved.indexOf(value, second + 1)).toBe(-1);
+      // A table leaf page starts with 13 and an index leaf page with 10.
+      const inTable = [first, second].find((at) => saved[at - (at % 4096)] === 13)!;
+      mismatched[inTable + value.length - 1] = "1".charCodeAt(0);
+      await expect(reopen("mismatched.sqlite", mismatched)).rejects.toMatchObject({
+        code: "invalid_checkpoint",
+      });
+      const quick = new DatabaseSync(join(root, "mismatched.sqlite"), { readOnly: true });
+      try {
+        // SQLite's quick check misses this damage, so opening needs the full one.
+        expect(quick.prepare("PRAGMA quick_check(1)").get()).toEqual({ quick_check: "ok" });
+      } finally {
+        quick.close();
+      }
+
+      const damaged = Buffer.from(saved);
+      const page = Math.floor(saved.length / 4096 / 2) * 4096;
+      damaged.fill(0xff, page, page + 4096);
+      await expect(reopen("damaged.sqlite", damaged)).rejects.toMatchObject({
+        code: "invalid_checkpoint",
+      });
+      await expect(
+        reopen("truncated.sqlite", saved.subarray(0, saved.length - 4096 * 8)),
+      ).rejects.toMatchObject({ code: "operation_failed" });
+    });
+  });
 
   it("recovers a commit whose acknowledgement was lost", async () => {
     await fixture(async ({ root, open }) => {

@@ -8,14 +8,19 @@ export const COLLECTIONS_PROJECTED_EVENT = "collections.projected";
 /** The engine answers reads it refused while it read a new workspace's files. */
 export const CAPTURE_INITIAL_SETTLED_EVENT = "capture.initialSettled";
 export const CAPTURE_NO_ATOMIC_PLACEMENT_EVENT = "capture.noAtomicPlacement";
+/** A file changed outside dohc while a page held it. */
 export const CAPTURE_WRITE_DEFERRED_EVENT = "capture.writeDeferred";
+/** A file moved outside dohc while a page held it at the old path named. */
+export const CAPTURE_OPEN_FILE_MOVED_EVENT = "capture.openFileMoved";
 
-export function bridgeWriteDeferred(
+/** Calls `note` with the file each `name` event is about. Returns the unsubscribe. */
+export function bridgeHeldFile(
   daemon: { onEvent(handler: (event: Event) => void): () => void },
+  name: typeof CAPTURE_WRITE_DEFERRED_EVENT | typeof CAPTURE_OPEN_FILE_MOVED_EVENT,
   note: (workspaceId: string, path: string) => void,
 ): () => void {
   return daemon.onEvent((event) => {
-    if (event.name !== CAPTURE_WRITE_DEFERRED_EVENT) return;
+    if (event.name !== name) return;
     const payload = event.payload;
     if (
       typeof payload === "object" &&
