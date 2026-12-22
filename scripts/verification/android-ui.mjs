@@ -525,7 +525,7 @@ for (const mode of ["light", "dark"]) {
     if (!running) shell(`am start -W -n ${app}/.MainActivity > /dev/null`);
   }
 }
-// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names.
+// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names, and Back shows the budget.
 async function wikilink() {
   shell(
     `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
@@ -554,7 +554,12 @@ async function wikilink() {
   shell(`input tap ${x} ${y}`);
   const opened = await waitFor('text="First-aid kit"');
   shot("wikilink-opened");
-  return opened && `after a tap on the wikilink, ${opened}`;
+  if (opened) return `after a tap on the wikilink, ${opened}`;
+  // Android takes a covered page's web view off the screen, and Back puts the same one there again.
+  shell("input keyevent KEYCODE_BACK");
+  const back = await waitFor(link);
+  shot("wikilink-back");
+  return back && `after Back from the packing list, ${back}`;
 }
 shell("cmd uimode night no");
 const linked = await wikilink().catch((error) => String(error));
