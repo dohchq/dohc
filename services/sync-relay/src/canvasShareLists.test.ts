@@ -4,7 +4,7 @@ import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { enrolledPathCoverage } from "./storage/serviceHostEnrollment";
-import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
+import { discoverServiceHostDocuments, serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
 import { isCanvasLayoutPath } from "./canvasPaths";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
@@ -1106,4 +1106,43 @@ describe("lists inside a shared canvas", () => {
     expect(listed.status, await listed.clone().text()).toBe(200);
     expect(JSON.stringify(await listed.json())).toContain(PAGE);
   }, 120_000);
+});
+
+it("hosts a canvas's pages for live editing and never its layout", async () => {
+  const storage = await testStorage();
+  const h = testHandler(storage);
+  await claimWorkspace(h, OWNER, WORKSPACE);
+  const stream = { replicationEpoch: "epoch", streamIdentity: "stream" };
+  storage.claimWorkspaceIdentity({ workspaceId: WORKSPACE, ...stream });
+  for (const content of [original, "plan one"]) await putBlob(h, OWNER, WORKSPACE, content);
+  const text = (content: string) => ({
+    payload: {
+      payloadAfterContentKind: "text",
+      payloadAfterByteLength: Buffer.byteLength(content),
+    },
+  });
+  await appendLog(
+    h,
+    OWNER,
+    WORKSPACE,
+    [
+      moment(LAYOUT, original, { objectId: "object-layout", ...text(original) }),
+      moment(PAGE, "plan one", { objectId: "object-plan", ...text("plan one") }),
+      moment(`${CANVAS}/old.md`, original, {
+        operation: "rename",
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+        ...text(original),
+      }),
+    ],
+    stream,
+  );
+  await createShare(h, OWNER, WORKSPACE, {
+    recipientUserId: RECIPIENT,
+    paths: [CANVAS],
+    access: "edit",
+  });
+  discoverServiceHostDocuments(storage);
+  expect(storage.listServiceHostEnrollments().map((page) => page.path)).toEqual([PAGE]);
 });
