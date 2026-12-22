@@ -137,7 +137,11 @@ mod held_open {
             .expect("leave the write waiting");
         assert_eq!(waits, 1);
         std::fs::write(home.root().join("plan.md"), "Draft\n").expect("old text");
-        let held = hold(&home, "plan.md");
+        // As Node opens a file to write it. Windows lets others move that file.
+        let held = std::fs::OpenOptions::new()
+            .write(true)
+            .open(home.root().join("plan.md"))
+            .expect("hold");
         home.reopen_on(EngineService::new()).await;
 
         let main = json!({"workspaceId": WS, "versionId": "main"});
