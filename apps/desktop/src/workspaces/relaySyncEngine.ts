@@ -140,6 +140,11 @@ export interface CloudSyncEngine {
   // does not count as an attempt (a retry on reconnecting or waking) updates
   // a failure's detail without adding to its attempts.
   retryNow(options: { countsAsAttempt: boolean }): Promise<void>;
+  // This computer woke or came back online. A failing sync runs a pass now.
+  // Once sync works, the wait on the relay reads again, which pulls only if
+  // another device changed something. If the relay is still away, this costs
+  // one request and leaves the automatic retry where it was.
+  reconnect(): Promise<void>;
   // Runs passes until a push leaves nothing behind, so what the workspace
   // recorded before the call is on the relay. Rejects when a pass fails.
   pushRecorded(): Promise<void>;
@@ -820,6 +825,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     return result;
   }
 
+  function retryNow(options: { countsAsAttempt: boolean }): Promise<void> {
+    if (authExpired || stopped) return Promise.resolve();
+    return runPass(false, false, options);
+  }
+
   return {
     start() {
       return runPass(true);
@@ -843,9 +853,18 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     queuePull,
     queueWatchedUpload,
 
-    retryNow(options) {
-      if (authExpired || stopped) return Promise.resolve();
-      return runPass(false, false, options);
+    retryNow,
+
+    async reconnect() {
+      if (!syncFailure) {
+        watch?.probe();
+        return;
+      }
+      // A pass that works starts the wait again if it was backing off or the
+      // cursor moved. A held read it left alone may sit on a dead connection.
+      const held = watch?.reading();
+      await retryNow({ countsAsAttempt: false });
+      if (!syncFailure && held !== undefined && watch?.reading() === held) watch.probe();
     },
 
     async pushRecorded() {

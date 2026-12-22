@@ -1080,14 +1080,15 @@ export function createWorkspaceActivity(
 
   // The person asked to sync now, from a sync failure's Try again. Runs a
   // pass without waiting out the backoff and settles when it ends; the
-  // outcome is in the status. No-op when the workspace has no engine.
+  // outcome is in the status. On reconnecting, a sync that works only checks
+  // the relay for a change. No-op when the workspace has no engine.
   function retryCloudSync(
     state: WorkspaceActivityState,
     reason: "person" | "reconnect",
   ): Promise<void> {
-    return (
-      state.entry?.engine?.retryNow({ countsAsAttempt: reason === "person" }) ?? Promise.resolve()
-    );
+    const engine = state.entry?.engine;
+    if (!engine) return Promise.resolve();
+    return reason === "person" ? engine.retryNow({ countsAsAttempt: true }) : engine.reconnect();
   }
 
   // One sync pass now, for work that must act on the relay's state, such
