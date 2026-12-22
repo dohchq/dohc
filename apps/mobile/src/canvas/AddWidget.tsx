@@ -1,6 +1,4 @@
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
-import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
-import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
   type ReactNode,
   useCallback,
@@ -20,8 +18,14 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useView } from "../workspace/useView";
-import { appChoices, tableChoices, webChoice, widgetKey, type Choice } from "./arrangement";
-import { fileSource } from "./sources/sources";
+import {
+  appChoices,
+  fileChoices,
+  tableChoices,
+  webChoice,
+  widgetKey,
+  type Choice,
+} from "./arrangement";
 import { Widget } from "./Widget";
 
 type Item = Choice | PhoneCollection;
@@ -47,6 +51,7 @@ export function AddWidget({
 }) {
   const { data, signIn, apps, collections } = useAccountStores();
   const files = useView(views.files);
+  const documents = useView(views.documentCollections);
   // The Apps come from the store Home reads (src/apps/appStore.ts), which reads them again after an approve or a revoke,
   // and here each time the Library opens: an App approved or revoked on another device since shows as it is now, so a
   // save names no App the relay has stopped approving.
@@ -87,12 +92,22 @@ export function AddWidget({
     const items: Item[] = [{ source: { kind: "room" }, display: { kind: "room" } }];
     items.push(...appChoices(catalog?.apps ?? null));
     items.push(...(lists.state.value ?? []));
-    for (const { path, objectId } of files.state.value ?? []) {
-      if (!isCanvasFile(path) && !isSharedWithMePath(path))
-        items.push({ source: { kind: "file", path, objectId }, display: fileSource(path) });
+    // Files wait while the Document Collections are read, so their records never show and then go. Without them, as
+    // after a failed read or where nothing reads them (the sample build), records show as pages and each Collection is
+    // left out; after a failure the sheet offers Try again.
+    const known = documents.state.value ?? (documents.state.loading ? null : []);
+    if (known) {
+      const folders = new Set(known.map((c) => c.path));
+      items.push(...fileChoices(files.state.value ?? [], folders));
     }
     return items;
-  }, [catalog?.apps, lists.state.value, files.state.value]);
+  }, [
+    catalog?.apps,
+    lists.state.value,
+    files.state.value,
+    documents.state.value,
+    documents.state.loading,
+  ]);
   const match = query.trim().toLowerCase();
   const rows = (collection ? (tables ?? []) : options).filter((item) => {
     if ("datasetId" in item) return item.name.toLowerCase().includes(match);
@@ -110,7 +125,7 @@ export function AddWidget({
     open(undefined);
   };
   const appsRead = { state: { problem: catalog?.problem ?? null }, retry: retryApps };
-  const problem = [files, appsRead, lists].find((v) => v.state.problem);
+  const problem = [files, documents, appsRead, lists].find((v) => v.state.problem);
   return (
     <SheetModal
       open
@@ -196,7 +211,11 @@ export function AddWidget({
                   "datasetId" in item ? "list:" + item.datasetId : widgetKey(item.source)!
                 }
                 ListEmptyComponent={
-                  (collection ? tables === undefined : files.state.loading) ? (
+                  (
+                    collection
+                      ? tables === undefined
+                      : files.state.loading || documents.state.loading
+                  ) ? (
                     <ActivityIndicator />
                   ) : match || tables ? (
                     <Text style={{ color: theme.muted }}>{words.noMatches}</Text>

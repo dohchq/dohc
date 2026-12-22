@@ -7,6 +7,7 @@ import {
   appChoices,
   approvedNow,
   changes,
+  fileChoices,
   fit,
   magnify,
   place,
@@ -215,4 +216,49 @@ it("follows a widget with the bound end of a desktop arrow, even with a damaged 
   const end = (items: typeof moved | typeof before) =>
     inkScene(scene, items, canvasFolder(weekend.id))[0]!.points.at(-1)!.x;
   expect(end(moved)).toBe(end(before) - 16);
+});
+
+it("offers each Document Collection, never its records or a Data Collection's engine files", () => {
+  const file = (path: string) => ({ path, objectId: "id:" + path, page: path.endsWith(".md") });
+  const files = [
+    "Notes.md",
+    "trip/Plan.md",
+    "trip/Map.excalidraw",
+    "trip/ticket.pdf",
+    "Stops/collection.yaml",
+    "Stops/Stop 1.md",
+    "Stops/Stop 2.md",
+    "Stops/photo.jpg",
+    "work/Clients/collection.yaml",
+    "work/Clients/Acme.md",
+    "Inventory/dataset.json",
+    "Inventory/schema.sql",
+    "Inventory/operations.js",
+    "Inventory/inventory.sqlite",
+    "Inventory/notes/Readme.md",
+    "draft/collection.yaml",
+    "draft/Idea.md",
+    "shared-with-me/Theirs.md",
+  ].map(file);
+  const choices = fileChoices(files, new Set(["Stops", "work/Clients"]));
+  expect(choices.map((c) => [c.source.kind === "file" && c.source.path, c.display])).toEqual([
+    ["Notes.md", { kind: "page", name: "Notes" }],
+    ["trip/Plan.md", { kind: "page", name: "Plan" }],
+    ["trip/Map.excalidraw", { kind: "sketch", name: "Map" }],
+    ["trip/ticket.pdf", { kind: "file", name: "ticket.pdf" }],
+    ["Stops/collection.yaml", { kind: "list", name: "Stops" }],
+    ["Stops/photo.jpg", { kind: "file", name: "photo.jpg" }],
+    ["work/Clients/collection.yaml", { kind: "list", name: "Clients" }],
+    // Not a Document Collection the server reads, so it is not offered as one, and its Markdown stays pages.
+    ["draft/Idea.md", { kind: "page", name: "Idea" }],
+  ]);
+  expect(choices[4]!.source).toEqual({
+    kind: "file",
+    path: "Stops/collection.yaml",
+    objectId: "id:Stops/collection.yaml",
+  });
+  // Without the Document Collections, as after a failed read, records show as pages and no Collection is offered.
+  expect(
+    fileChoices(files, new Set()).map((c) => c.source.kind === "file" && c.source.path),
+  ).toContain("Stops/Stop 1.md");
 });

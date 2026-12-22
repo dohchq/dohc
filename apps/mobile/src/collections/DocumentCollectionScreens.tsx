@@ -116,9 +116,17 @@ function useMounted() {
 }
 
 export function DocumentCollectionScreen() {
-  const { path = "" } = useLocalSearchParams<{ path?: string }>();
+  const {
+    path = "",
+    workspace,
+    instance,
+  } = useLocalSearchParams<{ path?: string; workspace?: string; instance?: string }>();
   const { data } = useAccountStores();
-  if (!data || data.joined || !path)
+  // Opened from a canvas, it names the workspace showing then: after a switch, this folder may be another workspace's.
+  const elsewhere =
+    (workspace !== undefined && workspace !== data?.workspaceId) ||
+    (instance !== undefined && instance !== String(data?.instance));
+  if (!data || data.joined || !path || elsewhere)
     return <ScreenFailure text={collectionWords.collectionFailed} />;
   return <DocumentRecords key={`${data.instance}:${path}`} collectionPath={path} />;
 }
