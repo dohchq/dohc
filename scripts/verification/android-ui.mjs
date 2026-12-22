@@ -171,7 +171,7 @@ const pageProbe = `(() => {
   const text = editor ? editor.innerText : "";
   return JSON.stringify({
     page: location.pathname.split("/").pop(),
-    warm: window.__dohcWarm === true,
+    spare: window.__dohcPage === undefined,
     ready: document.readyState,
     visibility: document.visibilityState,
     editor: Boolean(editor),
@@ -240,7 +240,7 @@ function devtools(url, calls) {
 
 // Runs calls in each of the app's web views, through the debugging socket WebView opens for every app on a userdebug
 // or eng system image, as the emulator's is. One line per web view, or why it could not. With pageOnly, it skips the
-// hidden editor the app keeps warm, so a nudge reaches only the page in front.
+// hidden spare editor, so a nudge reaches only the page in front.
 async function inWebViews(calls, pageOnly = false) {
   const pid = ask(`pidof ${app} || true`).split(/\s+/u)[0];
   const socket =
@@ -255,12 +255,12 @@ async function inWebViews(calls, pageOnly = false) {
     });
     const lines = [];
     for (const target of (await listed.json()).filter((found) => found.type === "page")) {
-      const warm = pageOnly
+      const spare = pageOnly
         ? await devtools(target.webSocketDebuggerUrl, [
-            evaluate("window.__dohcWarm === true"),
+            evaluate("window.__dohcPage === undefined"),
           ]).catch(() => ["false"])
         : [];
-      if (warm[0] === "true") continue;
+      if (spare[0] === "true") continue;
       const results = await devtools(target.webSocketDebuggerUrl, calls).catch((error) => [
         `failed: ${reason(error)}`,
       ]);

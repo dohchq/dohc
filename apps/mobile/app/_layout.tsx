@@ -16,6 +16,7 @@ import {
 import { Platform, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
+import { PortalProvider } from "react-native-teleport";
 import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
 import { demoMode } from "../src/demo";
 import { WorkspacesProvider } from "../src/chats/Workspaces";
@@ -46,7 +47,7 @@ import {
 } from "../src/notices/toastSlots";
 import { AlertTaps } from "../src/push/AlertTaps";
 import { ChoiceSheetHost } from "../src/ChoiceSheet";
-import { WarmEditor } from "../src/pages/WarmEditor";
+import { PageEditors } from "../src/pages/PageEditors";
 import { useTheme } from "../src/theme";
 
 // A sample build signs in to no server: its account serves the sample's data from memory (src/account/SampleAccount.tsx).
@@ -265,7 +266,7 @@ export default function RootLayout() {
             }}
           />
         </Stack>
-        <WarmEditor />
+        <PageEditors />
       </ThemeProvider>
     </GestureHandlerRootView>
   );
@@ -277,7 +278,9 @@ export default function RootLayout() {
         <SampleAccount>
           <ToastHost signedIn={false}>
             <WorkspacesProvider>
-              <CanvasSession>{app}</CanvasSession>
+              <CanvasSession>
+                <PortalProvider>{app}</PortalProvider>
+              </CanvasSession>
             </WorkspacesProvider>
           </ToastHost>
         </SampleAccount>
@@ -287,7 +290,9 @@ export default function RootLayout() {
             <ToastHost signedIn>
               <WorkspacesProvider>
                 <UploadProvider>
-                  <CanvasSession>{app}</CanvasSession>
+                  <CanvasSession>
+                    <PortalProvider>{app}</PortalProvider>
+                  </CanvasSession>
                 </UploadProvider>
                 <FeedNotice />
               </WorkspacesProvider>

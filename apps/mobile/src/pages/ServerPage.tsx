@@ -23,12 +23,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentRef,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
 import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
-import { WebView } from "react-native-webview";
+import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
@@ -62,7 +61,8 @@ import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { useFeed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions, exportMarkdownFile } from "./documentActions";
-import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
+import { cachedEditorHtmlUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
+import { editorHost, editorPool, type TakenEditor } from "./editorPool";
 import { FileCommentsSheet } from "./FileCommentsSheet";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
@@ -299,7 +299,9 @@ function PageScreen(props: {
   const focused = useIsFocused();
   const { data, livePages } = useAccountStores();
   const signIn = useSignIn();
-  const web = useRef<ComponentRef<typeof WebView>>(null);
+  // The web view this mount took, and no other.
+  const web = useRef<TakenEditor | null>(null);
+  const [shown, setShown] = useState<{ mount: number; id: number } | null>(null);
   const [mutating, setMutating] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   useEffect(() => {
@@ -327,25 +329,10 @@ function PageScreen(props: {
   const { mount, painted, live, stopped } = useSyncExternalStore(host.subscribe, host.state);
   const [timing] = useState(() => pageTimings?.open(name, timingOwner(signIn), tap));
   const [started, setStarted] = useState<number | null>(null);
-  const [early, setEarly] = useState<{
-    mount: number;
-    markdown: string | null;
-    objectId: string | null;
-    script?: string;
-  } | null>(null);
   const given = useRef<{ mount: number; markdown: string; objectId: string | null } | null>(null);
-  const sentTo = (to: number) =>
-    given.current?.mount === to
-      ? given.current.markdown
-      : early?.mount === to
-        ? early.markdown
-        : null;
+  const sentTo = (to: number) => (given.current?.mount === to ? given.current.markdown : null);
   const sentObjectIdTo = (to: number) =>
-    given.current?.mount === to
-      ? given.current.objectId
-      : early?.mount === to
-        ? early.objectId
-        : null;
+    given.current?.mount === to ? given.current.objectId : null;
   useEffect(() => () => void host.gone(), [host]);
   // The account's teardown reaches the page from the start, before any session opens.
   const workspaceId = data?.workspaceId;
@@ -727,6 +714,9 @@ function PageScreen(props: {
     });
   };
   const handleMessage = (raw: string, from: number) => {
+    const hostState = host.state();
+    // An earlier web view's message, on its way when this one replaced it.
+    if (from !== hostState.mount) return;
     let data: unknown;
     try {
       data = JSON.parse(raw);
@@ -734,26 +724,25 @@ function PageScreen(props: {
       return;
     }
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
-    const hostState = host.state();
-    const current = from === hostState.mount;
-    // The session belongs to the mounted web view; an earlier one's messages never reach it.
-    if (current && data.kind === "live") hostState.live?.receive(data);
-    if (current && data.kind === "started") setStarted(from);
-    if (data.kind === "painted") host.painted(from);
-    if (current && (data.kind === "started" || data.kind === "painted")) timing?.(data.kind);
+    if (data.kind === "live") hostState.live?.receive(data);
+    if (data.kind === "started") setStarted(from);
+    if (data.kind === "painted") {
+      host.painted(from);
+      web.current?.painted();
+    }
+    if (data.kind === "started" || data.kind === "painted") timing?.(data.kind);
     // The page's fonts didn't load, so it didn't draw: Try again mounts a fresh page.
     if (data.kind === "fontsFailed") setLostPage("failed");
     if (data.kind === "unsupportedFormat") setNeedsNewer(true);
-    if (current && data.kind === "unwritten")
+    if (data.kind === "unwritten")
       setUnwritten({ mount: from, text: unwrittenText("why" in data ? data.why : null) });
-    if (current && data.kind === "propertyTap" && "key" in data && typeof data.key === "string")
+    if (data.kind === "propertyTap" && "key" in data && typeof data.key === "string")
       tapProperty(
         data.key,
         ("value" in data ? data.value : null) as RecordValue,
         "editable" in data && data.editable === true && propertiesEditable,
       );
     if (
-      current &&
       data.kind === "relationIds" &&
       "ids" in data &&
       Array.isArray(data.ids) &&
@@ -763,7 +752,6 @@ function PageScreen(props: {
       setRelationIds((cur) => (cur.join("\n") === ids.join("\n") ? cur : ids));
     }
     if (
-      current &&
       (data.kind === "propertySaved" || data.kind === "propertyError") &&
       "requestId" in data &&
       data.requestId === pendingPropReq.current
@@ -778,10 +766,9 @@ function PageScreen(props: {
             : collectionWords.editPropertyFailed,
         );
     }
-    if (current && data.kind === "link" && "href" in data && typeof data.href === "string")
+    if (data.kind === "link" && "href" in data && typeof data.href === "string")
       openLink(data.href, "wikilink" in data && data.wikilink === true ? "wikilink" : "markdown");
     if (
-      current &&
       data.kind === "image" &&
       "token" in data &&
       typeof data.token === "string" &&
@@ -820,7 +807,7 @@ function PageScreen(props: {
           )
         : `window.__dohcReplaceRead?.(${JSON.stringify(markdown)}); true;`,
     );
-  }, [started, mount, markdown, painted, live, path, host, early]);
+  }, [started, mount, markdown, painted, live, path, host]);
 
   // Copy and Export take the live document once the page shows it, edits included; otherwise the text as it was read.
   const wantsMarkdown = useRef<((text: string) => void) | null>(null);
@@ -923,24 +910,34 @@ function PageScreen(props: {
   ) : null;
   // A session whose web view is gone has no provider left: it ends, and the next web view to draw opens the page again.
   const webShown = failure === null && uri !== null;
-  if (webShown && early?.mount !== mount)
-    setEarly({
-      mount,
-      markdown,
-      objectId: displayedReadObjectId,
-      script:
-        markdown === null
-          ? undefined
-          : pageScript(
-              path,
-              markdown,
-              canOpenLive,
-              propertyFields,
-              propertiesEditable,
-              relationLabels,
-              heading,
-            ),
+  const heard = useLatest({
+    message: handleMessage,
+    lost(from: number) {
+      if (from !== host.state().mount) return;
+      // The spare can die while the app is in the background, and say so only once a page has it: the page takes a new
+      // one instead, once.
+      if (web.current?.spare && !host.state().painted) void host.gone();
+      else setLostPage("failed");
+    },
+  });
+  // Each mount takes its own web view and gives it up when it ends: a loaded spare can have the page at once.
+  useLayoutEffect(() => {
+    if (!webShown || uri === null) return;
+    const taken = editorPool.take(uri, {
+      message: (raw) => heard.current.message(raw, mount),
+      lost: () => heard.current.lost(mount),
     });
+    web.current = taken;
+    setShown({ mount, id: taken.id });
+    if (taken.started) {
+      setStarted(mount);
+      timing?.("started");
+    }
+    return () => {
+      if (web.current === taken) web.current = null;
+      taken.release();
+    };
+  }, [webShown, uri, mount, heard, timing]);
   useEffect(() => {
     if (!webShown) void host.gone();
   }, [webShown]);
@@ -1186,34 +1183,9 @@ function PageScreen(props: {
               onAction={() => setUnwritten(null)}
             />
           ) : null}
-          {webShown ? (
+          {webShown && shown?.mount === mount ? (
             <PageScrollTop key={mount} active={focused} ready={painted} style={styles.web}>
-              <WebView
-                ref={web}
-                // Every URL goes through onShouldStartLoadWithRequest; a narrow originWhitelist would hand one to
-                // Linking.openURL first. The page never navigates away from its HTML file; links go through openLink.
-                originWhitelist={["*"]}
-                onShouldStartLoadWithRequest={(request) => request.url === uri}
-                source={{ uri }}
-                // Read access to the editor's folder only: the page never reads the rest of the app's files.
-                allowingReadAccessToURL={editorFolderUri}
-                allowFileAccess
-                injectedJavaScriptBeforeContentLoaded={
-                  early?.mount === mount ? early.script : undefined
-                }
-                onMessage={(event) => handleMessage(event.nativeEvent.data, mount)}
-                onError={() => setLostPage("failed")}
-                onContentProcessDidTerminate={() => setLostPage("failed")}
-                onRenderProcessGone={() => setLostPage("failed")}
-                keyboardDisplayRequiresUserAction={false}
-                // WebKit's own bar above the keyboard repeats Done; the header's system Done is the one way out.
-                hideKeyboardAccessoryView
-                removeIosKeyboardObserver
-                scrollEnabled={false}
-                // The page scales its text by the system's size (`textScale`); Android's web view would scale it again.
-                textZoom={100}
-                style={[styles.web, { backgroundColor: theme.bg }]}
-              />
+              <PortalHost name={editorHost(shown.id)} style={styles.web} />
             </PageScrollTop>
           ) : null}
           {painted ? null : <PageLoading theme={theme} />}
