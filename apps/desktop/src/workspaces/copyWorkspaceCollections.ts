@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   DATASET_METADATA_MAX_BYTES,
@@ -36,7 +36,8 @@ export interface KeptCollection {
   archived: boolean;
   /** Changes made offline that were never sent. They stay in the old workspace. */
   unsent: number;
-  records(signal?: AbortSignal): Promise<Uint8Array>;
+  /** The records as they are now, and when they were last brought up to date. */
+  records(signal?: AbortSignal): Promise<{ bytes: Uint8Array; savedAtMs: number }>;
 }
 
 export interface CollectionSource {
@@ -55,12 +56,11 @@ export interface CollectionStart {
 export interface CollectionComing {
   datasetId: string;
   name: string;
-  files: string[];
+  /** Its files, and the text of each that its records belong to. */
+  files: ReadonlyMap<string, string>;
   savedAtMs: number;
   unsent: number;
-  /** Its actions use attached files, which this computer's copy doesn't have. */
-  mayHaveFiles: boolean;
-  start(signal?: AbortSignal): Promise<CollectionStart>;
+  start(signal?: AbortSignal): Promise<{ start: CollectionStart; savedAtMs: number }>;
 }
 
 export interface CollectionPlan {
@@ -76,7 +76,9 @@ type Named = {
   path: string;
   datasetId: string | null;
   name: string;
-  read: { files: string[]; schemaSql: string; operationSource: string } | null;
+  files: ReadonlyMap<string, string>;
+  /** Null when its files don't make a Collection. */
+  read: { schemaSql: string; operationSource: string } | null;
   describe(revision: number): DatasetRevision | null;
 };
 
@@ -87,15 +89,27 @@ async function readNamed(
   files: ReadonlySet<string>,
 ): Promise<Named | null> {
   const folder = dirname(path) === "." ? "dataset.json" : dirname(path);
-  const unreadable = (datasetId: string | null): Named => ({
+  const unreadable = (datasetId: string | null, sources: readonly unknown[] = []): Named => ({
     path,
     datasetId,
     name: folder,
+    // Its other files stay with it, but a broken dataset.json can't name one outside its folder.
+    files: new Map(
+      [path, ...sources].flatMap((source) =>
+        typeof source === "string" &&
+        /\.(?:json|sql|js|ts)$/u.test(source) &&
+        files.has(source) &&
+        dirname(source) === dirname(path)
+          ? [[source, ""]]
+          : [],
+      ),
+    ),
     read: null,
     describe: () => null,
   });
+  // A model's own dataset.json can be too large to read as text.
+  if ((await stat(join(rootPath, path))).size > DATASET_METADATA_MAX_BYTES) return null;
   const text = await readFile(join(rootPath, path), "utf8");
-  if (Buffer.byteLength(text) > DATASET_METADATA_MAX_BYTES) return null;
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -103,35 +117,37 @@ async function readNamed(
     // It may be a Collection whose file broke, so it is named and not passed over.
     return unreadable(null);
   }
-  const datasetId = (value as { datasetId?: unknown } | null)?.datasetId;
+  const { datasetId, schemaPath, operationsPath } = (value ?? {}) as Record<string, unknown>;
   if (typeof datasetId !== "string" || !UUID.test(datasetId)) return null;
   try {
     const definition = parseDatasetDefinition(value, { descriptorPath: path });
     const sources = [definition.schemaPath, definition.operationsPath];
     // A source that stays behind, such as an untracked one, would leave the Collection broken.
-    if (!sources.every((source) => files.has(source))) return unreadable(datasetId);
-    const [schemaSql, operationSource] = await Promise.all(
+    if (!sources.every((source) => files.has(source))) return unreadable(datasetId, sources);
+    const [schemaSql, operationSource] = (await Promise.all(
       sources.map((source) => readFile(join(rootPath, source), "utf8")),
-    );
+    )) as [string, string];
     return {
       path,
       datasetId,
       name: definition.name,
-      read: {
-        files: [path, ...sources],
-        schemaSql: schemaSql!,
-        operationSource: operationSource!,
+      files: new Map([
+        [path, text],
+        [definition.schemaPath, schemaSql],
+        [definition.operationsPath, operationSource],
+      ]),
+      read: { schemaSql, operationSource },
+      describe: (revision) => {
+        try {
+          return describeDatasetRevision({ definition, revision, schemaSql, operationSource });
+        } catch {
+          // Such as an empty schema. The other Collections can still come along.
+          return null;
+        }
       },
-      describe: (revision) =>
-        describeDatasetRevision({
-          definition,
-          revision,
-          schemaSql: schemaSql!,
-          operationSource: operationSource!,
-        }),
     };
   } catch {
-    return unreadable(datasetId);
+    return unreadable(datasetId, [schemaPath, operationsPath]);
   }
 }
 
@@ -156,7 +172,7 @@ export async function planCollections(
   if (named.length === 0) return plan;
   const leave = (entry: Named, reason: CollectionLeftReason) => {
     plan.left.push({ name: entry.name, reason });
-    for (const path of entry.read?.files ?? [entry.path]) plan.leave.add(path);
+    for (const path of entry.files.keys()) plan.leave.add(path);
   };
   const times = new Map<string, number>();
   for (const { datasetId } of named)
@@ -184,19 +200,17 @@ export async function planCollections(
         plan.coming.push({
           datasetId,
           name: entry.name,
-          files: read.files,
+          files: entry.files,
           savedAtMs: kept.savedAtMs,
           unsent: kept.unsent,
-          mayHaveFiles: /\bfiles\b/u.test(read.operationSource),
-          start: async (startSignal) => ({
-            revision: kept.revision,
-            schemaSql: read.schemaSql,
-            operationSource: read.operationSource,
-            records: await kept.records(startSignal),
-          }),
+          start: async (startSignal) => {
+            const { bytes, savedAtMs } = await kept.records(startSignal);
+            return { start: { revision: kept.revision, ...read, records: bytes }, savedAtMs };
+          },
         });
     }
   }
-  for (const { files: used } of plan.coming) for (const path of used) plan.leave.delete(path);
+  for (const { files: used } of plan.coming)
+    for (const path of used.keys()) plan.leave.delete(path);
   return plan;
 }

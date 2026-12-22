@@ -39,7 +39,7 @@ const kept = (
   savedAtMs: 1,
   archived: false,
   unsent: 0,
-  records: async () => new Uint8Array(),
+  records: async () => ({ bytes: new Uint8Array(), savedAtMs: 1 }),
   ...over,
 });
 const source = (answer: Awaited<ReturnType<CollectionSource["kept"]>>): CollectionSource => ({
@@ -96,8 +96,29 @@ it("names each Collection that stays, and leaves only its own files", async () =
     "duplicate",
     "duplicate",
   ]);
+  const definition = files["Orders/dataset.json"]!;
   await put({ "Orders/dataset.json": "{" });
   expect(await reason(source(kept(revision)))).toEqual(["rules"]);
+  // Its other files stay with it, even when dataset.json is only partly right.
+  await put({
+    "Orders/dataset.json": JSON.stringify({ ...JSON.parse(definition), formatVersion: 9 }),
+  });
+  expect((await planCollections(root, paths, source(kept(revision)))).leave).toEqual(
+    new Set(["Orders/dataset.json", "Orders/schema.sql", "Orders/operations.js"]),
+  );
+});
+
+it("leaves one Collection with an empty schema behind and takes the others", async () => {
+  const orders = collectionFiles("Orders", 1);
+  const stock = collectionFiles("Stock", 2);
+  const paths = await put({ ...orders.files, ...stock.files, "Orders/schema.sql": "" });
+  const plan = await planCollections(root, paths, {
+    notMoved: async () => new Set(),
+    kept: async (id) =>
+      kept([orders, stock].find((one) => one.revision.datasetId === id)!.revision),
+  });
+  expect(plan.left).toEqual([{ name: "Orders", reason: "rules" }]);
+  expect(plan.coming.map((coming) => coming.name)).toEqual(["Stock"]);
 });
 
 it("takes a dataset.json that isn't a Collection's as an ordinary file", async () => {
@@ -216,7 +237,7 @@ it("starts changed rules with their records in a new workspace, which then goes 
   });
   expect(plan.left).toEqual([]);
   const [coming] = plan.coming;
-  expect(coming).toMatchObject({ name: "Orders", unsent: 1, mayHaveFiles: false });
+  expect(coming).toMatchObject({ name: "Orders", unsent: 1 });
 
   // The new workspace, on this computer only.
   const workspaceRoot = join(scratch, "new");
@@ -229,7 +250,7 @@ it("starts changed rules with their records in a new workspace, which then goes 
     holder: unguardedCollections,
   });
   closing.push(() => local.close());
-  const start = await coming!.start(signal);
+  const { start } = await coming!.start(signal);
   await local.startWithRecords(start);
   await expect(local.startWithRecords(start)).rejects.toThrow(
     "This workspace already has this Collection.",

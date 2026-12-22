@@ -4,7 +4,12 @@ import type {
   WorkReferenceResolution,
 } from "@dohc/workspace-engine-client/daemon";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
-import { copyWorkspace, type WorkspaceCopyHost } from "../workspaces/copyWorkspace";
+import {
+  copyWorkspace,
+  readAutomations,
+  readCanvases,
+  type WorkspaceCopyHost,
+} from "../workspaces/copyWorkspace";
 import {
   assertSeparateDestination,
   readCopySource,
@@ -45,6 +50,7 @@ export interface WorkspaceCopyIpcDependencies<Event> {
   roots: { approveRoot(rootPath: string): void; usableRoot(rootPath: string): string };
   confirmNewWorkspaceFolder(rootPath: string, event: Event): Promise<boolean>;
   createFolder: WorkspaceCopyHost["createFolder"];
+  folderIdentity: WorkspaceCopyHost["folderIdentity"];
   engineSessions(): EngineWorkspaceSessions | null;
   register(workspace: CreatedWorkspace): void;
 }
@@ -133,16 +139,19 @@ export function registerWorkspaceCopyIpc<
         dependencies.collections(operation.workspace, operation.signal),
         operation.signal,
       );
+      const canvases = await readCanvases(rootPath, source);
+      const automations = await readAutomations(rootPath, source);
       return {
         destination: await suggestedFolder(rootPath),
         files: source.files.filter((file) => !plan.leave.has(file.path)).length,
-        canvases: source.canvases.length,
-        automations: source.automations.length,
-        collections: plan.coming.map(({ name, savedAtMs, unsent, mayHaveFiles }) => ({
+        canvases: canvases.coming.length,
+        canvasesLeft: named(canvases.left),
+        automations: automations.coming.length,
+        automationsLeft: named(automations.left),
+        collections: plan.coming.map(({ name, savedAtMs, unsent }) => ({
           name,
           savedAtMs,
           unsent,
-          mayHaveFiles,
         })),
         collectionsLeft: plan.left,
         leftOut: leftOutNames(source.leftOut),
@@ -161,6 +170,7 @@ export function registerWorkspaceCopyIpc<
             holdNotes: () => dependencies.holdNotes(workspace),
             workspaceRoots,
             createFolder: dependencies.createFolder,
+            folderIdentity: dependencies.folderIdentity,
             collections: dependencies.collections(workspace, operation.signal),
             resolveReference: async (reference) =>
               (await dependencies.resolveReference(workspace, reference)) ?? { status: "unknown" },

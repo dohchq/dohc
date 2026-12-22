@@ -80,7 +80,7 @@ describe("readCopySource", () => {
     expect(source.leftOut.secrets).toEqual([".env"]);
     expect(source.leftOut.untracked).toEqual(["drafts/skip.md"]);
     expect(source.leftOut.ignoredFolders).toEqual(["node_modules"]);
-    expect(source.leftOut.folderRules).toEqual(["team"]);
+    expect(source.leftOut.folderRules).toEqual(["team/.DOHC-access"]);
   });
 
   it("stops when a policy file can't be read, because every file would look allowed", async () => {
@@ -125,6 +125,27 @@ describe("copySourceFiles", () => {
     expect(await readFile(join(to, ".dohc/files.toml"), "utf8")).toContain("drafts/**");
     expect((await lstat(join(to, "empty"))).isDirectory()).toBe(true);
     expect(new Uint8Array(await readFile(join(from, "deep/er/photo.bin")))).toEqual(bytes);
+  });
+
+  it("keeps a policy file apart from a file of the same name in the workspace", async () => {
+    await put(from, "files.toml", "mine\n");
+    await put(from, ".dohc/files.toml", '[[rule]]\npath = "drafts/**"\ntracked = false\n');
+    const copied = await copySourceFiles(
+      from,
+      to,
+      await readCopySource(from, { leave: new Set() }),
+    );
+    await copied.assertUnchanged();
+    expect(await readFile(join(to, "files.toml"), "utf8")).toBe("mine\n");
+  });
+
+  it("starts no more files once one fails", async () => {
+    const names = Array.from({ length: 200 }, (_, n) => `${String(n).padStart(3, "0")}.md`);
+    for (const name of names) await put(from, name, "x\n");
+    await put(to, names[0]!, "someone else's\n");
+    const source = await readCopySource(from, { leave: new Set() });
+    await expect(copySourceFiles(from, to, source)).rejects.toThrow(/000\.md/u);
+    expect(await has(to, names.at(-1)!)).toBe(false);
   });
 
   it("never replaces a file already in the new folder", async () => {

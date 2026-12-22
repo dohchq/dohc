@@ -27,7 +27,7 @@ import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import {
-  countPendingOfflineWritesInFolder,
+  pendingOfflineWriteKeysInFolder,
   createOfflineCollectionWriteStore,
 } from "./offlineCollectionWrites";
 import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
@@ -789,15 +789,21 @@ export async function createOwnerDatasetCopy(
         revision: parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson)),
         savedAtMs: saved.savedAtMs,
         archived: archived !== null,
-        unsent: await countPendingOfflineWritesInFolder(options.directory),
-        /** Refuses once the copy holds records of other rules. */
-        async records(signal: AbortSignal): Promise<Uint8Array> {
+        unsent: (await pendingOfflineWriteKeysInFolder(options.directory, binding)).length,
+        /** Refuses once the copy holds records of other rules or was archived. */
+        async records(signal: AbortSignal) {
           authorize(signal);
+          // Read first, so records that arrive meanwhile never look older than they are.
+          const savedAtMs = replica.state()?.savedAtMs ?? saved.savedAtMs;
           const snap = await replica.snapshot(signal);
           authorize(signal);
-          if (!snap || snap.checkpoint.definitionJson !== saved.checkpoint.definitionJson)
+          if (
+            !snap ||
+            archived !== null ||
+            snap.checkpoint.definitionJson !== saved.checkpoint.definitionJson
+          )
             throw Error("This Collection's copy changed. Try again.");
-          return snap.bytes;
+          return { bytes: snap.bytes, savedAtMs };
         },
       };
     },

@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
@@ -93,6 +94,7 @@ beforeEach(async () => {
     },
     confirmNewWorkspaceFolder: async () => confirmed,
     createFolder,
+    folderIdentity: async () => "id",
     engineSessions: () => sessions,
     register,
   };
@@ -159,6 +161,25 @@ describe("the suggested folder", () => {
     expect(destination.replaceAll("\\", "/")).toBe(`${scratch}/home/Studio copy`);
     roots = [root, scratch];
     await expect(preview()).resolves.toMatchObject({ destination: null });
+  });
+});
+
+it("counts only what will come along", async () => {
+  const id = (n: number) => `${n}b0c2f0e-7f1e-4b39-9d5c-0f0a8a1f8a11`;
+  const put = async (path: string, text: string) => {
+    await mkdir(join(root, path, ".."), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  await put(`canvas-${id(0)}/canvas.dohc.json`, JSON.stringify(newCanvas("Plan", id(0))));
+  const deleted = { ...newCanvas("Old", id(1)), deleted: true };
+  await put(`canvas-${id(1)}/canvas.dohc.json`, JSON.stringify(deleted));
+  await put(`canvas-${id(2)}/canvas.dohc.json`, "{");
+  await put("Tasks/automations.yaml", "automations: [");
+  await expect(preview()).resolves.toMatchObject({
+    canvases: 1,
+    canvasesLeft: { count: 1, names: [`canvas-${id(2)}/canvas.dohc.json`] },
+    automations: 0,
+    automationsLeft: { count: 1, names: ["Tasks/automations.yaml"] },
   });
 });
 

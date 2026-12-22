@@ -27,10 +27,12 @@ const preview: WorkspaceCopyPreview = {
   destination: "C:/work/Studio copy",
   files: 12,
   canvases: 1,
+  canvasesLeft: { count: 1, names: ["canvas-a/canvas.dohc.json"] },
   automations: 1,
+  automationsLeft: none,
   collections: [
-    { name: "Orders", savedAtMs: Date.now(), unsent: 2, mayHaveFiles: true },
-    { name: "Stock", savedAtMs: Date.now(), unsent: 0, mayHaveFiles: false },
+    { name: "Orders", savedAtMs: Date.now(), unsent: 2 },
+    { name: "Stock", savedAtMs: Date.now(), unsent: 0 },
   ],
   collectionsLeft: [{ name: "Old list", reason: "archived" }],
   leftOut,
@@ -86,7 +88,9 @@ it("says what comes along and what stays, copies, then opens the new workspace",
 
   const collections = () => screen.getByTestId("copy-workspace-collections").textContent;
   expect(collections()).toMatch(/Orders: records saved Today, /u);
-  expect(collections()).toContain("2 unsent changes stay here. Any files attached to its records");
+  expect(collections()).toContain("2 unsent changes stay here.");
+  expect(collections()).toContain("Files attached to records don't come along.");
+  expect(dialog).toContain("Canvases dohc couldn't read: 1");
   expect(collections()).toContain("Old list stays here: it is archived.");
 
   const copying = deferred<WorkspaceCopyResult>();

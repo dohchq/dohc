@@ -839,9 +839,17 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
 });
 
 /** Copies the workspace the server lost, opens the copy and turns sync on there. */
-async function copyLostWorkspace(desktop: Desktop, shot: (name: string) => string) {
+async function copyLostWorkspace(
+  desktop: Desktop,
+  shot: (name: string) => string,
+  turnSyncOn = false,
+) {
   const settings = await openCanvasSyncSettings(desktop.page);
   const row = settings.getByTestId("settings-row-copy-workspace");
+  if (turnSyncOn) {
+    await expect(row).toHaveCount(0);
+    await settings.getByRole("switch", { name: "Sync this workspace" }).click();
+  }
   await expect(row).toContainText("This server doesn't have this workspace", { timeout: 90_000 });
   await settings.screenshot({ path: shot("notice") });
   await row.getByRole("button", { name: "Copy…" }).click();
@@ -872,7 +880,7 @@ async function copyLostWorkspace(desktop: Desktop, shot: (name: string) => strin
 }
 
 test("@two-client a server that lost everything gets each computer's work back in a new workspace", async () => {
-  test.setTimeout(480_000);
+  test.setTimeout(600_000);
   const first = await createTempWorkspace();
   const second = await createTempWorkspace();
   const third = await createTempWorkspace();
@@ -932,7 +940,18 @@ test("@two-client a server that lost everything gets each computer's work back i
     expect(leftCopy.before).toMatch(/Stock: records saved .+\. 1 unsent change stays here\./);
     expect(leftCopy.after).toContain("1 canvas and 1 Collection came along.");
     const leftMade = madeBy(leftCopy.workspaces);
-    const rightCopy = await copyLostWorkspace(right, shot("right"));
+    // The other person took the workspace off dohc's list and opened its folder again.
+    await right.page.evaluate(async (workspaceId) => {
+      const api = window.dohcDesktop!;
+      await api.forgetWorkspace({ workspaceId });
+      const rootPath = await api.pickWorkspaceRoot();
+      await api.attachWorkspaceFolder({ rootPath: rootPath! });
+    }, workspaceId);
+    await right.page.reload();
+    await waitForWorkspaceReady(right.page);
+    const rightCopy = await copyLostWorkspace(right, shot("right"), true);
+    expect(rightCopy.before).toContain("1 canvas and 1 Collection come along.");
+    expect(rightCopy.after).toContain("1 canvas and 1 Collection came along.");
     const rightMade = madeBy(rightCopy.workspaces);
     expect(rightMade.workspaceId).not.toBe(leftMade.workspaceId);
 
@@ -965,6 +984,32 @@ test("@two-client a server that lost everything gets each computer's work back i
     await createRecord(stock, "Rope");
     await expect(canvasWidget(leftCopy.page, "Stock")).toContainText("Rope", { timeout: 90_000 });
     await fresh.page.screenshot({ path: shot("fresh")("joined") });
+
+    // The old workspace still opens and saves, and only there.
+    await closeCanvasSyncSettings(left.page);
+    await openLiveDocument(left.page);
+    await typeAtEnd(left.page, " After the copy.");
+    await closeHomeFile(left.page);
+    await expect.poll(() => note(first.rootPath)).toContain("After the copy.");
+    expect(await note(leftMade.rootPath)).not.toContain("After the copy.");
+
+    // The first server turns up with its data, so the old workspace syncs as it did before.
+    await relay.stop();
+    relay = null;
+    relay = await spawnSyncRelay({ dbPath: join(first.baseDir, "relay", "relay.sqlite"), port });
+    const rightSettings = await openCanvasSyncSettings(right.page);
+    await rightSettings.getByRole("switch", { name: "Sync this workspace" }).click();
+    await expect(rightSettings.getByTestId("cloud-sync-code-block")).toBeVisible({
+      timeout: 60_000,
+    });
+    await closeCanvasSyncSettings(right.page);
+    for (const rootPath of [first.rootPath, second.rootPath])
+      for (const text of ["Left offline.", "Right offline.", "After the copy."])
+        await expect.poll(() => note(rootPath), { timeout: 150_000 }).toContain(text);
+    await expect(canvasWidget(right.page, "Stock")).toContainText("Brass lantern", {
+      timeout: 90_000,
+    });
+    expect(await note(leftMade.rootPath)).not.toContain("Right offline.");
   } finally {
     try {
       await logSyncStatus(workspaceId, [

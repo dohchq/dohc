@@ -235,6 +235,7 @@ import { writeDatasetRecoveryExport } from "./workspaces/datasetRecoveryExport";
 import { openRemoteDatasetRecoveryExport } from "./workspaces/remoteDatasetRecoveryExport";
 import {
   createOwnerDatasetCopyRegistry,
+  NoCollectionCopyError,
   datasetCopyOwnerKey,
 } from "./workspaces/ownerDatasetCopyRegistry";
 import { createUnpersistedOfflineWritesTracker } from "./workspaces/offlineCollectionWrites";
@@ -11303,8 +11304,18 @@ function registerIpcHandlers(): AgentDoors {
       kept: async (datasetId) => {
         await warmCredentialCache();
         if (!cachedCredentials) return "signed-out";
-        const opened = await openCopyForOfflineWrites(workspace, datasetId, signal, false);
-        return opened && (await opened.copy.kept(signal));
+        // A workspace removed from dohc's list and opened again has no saved server.
+        const session = await sessionForMoved(workspace).catch(() => null);
+        if (!session) return "signed-out";
+        try {
+          const copy = await openSignedInCopy(workspace, datasetId, session.credentials, signal, {
+            existing: true,
+          });
+          return copy && (await copy.kept(signal));
+        } catch (error) {
+          if (error instanceof NoCollectionCopyError) return null;
+          throw error;
+        }
       },
     }),
     openCollectionStore: (workspace) =>
@@ -11329,6 +11340,7 @@ function registerIpcHandlers(): AgentDoors {
         kind: "personal",
         newFolderOnly: true,
       }),
+    folderIdentity: joinFolderIdentity,
     engineSessions: () => desktopEngine.sessions,
     register: (workspace) => {
       registerPhysicalWorkspace(workspace);
@@ -12410,44 +12422,53 @@ function registerIpcHandlers(): AgentDoors {
       },
     );
   });
+  const openSignedInCopy = async (
+    workspace: RegistryEntry,
+    datasetId: string,
+    credentials: Awaited<ReturnType<typeof sessionForMoved>>["credentials"],
+    signal: AbortSignal,
+    options: { existing?: boolean } = {},
+  ) => {
+    if (!credentials.relayUrl) return null;
+    const origin = new URL(credentials.relayUrl).origin;
+    const ownerKey = datasetCopyOwnerKey(credentials);
+    return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
+      ownerDatasetCopies.get({
+        ...copyWorkspace,
+        ...options,
+        datasetId,
+        origin,
+        ownerKey,
+        lifetime,
+        signal,
+        assertOwner: () => {
+          if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
+            throw new Error("Sign in as this Collection's owner.");
+        },
+        runtime: datasetCopyRuntime(),
+        onChanged: (change) =>
+          notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+      }),
+    );
+  };
   const openCopyForOfflineWrites = async (
     workspace: RegistryEntry,
     datasetId: string,
     signal: AbortSignal,
-    allowSignedOut: boolean,
   ) => {
     const remote = collectionsServer(workspace);
     if (!remote) return null;
     await warmCredentialCache();
     if (cachedCredentials) {
       const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
-      if (!session?.credentials.relayUrl) return null;
-      const origin = new URL(session.credentials.relayUrl).origin;
-      const ownerKey = datasetCopyOwnerKey(session.credentials);
-      return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
-        ownerDatasetCopies.get({
-          ...copyWorkspace,
-          datasetId,
-          origin,
-          ownerKey,
-          lifetime,
-          signal,
-          assertOwner: () => {
-            if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
-              throw new Error("Sign in as this Collection's owner.");
-          },
-          runtime: datasetCopyRuntime(),
-          onChanged: (change) =>
-            notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
-        }),
-      )
-        .then((copy) => ({ copy, signedOut: false }))
+      if (!session) return null;
+      return openSignedInCopy(workspace, datasetId, session.credentials, signal)
+        .then((copy) => copy && { copy, signedOut: false })
         .catch((error: unknown) => {
           if (error instanceof LocalStateUnavailableError) return null;
           throw error;
         });
     }
-    if (!allowSignedOut) return null;
     const ownerKey = datasetCopyOwnerKey({
       serverUrl: remote.serverUrl,
       userId: remote.ownerUserId,
@@ -12506,7 +12527,6 @@ function registerIpcHandlers(): AgentDoors {
         operation.workspace,
         datasetId,
         operation.signal,
-        true,
       );
       operation.assertCurrent();
       if (!opened) return { writes: [], hostEpochMismatch: false, serverOnline: false };
@@ -12542,7 +12562,6 @@ function registerIpcHandlers(): AgentDoors {
           operation.workspace,
           datasetId,
           operation.signal,
-          true,
         );
         operation.assertCurrent();
         if (!opened) {

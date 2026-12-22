@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { isWorkCard, Layout, print, type Card } from "@dohc/workspace-contracts/canvas";
+import { isWorkCard, Layout, marker, print, type Card } from "@dohc/workspace-contracts/canvas";
 import type {
   WorkReferenceResolution,
   WorkTargetInput,
@@ -9,6 +9,7 @@ import { errorMessage } from "./workspaceError";
 import {
   assertSeparateDestination,
   automationsSwitchedOff,
+  changedWhileCopying,
   copySourceFiles,
   readCopySource,
   WorkspaceCopyStoppedError,
@@ -49,6 +50,8 @@ export interface WorkspaceCopyHost {
   collections: CollectionSource;
   resolveReference(reference: string): Promise<WorkReferenceResolution>;
   open(workspace: CreatedWorkspace): Promise<UnlistedWorkspaceEngine>;
+  /** Null when the folder isn't this workspace's any more, or its drive gives folders no identity. */
+  folderIdentity(workspace: CreatedWorkspace): Promise<string | null>;
   /** Lists the finished workspace. */
   register(workspace: CreatedWorkspace): void;
 }
@@ -62,18 +65,57 @@ export interface WorkspaceCopyReport {
   /** Automation files that came along, all switched off. */
   automationsOff: string[];
   automationsLeft: string[];
-  /** Canvases dohc couldn't read. */
+  /** Canvases dohc couldn't read, or whose folder holds another canvas's layout. */
   canvasesLeft: string[];
   /** Widgets whose work stayed behind. */
   widgetsLeft: number;
   leftOut: CopySource["leftOut"];
 }
 
-function readLayout(text: string): Layout | null {
+/** The canvases that come along and the ones dohc can't read. A deleted one is neither. */
+export async function readCanvases(
+  rootPath: string,
+  source: Pick<CopySource, "canvases">,
+): Promise<{ coming: { path: string; layout: Layout }[]; left: string[] }> {
+  const coming: { path: string; layout: Layout }[] = [];
+  const left: string[] = [];
+  for (const path of source.canvases) {
+    try {
+      const layout = Layout.parse(JSON.parse(await readFile(join(rootPath, path), "utf8")));
+      // A canvas folder copied by hand still holds the first one's layout. dohc shows neither twice.
+      if (marker(layout.id) !== path) left.push(path);
+      else if (!layout.deleted) coming.push({ path, layout });
+    } catch {
+      left.push(path);
+    }
+  }
+  return { coming, left };
+}
+
+/** The automation files that come along, switched off, and the ones that stay. */
+export async function readAutomations(
+  rootPath: string,
+  source: Pick<CopySource, "automations">,
+): Promise<{ coming: { path: string; text: string }[]; left: string[] }> {
+  const coming: { path: string; text: string }[] = [];
+  const left: string[] = [];
+  for (const path of source.automations) {
+    const text = automationsSwitchedOff(await readFile(join(rootPath, path), "utf8"));
+    if (text === null) left.push(path);
+    else coming.push({ path, text });
+  }
+  return { coming, left };
+}
+
+/** Two canvases can carry the same Room name, and a workspace can't. */
+async function createRoom(engine: UnlistedWorkspaceEngine, layout: Layout, folderPath: string) {
+  const { channelName } = layout;
   try {
-    return Layout.parse(JSON.parse(text));
-  } catch {
-    return null;
+    return { channelName, roomId: await engine.createRoom({ name: channelName, folderPath }) };
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== "channel-exists") throw error;
+    const name = `${layout.title.slice(0, 40).trim()} ${layout.id}`;
+    return { channelName: name, roomId: await engine.createRoom({ name, folderPath }) };
   }
 }
 
@@ -93,10 +135,9 @@ function targetInCopy(
     case "file":
     case "app":
       return { kind: target.kind, path };
-    case "documentCollection":
-      return { kind: target.kind, path };
     case "documentRecord":
       return { kind: target.kind, recordId: target.recordId };
+    // A canvas shows no other kind.
     default:
       return null;
   }
@@ -109,7 +150,7 @@ function targetInCopy(
  */
 export async function copyWorkspace(
   host: WorkspaceCopyHost,
-  input: { rootPath: string; destination: string; signal?: AbortSignal; onFile?: () => void },
+  input: { rootPath: string; destination: string; signal?: AbortSignal },
 ): Promise<WorkspaceCopyReport> {
   const { rootPath, signal } = input;
   const leave = new Set<string>();
@@ -139,11 +180,14 @@ export async function copyWorkspace(
     );
     for (const path of plan.leave) leave.add(path);
     source.files = source.files.filter((file) => !leave.has(file.path));
-    const copied = await copySourceFiles(rootPath, to, source, {
-      leave,
-      signal,
-      ...(input.onFile ? { onFile: input.onFile } : {}),
-    });
+    const copied = await copySourceFiles(rootPath, to, source, { leave, signal });
+    // Its records belong to the text that was read before the files were copied.
+    for (const { files } of plan.coming)
+      for (const [path, text] of files)
+        if ((await readFile(join(to, path), "utf8")) !== text) throw changedWhileCopying(path);
+    // Read after the old files were hashed, so a later change to one still stops the copy.
+    const canvases = await readCanvases(rootPath, source);
+    const automations = await readAutomations(rootPath, source);
     const put = async (path: string, text: string) => {
       await mkdir(join(to, dirname(path)), { recursive: true });
       await writeFile(join(to, path), text, { flag: "wx" });
@@ -154,59 +198,46 @@ export async function copyWorkspace(
       canvases: 0,
       collections: [],
       collectionsLeft: plan.left,
-      automationsOff: [],
-      automationsLeft: [],
-      canvasesLeft: [],
+      automationsOff: automations.coming.map((file) => file.path),
+      automationsLeft: automations.left,
+      canvasesLeft: canvases.left,
       widgetsLeft: 0,
       leftOut: source.leftOut,
     };
-    for (const path of source.automations) {
-      const text = automationsSwitchedOff(await readFile(join(rootPath, path), "utf8"));
-      if (text === null) report.automationsLeft.push(path);
-      else {
-        await put(path, text);
-        report.automationsOff.push(path);
-      }
-    }
+    for (const { path, text } of automations.coming) await put(path, text);
     const engine = await host.open(workspace);
     try {
       const came = new Set(source.files.map((file) => file.path));
-      const started: CollectionComing[] = [];
+      const started: (Pick<CollectionComing, "savedAtMs"> & { collection: CollectionComing })[] =
+        [];
       const failed: CollectionComing[] = [];
       for (const collection of plan.coming) {
         try {
-          const start = await collection.start(signal);
+          const { start, savedAtMs } = await collection.start(signal);
           await engine.startCollection({ ...start, ...(signal ? { signal } : {}) });
-          started.push(collection);
+          started.push({ collection, savedAtMs });
         } catch {
           signal?.throwIfAborted();
           failed.push(collection);
         }
       }
       // Without its records, a Collection's files would look like the Collection.
-      const used = new Set(started.flatMap((collection) => collection.files));
+      const used = new Set(started.flatMap(({ collection }) => [...collection.files.keys()]));
       for (const { name, files } of failed) {
         report.collectionsLeft.push({ name, reason: "failed" });
-        for (const path of files)
+        for (const path of files.keys())
           if (!used.has(path) && came.delete(path)) await rm(join(to, path));
       }
-      report.collections = started.map(({ name, savedAtMs, unsent, mayHaveFiles }) => ({
+      report.collections = started.map(({ collection: { name, unsent }, savedAtMs }) => ({
         name,
         savedAtMs,
         unsent,
-        mayHaveFiles,
       }));
       report.files = came.size;
-      const collections = new Set(started.map((collection) => collection.datasetId));
+      const collections = new Set(started.map(({ collection }) => collection.datasetId));
       await engine.index(signal);
-      for (const path of source.canvases) {
+      for (const { path, layout } of canvases.coming) {
         signal?.throwIfAborted();
-        const layout = readLayout(await readFile(join(rootPath, path), "utf8"));
-        if (layout === null) {
-          report.canvasesLeft.push(path);
-          continue;
-        }
-        if (layout.deleted) continue;
         const cards: Card[] = [];
         for (const card of layout.cards) {
           if (card.reference === "room" || !isWorkCard(card)) {
@@ -222,19 +253,22 @@ export async function copyWorkspace(
           if (reference) cards.push({ ...card, reference } as Card);
           else report.widgetsLeft += 1;
         }
-        const roomId = await engine.createRoom({
-          name: layout.channelName,
-          folderPath: dirname(path),
-        });
-        await put(path, print({ ...layout, roomId, cards }));
+        const room = await createRoom(engine, layout, dirname(path));
+        await put(path, print({ ...layout, ...room, cards }));
         report.canvases += 1;
       }
       await engine.index(signal);
     } finally {
       await engine.close();
     }
-    await host.assertCopyable();
+    // Rereading a large folder takes a while, so what else must still hold is asked after it.
     await copied.assertUnchanged();
+    await host.assertCopyable();
+    await assertSeparateDestination(to, host.workspaceRoots());
+    if ((await host.folderIdentity(workspace)) !== fresh.folder)
+      throw new WorkspaceCopyStoppedError(
+        "The new folder was moved or replaced while dohc was copying.",
+      );
     signal?.throwIfAborted();
     host.register(workspace);
     return report;

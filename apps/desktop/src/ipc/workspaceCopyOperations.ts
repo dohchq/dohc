@@ -34,8 +34,6 @@ export const CopiedCollection = z
     savedAtMs: z.number().int().nonnegative(),
     /** Changes made offline that the server never had. They stay behind. */
     unsent: z.number().int().nonnegative(),
-    /** Files attached to its records may exist, and don't come along. */
-    mayHaveFiles: z.boolean(),
   })
   .strict();
 export type CopiedCollection = z.infer<typeof CopiedCollection>;
@@ -62,7 +60,9 @@ export const WorkspaceCopyPreview = z
     destination: FOLDER.nullable(),
     files: z.number().int().nonnegative(),
     canvases: z.number().int().nonnegative(),
+    canvasesLeft: CopyNames,
     automations: z.number().int().nonnegative(),
+    automationsLeft: CopyNames,
     collections: z.array(CopiedCollection),
     collectionsLeft: z.array(CollectionLeft),
     leftOut: LeftOut,

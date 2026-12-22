@@ -16,17 +16,29 @@ import { NOT_ON_SERVER } from "./syncFailureWords";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
 
+async function refusalCode(response: Response, signal: AbortSignal): Promise<unknown> {
+  const body = (await readBoundedJson(response, MAX_KEY_ENVELOPE_BYTES, signal).catch(
+    () => null,
+  )) as { code?: unknown } | null;
+  return body?.code;
+}
+
 export async function probeRelayWorkspace(input: {
   workspaceId: WorkspaceId;
   relay: SyncRelayConnection;
   signal?: AbortSignal;
 }): Promise<RelayWorkspaceBootstrapResult> {
+  const signal = input.signal ?? new AbortController().signal;
   const response = await relayRequest({
     relay: input.relay,
     path: `/sync/${encodeURIComponent(input.workspaceId)}/bootstrap`,
     init: { signal: input.signal ?? null },
     errors: {
-      404: () => new RelayWorkspaceUnavailableError(),
+      // A proxy in front of the server can answer 404 too, and knows nothing of the workspace.
+      404: async (response) =>
+        (await refusalCode(response, signal)) === "not_found"
+          ? new RelayWorkspaceUnavailableError()
+          : Object.assign(new Error("Relay request failed (404)"), { status: 404 }),
       409: () => new RelayConflictError(),
     },
     label: "Relay request",
@@ -73,14 +85,10 @@ export async function fetchRelayKeyEnvelope(input: {
       path: `/sync/${encodeURIComponent(input.workspaceId)}/keys`,
       init: { signal: input.signal ?? null },
       errors: {
-        404: async (res) => {
-          const body = (await readBoundedJson(res, MAX_KEY_ENVELOPE_BYTES, signal).catch(
-            () => null,
-          )) as { code?: unknown } | null;
-          return body?.code === "key_envelope_not_found"
+        404: async (response) =>
+          (await refusalCode(response, signal)) === "key_envelope_not_found"
             ? new RelayKeyEnvelopeMissingError()
-            : new RelayWorkspaceUnavailableError();
-        },
+            : new RelayWorkspaceUnavailableError(),
       },
       label: "Relay key envelope request",
     });

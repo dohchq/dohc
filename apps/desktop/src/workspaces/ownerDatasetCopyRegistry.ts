@@ -34,6 +34,11 @@ async function assertOwnCopyFiles(directory: string, key: string): Promise<void>
   }
 }
 
+/** This computer has never kept a copy of the Collection. */
+export class NoCollectionCopyError extends Error {
+  override name = "NoCollectionCopyError";
+}
+
 const orMissing = <T>(work: Promise<T>): Promise<T | null> =>
   work.catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -531,6 +536,8 @@ export function createOwnerDatasetCopyRegistry(options: {
       origin: string;
       ownerKey: string;
       assertOwner(): void;
+      /** Opens only a copy already on this computer, and makes nothing. */
+      existing?: boolean;
       runtime?: Parameters<typeof createOwnerDatasetCopy>[0]["runtime"];
       /** Hears that what the copy shows changed. The request that opens the copy names it. */
       onChanged?: Parameters<typeof createOwnerDatasetCopy>[0]["onChanged"];
@@ -604,10 +611,10 @@ export function createOwnerDatasetCopyRegistry(options: {
           };
           // Signed out, only a copy already kept here opens.
           if (
-            signedOut &&
+            (signedOut || input.existing) &&
             !(await orMissing(lstat(join(await localDatasetFolder(workspace, "copies"), key))))
           )
-            throw Error("Sign in to your server first.");
+            throw signedOut ? Error("Sign in to your server first.") : new NoCollectionCopyError();
           // This computer's copy, in `.dohc/local`, which only the engine's open prepares.
           const directory = resolve(
             await realpath(await localDatasetFolder(workspace, "copies", key)),

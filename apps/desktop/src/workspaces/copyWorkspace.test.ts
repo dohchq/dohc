@@ -74,6 +74,7 @@ function host(answers: Record<string, WorkReferenceResolution> = {}) {
       async (ref: string): Promise<WorkReferenceResolution> =>
         answers[ref] ?? { status: "unknown" },
     ),
+    folderIdentity: vi.fn(async (): Promise<string | null> => "id"),
     open: step("open", async () => engine),
     register: step("register", () => undefined),
   } satisfies WorkspaceCopyHost;
@@ -198,7 +199,7 @@ describe("copyWorkspace", () => {
       savedAtMs: 5,
       archived: false,
       unsent: 0,
-      records: async () => new Uint8Array([1]),
+      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 6 }),
     }));
     engine.startCollection.mockImplementation(async ({ revision }) => {
       if (revision.datasetId === stock.revision.datasetId) throw new Error("Too large.");
@@ -207,9 +208,7 @@ describe("copyWorkspace", () => {
 
     const report = await copy(value);
 
-    expect(report.collections).toEqual([
-      { name: "Orders", savedAtMs: 5, unsent: 0, mayHaveFiles: false },
-    ]);
+    expect(report.collections).toEqual([{ name: "Orders", savedAtMs: 6, unsent: 0 }]);
     expect(report.collectionsLeft).toEqual([{ name: "Stock", reason: "failed" }]);
     expect(report).toMatchObject({ files: 5, widgetsLeft: 1 });
     expect(await readFile(join(to, "Stock/readme.md"), "utf8")).toContain("Mondays");
@@ -217,6 +216,51 @@ describe("copyWorkspace", () => {
     expect(await readFile(join(to, "Orders/dataset.json"), "utf8")).toContain("Orders");
     // Records are in place before anything reads the folder as a Collection.
     expect(order.indexOf("start")).toBeLessThan(order.indexOf("index"));
+  });
+
+  it("stops when a Collection's file changes after its records were matched to it", async () => {
+    const { files, revision } = collectionFiles("Orders", 1);
+    for (const [path, text] of Object.entries(files)) await put(from, path, text);
+    const { value, engine } = host();
+    value.collections.kept.mockImplementation(async () => {
+      await put(from, "Orders/operations.js", "globalThis.operations={};");
+      return {
+        revision,
+        savedAtMs: 5,
+        archived: false,
+        unsent: 0,
+        records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
+      };
+    });
+    await expect(copy(value)).rejects.toThrow("Orders/operations.js changed");
+    expect(engine.startCollection).not.toHaveBeenCalled();
+    expect(value.register).not.toHaveBeenCalled();
+  });
+
+  it("gives a canvas its own Room name when another canvas has it, and names a folder copied by hand", async () => {
+    const twin = CANVAS.replace("0b", "1b");
+    const byHand = `canvas-${CANVAS.replace("0b", "2b")}/canvas.dohc.json`;
+    const layout = newCanvas("Plan", CANVAS);
+    await put(from, layoutPath, JSON.stringify(layout));
+    await put(from, byHand, JSON.stringify(layout));
+    const twinPath = `canvas-${twin}/canvas.dohc.json`;
+    await put(from, twinPath, JSON.stringify({ ...layout, id: twin }));
+    const { value, engine } = host();
+    const names = new Set<string>();
+    engine.createRoom.mockImplementation(async (...args: unknown[]) => {
+      const { name } = args[0] as { name: string };
+      if (names.has(name)) throw new Error("channel-exists");
+      names.add(name);
+      return `room of ${name}`;
+    });
+    expect(await copy(value)).toMatchObject({ canvases: 2, canvasesLeft: [byHand] });
+    expect(names).toEqual(new Set([layout.channelName, `Plan ${twin}`]));
+    for (const path of [layoutPath, twinPath]) {
+      const { roomId, channelName } = Layout.parse(
+        JSON.parse(await readFile(join(to, path), "utf8")),
+      );
+      expect(roomId).toBe(`room of ${channelName}`);
+    }
   });
 
   it("never writes the files of a Collection that stays behind", async () => {
@@ -291,6 +335,25 @@ describe("copyWorkspace", () => {
     expect(switched.value.register).not.toHaveBeenCalled();
   });
 
+  it("never lists a copy whose folder was replaced or is inside another workspace by then", async () => {
+    const replaced = host();
+    replaced.value.folderIdentity.mockResolvedValue("another");
+    await expect(copy(replaced.value)).rejects.toThrow("moved or replaced");
+    expect(replaced.value.register).not.toHaveBeenCalled();
+
+    await rm(to, { recursive: true });
+    const inside = host();
+    const roots = [from];
+    inside.engine.close.mockImplementation(async () => {
+      roots.push(scratch);
+      return undefined;
+    });
+    await expect(copy({ ...inside.value, workspaceRoots: () => roots })).rejects.toThrow(
+      "outside your other workspaces",
+    );
+    expect(inside.value.register).not.toHaveBeenCalled();
+  });
+
   it.each(["folder", "open", "start", "index", "make", "room", "close"] as const)(
     "lists nothing and changes nothing when it stops at %s, and copies into another folder next",
     async (at) => {
@@ -306,7 +369,7 @@ describe("copyWorkspace", () => {
           savedAtMs: 5,
           archived: false,
           unsent: 0,
-          records: async () => new Uint8Array([1]),
+          records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
         }));
         return made;
       };

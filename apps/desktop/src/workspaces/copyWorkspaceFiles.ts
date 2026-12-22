@@ -34,7 +34,7 @@ export interface CopySource {
     untracked: string[];
     ignoredFolders: string[];
     links: string[];
-    /** Folders with their own access rule. The server keeps the rule, so it can't come. */
+    /** Access rule files. The server keeps the rule, so it can't come. */
     folderRules: string[];
     /** Names dohc can't keep in History, and anything that isn't a file. */
     other: string[];
@@ -93,7 +93,7 @@ export async function readCopySource(rootPath: string, options: ReadOptions): Pr
       } else if (entry.isSymbolicLink()) source.leftOut.links.push(path);
       else if (entry.isDirectory()) await walk(path);
       else if (options.leave.has(path)) continue;
-      else if (isFolderMarkerPath(path)) source.leftOut.folderRules.push(prefix);
+      else if (isFolderMarkerPath(path)) source.leftOut.folderRules.push(path);
       else if (!entry.isFile()) source.leftOut.other.push(path);
       else if (!admitted(path)) {
         const { floor, tracked } = resolveEffectivePolicy({ path, ...policy });
@@ -141,13 +141,19 @@ async function hashFile(path: string, signal?: AbortSignal, to?: string): Promis
 async function eachFile<T>(values: readonly T[], work: (value: T) => Promise<void>) {
   let next = 0;
   const lanes = Array.from({ length: Math.min(FILE_COPIES, values.length) }, async () => {
-    while (next < values.length) await work(values[next++]!);
+    try {
+      while (next < values.length) await work(values[next++]!);
+    } catch (error) {
+      // The other lanes finish the file they are on and take no more.
+      next = values.length;
+      throw error;
+    }
   });
   const failed = (await Promise.allSettled(lanes)).find((lane) => lane.status === "rejected");
   if (failed) throw failed.reason;
 }
 
-const changed = (path: string) =>
+export const changedWhileCopying = (path: string) =>
   new WorkspaceCopyStoppedError(
     `${path} changed while dohc was copying. Nothing was added to your workspaces. Try again.`,
   );
@@ -163,7 +169,7 @@ export async function copySourceFiles(
   rootPath: string,
   destination: string,
   source: CopySource,
-  options: Partial<ReadOptions> & { onFile?: () => void } = {},
+  options: Partial<ReadOptions> = {},
 ): Promise<{ assertUnchanged(): Promise<void> }> {
   const { signal, leave = new Set<string>() } = options;
   const hashes = new Map<string, string | null>();
@@ -178,7 +184,7 @@ export async function copySourceFiles(
         });
   // First, so nothing in the new folder is ever judged without them.
   for (const name of POLICY_FILES)
-    hashes.set(name, await policyHash(name, join(newMetadata, name)));
+    hashes.set(`.dohc/${name}`, await policyHash(name, join(newMetadata, name)));
   signal?.throwIfAborted();
   for (const folder of source.emptyFolders)
     await mkdir(join(destination, folder), { recursive: true });
@@ -195,25 +201,25 @@ export async function copySourceFiles(
         { cause: error },
       );
     }
-    options.onFile?.();
   });
   for (const path of [...source.canvases, ...source.automations])
     hashes.set(path, await hashFile(join(rootPath, path), signal));
   return {
     async assertUnchanged() {
       for (const name of POLICY_FILES)
-        if ((await policyHash(name)) !== hashes.get(name)) throw changed(`.dohc/${name}`);
+        if ((await policyHash(name)) !== hashes.get(`.dohc/${name}`))
+          throw changedWhileCopying(`.dohc/${name}`);
       const before = new Set(inventory(source));
       const now = inventory(await readCopySource(rootPath, { ...options, leave }));
       const added = now.find((path) => !before.has(path));
-      if (added !== undefined) throw changed(added);
+      if (added !== undefined) throw changedWhileCopying(added);
       const current = new Set(now);
       const removed = [...before].find((path) => !current.has(path));
-      if (removed !== undefined) throw changed(removed);
+      if (removed !== undefined) throw changedWhileCopying(removed);
       await eachFile(now, async (path) => {
         const hash = await hashFile(join(rootPath, path), signal).catch(() => null);
         signal?.throwIfAborted();
-        if (hash !== hashes.get(path)) throw changed(path);
+        if (hash !== hashes.get(path)) throw changedWhileCopying(path);
       });
     },
   };

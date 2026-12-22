@@ -181,8 +181,7 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
               <PathLine path={done.rootPath} />
               <Collections coming={done.collections} left={done.collectionsLeft} />
               <Names label="Automations switched off" value={done.automationsOff} />
-              <Names label="Automation files dohc couldn't read" value={done.automationsLeft} />
-              <Names label="Canvases dohc couldn't read" value={done.canvasesLeft} />
+              <Unreadable value={done} />
               {done.widgetsLeft > 0 ? (
                 <p className="m-0">
                   {counted(done.widgetsLeft, "widget")} left off because{" "}
@@ -230,6 +229,7 @@ function WorkspaceCopyDialog(props: { workspaceId: string; home: string; onClose
                   {preview.automations > 0 ? " Automations come along switched off." : null}
                 </p>
                 <Collections coming={preview.collections} left={preview.collectionsLeft} />
+                <Unreadable value={preview} />
                 <LeftOut value={preview.leftOut} />
               </div>
             ) : refused ? null : (
@@ -320,15 +320,26 @@ function Collections(props: { coming: CopiedCollection[]; left: CollectionLeft[]
           {collection.unsent > 0
             ? ` ${counted(collection.unsent, "unsent change")} ${collection.unsent === 1 ? "stays" : "stay"} here.`
             : null}
-          {collection.mayHaveFiles ? " Any files attached to its records stay here." : null}
         </p>
       ))}
+      {coming.length > 0 ? (
+        <p className="m-0">Files attached to records don't come along.</p>
+      ) : null}
       {left.map((collection, index) => (
         <p key={index} className="m-0 text-danger">
           {collection.name} stays here: {COLLECTION_LEFT[collection.reason]}.
         </p>
       ))}
     </div>
+  );
+}
+
+function Unreadable(props: { value: Record<"canvasesLeft" | "automationsLeft", CopyNames> }) {
+  return (
+    <>
+      <Names label="Canvases dohc couldn't read" value={props.value.canvasesLeft} />
+      <Names label="Automation files dohc couldn't read" value={props.value.automationsLeft} />
+    </>
   );
 }
 

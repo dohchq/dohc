@@ -405,7 +405,7 @@ Use this when the relay's data is gone but the accounts are current, and you sta
 4. Open the new workspace and turn sync on in its sync settings.
 
 Files, notes, canvases and Collection records come along as they are on that computer.
-History, chats, unsent Collection changes and files attached to records stay in the old workspace there.
+History, chats and unsent Collection changes stay in the old workspace there. Files attached to records don't come along.
 Set up sharing, links, published apps, app approvals and saved secrets again. Automations come along switched off.
 
 If two computers have different work, copy from one. Move anything only the other has across by hand.

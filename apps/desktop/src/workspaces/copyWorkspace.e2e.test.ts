@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +16,7 @@ import {
   REAL_DAEMON_TEST_TIMEOUT_MS,
 } from "../testing/realDaemonWorkspaceSessions";
 import { copyWorkspace } from "./copyWorkspace";
-import { createWorkspaceFolderWithFreshness } from "./createWorkspaceFolder";
+import { createWorkspaceFolderWithFreshness, joinFolderIdentity } from "./createWorkspaceFolder";
 import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { createTestScratch } from "./testTemp";
@@ -116,6 +117,12 @@ it.skipIf(engine.missing)(
         }),
       ),
     );
+    // A canvas whose layout names the first one's Room, and a canvas folder copied by hand.
+    const twin = { ...newCanvas("Studio"), channelName: canvas.channelName };
+    const twinPath = `canvas-${twin.id}/canvas.dohc.json`;
+    await put(twinPath, print(twin));
+    const byHand = `canvas-${randomUUID()}/canvas.dohc.json`;
+    await put(byHand, await readFile(join(old.rootPath, path), "utf8"));
     await source.index();
     await source.close();
 
@@ -137,9 +144,13 @@ it.skipIf(engine.missing)(
             savedAtMs: 1,
             archived: false,
             unsent: 0,
-            records: () => readFile(join(scratch, "records.sqlite")),
+            records: async () => ({
+              bytes: await readFile(join(scratch, "records.sqlite")),
+              savedAtMs: 2,
+            }),
           }),
         },
+        folderIdentity: joinFolderIdentity,
         resolveReference: (wanted) =>
           sessions.run(listedOld, (binding) =>
             new VersionedLiveAdapter(binding.client, binding.workspace, {
@@ -152,10 +163,10 @@ it.skipIf(engine.missing)(
       { rootPath: old.rootPath, destination: join(scratch, "new") },
     );
     expect(report).toMatchObject({
-      canvases: 1,
+      canvases: 2,
       widgetsLeft: 0,
-      canvasesLeft: [],
-      collections: [{ name: "Orders" }],
+      canvasesLeft: [byHand],
+      collections: [{ name: "Orders", savedAtMs: 2 }],
       collectionsLeft: [],
     });
     const copy = report.workspace;
@@ -171,9 +182,17 @@ it.skipIf(engine.missing)(
     };
     const chats = createLiveLinkedChatStore(listed, sessions);
     const rooms = await chats.listChannels({ workspaceId: copy.workspaceId });
-    expect(rooms).toEqual([
-      expect.objectContaining({ id: layout.roomId, folderPath: dirname(path) }),
-    ]);
+    const twinLayout = Layout.parse(
+      JSON.parse(await readFile(join(copy.rootPath, twinPath), "utf8")),
+    );
+    expect(rooms).toHaveLength(2);
+    expect(rooms).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: layout.roomId, folderPath: dirname(path) }),
+        expect.objectContaining({ id: twinLayout.roomId, folderPath: dirname(twinPath) }),
+      ]),
+    );
+    expect(twinLayout.channelName).not.toBe(layout.channelName);
     expect(layout.roomId).not.toBe(roomId);
     const [card, ordersCard] = layout.cards;
     if (!card || !ordersCard) throw new Error("The canvas lost a widget.");
