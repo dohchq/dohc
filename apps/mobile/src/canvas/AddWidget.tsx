@@ -92,9 +92,10 @@ export function AddWidget({
     const items: Item[] = [{ source: { kind: "room" }, display: { kind: "room" } }];
     items.push(...appChoices(catalog?.apps ?? null));
     items.push(...(lists.state.value ?? []));
-    // Files wait for the Document Collections, so their records never show and then go. Without them, as after a
-    // failed read, records show as pages, each Collection is left out and the sheet offers Try again.
-    const known = documents.state.value ?? (documents.state.problem ? [] : null);
+    // Files wait while the Document Collections are read, so their records never show and then go. Without them, as
+    // after a failed read or where nothing reads them (the sample build), records show as pages and each Collection is
+    // left out; after a failure the sheet offers Try again.
+    const known = documents.state.value ?? (documents.state.loading ? null : []);
     if (known) {
       const folders = new Set(known.map((c) => c.path));
       items.push(...fileChoices(files.state.value ?? [], folders));
@@ -105,7 +106,7 @@ export function AddWidget({
     lists.state.value,
     files.state.value,
     documents.state.value,
-    documents.state.problem,
+    documents.state.loading,
   ]);
   const match = query.trim().toLowerCase();
   const rows = (collection ? (tables ?? []) : options).filter((item) => {
