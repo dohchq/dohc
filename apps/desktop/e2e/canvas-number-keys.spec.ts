@@ -143,7 +143,11 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await page.keyboard.type("s");
     await go(page, 2);
     await opened(2);
+    await go(page, 1);
+    await opened(1);
     await expect(title).toHaveValue("Ideas");
+    await go(page, 2);
+    await opened(2);
 
     // From inside a web page.
     await web.click();
