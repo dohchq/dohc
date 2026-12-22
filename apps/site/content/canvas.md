@@ -55,7 +55,7 @@ Connect to [your own server](/docs/self-host#connect-the-desktop-app) and turn o
 
 To include a built app, open the person's access menu and choose **Manage apps…**. Choose **Review**, check the actions, then **Include app**. The app can only use list actions you've shared with them.
 
-A canvas link shares the files and layout without the Room or lists.
+Under **Anyone with the link**, choose **Can view**, **Can comment** or **Can edit** if available. Choose **Create link**, then **Copy link**. Anyone with the link can open the canvas files and layout without an account. The link leaves out the Room and lists.
 
 ## Change the look
 

@@ -15,7 +15,7 @@ Thread widgets stay on this device. Removing one leaves its thread in T3 Code. S
 1. Open a canvas and keep dohc running. On the welcome screen, choose **Create folder and canvas** to start fresh.
 2. Open the **dohc** menu at the top left. Choose **Settings → Agents → Add agent** and give your agent a name.
 3. Under **Runs with**, choose a tool you have installed, such as Claude Code or Codex. If dohc asks, sign in to that tool first.
-4. Select **Next**, review the settings, then choose **Add agent**.
+4. Select **Next**. For Claude Code, Codex or OpenCode, choose **New thread** or pick an existing thread. Then choose **Add agent**. For T3 Code, choose **Existing thread** and pick a thread, then **Add agent**. For a new T3 Code thread, choose **New thread**, then **Create thread and add agent**.
 
 ### Already running your own agent?
 

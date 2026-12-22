@@ -129,7 +129,7 @@ function note(widget: Widget) {
   const body = title
     ? `<h2>${esc(title)}</h2><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
     : "";
-  return `<div class="cx-note" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(widget.title)}" spellcheck="false" data-placeholder="${esc(words.newNote)}">${body}</div>`;
+  return `<div class="cx-note" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="${esc(widget.title)}" spellcheck="false" data-placeholder="${esc(words.newNote)}">${body}</div>`;
 }
 
 export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
@@ -158,12 +158,11 @@ export function widgetHtml(widget: Widget, canvas: Canvas, lists: Lists): string
   const [x, y, w, h] = widget.box;
   const [px, py, pw, ph] = widget.phone;
   const title = esc(widget.title);
-  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Use the arrow keys to move">${icon(widgetIcon(widget))}<span>${title}</span></button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
+  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Arrow keys move it. Alt and arrow keys resize it">${icon(widgetIcon(widget))}<span>${title}</span></button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
 }
 
 export function planeHtml(canvas: Canvas, lists: Lists): string {
-  const empty = `<div class="cx-empty"><strong>${esc(words.emptyTitle)}</strong><span>${esc(words.emptyBody)}</span></div>`;
-  return `<div class="cx-plane" data-canvas="${canvas.id}"><svg class="cx-ink" aria-hidden="true">${canvas.arrows.map(([from, to]) => `<path data-from="${from}" data-to="${to}" d="${arrowPath(boxOf(canvas, from), boxOf(canvas, to))}"/>`).join("")}</svg>${canvas.widgets.map((w) => widgetHtml(w, canvas, lists)).join("")}</div>${empty}`;
+  return `<div class="cx-plane" data-canvas="${canvas.id}"><svg class="cx-ink" aria-hidden="true">${canvas.arrows.map(([from, to]) => `<path data-from="${from}" data-to="${to}" d="${arrowPath(boxOf(canvas, from), boxOf(canvas, to))}"/>`).join("")}</svg>${canvas.widgets.map((w) => widgetHtml(w, canvas, lists)).join("")}</div>`;
 }
 
 type Rect = readonly [number, number, number, number];
@@ -204,7 +203,7 @@ export function shellHtml(canvases: readonly Canvas[], lists: Lists): string {
   const tool = (action: string, label: string, name: IconName) =>
     `<button type="button" class="cx-icon" data-do="${action}" aria-label="${label}" title="${label}">${icon(name)}</button>`;
   return `<div class="cx" data-paper="${first.paper}" data-open="${first.id}">
-<div class="cx-stage">${planeHtml(first, lists)}</div>
+<div class="cx-stage">${planeHtml(first, lists)}<div class="cx-empty"><strong>${esc(words.emptyTitle)}</strong><span>${esc(words.emptyBody)}</span></div></div>
 <div class="cx-top"><span class="cx-brand"><svg viewBox="0 0 96 104" aria-hidden="true"><use href="#dohc-mark"/></svg>dohc</span><div class="cx-glass cx-tools">${tool("look", "Canvas style", "look")}${tool("reset", words.reset, "reset")}</div></div>
 <div class="cx-foot"><div class="cx-glass cx-strip"><div class="cx-tabs" role="group" aria-label="Canvases">${canvases.map((c, i) => tabHtml(c, i === 0)).join("")}</div><button type="button" class="cx-icon" data-do="new" aria-label="New canvas" title="New canvas">${icon("plus")}</button></div>
 <div class="cx-actions"><div class="cx-glass cx-dock">${tool("draw", "Draw on canvas", "pen")}<span class="cx-zoom">${tool("out", "Zoom out", "minus")}<output>100%</output>${tool("in", "Zoom in", "plus")}${tool("fit", "Fit to canvas", "fit")}</span></div><button type="button" class="cx-add" data-do="add" aria-expanded="false" aria-label="${esc(words.library)}" title="${esc(words.library)}">${icon("plus", 21)}</button></div></div>
