@@ -406,7 +406,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     if (
       !scrollsToToday.current ||
       !laidOut.current ||
-      // The list on screen is about to be replaced: the next one opens at today.
+      // A newer read is still to be drawn: that draw tries again.
       reading !== readingNow.current ||
       // Changes made elsewhere can come faster than they're read, so a read for them doesn't hold this up.
       (reading !== null && reading !== "changed") ||
