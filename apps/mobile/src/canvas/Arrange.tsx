@@ -75,7 +75,7 @@ export default function Arrange(props: Props) {
     over: boolean;
   } | null>(null);
   const holding = !!carried?.held;
-  const letGo = () => carry((c) => c && { ...c, over: true });
+  const letGo = () => carry((c) => (c && !c.held ? { ...c, over: true } : c));
   const [selection, select] = useState<string>();
   const selected = cards.find((c) => c.id === selection);
   const info = (c: DraftCard) =>
@@ -162,7 +162,9 @@ export default function Arrange(props: Props) {
   }
   async function leave(reload = false) {
     if (!alive.current || busy.current) return;
-    if (dirty && !(await askDiscardEdits())) return;
+    const now = latest();
+    const edited = arrangement.changes(original, now).length + arrangement.additions(now).length;
+    if ((edited || drawingDraft) && !(await askDiscardEdits())) return;
     if (!alive.current || busy.current) return;
     if (reload || refused) data?.invalidate(views.sketch(drawing));
     if (reload) void refresh();
@@ -191,13 +193,18 @@ export default function Arrange(props: Props) {
           ...(added.length ? { additions: added } : {}),
         });
       };
-      let sent: Cards = cards;
+      let sent: Cards = latest();
       let left: readonly string[] = [];
       let result = await send(sent);
       if (!valid()) return;
       // The server refuses the whole save for an added App that is no longer approved as it was when added. Read the
       // catalog again, and save once more with each added App as it is now and one no longer approved left out.
-      if (!result.ok && !drawingDraft && apps && added.some((a) => a.source.kind === "app")) {
+      if (
+        !result.ok &&
+        !drawingDraft &&
+        apps &&
+        arrangement.additions(sent).some((a) => a.source.kind === "app")
+      ) {
         await apps.refresh();
         if (!valid()) return;
         const { apps: catalog, problem } = apps.state();

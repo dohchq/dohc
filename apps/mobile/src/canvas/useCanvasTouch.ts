@@ -7,6 +7,7 @@ import {
 } from "react-native-gesture-handler";
 import {
   cancelAnimation,
+  useAnimatedReaction,
   useReducedMotion,
   useSharedValue,
   withDecay,
@@ -31,8 +32,6 @@ import {
 const TAP_SLOP = 4;
 // Screen points a second. A quick release carries a card a few points past its place and back, never away.
 const RELEASE_SPEED = 400;
-// Reanimated's default, per millisecond.
-const DECELERATION = 0.998;
 // A glide slower than this looks still, so a touch on it is a tap.
 const SEEN_SPEED = 30;
 
@@ -111,9 +110,19 @@ export function useCanvasTouch({
   const seen = useSharedValue<Point>({ x: 0, y: 0 });
   // Two fingers have been down since the first: the touch no longer lifts, taps or throws.
   const pinched = useSharedValue(false);
-  // The axes still gliding, and how fast and when the glide began.
+  // The axes still gliding.
   const gliding = useSharedValue(0);
-  const flung = useSharedValue({ speed: 0, at: 0 });
+  // When the canvas last moved, and how fast.
+  const moved = useSharedValue({ at: 0, speed: 0 });
+  useAnimatedReaction(
+    () => ({ x: x.value, y: y.value }),
+    (to, from) => {
+      if (!from) return;
+      const at = Date.now();
+      const seconds = Math.max(1, at - moved.value.at) / 1000;
+      moved.value = { at, speed: Math.hypot(to.x - from.x, to.y - from.y) / seconds };
+    },
+  );
   const caught = useSharedValue(false);
   const home = useSharedValue<Point>({ x: 0, y: 0 });
   // Where the finger alone would have the card, before any alignment draws it.
@@ -250,16 +259,19 @@ export function useCanvasTouch({
       if (finished && atX.value === to.x && atY.value === to.y && lift.value === 0)
         scheduleOnRN(settled, card, to, on);
     };
-    const speed = (v: number) => {
+    const settle = (at: SharedValue<number>, end: number, finger: number) => {
       "worklet";
-      return Math.max(-RELEASE_SPEED, Math.min(RELEASE_SPEED, v)) / zoom.value;
+      const speed = Math.max(-RELEASE_SPEED, Math.min(RELEASE_SPEED, finger)) / zoom.value;
+      // A spring drops a speed that does not head for its end, so start a hair short of it.
+      if (speed && (end - at.value) * speed <= 0) at.value = end - Math.sign(speed) * 0.01;
+      at.value = withSpring(end, { ...FLING, velocity: speed }, done);
     };
     atX.value += gapX.value;
     atY.value += gapY.value;
     gapX.value = 0;
     gapY.value = 0;
-    atX.value = withSpring(to.x, { ...FLING, velocity: speed(velocity.x) }, done);
-    atY.value = withSpring(to.y, { ...FLING, velocity: speed(velocity.y) }, done);
+    settle(atX, to.x, velocity.x);
+    settle(atY, to.y, velocity.y);
     lift.value = withSpring(0, SETTLE, done);
   };
   const drop = (to: Point, velocity: Point, apply: boolean) => {
@@ -302,10 +314,8 @@ export function useCanvasTouch({
       gliding.value -= 1;
     };
     gliding.value = 2;
-    flung.value = { speed: Math.max(Math.abs(velocityX), Math.abs(velocityY)), at: Date.now() };
-    const deceleration = DECELERATION;
-    x.value = withDecay({ velocity: velocityX, deceleration, clamp: rangeX }, done);
-    y.value = withDecay({ velocity: velocityY, deceleration, clamp: rangeY }, done);
+    x.value = withDecay({ velocity: velocityX, clamp: rangeX }, done);
+    y.value = withDecay({ velocity: velocityY, clamp: rangeY }, done);
   };
 
   const pan = usePanGesture({
@@ -313,8 +323,7 @@ export function useCanvasTouch({
     minDistance: TAP_SLOP,
     averageTouches: true,
     onBegin: (event) => {
-      const { speed, at } = flung.value;
-      caught.value = gliding.value > 0 && speed * DECELERATION ** (Date.now() - at) > SEEN_SPEED;
+      caught.value = gliding.value > 0 && moved.value.speed > SEEN_SPEED;
       stop();
       pinched.value = event.numberOfPointers > 1;
       touched.value = { x: event.x, y: event.y };
@@ -345,7 +354,11 @@ export function useCanvasTouch({
         else
           drop(
             { x: resting(atX.value), y: resting(atY.value) },
-            { x: event.velocityX, y: event.velocityY },
+            // A line keeps hold of the card.
+            {
+              x: lineX.value === null ? event.velocityX : 0,
+              y: lineY.value === null ? event.velocityY : 0,
+            },
             true,
           );
       } else if (!event.canceled && !pinched.value && !reduced)
