@@ -156,10 +156,9 @@ export function CloudLogin(
     // What signing in here does, above the choice.
     note?: ReactNode;
     // Nested inside another elevated card (join/open-shared/handoff signed-out
-    // gates): drop this panel's own frame so cards never stack elevation, offer
-    // dohc Drive only with showDrive, and leave focus to the host.
+    // gates): drop this panel's own frame so cards never stack elevation, and
+    // leave focus to the host.
     embedded?: boolean;
-    showDrive?: boolean;
     // The host already titles the step (a step title, a section header): drop
     // this panel's own heading so the name is not said twice.
     untitled?: boolean;
@@ -178,11 +177,11 @@ export function CloudLogin(
   const [serverUrlTouched, setServerUrlTouched] = useState(false);
   const [serverUrl, setServerUrl] = useState(props.initialServerUrl ?? "");
   // Drive needs no address, so the field waits until someone picks their own
-  // server. A host that names a server decides, and so does the last one here.
-  const drivePinned = props.initialServerUrl === DRIVE_SERVER_ORIGIN;
+  // server. A host that names your own server decides, and so does the last
+  // one here.
   const canChoose =
-    !props.initialServerUrl && !props.ownServer && (!props.embedded || props.showDrive === true);
-  const startsOwn = !drivePinned && !canChoose;
+    !props.ownServer && (!props.initialServerUrl || props.initialServerUrl === DRIVE_SERVER_ORIGIN);
+  const startsOwn = !canChoose;
   const [own, setOwn] = useState(startsOwn);
   // Reported by the server itself: whether it answers from the open internet
   // or only from a private network.
@@ -190,9 +189,9 @@ export function CloudLogin(
   // The session's server while signing in again there. A failed or refused
   // attempt offers Sign in again at it, never an address to change.
   const [renewOrigin, setRenewOrigin] = useState<string | null>(null);
-  // Set once a renewed sign-in completes, so asking again about the new
-  // session doesn't start another.
-  const renewedRef = useRef(false);
+  // The sign-in the browser approved here. Asking again about its session
+  // doesn't start another, and still tells the host which one finished.
+  const approvedRef = useRef<number | null>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Set only by a Try again on a failed status check, read by the check it
   // starts.
@@ -268,14 +267,19 @@ export function CloudLogin(
       .cloudStatus()
       .then((status) => {
         if (!sessionRef.isCurrent(session)) return;
-        const renewAt = status.connected ? status.serverUrl : props.initialServerUrl;
-        if (props.renew && !renewedRef.current && renewAt) {
+        // A session at another server belongs to someone else's choice, so a
+        // named renewal shows it instead of replacing it.
+        const named = props.initialServerUrl;
+        const elsewhere = status.connected && !!named && status.serverUrl !== named;
+        const renewAt = named || status.serverUrl;
+        if (props.renew && approvedRef.current === null && renewAt && !elsewhere) {
           setRenewOrigin(renewAt);
           void connect(renewAt);
           return;
         }
         applyStatus(status);
-        if (announceSession && status.connected) props.onConnected?.();
+        if (announceSession && status.connected)
+          props.onConnected?.(approvedRef.current ?? undefined);
       })
       .catch((cause: unknown) => {
         if (!sessionRef.isCurrent(session)) return;
@@ -306,7 +310,7 @@ export function CloudLogin(
           if (!sessionRef.isCurrent(session)) return;
           if (result.status === "pending") return pollUntilDone(session, origin, attempt);
           if (result.status === "complete") {
-            renewedRef.current = true;
+            approvedRef.current = attempt;
             void bridge()
               .cloudStatus()
               .then((status) => {
@@ -635,15 +639,13 @@ export function CloudLogin(
                 </PrimaryButton>
                 {driveFailed ? null : <DriveInfoLink />}
               </div>
-              {props.initialServerUrl ? null : (
-                <ChoiceButton
-                  testId="cloud-own-server"
-                  disabled={connecting}
-                  onClick={() => choose(true)}
-                >
-                  Use your own server
-                </ChoiceButton>
-              )}
+              <ChoiceButton
+                testId="cloud-own-server"
+                disabled={connecting}
+                onClick={() => choose(true)}
+              >
+                Use your own server
+              </ChoiceButton>
             </div>
           )}
         </>

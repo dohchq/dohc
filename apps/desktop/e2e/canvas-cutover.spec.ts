@@ -1310,20 +1310,24 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     await openCanvasSyncSettings(page);
     const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
     await sharing.click();
+    await page.getByTestId("sharing-lane-received").click();
+    await page
+      .getByTestId("sharing-received")
+      .getByRole("button", { name: "Connect server" })
+      .click();
+    const signIn = page.getByTestId("cloud-sync-panel");
+    await expect(signIn).toBeVisible();
     await runDohcCli(temp, ["version", "switch", "Draft"]);
     await expect(page.locator('[data-cv-kind="file"]')).toHaveCount(1, { timeout: 15_000 });
+    await page.keyboard.press("Escape");
+    await expect(signIn).toHaveCount(0);
     await expect(sharing).toHaveAttribute("aria-selected", "true");
-    // A home that never synced turns sync on first, on the Sync tab.
+    // Sharing your own files needs sync, which this home turns on first.
+    await page.getByTestId("sharing-lane-granted").click();
     await page
       .getByTestId("sharing-granted")
       .getByRole("button", { name: "Connect server" })
       .click();
-    await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
-    await page.getByTestId("settings-cloud-connect").click();
-    const signIn = page.getByTestId("cloud-sync-panel");
-    await expect(signIn).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(signIn).toHaveCount(0);
     await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
     await closeCanvasSyncSettings(page);
 

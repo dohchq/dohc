@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult, CloudStopSyncResult } from "../../ipc/bridgeContract";
 import { ipcWireError, readError } from "../../ipc/errorWords";
-import { driveConnectionError } from "../../workspaces/cloudConfiguration";
+import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
@@ -615,6 +615,13 @@ describe("Turn on dohc Drive", () => {
     );
     fireEvent.click(screen.getByTestId("settings-cloud-connect"));
     expect(settings.onConnect).toHaveBeenCalledWith("https://dohc.hollis.studio");
+  });
+
+  it("offers only Drive to a signed-out home that syncs with Drive", () => {
+    const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(screen.getByTestId("settings-cloud-drive")).toBeTruthy();
+    expect(screen.queryByTestId("settings-cloud-connect")).toBeNull();
   });
 
   it("syncs this home once a sign-in to your own server finishes", async () => {

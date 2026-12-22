@@ -264,7 +264,6 @@ export function CanvasPublish({
           )}
           <CloudLogin
             embedded
-            showDrive
             untitled
             handOffSession={!account}
             onConnected={() => void retry()}

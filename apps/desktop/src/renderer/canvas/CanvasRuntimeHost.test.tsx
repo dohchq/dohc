@@ -987,10 +987,105 @@ describe("CanvasRuntimeHost", () => {
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
     await act(async () => {});
+    // Opening the Notice only shows the connection.
     act(() => runtime!.openNoticeTarget({ to: "server-connection" }));
+    await screen.findByTestId("settings-workspace-server");
+    expect(cloudLoginStart).not.toHaveBeenCalled();
+    act(() => runtime!.accessContext.connect());
     expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
     expect(cloudLoginStart).toHaveBeenCalledWith({ serverUrl: "https://dohc.example.test" });
     expect(screen.queryByTestId("cloud-server-url")).toBeNull();
+  });
+
+  it("signs in for shares sent to you without syncing this home", async () => {
+    const cloudEnableSync = vi.fn(async () => undefined);
+    const cloudStatus = vi.fn(async () => ({ connected: false, settled: true }));
+    setupBridge({ cloudStatus, cloudEnableSync });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
+    await act(async () => {});
+    act(() => runtime!.accessContext.signIn());
+    const panel = await screen.findByTestId("cloud-sync-panel");
+    await within(panel).findByTestId("cloud-drive-connect");
+    expect(panel.textContent).not.toContain("uploads");
+    expect(screen.queryByTestId("canvas-sync-sheet")).toBeNull();
+    expect(cloudEnableSync).not.toHaveBeenCalled();
+  });
+
+  it("drops a finished sign-in's upload once its setup is closed", async () => {
+    const cloudEnableSync = vi.fn(async () => undefined);
+    let answer: Record<string, unknown> = { connected: false, settled: true };
+    const cloudStatus = vi.fn(async () => answer);
+    setupBridge({
+      cloudStatus,
+      cloudEnableSync,
+      insecureLoopbackServersForTests: false,
+      openExternalUrl: vi.fn(async () => undefined),
+      cloudLoginStart: vi.fn(async () => ({
+        userCode: "ABCD",
+        verificationUri: "https://dohc.example.test/device",
+        attempt: 4,
+      })),
+      cloudLoginPoll: vi.fn(async () => {
+        answer = { connected: true, settled: false, sessionKey: "me" };
+        return { status: "complete", email: "me@example.com" };
+      }),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
+    await act(async () => {});
+    act(() => runtime!.accessContext.openSyncSettings());
+    fireEvent.click(await screen.findByTestId("settings-cloud-connect"));
+    fireEvent.change(await screen.findByTestId("cloud-server-url"), {
+      target: { value: "https://dohc.example.test" },
+    });
+    fireEvent.click(screen.getByTestId("cloud-connect-start"));
+    await screen.findByTestId("cloud-user-code");
+    await waitFor(() => expect(screen.queryByTestId("cloud-sync-panel")).toBeNull(), {
+      timeout: 5000,
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Sharing" }));
+    answer = { connected: true, settled: true, sessionKey: "me", workspaceSynced: false };
+    fireEvent.click(screen.getByRole("tab", { name: "Sync" }));
+    act(() => runtime!.accessContext.openSyncSettings());
+    await act(async () => {});
+    expect(cloudEnableSync).not.toHaveBeenCalled();
+  });
+
+  it("keeps a waiting Share when your own server's form closes back to Settings", async () => {
+    let answer: Record<string, unknown> = { connected: false, settled: true };
+    const cloudStatus = vi.fn(async () => answer);
+    setupBridge({
+      cloudStatus,
+      listWorkspaceFiles: vi.fn(async () => ({
+        files: [{ path: "plan.md" }],
+        folders: [],
+        visibility: { status: "ready" },
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
+    await act(async () => {});
+    act(() => runtime!.accessContext.share!("plan.md"));
+    const setup = await screen.findByTestId("share-setup");
+    fireEvent.click(within(setup).getByRole("button", { name: "Connect server" }));
+    fireEvent.click(await screen.findByTestId("settings-cloud-connect"));
+    const panel = await screen.findByTestId("cloud-sync-panel");
+    // Closing reads the status again, and sync is on by then.
+    answer = {
+      connected: true,
+      settled: true,
+      sessionKey: "me",
+      workspaceSynced: true,
+      workspaceSyncConnected: true,
+    };
+    fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("cloud-sync-panel")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("canvas-sync-sheet")).toBeNull());
+    expect(await screen.findByRole("dialog", { name: /Share/u })).toBeTruthy();
   });
 
   it.each(Object.entries(CANVAS_TARGETS))(

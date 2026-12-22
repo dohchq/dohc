@@ -318,7 +318,6 @@ export function JoinSyncedWorkspace(
             <CloudLogin
               onConnected={checkSession}
               handOffSession
-              showDrive
               embedded
               untitled
               onConnectionError={props.onConnectionError}

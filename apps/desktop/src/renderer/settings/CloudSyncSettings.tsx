@@ -492,7 +492,10 @@ export function CloudSyncSettings(props: {
         ) : drive.kind === "failed" ? (
           <DriveConnectionHelp />
         ) : !props.sharedView && !status.workspaceSynced ? (
-          <>Signing in uploads {home} and keeps it in sync. You choose what to share separately.</>
+          <>
+            Signing in uploads all of {home} and keeps it in sync. You choose what to share
+            separately.
+          </>
         ) : undefined
       }
     >
@@ -516,13 +519,16 @@ export function CloudSyncSettings(props: {
         </>
       ) : (
         <>
-          <SecondaryButton
-            data-testid="settings-cloud-connect"
-            disabled={drive.kind === "starting"}
-            onClick={() => props.cloud.onConnect()}
-          >
-            Use your own server
-          </SecondaryButton>
+          {/* A home that belongs to Drive syncs nowhere else. */}
+          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : (
+            <SecondaryButton
+              data-testid="settings-cloud-connect"
+              disabled={drive.kind === "starting"}
+              onClick={() => props.cloud.onConnect()}
+            >
+              Use your own server
+            </SecondaryButton>
+          )}
           <PrimaryButton
             ref={connectButton}
             data-testid="settings-cloud-drive"
@@ -614,7 +620,7 @@ export function CloudSyncSettings(props: {
                   SYNC_OFF_KEEPS
                 )
               ) : (
-                <>Sync uploads {home} to your server. You choose what to share separately.</>
+                <>Sync uploads all of {home} to your server. You choose what to share separately.</>
               )
             }
           >

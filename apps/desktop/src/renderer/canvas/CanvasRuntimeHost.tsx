@@ -483,7 +483,18 @@ export function CanvasRuntimeHost(props: {
     },
     [setDialog, openSyncSheet],
   );
+  // Shares sent to you need an account, never this home's sync, and can come
+  // from another server than this home's.
+  const openAccountSignIn = useCallback(() => {
+    setDialog("cloud", { serverUrl: "", renew: false });
+  }, [setDialog]);
+  // Lasts only while the Sync tab that asked for it is open, so leaving setup
+  // never starts an upload later.
   const [signedInToSync, setSignedInToSync] = useState<number | null>(null);
+  const syncTabOpen = dialog.settings?.section === "cloud" && syncSheetTab === "sync";
+  useEffect(() => {
+    if (!syncTabOpen) setSignedInToSync(null);
+  }, [syncTabOpen]);
   const openSignInAgain = useCallback(() => {
     setDialog("cloud", { serverUrl: "", renew: true });
   }, [setDialog]);
@@ -737,12 +748,9 @@ export function CanvasRuntimeHost(props: {
         openConflicts();
         return Promise.resolve(null);
       }
-      if (target.to === "sync-settings") {
+      // Opening a Notice only shows the connection. Its button signs in.
+      if (target.to === "sync-settings" || target.to === "server-connection") {
         openSyncSheet("sync");
-        return Promise.resolve(null);
-      }
-      if (target.to === "server-connection") {
-        openConnectServer();
         return Promise.resolve(null);
       }
       if (target.to === "agents-settings") {
@@ -964,9 +972,7 @@ export function CanvasRuntimeHost(props: {
     stopped: stoppedRef,
     status: cloudStatus,
     share: dialog.share,
-    setupOpen: Boolean(
-      dialog.cloud || (dialog.settings?.section === "cloud" && syncSheetTab === "sync"),
-    ),
+    setupOpen: Boolean(dialog.cloud || syncTabOpen),
     shareView: false,
     setDialog,
     refreshFiles: refreshFilesForHooks,
@@ -1207,6 +1213,7 @@ export function CanvasRuntimeHost(props: {
       server: cloudStatus?.serverUrl ?? null,
       openSyncSettings: () => openSyncSheet("sync"),
       connect: () => openConnectServer(),
+      signIn: openAccountSignIn,
       share: openSharePath,
       openSharing: (target) => {
         setSharingFocus(target);
@@ -1436,6 +1443,13 @@ export function CanvasRuntimeHost(props: {
   );
 
   const embedded = dialog.settings?.fromCanvasSettings && !workspaceStopped && ready;
+  function closeCloudSignIn() {
+    // Your own server's form sits over Settings, where setup goes on.
+    const inSettings = dialog.cloud?.ownServer;
+    closeDialog("cloud");
+    if (!inSettings) shareAfterSetup.cancel();
+    void refreshCloudStatus();
+  }
   function closeSync() {
     closeDialog("settings");
     shareAfterSetup.cancel();
@@ -1740,28 +1754,19 @@ export function CanvasRuntimeHost(props: {
       {!embedded && syncSheet}
 
       {dialog.cloud ? (
-        <Overlay
-          onClose={() => {
-            closeDialog("cloud");
-            shareAfterSetup.cancel();
-            void refreshCloudStatus();
-          }}
-          panelProps={dialogPanel("Sync and sharing")}
-        >
+        <Overlay onClose={closeCloudSignIn} panelProps={dialogPanel("Sync and sharing")}>
           <LazyCloudLogin
+            // A Notice can ask for another sign-in while this one is open.
+            key={JSON.stringify(dialog.cloud)}
             initialServerUrl={dialog.cloud.serverUrl}
             renew={dialog.cloud.renew}
             ownServer={dialog.cloud.ownServer}
             note={
               dialog.cloud.ownServer
-                ? `Signing in uploads “${workspaceName(workspace)}” to your server and keeps it in sync. You choose what to share separately.`
+                ? `Signing in uploads all of “${workspaceName(workspace)}” to your server and keeps it in sync. You choose what to share separately.`
                 : undefined
             }
-            onClose={() => {
-              closeDialog("cloud");
-              shareAfterSetup.cancel();
-              void refreshCloudStatus();
-            }}
+            onClose={closeCloudSignIn}
             onConnected={(attempt) => {
               // Settings syncs this home next, and Share returns after that.
               const syncsNext = dialog.cloud?.ownServer && attempt !== undefined;
