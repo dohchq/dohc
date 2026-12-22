@@ -6,6 +6,8 @@ import {
   cacheScope,
   createReadCache,
   createWorkspaceData,
+  BUSY_RETRIES,
+  BUSY_RETRY_MS,
   PREFETCH_MAX,
   views,
   type ReadCache,
@@ -117,6 +119,71 @@ function open(
 }
 
 describe("a workspace's reads", () => {
+  const BUSY: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
+
+  it("read a busy server's open view again by themselves, and show no failure if it then answers", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, BUSY, BUSY, ops(files(["a.md", "object-a"]), "0.1.1"));
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const waits: number[] = [];
+    const { data } = open(server, "ws-a", createReadCache(), async (ms) => void waits.push(ms));
+    const problems: unknown[] = [];
+    data.subscribe(views.files, () => problems.push(data.state(views.files).problem));
+    await vi.waitFor(() =>
+      expect(data.state(views.files).value).toEqual([
+        { path: "a.md", objectId: "object-a", page: true },
+      ]),
+    );
+    expect(count(server, path)).toBe(3);
+    expect(waits).toEqual([BUSY_RETRY_MS, BUSY_RETRY_MS * 3]);
+    expect(problems.every((problem) => problem === null)).toBe(true);
+    expect(data.state(views.files)).toMatchObject({ problem: null, failures: 0, loading: false });
+  });
+
+  it("show a busy server's failure once its few reads again fail too, and wait for Try again", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, BUSY);
+    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).problem).toBe("server-busy"));
+    expect(data.state(views.files)).toMatchObject({ loading: false, failures: 1 });
+    await settled();
+    expect(count(server, path)).toBe(1 + BUSY_RETRIES);
+    data.retry(views.files);
+    await vi.waitFor(() => expect(count(server, path)).toBe(2 + 2 * BUSY_RETRIES));
+    await vi.waitFor(() => expect(data.state(views.files).failures).toBe(2));
+  });
+
+  it("read a busy view again only while a screen shows it, and not after the store stops", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, BUSY);
+    const pause = deferred<void>();
+    const { data } = open(server, "ws-a", createReadCache(), () => pause.promise);
+    const close = data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, path)).toBe(1));
+    await settled();
+    close();
+    pause.resolve();
+    await settled();
+    expect(count(server, path)).toBe(1);
+    expect(data.state(views.files)).toMatchObject({ loading: false, problem: "server-busy" });
+
+    const later = testServer();
+    later.on("POST", path, BUSY);
+    const stopped = deferred<void>();
+    const { data: other } = open(later, "ws-a", createReadCache(), () => stopped.promise);
+    other.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(later, path)).toBe(1));
+    await settled();
+    other.stop();
+    stopped.resolve();
+    await settled();
+    expect(count(later, path)).toBe(1);
+  });
+
   it("never let a slow read for one workspace land after a switch to another", async () => {
     const server = testServer();
     const cache = createReadCache();
