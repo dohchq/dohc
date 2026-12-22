@@ -47,6 +47,27 @@ it.each(["background", "manual"] as const)(
   },
 );
 
+it("keeps whether the copy came from a share link, as the relay says on each refresh", async () => {
+  const h = await harness();
+  const refresh = async (fromLink: boolean) => {
+    h.fetchInfo.mockResolvedValue({ ...info, fromLink });
+    await h.invoke(sharedViewAccessOperations.refreshSharedView.channel, {
+      workspaceId: "existing",
+      trigger: "manual",
+    });
+    return h.workspace.shareView!.fromLink;
+  };
+  h.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
+  await h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload);
+  expect(h.setView).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ fromLink: true }),
+  );
+  expect(await refresh(true)).toBe(true);
+  // The owner named the person who opened the link.
+  expect(await refresh(false)).toBe(false);
+});
+
 describe("a received canvas's Room", () => {
   const payload = { workspaceId: "existing" };
   const room = {

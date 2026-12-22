@@ -34,6 +34,7 @@ import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
 import type { LocalAppPrepared } from "./localAppStore";
 import {
   APP_PUBLICATION_LIMITS,
+  namedByDatasetId,
   parseAppPublicationDeclaration,
   prepareLocalAppPublication,
 } from "./ownerAppPublication";
@@ -718,8 +719,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
 
       for (const { alias, reference } of datasetBindings) {
         const descriptorPath = reference.datasetPath;
+        if (descriptorPath === undefined) throw new Error(namedByDatasetId(input.appRoot));
         if (
-          descriptorPath === undefined ||
           !allowedWorkspacePath(descriptorPath) ||
           (descriptorPath !== "dataset.json" && !descriptorPath.endsWith("/dataset.json"))
         )

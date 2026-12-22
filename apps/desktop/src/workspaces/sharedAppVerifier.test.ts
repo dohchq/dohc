@@ -234,7 +234,8 @@ it("verifies a received share's app offline against the share's Collection rules
     expect.objectContaining({ result: { caller: "named", access: "edit" } }),
     expect.objectContaining({ result: { access: "edit" } }),
   ]);
-  expect(edit.personalPublication).toHaveBeenCalledOnce();
+  // Only a request that says "personal" asks for a Personal app.
+  expect(edit.personalPublication).not.toHaveBeenCalled();
   expect(edit.relay).not.toHaveBeenCalled();
 
   const view = receivedShare({

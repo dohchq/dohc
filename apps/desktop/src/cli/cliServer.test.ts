@@ -6069,6 +6069,40 @@ describe("CLI socket server", () => {
       { ...verify, appRoot: "apps/trip" },
       null,
     );
+    // A Personal app is named from the Personal app folder, wherever the caller stands.
+    context.personalApps = true;
+    const sharedPublication = context.appPublication;
+    context.appPublication = vi.fn(async () => ({
+      kind: "personalFolder" as const,
+      path: join(workspaceRoot, "personal"),
+      apps: [{ appRoot: "trip" }],
+    }));
+    await expect(
+      invoke("appPublication", {
+        cwd: shareFolder,
+        actor: "human",
+        request: { action: "personalFolder", workspaceId: WORKSPACE_ID },
+      }),
+    ).resolves.toMatchObject({ apps: [{ appRoot: "trip" }] });
+    for (const personal of [
+      { action: "prepareLocal" as const, workspaceId: WORKSPACE_ID, appRoot: "trip" },
+      { ...verify, appRoot: "trip", personal: true as const },
+    ]) {
+      await invoke("appPublication", { cwd: shareFolder, actor: "human", request: personal });
+      expect(context.appPublication).toHaveBeenLastCalledWith(personal, null);
+    }
+    // An app in the shared folder is still named from where the caller stands.
+    await invoke("appPublication", {
+      cwd: shareFolder,
+      actor: "human",
+      request: { ...verify, appRoot: "./trip" },
+    });
+    expect(context.appPublication).toHaveBeenLastCalledWith(
+      { ...verify, appRoot: "apps/trip" },
+      null,
+    );
+    context.personalApps = false;
+    context.appPublication = sharedPublication;
     context.readOnly = false;
     holdUndispatchedRun("automation-run", 1);
     for (const actor of ["human", "agent"] as const) {

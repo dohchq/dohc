@@ -469,6 +469,27 @@ const key = "${token}";
     expect(JSON.stringify(summary)).not.toContain(token);
   }, 60_000);
 
+  it("asks for a Collection's dataset.json path when an app names it by id", async () => {
+    const { staged } = await openFixture();
+    const files = await loadControlTowerFiles();
+    const manifest = JSON.parse(files.get("personal-control-tower/app.publish.json")!) as {
+      datasets: Record<string, Record<string, unknown>>;
+    };
+    const { datasetPath: _path, ...expenses } = manifest.datasets.expenses!;
+    manifest.datasets.expenses = { ...expenses, datasetId: "00000000-0000-4000-8000-000000000001" };
+    files.set("personal-control-tower/app.publish.json", JSON.stringify(manifest));
+    await expect(
+      staged.stage({
+        appRoot: "personal-control-tower",
+        deferredWrites: [],
+        adapter: sourceCaptureAdapter(files),
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(
+      "personal-control-tower/app.publish.json names a Collection by datasetId. Name it by its dataset.json path.",
+    );
+  });
+
   it("stages an external app for window-only approval and previews it without external access", async () => {
     const externalCall = vi.fn(async () => ({ status: 200, data: { rate: 1 } }));
     const { workspaceRoot, host, staged } = await openFixture({

@@ -25,7 +25,7 @@ import { WORKSPACE_NOT_SYNCED } from "./errorWords";
 import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
-  PERSONAL_APP_ACTIONS,
+  isPersonalAppRequest,
 } from "./ownerAppPublicationContract";
 import {
   prepareOwnerAppPublication,
@@ -255,19 +255,27 @@ export function createOwnerAppPublicationHandler<
     ): Promise<OwnerAppPublicationResult> => {
       operation.assertCurrent();
       if (shareViewIsPresent(operation.workspace.shareView)) {
-        const personal = PERSONAL_APP_ACTIONS.has(input.action)
+        // Verifying names its target: a Personal app, or an app in the shared folder.
+        const personal = isPersonalAppRequest(input)
           ? await dependencies.personalPublication?.(input, callerKey, operation, agent)
           : null;
         operation.assertCurrent();
         operation.signal.throwIfAborted();
         if (personal) return personal;
-        if (input.action === "verifyFrontend" && dependencies.sharedVerifyFrontend)
+        if (
+          input.action === "verifyFrontend" &&
+          input.personal !== true &&
+          dependencies.sharedVerifyFrontend
+        )
           return await dependencies.sharedVerifyFrontend(input, operation);
         throw new Error("Only the original workspace can publish this app.");
       }
-      if (input.action === "personalFolder")
+      if (
+        input.action === "personalFolder" ||
+        (input.action === "verifyFrontend" && input.personal === true)
+      )
         throw new Error(
-          "Personal apps are for workspaces you joined. Build apps in this workspace.",
+          "Personal apps are for workspaces you joined and canvases shared with you. Build apps in this workspace.",
         );
       const local = await dependencies.localPublication?.(
         input,

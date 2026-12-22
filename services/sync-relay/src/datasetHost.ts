@@ -523,9 +523,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       principal: { kind: "user", userId },
       action: "read",
     });
+    // A grant someone got by opening a share link reaches no Collection by name.
     if (
       !result.ok ||
       result.share.workspaceId !== workspaceId ||
+      result.grant.parentGrantId !== null ||
       !isShareAccessValue(result.grant.access)
     )
       throw notFound();

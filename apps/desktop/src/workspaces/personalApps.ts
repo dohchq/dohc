@@ -244,16 +244,25 @@ export async function readCollectionRules(
   };
 }
 
-/** Whether the member's level on a Collection's folder lets a Personal app change its records. */
-export const personalAppEdits = (shareView: unknown, datasetPath: string | undefined) =>
-  personalAppAccess(shareView, datasetPath) === "edit";
+/**
+ * Whether a Personal app may change a Collection's records. A member's level is on its folder, so
+ * only a joined workspace looks up the Collection's path.
+ */
+export async function personalAppEdits(
+  shareView: unknown,
+  datasetPath: () => Promise<string | undefined>,
+) {
+  const membership = shareViewWriteScopeOf(shareView, null)?.membership === true;
+  return personalAppAccess(shareView, membership ? await datasetPath() : undefined) === "edit";
+}
 
 /** What a Personal app may do with a Collection: what it declares, within what the member's own grant shows them. */
 export function memberDatasetCapability(
   reference: AppDatasetReference,
   datasetId: string,
   description: DatasetDescription,
-  edits: boolean,
+  // Whether the app may change records, or what to do so it can.
+  edits: boolean | string,
   alias?: string,
 ): AppDatasetCapability {
   if (description.datasetId !== datasetId)
@@ -277,9 +286,11 @@ export function memberDatasetCapability(
     );
     if (!found || found.access === "owner" || found.access === "webhook")
       throw new Error(`${key} is not an action you can use in ${description.name}.`);
-    if (!found.readOnly && !edits)
+    if (!found.readOnly && edits !== true)
       throw new Error(
-        `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
+        typeof edits === "string"
+          ? `${key} changes records. ${edits}`
+          : `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
       );
     const { operationId, name, access, readOnly } = found;
     return { operationId, name, access, readOnly };
@@ -527,11 +538,16 @@ export function createPersonalAppPublication<
     signal: AbortSignal,
   ) => {
     const access = personalAppAccess(workspace.shareView, reference.datasetPath);
+    const description = await (await deps.data(workspace, signal)).describe(datasetId);
     return {
       datasetPath: reference.datasetPath,
-      description: await (await deps.data(workspace, signal)).describe(datasetId),
+      description,
       access,
-      edits: access === "edit",
+      // A member's level is on a Collection's folder, which only its path names.
+      edits:
+        reference.datasetPath === undefined && joinedWorkspace(workspace.shareView)
+          ? `Name ${description.name} by its dataset.json path in app.publish.json to change records.`
+          : access === "edit",
     };
   };
   const appSource = (workspace: Workspace, adapter: VersionedLiveAdapter) =>
@@ -634,28 +650,13 @@ export function createPersonalAppPublication<
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
   });
   const member = (workspace: Workspace) => joinedWorkspace(workspace.shareView);
-  // In a share, the owner's apps verify on the shared path. Only one in the Personal app folder verifies here.
-  const personalRoot = async (workspace: Workspace, appRoot: string | undefined) =>
-    appRoot !== undefined &&
-    isShareablePath(appRoot) &&
-    (await lstat(join(folderOf(workspace), ...appRoot.split("/"))).then(
-      (found) => found.isDirectory(),
-      () => false,
-    ));
   const publication = async (
     input: OwnerAppPublicationRequest,
     callerKey: string,
     operation: Operation,
     agent: ApprovalAgent | null,
   ) => {
-    const { workspace } = operation;
-    if (!personalAppsAllowed(workspace.shareView)) return null;
-    if (
-      input.action === "verifyFrontend" &&
-      !member(workspace) &&
-      !(await personalRoot(workspace, input.appRoot))
-    )
-      return null;
+    if (!personalAppsAllowed(operation.workspace.shareView)) return null;
     if (input.action !== "personalFolder") return handler(input, callerKey, operation, agent);
     const folder = await openPersonalAppFolder(folderOf(operation.workspace));
     if (input.open) await deps.openFolder(folder.path);

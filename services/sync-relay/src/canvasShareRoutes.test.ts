@@ -827,6 +827,61 @@ describe("sharing a canvas", () => {
     );
   });
 
+  it("gives a copy opened from a share link no list, until the owner names the person", async () => {
+    const f = await setup();
+    const ids = await shared(f.h, { access: "edit", lists: [list([READ, EDIT])] });
+    // A link to the same canvas, and the grant Cara got by opening it in dohc.
+    const grant = f.storage.db.prepare(
+      `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+        VALUES(?,?,?,?,NULL,'edit',1,'active',?,NULL,?)`,
+    );
+    grant.run("link-grant", ids.shareId, "link", null, 1, null);
+    grant.run("cara-grant", ids.shareId, "user", "cara", 2, "link-grant");
+    const cara = { kind: "named", workspaceId: WS, userId: "cara", grantId: "cara-grant" } as const;
+    const grantList = () =>
+      f.host.setDataGrant(ownerAuth, {
+        ...scope,
+        grantId: "cara-grant",
+        grant: {
+          revision: 1,
+          revisionSha256: revision.revisionSha256,
+          operationIds: [READ, EDIT],
+          discover: true,
+        },
+      });
+    const received = async () =>
+      (await json(await f.h(request("cara", `/sync/shares/${ids.shareId}`)))).fromLink;
+    const described = () =>
+      f.h(request("cara", `/sync/shares/${ids.shareId}/datasets/${definition.datasetId}`));
+    expect(grantList).toThrow();
+    expect(await received()).toBe(true);
+    expect((await json(await f.h(request(BEN, `/sync/shares/${ids.shareId}`)))).fromLink).toBe(
+      false,
+    );
+    // A list granted to it before links were refused here still reaches nothing.
+    const parent = f.storage.db.prepare(
+      "UPDATE sync_relay_share_grants SET parent_grant_id=? WHERE grant_id='cara-grant'",
+    );
+    parent.run(null);
+    grantList();
+    parent.run("link-grant");
+    expect(() => f.host.describe(cara, scope)).toThrow();
+    expect((await described()).status).toBe(404);
+
+    // Once the owner names Cara, the list the owner granted her reaches her.
+    const promoted = await post(
+      f.h,
+      OWNER,
+      `/sync/shares/${ids.shareId}/grants/cara-grant/promote`,
+      { workspaceId: WS, expectedParentGrantId: "link-grant", expectedParentGeneration: 1 },
+    );
+    expect(promoted.status, await promoted.clone().text()).toBe(200);
+    expect(await received()).toBe(false);
+    grantList();
+    expect(f.host.describe(cara, scope).operations.map((op) => op.name)).toEqual(["read", "edit"]);
+    expect((await described()).status).toBe(200);
+  });
+
   it("tells its recipient which share is its Room, and nothing about the owner's home", async () => {
     const f = await setup();
     const ids = await shared(f.h, {});

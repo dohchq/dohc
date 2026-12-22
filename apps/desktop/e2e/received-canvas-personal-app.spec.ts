@@ -86,7 +86,9 @@ test("@canvas-cutover-shares a recipient builds a Personal app on a list the can
           operationIds: [stock.op("read").operationId, stock.op("edit").operationId],
         });
         // The list's rule files never reach a recipient, so there is no empty copy to check on.
-        expect(await publish({ action: "verifyFrontend", appRoot: "stock-board" })).toMatchObject({
+        expect(
+          await publish({ action: "verifyFrontend", appRoot: "stock-board", personal: true }),
+        ).toMatchObject({
           ok: false,
           diagnostics: [{ code: "collection_rules_unavailable" }],
         });

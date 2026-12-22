@@ -3009,10 +3009,7 @@ async function dispatchWorkspace(
     case "appPublication": {
       if (
         (context.readOnly &&
-          !(
-            (context.joined || context.personalApps) &&
-            PERSONAL_APP_ACTIONS.has(request.args.request.action)
-          ) &&
+          !(context.personalApps && PERSONAL_APP_ACTIONS.has(request.args.request.action)) &&
           // Any received share verifies its apps offline.
           request.args.request.action !== "verifyFrontend") ||
         !context.appPublication
@@ -4973,7 +4970,7 @@ async function dispatchDeclaredRead(
     actor: _actor,
     agentId: _agentId,
     ...input
-  } = (paths ? rule(request, paths, workspace.joined === true) : request).args;
+  } = (paths ? rule(request, paths, workspace) : request).args;
   const answer = await read(workspace, input);
   return paths ? paths.result(answer) : answer;
 }

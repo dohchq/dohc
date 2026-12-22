@@ -181,6 +181,21 @@ it("keeps the canvas recipient and current approval in the app command", () => {
 describe("verifyFrontend app publication contract", () => {
   const hash = "a".repeat(64);
 
+  it("names a Personal app only by its appRoot", () => {
+    const verify = { action: "verifyFrontend", workspaceId: "w1" } as const;
+    expect(
+      OwnerAppPublicationRequest.safeParse({ ...verify, appRoot: "trip", personal: true }).success,
+    ).toBe(true);
+    const byId = OwnerAppPublicationRequest.safeParse({
+      ...verify,
+      publicationId: hash,
+      personal: true,
+    });
+    expect(byId.error?.issues.map((issue) => issue.message)).toContain(
+      'Specify "personal" only with the "appRoot" of a Personal app.',
+    );
+  });
+
   it("parses CLI app verifyFrontend args and exits 1 on ok:false while printing structured JSON", async () => {
     const parsed = parseCliArguments(
       [
