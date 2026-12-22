@@ -81,6 +81,15 @@ export class RelayBusyError extends Error {
   }
 }
 
+// The server refused more work at one of the account's limits. Retrying
+// can't help until there is room.
+export class RelayLimitReachedError extends Error {
+  constructor() {
+    super("The server refused this at a limit.");
+    this.name = "RelayLimitReachedError";
+  }
+}
+
 interface RelayOpenConfiguration {
   [key: string]: JsonValue | undefined;
   baseUrl: string;
@@ -531,6 +540,8 @@ function translateRelayError(method: string, error: unknown): never {
   ) {
     throw new RelayBusyError();
   }
+  if (SYNC_PASS_METHODS.has(method) && error.wireCode === "QUOTA_EXCEEDED")
+    throw new RelayLimitReachedError();
   if (error.wireCode === "CONFLICT") throw new RelayConflictError();
   if (error.wireCode === "KEY_ENVELOPE_MISSING") {
     throw new RelayKeyEnvelopeMissingError();

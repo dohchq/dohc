@@ -18,6 +18,7 @@ import {
   EngineRelayClient,
   type EngineRelayClientOptions,
   RelayConfiguredDaemonClientSource,
+  RelayLimitReachedError,
   RelayTransportRouteGuard,
 } from "./engineRelayClient";
 import { INSECURE_LOOPBACK_RELAY_TEST_ENV } from "./cloudConfiguration";
@@ -844,6 +845,19 @@ describe("EngineRelayClient", () => {
     } finally {
       await sessions.closeAll();
     }
+  });
+
+  it("tells a push the server refused at a limit from other failures", async () => {
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.push") return undefined;
+      throw new DaemonRefusalError(
+        { code: "QUOTA_EXCEEDED", message: "relay-quota-exceeded", retry: "no" },
+        undefined,
+      );
+    });
+    const { sessions, client } = await harness(daemon);
+    await expect(client.push()).rejects.toBeInstanceOf(RelayLimitReachedError);
+    await sessions.closeAll();
   });
 
   it("drains every daemon pull page before reporting synchronization complete", async () => {

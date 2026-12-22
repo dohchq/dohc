@@ -8,6 +8,7 @@ import {
   type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { type RelayLogChange } from "./relayLogWait";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -312,6 +313,17 @@ describe("relaySyncEngine", () => {
       pendingChangeCount: 0,
       syncFailure: null,
     });
+    await sync.stop();
+  });
+
+  it("names a server limit as the failure and clears it once a pass gets through", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure).toMatchObject({ cause: "limit-reached", attempts: 1 });
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure).toBeNull();
     await sync.stop();
   });
 

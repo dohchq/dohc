@@ -111,4 +111,20 @@ describe("useSyncFailureNotice", () => {
         "This server doesn't have this workspace for your account. dohc will keep trying to sync.",
     });
   });
+
+  it("names a limit the server refused at, with its figures once they arrive", () => {
+    const refused: Failure = {
+      cause: "limit-reached",
+      detail: "RelayLimitReachedError: The server refused this at a limit.",
+      sinceMs: 1,
+      attempts: 1,
+    };
+    const words =
+      "Sync is paused because this account or home reached a limit on the server. Your existing work stays readable and exportable.";
+    expect(syncFailureNotice(refused)).toEqual({ title: "Server limit reached", message: words });
+    expect(syncFailureNotice(refused, "Your account uses 5 GB of 5 GB of storage.")).toEqual({
+      title: "Server limit reached",
+      message: `Your account uses 5 GB of 5 GB of storage. ${words}`,
+    });
+  });
 });
