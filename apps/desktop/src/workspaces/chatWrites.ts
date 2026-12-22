@@ -38,6 +38,8 @@ import { launchProfile, type ProfileTool } from "../agents/agentToolCatalog";
 import type { Agent } from "../settings/userSettings";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import {
+  agentOutOfRoom,
+  agentRoomStanding,
   assertPrivateRoom,
   ROOM_UNCHECKED,
   roomChannel,
@@ -75,6 +77,8 @@ import {
 // handshake name. The message shows it; without it the message is from
 // "Agent". It is only a claim, so the message's key is the unnamed agent's.
 // `agentId` names an agent you run, or the agent of a run dohc dispatched.
+// An agent's write goes in a Room only while it takes part there, except
+// in `ownRoom`, the Room whose own run writes.
 // Main knows both; the message carries that agent's id and settings name.
 // `reported` is what the agent said about itself: its MCP client's product
 // and version, and the model it stated. It sits beside the author's name and
@@ -89,6 +93,7 @@ export type ChatWriter =
       actor: "human" | "agent";
       agentName?: string;
       agentId?: string;
+      ownRoom?: Room;
       reported?: ChatReportedAgent;
     }
   // `local` marks a message that stays on this computer, such as a wake in
@@ -137,6 +142,8 @@ type ChatWorkspace = Pick<
 interface Admission {
   target: ChatRelayIdentityTarget;
   room?: Room;
+  // The Room an agent writes in, and the agent's name.
+  agentRoom?: { room: Room; name: string };
   channelWireId: string | null | undefined;
   // In a joined workspace, whether the target is in a Group or on a file. A
   // thread's place, a channel's kind and its wire id never change, so
@@ -564,6 +571,11 @@ export function createChatWrites(dependencies: {
     }
     signal?.throwIfAborted();
     if (admission.room) assertPrivateRoom(dependencies.roomHome(place.workspaceId), admission.room);
+    const agent = admission.agentRoom;
+    if (agent) {
+      const standing = agentRoomStanding(dependencies.roomHome(place.workspaceId), agent.room);
+      if (standing !== "open") throw new Error(agentOutOfRoom(agent.name, standing));
+    }
     return write();
   }
 
@@ -649,6 +661,22 @@ export function createChatWrites(dependencies: {
     return roomOf(roomChannel({ thread, channel }), admission.channelWireId ?? null);
   }
 
+  // The Room an agent writes in, other than its own run's, with its shares
+  // listed as for a Room post. Its commit checks the agent takes part there.
+  async function agentRoomAt(
+    place: ChatWritePlace,
+    admission: Admission,
+    target: ChatRelayIdentityTarget,
+    writer: ChatWriter,
+    input: { lane?: ChatThreadLane; signal?: AbortSignal } = {},
+  ) {
+    if (writer.via !== "cli" || writer.actor !== "agent") return undefined;
+    const room = await roomAt(place, admission, target, input);
+    if (!room || writer.ownRoom?.wireId === room.wireId) return undefined;
+    await roomChecked(place.workspaceId, input.signal);
+    return { room };
+  }
+
   // Lists the home's shares for a Room post, within one budget. False when
   // the budget runs out or the listing can't tell. The send's own stop ends the post.
   async function roomChecked(workspaceId: string, stop?: AbortSignal): Promise<boolean> {
@@ -684,6 +712,7 @@ export function createChatWrites(dependencies: {
       if (synced && currentCredentials() === null) throw new AutomationChatSessionWait();
     }
     const admission = await admit(place, target, input.sessionKey);
+    const agentRoom = await agentRoomAt(place, admission, target, input.writer, input);
     const { authorUserId } = admission;
     // A synced workspace's automation waits for a session: without one its
     // message would stay on this computer and reach nobody.
@@ -705,6 +734,7 @@ export function createChatWrites(dependencies: {
       ...(input.title ? [input.title] : []),
     ]);
     const actor = await actorFor(input.writer);
+    if (agentRoom) admission.agentRoom = { ...agentRoom, name: actor.author.displayName };
     const dmAgentId = input.writer.via === "renderer" ? await dmAgentIdOf(place, admission) : null;
     const answered = new Set<string>();
     let room: Room | null = null;
@@ -1022,8 +1052,10 @@ export function createChatWrites(dependencies: {
     const aliased = (authorUserId: string | undefined): authorUserId is string =>
       authorUserId !== undefined && authorUserId !== localAuthorId;
     const admission = await admit(place, target);
+    const agentRoom = await agentRoomAt(place, admission, target, input.writer);
     const { authorUserId } = admission;
     const actor = await personActorFor(input.writer);
+    if (agentRoom) admission.agentRoom = { ...agentRoom, name: actor.author.displayName };
     const agentId = "authorAgentId" in actor ? actor.authorAgentId : undefined;
     const author = { ...actor.author, ...(agentId ? { agentId } : {}) };
     const existing =
@@ -1282,6 +1314,29 @@ export function createChatWrites(dependencies: {
     }
   }
 
+  // Whether this agent wrote a message on this computer, signed in as now or
+  // before any sign-in. An unnamed agent's message names no agent, so it is no
+  // agent's own.
+  async function agentWrote(
+    workspaceId: string,
+    message: Pick<ChatMessage, "authorAgentId" | "authorActorKey">,
+    agentId: string,
+  ): Promise<boolean> {
+    if (message.authorAgentId !== agentId || message.authorActorKey === undefined) return false;
+    await warmCredentials();
+    const credentials = currentCredentials();
+    return [null, credentials].some(
+      (signedIn) =>
+        deriveChatActorKey({
+          credentials: signedIn,
+          installationId: localInstallationId(),
+          workspaceId,
+          writer: { via: "cli", actor: "agent", agentId },
+          displayName: "",
+        }) === message.authorActorKey,
+    );
+  }
+
   return {
     createFileThread,
     sendMessage,
@@ -1290,6 +1345,8 @@ export function createChatWrites(dependencies: {
     assertMayPost,
     mayComment,
     host,
+    roomChecked,
+    agentWrote,
   };
 }
 

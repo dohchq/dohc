@@ -2772,6 +2772,8 @@ dohc chat react <message> <emoji> [options]
 
 Add your reaction to a message, or remove it if it is already there. A ✅ on the latest message of a file's comment resolves it, and a reply opens it again.
 
+- `--agent <name>`: Record this agent name when --as-agent is set.
+
 With `--json`, prints `{ schemaVersion, threadId, messageId, emoji, state }`.
 
 #### `dohc chat delete`

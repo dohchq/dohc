@@ -3153,12 +3153,14 @@ export async function replyToChat(
 export async function reactToChat(
   ctx: ToolContext,
   args: { messageId: string; emoji: string; state: "added" | "removed" },
+  agent?: string,
 ) {
   const result = await requestCli(ctx, "react", {
     ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
     message: args.messageId,
     emoji: args.emoji,
     state: args.state,
+    ...(agent === undefined ? {} : { agent }),
   });
   if ("ok" in result) return result;
   return {

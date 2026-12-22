@@ -4512,6 +4512,43 @@ agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an 
 agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached connectedAgent(agent-you-run)
+## members #9 {"request":{"action":"deleteMessage","threadId":"thread-1","messageId":"msg-1"}}
+owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+received share: {"ok":false,"error":"dohc: This command isn't available in a folder others share with you. Run it from your own workspace's folder."} | counted refused | reached nothing
+received share, workspace named by id: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
+read-only view: {"ok":false,"error":"dohc: Open the original workspace to manage its members."} | counted refused | reached openWorkspace
+joined workspace: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+read-only view, no optional ports: {"ok":false,"error":"dohc: Open the original workspace to manage its members."} | counted refused | reached openWorkspace
+read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
+read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+no optional ports: {"ok":false,"error":"dohc: Open the original workspace to manage its members."} | counted refused | reached openWorkspace
+unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
+path outside the workspace: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+path with a colon: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+agent run in another workspace: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+agent run here, caller not proven: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
+proven agent run, path outside the workspace: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
+a person: {"ok":false,"error":"dohc: reached:context.members"} | counted error | reached openWorkspace → context.members({"action":"deleteMessage","threadId":"thread-1","messageId":"msg-1"}, {})
+a person, agent run here: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+agent you run: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+agent you run, agent run here: {"ok":false,"error":"dohc: reached:context.store.getMessage"} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+proven Room agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
+Room agent run here, caller not proven: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+Room agent run elsewhere, caller proven: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
+a person, Room agent run here: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+agent you run, Room agent run here: {"ok":false,"error":"dohc: no such message: msg-1"} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+agent run ended, caller sends its secret: {"ok":false,"error":"dohc: This agent run ended. Start a new run to try again."} | counted refused | reached nothing
+a person, automation run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+a person, Room agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+agent you run, Room agent run elsewhere: {"ok":false,"error":"dohc: no such message: msg-1"} | counted refused | reached connectedAgent(agent-you-run) → openWorkspace → context.store.getMessage({"workspaceId":"ws-1","messageId":"msg-1"})
+Room agent run elsewhere, caller sends no run secret: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
+agent you run, no secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
+agent you run, also sends a Room agent run's secret: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached connectedAgent(agent-you-run)
 ## moment #1 {"id":"moment-1"}
 owner, from a subfolder: {"ok":false,"error":"dohc: reached:context.readMoment"} | counted refused | reached openWorkspace → context.readMoment("moment-1")
 received share: {"ok":false,"error":"dohc: reached:context.readMoment"} | counted refused | reached openWorkspace → context.readMoment("moment-1")

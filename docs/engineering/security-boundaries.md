@@ -720,6 +720,39 @@ only messages by the agent's own account, so neither its pages nor their cursors
 people posted while the Room was shared. See the
 [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## An agent stays out of a shared Room on this computer
+
+While anyone else can read a canvas's Room, or dohc can't confirm who can, an agent that calls
+dohc's CLI or MCP tools on this computer takes no part there. That covers agents you connect,
+agents that give no name and runs started from another chat. The Room's own run is the exception
+and works in its own Room. An agent's watch, inbox, unread requests and threads, mentions of its
+handle, notices, forwarding to its thread and reminders leave the Room out. A post, reply or
+reaction an agent makes in the Room is refused when the write commits. An agent deletes only
+messages it wrote there, and an agent that gives no name deletes none. The refusal says whether
+the Room is shared or dohc couldn't check it. Posts in the canvas's Group outside the Room's chat
+work as before.
+
+dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
+tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
+runs one check at a time, each with one listing, and only a listing no pull overlapped wakes them.
+While a pull keeps overlapping, the next check starts 2, 5 and then 15 seconds after the last, and
+then once a minute. A usable answer starts the gaps over. With no usable answer, a paced listing a
+minute later checks again only while an agent waits; an agent that only asks is checked at the
+home's regular listing. Checks stop once no agent waits. The checks of every home on one relay
+account share one allowance: 10 at once, then one every 4 seconds. A check waits its turn and then
+for any pull under way, and gives its turn back once no agent needs it. An agent's write lists
+first, at most once every 15 seconds with no usable answer. A message forwarded to an agent's
+thread, or a delete, checks the Room again just before it goes. After a share ends, what was asked
+while it lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
+
+Your own CLI commands work in the Room as before, except while an automation's run works in that
+home. dohc can't then tell your commands from the run's, so they get an agent's view and stay out
+of a shared Room until the run ends. A command that carries the secret of a run that has ended
+counts as an agent's too. Like owner-only commands, the rule sits within this computer's account,
+so it doesn't stop another process running as the same OS user from calling the CLI. See the
+[CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts) and the
+[agent thread tests](../../apps/desktop/src/agentThreads/agentThreads.test.ts).
+
 ## Dataset hosts commit authority
 
 A transactional dataset's checkpoint and committed journal are authoritative.

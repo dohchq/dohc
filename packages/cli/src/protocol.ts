@@ -293,6 +293,7 @@ const reactArgsSchema = z
     emoji: z.string().min(1),
     // Absent toggles, as the command does. MCP names the state, so a retry changes nothing.
     state: z.enum(["added", "removed"]).optional(),
+    agent: documentAgentNameSchema.optional(),
   })
   .strict();
 const chatDeleteArgsSchema = z.object({ ...argsBase, message: z.string().min(1) }).strict();

@@ -421,6 +421,9 @@ describe("parseCliArguments", () => {
       emoji: "👍",
     });
     expect(
+      parseCliArguments(["chat", "react", "msg_a", "👍", "--agent", "Helper"], {}),
+    ).toMatchObject({ verb: "react", agent: "Helper" });
+    expect(
       parseCliArguments(
         [
           "chat",

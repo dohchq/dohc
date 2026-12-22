@@ -648,6 +648,7 @@ function buildCliRequest(
           ...(runId ? { runId } : {}),
           message: command.message,
           emoji: command.emoji,
+          ...(command.agent ? { agent: command.agent } : {}),
         },
       };
     case "chatDelete":

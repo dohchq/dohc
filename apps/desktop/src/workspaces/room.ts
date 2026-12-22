@@ -140,6 +140,52 @@ export const ROOM_OFF =
 export const ROOM_UNCHECKED =
   "Your agent wasn't asked, because dohc couldn't check whether this Room is shared. Ask again in a moment.";
 
+// Whether listing a synced home's shares again may let an agent into a Room
+// it is kept out of: after a pull, or while the listing isn't fresh.
+export function roomListingMaySettle(workspace: RoomWorkspace | null): boolean {
+  if (!workspace || workspace.shareView !== undefined) return false;
+  if (!workspace.remote && !workspace.pausedRemote) return false;
+  return !!workspace.roster?.pulled || workspace.roster?.freshness !== "fresh";
+}
+
+// Whether an agent takes part in a Room now, and if not, whether the Room is
+// known to be shared or dohc couldn't check it since the last pull. An agent
+// takes part only while the Room is private and, in a synced home, dohc has
+// listed its shares since its last pull.
+export function agentRoomStanding(
+  workspace: RoomWorkspace | null,
+  room: Room,
+): "open" | "shared" | "unchecked" {
+  const pulled = !!workspace?.roster?.pulled && !!(workspace.remote || workspace.pausedRemote);
+  const sharing = roomSharing(workspace, room);
+  if (sharing === "private" && !pulled) return "open";
+  if (!workspace || sharing !== "shared") return "unchecked";
+  if (workspace.shareView !== undefined) return "shared";
+  if (joinedSharedChannelForWireId(workspace.sharedChannels, room.wireId)) return "shared";
+  return workspace.roster?.pulled ? "unchecked" : "shared";
+}
+
+const TRY_AGAIN = "because dohc couldn't check whether this Room is shared. Try again in a moment.";
+
+// What an agent is told when it would write in a Room it takes no part in now.
+export function agentOutOfRoom(name: string, standing: "shared" | "unchecked"): string {
+  return standing === "shared"
+    ? `${name} doesn't take part in shared Rooms.`
+    : `${name} can't take part in this Room now, ${TRY_AGAIN}`;
+}
+
+// What an agent is told when it would delete another's message there. An
+// agent that gives no name has none of its own there, so it deletes nothing.
+export function agentDeletesOwn(standing: "shared" | "unchecked", named = true): string {
+  if (!named)
+    return standing === "shared"
+      ? "An agent that gives no name can't delete messages in a shared Room."
+      : `An agent that gives no name can't delete messages in this Room now, ${TRY_AGAIN}`;
+  return standing === "shared"
+    ? "An agent can delete only its own messages in a shared Room."
+    : `An agent can delete only its own messages in this Room now, ${TRY_AGAIN}`;
+}
+
 // A local agent can work across the home. A room with other readers cannot grant that access.
 export function assertPrivateRoom(workspace: RoomWorkspace | null, room: Room): void {
   if (roomSharing(workspace, room) !== "private") throw new Error(ROOM_OFF);

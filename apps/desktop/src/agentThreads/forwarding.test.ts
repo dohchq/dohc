@@ -6,6 +6,7 @@ import {
   type ForwardingDependencies,
   type ServedAgent,
 } from "./forwarding";
+import type { Room } from "../workspaces/room";
 
 const WORKSPACE = "ws-1";
 
@@ -111,7 +112,7 @@ function setup(requests: Request[], over: Partial<ForwardingDependencies> = {}) 
   const sent: Sent[] = [];
   const problems: Array<[string, string | null, unknown]> = [];
   const tool = {
-    forward: vi.fn(async (input: Sent): Promise<{ runId: string | null } | void> => {
+    forward: vi.fn(async (input: Sent): Promise<{ runId: string | null } | "held" | void> => {
       sent.push(input);
     }),
   };
@@ -213,4 +214,171 @@ describe("forwarding", () => {
     expect(sent[1]!.message).toContain("--workspace ws-2 ");
     expect(stores["ws-2"].marks).toEqual(["m1"]);
   });
+
+  // A home's Rooms as a pass meets them: while `checked` is false, a Room
+  // can't be checked, and each read of it asks for a check.
+  const doubtedRooms = (checked: () => boolean) => {
+    const room = { folderPath: "canvas-1" } as unknown as Room;
+    let asks = 0;
+    return () => ({
+      roomOf: async () => room,
+      open: () => {
+        if (checked()) return true;
+        asks += 1;
+        return false;
+      },
+      standing: () => (checked() ? ("open" as const) : ("unchecked" as const)),
+      asked: () => asks,
+    });
+  };
+
+  it("keeps a thread's later requests behind one held at its first check", async () => {
+    // The listing ends just after the thread's first request is read.
+    let checked = false;
+    const rooms = doubtedRooms(() => {
+      if (!checked) queueMicrotask(() => (checked = true));
+      return checked;
+    });
+    const { forwarding, sent, marks } = setup([request("m1", 10), request("m2", 20)], { rooms });
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent).toEqual([]);
+    expect(marks).toEqual([]);
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+    ]);
+  });
+
+  it("waits on the home's Rooms while a pass leaves a request for dohc to check, and stops once none does", async () => {
+    let checked = false;
+    const done = vi.fn();
+    const waitRoom = vi.fn((_workspaceId: string) => done);
+    const { forwarding, sent } = setup([request("m1", 10)], {
+      rooms: doubtedRooms(() => checked),
+      waitRoom,
+    });
+
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+    expect(waitRoom).toHaveBeenCalledExactlyOnceWith(WORKSPACE);
+    expect(done).not.toHaveBeenCalled();
+    // A workspace that leaves waits on nothing.
+    forwarding.leave(WORKSPACE);
+    expect(done).toHaveBeenCalledOnce();
+
+    await forwarding.wake(WORKSPACE);
+    expect(waitRoom).toHaveBeenCalledTimes(2);
+    checked = true;
+    await forwarding.wake(WORKSPACE);
+    expect(sent).toHaveLength(1);
+    expect(done).toHaveBeenCalledTimes(2);
+  });
+
+  let gone = false;
+  it.each([
+    ["it stops", (forwarding: ReturnType<typeof createForwarding>) => forwarding.stop()],
+    [
+      "its workspace is gone from this computer",
+      async (forwarding: ReturnType<typeof createForwarding>) => {
+        gone = true;
+        await forwarding.wake(WORKSPACE);
+      },
+    ],
+  ])("stops waiting on a home's Rooms once %s", async (_, end) => {
+    gone = false;
+    const done = vi.fn();
+    const { forwarding } = setup([request("m1", 10)], {
+      rooms: doubtedRooms(() => false),
+      waitRoom: () => done,
+      workspace: async () => (gone ? null : { name: "Launch", agents: [agent] }),
+    });
+    await forwarding.wake(WORKSPACE);
+    expect(done).not.toHaveBeenCalled();
+    await end(forwarding);
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a thread's later requests behind one held as the tool got ready", async () => {
+    let doubt = false;
+    const room = { folderPath: "canvas-1" } as unknown as Room;
+    const rooms = () => ({
+      roomOf: async () => room,
+      open: () => !doubt,
+      standing: () => (doubt ? ("unchecked" as const) : ("open" as const)),
+      asked: () => 0,
+    });
+    const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
+      rooms,
+    });
+    // A pull starts as the first request goes, and ends at once.
+    tool.forward.mockImplementationOnce(async (input) => {
+      doubt = true;
+      const goes = input.stillGoes?.() ?? true;
+      doubt = false;
+      if (!goes) return "held";
+      sent.push(input);
+    });
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent).toEqual([]);
+    expect(marks).toEqual([]);
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+    ]);
+    expect(marks).toEqual(["m1", "m2"]);
+  });
+
+  it.each([
+    ["a pull starts", "unchecked"],
+    ["the canvas is shared", "shared"],
+  ] as const)(
+    "sends nothing from a Room when %s while the tool gets ready, and keeps it unread",
+    async (_what, then) => {
+      let standing: "open" | "shared" | "unchecked" = "open";
+      const room = { folderPath: "canvas-1" } as unknown as Room;
+      const rooms = () => ({
+        roomOf: async () => room,
+        open: () => standing === "open",
+        standing: () => standing,
+        asked: () => 0,
+      });
+      const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
+        rooms,
+      });
+      let ready = () => {};
+      const readying = new Promise<void>((resolve) => (ready = resolve));
+      // The tool opens its session late, then sends only what still goes.
+      tool.forward.mockImplementation(async (input) => {
+        await readying;
+        if (input.stillGoes && !input.stillGoes()) return "held";
+        sent.push(input);
+      });
+
+      const pass = forwarding.wake(WORKSPACE);
+      await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
+      standing = then;
+      ready();
+      await pass;
+
+      expect(sent).toEqual([]);
+      expect(marks).toEqual([]);
+      expect(tool.forward).toHaveBeenCalledOnce();
+
+      // A listing finds the Room private: each request goes once, in order.
+      standing = "open";
+      await forwarding.wake(WORKSPACE);
+      await forwarding.wake(WORKSPACE);
+      expect(sent.map((message) => message.forwardId)).toEqual([
+        forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+        forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+      ]);
+      expect(marks).toEqual(["m1", "m2"]);
+    },
+  );
 });

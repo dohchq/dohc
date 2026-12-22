@@ -104,6 +104,8 @@ function harness(options: { shareView?: unknown } = {}) {
   );
   return {
     bridge,
+    members,
+    workspace,
     relay,
     remote,
     joinedRemote,
@@ -157,6 +159,27 @@ describe("workspace members actions", () => {
     h.close();
     answer.resolve(json(view()));
     await expect(pending).rejects.toThrow(MEMBERS_INACTIVE_MESSAGE);
+  });
+
+  it("checks a message's delete again once the server session is ready, before asking the relay", async () => {
+    const h = harness();
+    const ready = deferred<Awaited<ReturnType<typeof h.remote>>>();
+    h.remote.mockReturnValueOnce(ready.promise);
+    let allowed = true;
+    const beforeSend = vi.fn(() => {
+      if (!allowed) throw new Error("Not now.");
+    });
+    const pending = h.members(
+      { workspace: h.workspace, assertCurrent: () => {} },
+      { action: "deleteMessage", threadId: "t-1", messageId: "m-1" },
+      { beforeSend },
+    );
+    await vi.waitFor(() => expect(h.remote).toHaveBeenCalled());
+    allowed = false;
+    ready.resolve({ credentials: { userId: "owner", token: "secret" }, credentialGeneration: 1 });
+    await expect(pending).rejects.toThrow("Not now.");
+    expect(beforeSend).toHaveBeenCalledOnce();
+    expect(h.relay).not.toHaveBeenCalled();
   });
 
   it("refuses a malformed request before main runs it", async () => {

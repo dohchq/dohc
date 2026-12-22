@@ -21,6 +21,8 @@ import type { ForwardLedger } from "./forwardLedger";
 import { T3CodeError } from "./t3Code";
 import { createForwarding, type ForwardingDependencies, type ServedAgent } from "./forwarding";
 import type { T3CodeConnection } from "./t3CodeConnection";
+import type { RoomWorkspace } from "../workspaces/room";
+import { agentRooms } from "../workspaces/sharedRoomRequests";
 import { createThreadStates, type AgentThreadLine } from "./threadStates";
 
 // What the desktop does with agents that have a thread: it forwards each
@@ -41,7 +43,14 @@ export interface AgentThreadsDependencies {
   cli: CliForThread;
   t3Code: T3CodeConnection;
   hasCanvasThreads?(): Promise<boolean>;
-  chats: ForwardingDependencies["chats"] & Pick<LinkedChatStore, "listMessagesPage">;
+  chats: ForwardingDependencies["chats"] &
+    Pick<LinkedChatStore, "listMessagesPage" | "listChannels" | "getChannelWireId">;
+  /** A home as its Rooms are checked. A Room the agent takes no part in forwards nothing. */
+  roomHome(workspaceId: string): RoomWorkspace | null;
+  /** Asks for a home's shares to be listed again, when a pull keeps agents out of its Rooms until then. */
+  relistRoom?(workspaceId: string): void;
+  /** Waits on a home's Rooms until the returned function is called. */
+  waitRoom?(workspaceId: string): () => void;
   /** Where the forwarded messages that wait for an answer are kept. */
   ledger: ForwardLedger;
   /** A workspace's lines changed: what each agent thread is doing with its last message. */
@@ -101,6 +110,10 @@ export function forwardProblemWords(name: string | null, problem: unknown): stri
 
 export function createAgentThreads(dependencies: AgentThreadsDependencies) {
   const nowMs = dependencies.nowMs ?? Date.now;
+  const rooms = (workspaceId: string) =>
+    agentRooms(dependencies.chats, workspaceId, () => dependencies.roomHome(workspaceId), {
+      relist: () => dependencies.relistRoom?.(workspaceId),
+    });
   /** The workspace's name and the agents dohc forwards its messages to. Null when this computer no longer has it. */
   const serving = async (workspaceId: string) => {
     const workspace = dependencies.workspace(workspaceId);
@@ -129,12 +142,21 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
         workspaceId: row.workspaceId,
         threadId: row.chatThreadId,
       });
-      return reminderText({
-        cli: dependencies.cli,
-        workspace: { id: row.workspaceId },
-        agentId: row.agentId,
-        thread: { id: cliThreadId(row.chatThreadId), title: thread.title },
-      });
+      const home = rooms(row.workspaceId);
+      const room = await home.roomOf(row.chatThreadId, thread);
+      // No reminder of work in a Room known to be shared. While dohc can't
+      // check the Room, the reminder waits.
+      const stillGoes = () => home.open(room);
+      if (!stillGoes()) return home.standing(room) === "shared" ? null : "later";
+      return {
+        text: reminderText({
+          cli: dependencies.cli,
+          workspace: { id: row.workspaceId },
+          agentId: row.agentId,
+          thread: { id: cliThreadId(row.chatThreadId), title: thread.title },
+        }),
+        stillGoes,
+      };
     },
     onChange: (workspaceId) => {
       dependencies.onLines(workspaceId);
@@ -205,6 +227,8 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     cli: dependencies.cli,
     tool: dependencies.t3Code,
     chats: dependencies.chats,
+    rooms,
+    ...(dependencies.waitRoom && { waitRoom: dependencies.waitRoom }),
     onProblem: dependencies.onProblem,
     workspace: serving,
     onForwarded: (forwarded) => {

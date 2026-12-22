@@ -154,7 +154,10 @@ export function createT3CodeConnection(dependencies: {
   }
 
   return {
-    forward: (input) => use((session) => sendToT3CodeThread(session, input)),
+    forward: ({ stillGoes, ...input }) =>
+      use(async (session) =>
+        stillGoes && !stillGoes() ? ("held" as const) : sendToT3CodeThread(session, input),
+      ),
     canKeep: () => store.canKeep(),
     signedInUntil: async () => (await store.load())?.expiresAtMs ?? null,
     access: async () => (await store.load())?.access ?? null,

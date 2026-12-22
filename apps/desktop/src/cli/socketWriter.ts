@@ -5,6 +5,7 @@ import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import type { AutomationPressActor } from "@dohc/workspace-engine-client";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { PersonWriter } from "../workspaces/chatWrites";
+import type { Room } from "../workspaces/room";
 import type { LiveDocumentEditOrigin } from "../workspaces/engineYDocSessionIpc";
 import type { LocalDatasetAgent } from "../workspaces/localDatasetHost";
 import type { CliConnectedAgent, CliRunCaller } from "./cliServer";
@@ -16,7 +17,8 @@ export interface SocketWriter {
   // actor it claimed. So is every request while a run an automation started
   // holds the slot, as disk edits during the run are: an agent that names
   // itself a person would otherwise write at depth 0 and start the chain
-  // over. Any other request is the actor it claimed.
+  // over. So is a request carrying a run's secret, even for a run no longer
+  // live. Any other request is the actor it claimed.
   readonly actor: CliActor;
   // The agent the request's edits are recorded as, whatever actor it
   // claimed: a person types in the window, never through this socket.
@@ -41,6 +43,8 @@ export interface SocketWriter {
     // person's own dohc servers, so another agent writing then is not the
     // run, and the run's Undo run must not take its work.
     readonly runId: string | null;
+    // The Room whose own run this is, which it works in.
+    readonly room?: Room;
   };
 }
 
@@ -50,11 +54,14 @@ export function admitWriter(input: {
   run: CliRunCaller | undefined;
   slot: AgentRunSlot;
   personId: string;
+  // The caller carries a run's secret, for a live run in any home or for
+  // none that is running now.
+  runSecret?: boolean;
 }): SocketWriter {
   const { claim, connected, run, slot, personId } = input;
   const depth = slot?.run.depth ?? 0;
   return {
-    actor: run !== undefined || depth > 0 ? "agent" : claim,
+    actor: run !== undefined || depth > 0 || input.runSecret ? "agent" : claim,
     agent: {
       kind: connected ? "connected" : run ? "run" : "unnamed",
       id: connected?.agentId ?? run?.agentId ?? UNNAMED_AGENT_ID,
@@ -67,6 +74,7 @@ export function admitWriter(input: {
         (!run && !!slot.run.room && depth === 0)
           ? null
           : slot.run.agentRunId,
+      ...(run && slot?.run.room && { room: slot.run.room }),
     },
   };
 }
@@ -119,6 +127,7 @@ export function chatWriter(
     via: "cli",
     actor,
     ...(agentId ? { agentId } : agentName ? { agentName } : {}),
+    ...(actor === "agent" && agent.room ? { ownRoom: agent.room } : {}),
     ...(actor === "agent" && reported ? { reported } : {}),
   };
 }

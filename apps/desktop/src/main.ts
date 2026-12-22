@@ -651,7 +651,7 @@ import {
 } from "@dohc/workspace-contracts/workspace-sync";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { syncPauseFor } from "./workspaces/syncPauseFor";
-import { createShareRosters, createHistoryLabels } from "./automations/shareRoster";
+import { createShareRosters, createHistoryLabels, roomWiring } from "./automations/shareRoster";
 import {
   listRosterGrants,
   lookupHistoryAccounts,
@@ -2014,6 +2014,9 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     chats: {
       listAgentRequestsPage: (input) =>
         chats(input.workspaceId, (store) => store.listAgentRequestsPage(input)),
+      listChannels: (input) => chats(input.workspaceId, (store) => store.listChannels(input)),
+      getChannelWireId: (input) =>
+        chats(input.workspaceId, (store) => store.getChannelWireId(input)),
       markThreadReadByAgent: (input) =>
         chats(input.workspaceId, (store) => store.markThreadReadByAgent(input)),
       getThread: (input) => chats(input.workspaceId, (store) => store.getThread(input)),
@@ -2021,6 +2024,9 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
         chats(input.workspaceId, (store) => store.listMessagesPage(input)),
     },
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
+    roomHome,
+    relistRoom,
+    waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
     onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
@@ -2660,6 +2666,7 @@ function rosterContext(workspaceId: string): unknown {
   return context;
 }
 
+const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // Each open workspace's copy of the grants its owner gave, for the automation
 // reach check.
 const shareRosters = createShareRosters({
@@ -2713,6 +2720,8 @@ const shareRosters = createShareRosters({
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
   },
+  // Agents' watches and threads read again what a Room held back.
+  onRoomListed: roomRosters.onRoomListed,
   // A Room run stops only if the listing it asks for next gets no answer either.
   onUnanswered: (workspaceId) => {
     notifyRenderer({ workspaceId });
@@ -3663,16 +3672,12 @@ function engineForWorkspace(
     // touching the file watcher. Project immediately after the pull commits;
     // the periodic worker remains only a crash/retry backstop.
     afterSuccessfulPull: ({ recovered, applied }) => {
-      // Waits rerun their inbox query, so only a pull that brought ops wakes them.
-      if (applied) {
-        signalChatWrite(workspace.workspaceId);
-        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
-      }
+      void roomRosters.pulled(workspace.workspaceId, recovered, applied);
+      if (applied) notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
       backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
-      void shareRosters.pulled(workspace.workspaceId, recovered, applied);
       if (recovered) receivedShareAcquisition.relayAnswered();
       if (recovered) void resumeShareMoves(workspace);
       refreshShareLabels();
@@ -4199,6 +4204,9 @@ const activity = {
     withWorkspaceActivityState(workspaceId, (lease) =>
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
+  roomHome: (workspaceId: string) => roomHome(workspaceId),
+  relistRoom,
+  waitRoom: (workspaceId: string) => roomRosters.waitRoom(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
     const own = ownRoomMessage(roomHome(workspaceId));
@@ -5112,6 +5120,10 @@ async function toolThreadAgent(agentId: string, rootPath: string) {
   if (!agent || !profile)
     throw new Error("This agent no longer runs with Claude Code, Codex, or OpenCode.");
   return { profile, memoryId: agentMemoryId(agent.memory, profile, rootPath) };
+}
+
+function relistRoom(workspaceId: string): void {
+  roomRosters.relistRoom(workspaceId);
 }
 
 function roomSharingChanged(workspaceId: string): void {

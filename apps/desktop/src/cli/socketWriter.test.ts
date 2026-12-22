@@ -45,6 +45,19 @@ describe("admitWriter", () => {
     });
   });
 
+  it("makes a caller that carries a run's secret no live run proves an agent, naming no run", () => {
+    const writer = admitWriter({
+      claim: "human",
+      connected: undefined,
+      run: undefined,
+      slot: null,
+      personId: PERSON,
+      runSecret: true,
+    });
+    expect(writer.actor).toBe("agent");
+    expect(writer.agent).toMatchObject({ kind: "unnamed", runId: null, depth: 0 });
+  });
+
   it("makes a proven run its agent whatever it claims, naming the run except to stop", () => {
     const writer = admitWriter({
       claim: "human",

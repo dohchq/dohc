@@ -224,7 +224,7 @@ type CliCommandBody =
       body: string;
       agent?: string;
     }
-  | { verb: "react"; message: string; emoji: string }
+  | { verb: "react"; message: string; emoji: string; agent?: string }
   | { verb: "chatDelete"; message: string }
   | {
       verb: "grep";
@@ -1457,11 +1457,12 @@ const CHAT_VERBS = {
     summary:
       "Add your reaction to a message, or remove it if it is already there. A ✅ on the latest message of a file's comment resolves it, and a reply opens it again.",
     operands: "<message> <emoji>",
-    parse: ({ operands }) => {
-      const [message, emoji, ...extra] = operands;
+    flags: [chatAgentFlag],
+    parse: (input) => {
+      const [message, emoji, ...extra] = input.operands;
       if (!message || !emoji) fail("react requires a message id and emoji");
       noExtraArgs(extra, "react");
-      return { verb: "react", message, emoji };
+      return { verb: "react", message, emoji, ...chatAgent(input) };
     },
   },
   delete: {

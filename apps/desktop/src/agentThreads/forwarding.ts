@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ChatAgentReader, LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { cliThreadId } from "@dohc/workspace-operations/chats";
 import { forwardedMessageText, type CliForThread } from "./forwardedText";
+import type { AgentRooms } from "../workspaces/sharedRoomRequests";
 
 // Forwarding (CONTEXT.md, ADR 0016): dohc gives a person's message to the
 // agent's own thread when that message wakes the agent. The messages are the
@@ -20,14 +21,17 @@ export interface AgentThreadTool {
    * Gives the thread one message, and settles once the tool took it. "line"
    * puts it behind the thread's work, and "steer" hands it over during that
    * work. `forwardId` names the message for its whole life, so the tool can
-   * refuse to take it twice.
+   * refuse to take it twice. `stillGoes` is asked once the tool is ready,
+   * just before the message goes. When it says no, nothing goes and forward
+   * settles with "held".
    */
   forward(input: {
     threadId: string;
     message: string;
     how: "line" | "steer";
     forwardId: string;
-  }): Promise<{ runId: string | null } | void>;
+    stillGoes?(): boolean;
+  }): Promise<{ runId: string | null } | "held" | void>;
 }
 
 /** A message the tool took, for what follows it: the line in chat and the reminder. */
@@ -59,6 +63,17 @@ export interface ForwardingDependencies {
   /** The workspace's name and its agents that have a thread and are on. Null when this computer no longer has the workspace. */
   workspace(workspaceId: string): Promise<{ name: string; agents: ServedAgent[] } | null>;
   chats: Pick<LinkedChatStore, "listAgentRequestsPage" | "markThreadReadByAgent" | "getThread">;
+  /**
+   * A workspace's Rooms for one pass. A request in a Room the agent takes no
+   * part in stays unread, and nothing goes. While dohc can't check the Room,
+   * later requests in its thread wait for the next pass too.
+   */
+  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open" | "standing" | "asked">;
+  /**
+   * Waits on a workspace's Rooms until the returned function is called, while
+   * a pass leaves a request for dohc to check its Room again.
+   */
+  waitRoom?(workspaceId: string): () => void;
   tool: AgentThreadTool;
   /**
    * What stopped an agent's messages in a workspace, and null once they reach
@@ -113,6 +128,18 @@ export function createForwarding(dependencies: ForwardingDependencies) {
   const taken = new Set<string>();
   const MAX_TAKEN = 1_000;
   let stopped = false;
+  // Each workspace whose last pass left a request until dohc checks its Room again.
+  const roomWaits = new Map<string, () => void>();
+  const waitOnRooms = (workspaceId: string, waits: boolean) => {
+    const waiting = roomWaits.get(workspaceId);
+    if (waits && !waiting) {
+      const done = dependencies.waitRoom?.(workspaceId);
+      if (done) roomWaits.set(workspaceId, done);
+    } else if (!waits && waiting) {
+      roomWaits.delete(workspaceId);
+      waiting();
+    }
+  };
 
   const report = (workspaceId: string, agentId: string | null, problem: unknown) => {
     const key = `${workspaceId}\n${agentId ?? ""}`;
@@ -164,8 +191,11 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     agent: ServedAgent,
     request: Request,
     live: () => boolean,
+    rooms: Pick<AgentRooms, "roomOf" | "open" | "standing" | "asked"> | undefined,
+    held: Set<string>,
   ): Promise<boolean> {
     if (!live()) return false;
+    if (held.has(request.threadId)) return true;
     const key = [workspace.id, agent.id, request.messageId].join("\n");
     if (taken.has(key)) {
       await markRead(workspace.id, agent, request);
@@ -181,9 +211,17 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       threadId: request.threadId,
     });
     const { channel } = request;
+    const room = await rooms?.roomOf(request.threadId, thread);
     // The pass ended while it read the thread: nothing new goes out.
     if (!live()) return false;
+    // Sharing is read again as the message goes.
+    const goes = () => !rooms || rooms.open(room, request.createdAtMs);
+    if (!goes()) {
+      if (rooms!.standing(room) !== "open") held.add(request.threadId);
+      return true;
+    }
     const started = await dependencies.tool.forward({
+      ...(rooms && { stillGoes: goes }),
       threadId: agent.threadId,
       how:
         // A mention in another agent's chat is not this agent's own chat.
@@ -208,6 +246,10 @@ export function createForwarding(dependencies: ForwardingDependencies) {
         note: agent.note,
       }),
     });
+    if (started === "held") {
+      held.add(request.threadId);
+      return true;
+    }
     try {
       dependencies.onForwarded?.({
         workspaceId: workspace.id,
@@ -251,12 +293,18 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       const [stuckIn, agentId] = key.split("\n");
       if (stuckIn === workspaceId && agentId && !serving.has(agentId)) say(agentId, null);
     }
-    if (!workspace) return true;
+    if (!workspace) {
+      waitOnRooms(workspaceId, false);
+      return true;
+    }
     let reached = true;
+    const rooms = dependencies.rooms?.(workspaceId);
+    const asked = rooms?.asked() ?? 0;
     for (const agent of workspace.agents) {
       try {
+        const held = new Set<string>();
         const walked = await eachUnread(workspaceId, agent, (request) =>
-          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live),
+          forwardOne({ id: workspaceId, name: workspace.name }, agent, request, live, rooms, held),
         );
         if (!walked) return reached;
         say(agent.id, null);
@@ -265,6 +313,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
         say(agent.id, error);
       }
     }
+    if (live()) waitOnRooms(workspaceId, (rooms?.asked() ?? 0) > asked);
     return reached;
   }
 
@@ -351,6 +400,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       }
       clearTimeout(retries.get(workspaceId)?.timer);
       retries.delete(workspaceId);
+      waitOnRooms(workspaceId, false);
       for (const key of [...stuck]) {
         const [stuckIn, agentId] = key.split("\n");
         if (stuckIn === workspaceId) report(workspaceId, agentId || null, null);
@@ -360,6 +410,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       stopped = true;
       for (const { timer } of retries.values()) clearTimeout(timer);
       retries.clear();
+      for (const workspaceId of [...roomWaits.keys()]) waitOnRooms(workspaceId, false);
     },
   };
 }

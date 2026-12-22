@@ -58,14 +58,18 @@ export interface ThreadStatesDependencies {
       message: string;
       how: "line" | "steer";
       forwardId: string;
-    }): Promise<{ runId: string | null } | void>;
+      stillGoes?(): boolean;
+    }): Promise<{ runId: string | null } | "held" | void>;
   };
   chats: Pick<LinkedChatStore, "listMessagesPage">;
   /**
    * The reminder for a row, or null when its agent no longer serves the
-   * workspace with that thread, so the row has nothing left to show.
+   * workspace with that thread, so the row has nothing left to show. "later"
+   * when it can't go yet: the row waits, and a later look asks again.
+   * `stillGoes` is asked just before it goes, and when it says no, the
+   * reminder waits as "later" does.
    */
-  reminder(row: ForwardRow): Promise<string | null>;
+  reminder(row: ForwardRow): Promise<{ text: string; stillGoes?(): boolean } | "later" | null>;
   /** A workspace's lines changed. */
   onChange(workspaceId: string): void;
   onError?(error: unknown): void;
@@ -316,7 +320,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     if (reminder.state === "sent") return show(row, "silent", sentAtMs, run?.endedAtMs ?? nowMs());
 
     const message = await dependencies.reminder(row);
-    if (!isCurrent(row)) return;
+    if (!isCurrent(row) || message === "later") return;
     if (message === null) {
       drop(row);
       return;
@@ -333,10 +337,16 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     if (!isCurrent(recorded)) return;
     const sent = await dependencies.tool.forward({
       threadId: row.toolThreadId,
-      message,
+      message: message.text,
       how: "line",
       forwardId: `remind-${forwardIdOf(row.workspaceId, row.agentId, row.messageId, row.toolThreadId)}`,
+      ...(message.stillGoes && { stillGoes: message.stillGoes }),
     });
+    // Nothing went, so the row waits as it did before the reminder was recorded.
+    if (sent === "held") {
+      await replace(recorded, row);
+      return;
+    }
     const at = nowMs();
     const reminded: ForwardRow = {
       ...recorded,

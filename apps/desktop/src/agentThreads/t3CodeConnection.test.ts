@@ -86,6 +86,37 @@ describe("dohc's connection to T3 Code", () => {
     });
   });
 
+  it("asks whether a message still goes once its session is open, and sends nothing when it doesn't", async () => {
+    let requests = 0;
+    const counted: typeof fetch = (input, init) => {
+      requests += 1;
+      return fetch(input, init);
+    };
+    const { t3, connection } = await setup({ fetch: counted });
+    await connection.signIn({ open: browser });
+    const asked: number[] = [];
+    const send = (goes: boolean) =>
+      connection.forward({
+        threadId: "t1",
+        message: "hello",
+        how: "line",
+        forwardId: `f-${goes}`,
+        stillGoes: () => {
+          asked.push(requests);
+          return goes;
+        },
+      });
+
+    const before = requests;
+    expect(await send(false)).toBe("held");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toBeGreaterThan(before);
+    expect(t3.calls.filter((call) => call.tool === "t3_thread_send")).toEqual([]);
+
+    expect(await send(true)).toEqual({ runId: "run-1" });
+    expect(t3.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
+  });
+
   it("drops a sign-in T3 Code no longer takes", async () => {
     const { t3, store, connection, forward } = await setup();
     await store.save({

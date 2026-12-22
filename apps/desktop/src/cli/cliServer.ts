@@ -61,6 +61,8 @@ import {
 } from "./canvas";
 import { shareCanvas } from "./shareCanvas";
 import type { RoomRunReads } from "../workspaces/roomReads";
+import { agentDeletesOwn, type RoomWorkspace } from "../workspaces/room";
+import { requestsLeftOut, type AgentRooms } from "../workspaces/sharedRoomRequests";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -619,6 +621,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   inRoomRun?: boolean;
   // While a Room's run works here: which chat rows its reads may show.
   roomReads?: Pick<RoomRunReads, "visible" | "heading">;
+  // For an agent caller: the Rooms it takes part in.
+  agentRooms?: AgentRooms;
   // Proven automation-chained run (depth > 0), even when targeting another workspace.
   chainedRun?: boolean;
   // The live run authenticated by the caller's runSecret, even when the request
@@ -656,8 +660,10 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
       input: import("@dohc/workspace-contracts/canvas-share").ShareGrantInput,
     ): Promise<CliResultByVerb["shareEnd"]>;
   };
+  // `beforeSend` runs just before the relay is asked, and refuses by throwing.
   members?(
     request: import("@dohc/cli/members").AgentMembersRequest,
+    options?: { beforeSend?(): void },
   ): Promise<import("@dohc/cli/members").MembersResult>;
   memberApps?: {
     [Verb in "share" | "fork" | "promote" | "withdraw" | "sharing"]: (
@@ -901,6 +907,15 @@ export interface CliServerOptions {
   // The run holding the workspace's run slot, or null. A request's writer
   // reads it once, when the socket admits the request.
   agentRunSlot(workspaceId: string): AgentRunSlot;
+  // A home as its Rooms are checked, for what an agent may do there.
+  // Without it, every Room reads as shared.
+  roomHome?(workspaceId: string): RoomWorkspace | null;
+  // Asks for a home's Rooms to be checked again when dohc can't tell whether
+  // one is shared, as after a pull. See `checkRoom` in shareRoster.ts for
+  // how checks are paced.
+  relistRoom?(workspaceId: string): void;
+  // An agent waits on a home's Rooms until it calls the function this returns.
+  waitRoom?(workspaceId: string): () => void;
   // Which messages a Room's run may read in its Room. Without it, none.
   ownRoomMessage?(
     workspaceId: string,
@@ -2894,11 +2909,14 @@ async function dispatchWorkspace(
       if (!options.notices) throw new CliCommandError("Notices are unavailable.");
       // Only where a row opens is a path. Its title and text stay as sent.
       const paths = await callerPaths(context, request.args.cwd);
-      const notices = await roomRows(
-        await options.notices(context.workspaceId),
-        context.roomReads,
-        ({ opens }) =>
-          opens?.to === "chat" ? { threadId: opens.thread, messageId: opens.message } : undefined,
+      const opensChat = ({ opens, createdAtMs }: AgentNotice) =>
+        opens?.to === "chat"
+          ? { threadId: opens.thread, messageId: opens.message, madeAtMs: createdAtMs }
+          : undefined;
+      const notices = await agentRows(
+        await roomRows(await options.notices(context.workspaceId), context.roomReads, opensChat),
+        context,
+        opensChat,
       );
       return {
         notices: notices.map(({ opens, ...notice }) => ({
@@ -2959,6 +2977,10 @@ async function dispatchWorkspace(
       if ((context.readOnly && !context.joined) || !context.members)
         throw new CliCommandError("Open the original workspace to manage its members.");
       const asked = request.args.request;
+      if (asked.action === "deleteMessage") {
+        const { threadId, beforeSend } = await agentDelete(options, context, asked.messageId);
+        return context.members({ ...asked, threadId: threadId ?? asked.threadId }, { beforeSend });
+      }
       if (asked.action !== "group") return context.members(asked);
       const group = await membersGroup(chats, asked.group);
       const result = await context.members({ ...asked, group: group.wireId });
@@ -4270,14 +4292,18 @@ async function dispatchWorkspace(
     case "groups":
       return listGroups(chats);
 
-    case "threads":
+    case "threads": {
+      const rooms = context.agentRooms;
       return listGroupThreads(chats, {
         group: request.args.group,
         reader:
-          request.args.actor === "agent"
+          context.writer.actor === "agent"
             ? chatAgentReader(context, context.run?.runId ?? null)
             : null,
+        // A Room shared while the list was read leaves its threads read.
+        ...(rooms && { stillUnread: (threadId, at) => rooms.openAt(threadId, at) }),
       });
+    }
 
     case "show": {
       const shown = await showChat(chats, request.args);
@@ -4286,11 +4312,11 @@ async function dispatchWorkspace(
         if (context.readOnly && !context.joined) {
           throw new CliCommandError("show requires --peek in a read-only workspace");
         }
-        // A read from the run dohc started is its agent's, whatever actor it
+        // A read from a run dohc started is its agent's, whatever actor it
         // names, so it never moves your read place.
         await markShownThreadRead(
           context,
-          context.run ? "agent" : request.args.actor,
+          context.writer.actor,
           chatAgentReader(context, context.run?.runId ?? null),
           shown.read,
         );
@@ -4321,7 +4347,7 @@ async function dispatchWorkspace(
     }
 
     case "inbox": {
-      if (request.args.actor === "human") {
+      if (context.writer.actor === "human") {
         const groups = await Promise.all(
           channels.map(async (channel) => ({
             channel,
@@ -4441,7 +4467,21 @@ async function dispatchWorkspace(
         });
       }
       mentions.sort((left, right) => right.createdAtMs - left.createdAtMs);
-      return { threads: inboxThreads, mentions };
+      // Sharing is read again as the answer goes, since it may have started
+      // meanwhile. The threads above are agent chats, in no Room.
+      const rooms = context.agentRooms;
+      if (!rooms) return { threads: inboxThreads, mentions };
+      const engineIds = new Map(
+        loadedThreads.map((thread) => [cliThreadId(thread.thread.id), thread.thread.id]),
+      );
+      const open = (threadId: string, at: number) => {
+        const engineId = engineIds.get(threadId);
+        return engineId !== undefined && rooms.openAt(engineId, at);
+      };
+      return {
+        threads: inboxThreads,
+        mentions: mentions.filter((mention) => open(mention.threadId, mention.createdAtMs)),
+      };
     }
 
     case "post": {
@@ -4671,7 +4711,7 @@ async function dispatchWorkspace(
       // Without a state each invocation toggles, resolved to added or removed
       // within its one admitted write.
       const reaction = await options.chatWrites.setReaction(context, {
-        writer: chatWriter(context.writer),
+        writer: chatWriter(context.writer, request.args.agent),
         threadId: target.thread.thread.id,
         messageId: target.rootMessage.id,
         emoji: request.args.emoji,
@@ -4695,12 +4735,16 @@ async function dispatchWorkspace(
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
+      const { beforeSend } = await agentDelete(options, context, target.rootMessage.id);
       try {
-        await context.members({
-          action: "deleteMessage",
-          threadId: target.thread.thread.id,
-          messageId: target.rootMessage.id,
-        });
+        await context.members(
+          {
+            action: "deleteMessage",
+            threadId: target.thread.thread.id,
+            messageId: target.rootMessage.id,
+          },
+          { beforeSend },
+        );
       } catch (cause) {
         throw new CliCommandError(
           `${MESSAGE_DELETE_FAILED} ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -4945,6 +4989,68 @@ async function roomRows<T>(
   return rows.filter((_, index) => shown[index]);
 }
 
+// In a Room it takes no part in now, an agent deletes only what it wrote
+// there. The message's own thread places it. The home's shares are listed
+// first, as for the agent's writes, and `beforeSend` checks again just
+// before the relay is asked. Anyone else deletes as before.
+async function agentDelete(
+  options: CliServerOptions,
+  context: CliWorkspaceContext,
+  messageId: string,
+): Promise<{ threadId?: string; beforeSend?(): void }> {
+  const rooms = context.agentRooms;
+  if (!rooms) return {};
+  const message = await context.store
+    .getMessage({ workspaceId: context.workspaceId, messageId })
+    .catch(() => undefined);
+  if (!message) throw new CliCommandError(`no such message: ${messageId}`);
+  const { threadId } = message;
+  if (await options.chatWrites.agentWrote(context.workspaceId, message, context.writer.agent.id))
+    return { threadId };
+  const room = await rooms.roomOf(threadId);
+  if (room && rooms.standing(room) !== "open")
+    await options.chatWrites.roomChecked(context.workspaceId);
+  const beforeSend = () => {
+    const standing = rooms.standing(room);
+    if (standing !== "open")
+      throw new CliCommandError(agentDeletesOwn(standing, context.writer.agent.kind !== "unnamed"));
+  };
+  beforeSend();
+  return { threadId, beforeSend };
+}
+
+// The rows an agent caller lists: none that opens a message in a Room it
+// takes no part in. A row that opens only a thread counts from `madeAtMs`.
+async function agentRows<T>(
+  rows: T[],
+  context: CliWorkspaceContext,
+  chat: (row: T) => { threadId?: string; messageId?: string; madeAtMs: number } | undefined,
+): Promise<T[]> {
+  const rooms = context.agentRooms;
+  if (!rooms) return rows;
+  const placed = await Promise.all(
+    rows.map(async (row) => {
+      const opens = chat(row);
+      if (!opens?.threadId) return { room: null, at: undefined };
+      const { messageId } = opens;
+      const [room, message] = await Promise.all([
+        rooms.roomOf(opens.threadId),
+        messageId
+          ? context.store
+              .getMessage({ workspaceId: context.workspaceId, messageId })
+              .catch(() => undefined)
+          : null,
+      ]);
+      // A message that can't be read counts as sent while any share lasted.
+      return {
+        room,
+        at: message === undefined ? -Infinity : (message?.createdAtMs ?? opens.madeAtMs),
+      };
+    }),
+  );
+  return rows.filter((_, index) => rooms.open(placed[index]!.room, placed[index]!.at));
+}
+
 type ChatRow = { kind?: string; threadId?: string; messageId?: string };
 const chatRow = (row: ChatRow) => (row.kind === undefined || row.kind === "chat" ? row : undefined);
 
@@ -5106,7 +5212,62 @@ async function watchMessages(
   );
   // An agent you run reads as listening until the wait ends, aborts or times out.
   const endWait = context.connected ? options.agentWaiting?.(context.connected.agentId) : undefined;
-  const engineIds = new WeakMap<object, string[]>();
+  // What each answer's walk returned, with each request's thread, and the
+  // seen requests it kept.
+  type Walk = {
+    kept: WatchSeen[];
+    returned: WatchSeen[];
+    threads: string[];
+    messages: CliResultByVerb["watch"]["messages"];
+  };
+  const walks = new WeakMap<object, Walk>();
+  // The walk with only the requests `keep` keeps. One left out stays unseen.
+  const narrow = (walk: Walk, keep: (threadId: string, at: number) => boolean): Walk => {
+    const keeps = walk.returned.map(([at], index) => keep(walk.threads[index]!, at));
+    if (keeps.every(Boolean)) return walk;
+    const kept = <T>(rows: T[]) => rows.filter((_, index) => keeps[index]);
+    return {
+      kept: walk.kept,
+      returned: kept(walk.returned),
+      threads: kept(walk.threads),
+      messages: kept(walk.messages),
+    };
+  };
+  // An answer as it goes out: a request in a Room the agent can't take part
+  // in now stays out, and unseen. A run counts what goes as given, and after
+  // that, what is now known shared stays out for good.
+  const settle = async (result: CliResultByVerb["watch"]) => {
+    const found = walks.get(result);
+    const rooms = context.agentRooms;
+    if (!found) return result;
+    let walk = rooms ? narrow(found, (thread, at) => rooms.openAt(thread, at)) : found;
+    if (runId !== null && walk.returned.length > 0) {
+      await context.dispatchStore.coverDeliveredRequests({
+        workspaceId: context.workspaceId,
+        runId,
+        messageIds: walk.returned.map(([, messageId]) => messageId),
+      });
+      if (rooms)
+        walk = narrow(
+          walk,
+          (thread, at) => rooms.openAt(thread, at) || rooms.standingAt(thread) === "unchecked",
+        );
+    }
+    return walk === found
+      ? result
+      : { messages: walk.messages, cursor: encode([...walk.kept, ...walk.returned]) };
+  };
+  // While a Room keeps a request out until dohc checks it again, the watch
+  // waits on the home's Rooms, so their checks go on.
+  let roomWait: (() => void) | undefined;
+  let ended = false;
+  const waitOnRooms = (waits: boolean) => {
+    if (waits && !ended) roomWait ??= options.waitRoom?.(context.workspaceId);
+    else {
+      roomWait?.();
+      roomWait = undefined;
+    }
+  };
   const waited = waiters.wait<CliResultByVerb["watch"]>({
     signal: signals.length ? AbortSignal.any(signals) : undefined,
     timeoutMs: request.args.timeoutMs ?? CHAT_WATCH_TIMEOUT_MS,
@@ -5119,9 +5280,12 @@ async function watchMessages(
     // until the batch is full or the walk reaches the end. A late arrival
     // with an older time is still met.
     query: async () => {
+      const asked = context.agentRooms?.asked() ?? 0;
       const messages: CliResultByVerb["watch"]["messages"] = [];
       const returned: WatchSeen[] = [];
+      const threads: string[] = [];
       const met = new Set<string>();
+      const leftOut = new Set<string>();
       let bytes = 0;
       let stoppedAt: WatchSeen | null = null;
       let after: { createdAtMs: number; messageId: string } | undefined;
@@ -5134,6 +5298,7 @@ async function watchMessages(
           ...(after === undefined ? {} : { after }),
           limit: WATCH_PAGE,
         });
+        for (const messageId of requestsLeftOut(page)) leftOut.add(messageId);
         for (const unread of page.requests) {
           if (seenIds.has(unread.messageId)) {
             met.add(unread.messageId);
@@ -5160,44 +5325,37 @@ async function watchMessages(
           }
           messages.push(message);
           returned.push([unread.createdAtMs, unread.messageId]);
+          threads.push(unread.threadId);
           bytes += size;
         }
         const last = page.requests.at(-1);
         if (!page.more || !last) break;
         after = { createdAtMs: last.createdAtMs, messageId: last.messageId };
       }
-      // A seen request the walk met is still unread. One past where it
-      // stopped was not reached. Any other is read now, so it drops.
+      // A seen request the walk met is still unread, and so is one a Room
+      // kept out of it. One past where it stopped was not reached. Any other
+      // is read now, so it drops.
       const kept = seen.filter(
         (entry) =>
-          met.has(entry[1]) || (stoppedAt !== null && compareWatchSeen(entry, stoppedAt) >= 0),
+          met.has(entry[1]) ||
+          leftOut.has(entry[1]) ||
+          (stoppedAt !== null && compareWatchSeen(entry, stoppedAt) >= 0),
       );
       const found = { messages, cursor: encode([...kept, ...returned]) };
-      engineIds.set(
-        found,
-        returned.map(([, messageId]) => messageId),
-      );
+      walks.set(found, { kept, returned, threads, messages });
+      waitOnRooms((context.agentRooms?.asked() ?? 0) > asked);
       return found;
     },
   });
-  if (runId !== null) {
-    // The run answers what it was given, so no run after it starts for those
-    // requests. Only the batch this watch returns counts: a query still in
-    // flight when the wait timed out or was cancelled delivered nothing.
-    const result = await waited;
-    const delivered = engineIds.get(result);
-    if (delivered !== undefined && delivered.length > 0) {
-      await context.dispatchStore.coverDeliveredRequests({
-        workspaceId: context.workspaceId,
-        runId,
-        messageIds: delivered,
-      });
-    }
-    return result;
-  }
-  if (!endWait) return waited;
+  const answered = waited
+    .finally(() => {
+      ended = true;
+      waitOnRooms(false);
+    })
+    .then(settle);
+  if (!endWait) return answered;
   // A refused or aborted wait clears at once; an answered one holds briefly.
-  return waited.then(
+  return answered.then(
     (result) => {
       endWait();
       return result;
