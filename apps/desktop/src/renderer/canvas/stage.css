@@ -165,23 +165,21 @@
   isolation: isolate;
 }
 
-/* A file's own status, such as a failed save, floats at its corner, so the
-   file keeps the whole widget and nothing moves when the status comes or goes. */
+/* A file's own status, such as a failed save, takes a row under the file, so
+   it never covers the text or a scrollbar. With nothing to say it takes no room. */
 .cv-status {
-  position: absolute;
-  z-index: 2;
-  right: 10px;
-  bottom: 10px;
+  position: relative;
   display: flex;
-  max-width: calc(100% - 20px);
+  order: 1;
+  flex: none;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 .cv-status:has(> [data-view-status] > :not(.sr-only), > :not([data-view-status], .sr-only)) {
-  padding: 4px 8px;
-  border-radius: 10px;
-  background: var(--cv-card);
-  box-shadow: 0 0 0 1px var(--cv-line), 0 4px 12px -6px var(--cv-depth);
+  /* Clear of the resize corner. */
+  padding: 5px 24px 5px 12px;
+  border-top: 1px solid var(--cv-line);
 }
 
 /* Set on the edges only: an inherited property on the plane would restyle

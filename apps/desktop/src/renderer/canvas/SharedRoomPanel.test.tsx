@@ -99,7 +99,7 @@ it("says an empty Room has no messages at View, and shows only the composer at C
   await screen.findByText("No messages in this Room yet");
   view.unmount();
   render(panel({ ...atComment, channelWireId: "empty-wire" }));
-  await waitFor(() => expect(document.querySelector("[data-empty-chat]")).toBeTruthy());
+  await waitFor(() => expect(document.querySelector(".cv-room-mark")).toBeTruthy());
   expect(composer()).toBeTruthy();
   expect(screen.queryByText("No messages in this Room yet")).toBeNull();
 });

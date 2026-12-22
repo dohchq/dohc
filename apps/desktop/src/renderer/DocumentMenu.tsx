@@ -99,14 +99,19 @@ function reportNoteCopyFailure(notices: CopyNotices, failure: unknown, note: Cop
 
 // A notice's Copy as Markdown, or its Try again: the named note's text as it
 // is now, with no menu to answer on. When the note is not showing, it copies
-// nothing and says so. Only the note's newest Copy speaks.
-export function copyNoteAsMarkdown(note: CopiedNote, notices: CopyNotices): void {
+// nothing and says so. Only the note's newest Copy speaks. A widget reads its
+// own note, since another canvas can show the same one.
+export function copyNoteAsMarkdown(
+  note: CopiedNote,
+  notices: CopyNotices,
+  read: DocumentMenuProps["getMarkdown"] = () =>
+    [...(openNotes.get(noteKey(note)) ?? [])][0]?.current.getMarkdown() ?? null,
+): void {
   const newest = nextCopy(note);
   void (async () => {
     let failure: unknown;
     try {
-      const [menu] = openNotes.get(noteKey(note)) ?? [];
-      const markdown = menu ? await menu.current.getMarkdown() : null;
+      const markdown = await read();
       if (!newest()) return;
       if (markdown === null) throw new NoteNotOpen();
       await writeClipboard(markdown);
@@ -372,9 +377,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
       });
     } catch (error) {
       // The save dialog's own cancel path never throws — a rejection here is
-      // a real (uncommon) failure. No toast infra for this: a console trace
-      // is enough to debug, and the menu is already closed.
+      // a real (uncommon) failure, and the menu is already closed.
       console.error(`Export as ${kind.toUpperCase()} failed`, error);
+      if (inWidget && actions.isCurrent(action)) reportExportFailure(error);
     }
   }
 
@@ -407,7 +412,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
       label: underExport ?? label,
       testId: `document-menu-item-${id}`,
       onSelect: () =>
-        id === "copy-markdown" ? copyNoteAsMarkdown(currentNote(), notices) : runItem(id),
+        id === "copy-markdown"
+          ? copyNoteAsMarkdown(currentNote(), notices, props.getMarkdown)
+          : runItem(id),
     });
     const [copy, ...exports] = ITEMS.map(row);
     return (

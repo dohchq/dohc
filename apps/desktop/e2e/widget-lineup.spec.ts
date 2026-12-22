@@ -133,6 +133,15 @@ test("widget lineup", async () => {
     await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
     await expect(app.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
     await expect(app.locator("webview")).toHaveCSS("opacity", "1");
+    await app
+      .locator("webview")
+      .evaluate((view) =>
+        (
+          view as HTMLElement & { executeJavaScript(code: string): Promise<unknown> }
+        ).executeJavaScript(
+          "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))",
+        ),
+      );
     await shoot(page, "10-app");
 
     await blankCanvas(page);

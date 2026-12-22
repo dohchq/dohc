@@ -119,6 +119,31 @@ it("a note widget reports a copy or export it can't make, since its menu has clo
   expect(exportDocumentFile).not.toHaveBeenCalled();
 });
 
+it("a note widget reports an export that fails after its menu closes", async () => {
+  const user = userEvent.setup();
+  exportDocumentFile.mockRejectedValueOnce(new Error("disk full"));
+  render(note({ markdown: "# Plan\n" }));
+  const menu = await openMenu(user);
+  await user.click(menu.getByRole("menuitem", { name: "Export", hidden: true }));
+  await user.click(menu.getByRole("menuitem", { name: "Markdown…", hidden: true }));
+  await waitFor(() =>
+    expect(report).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: "dohc could not export Plan." }),
+    ),
+  );
+});
+
+it("a note widget copies its own text when the same note is open elsewhere", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  render(note({ markdown: null }));
+  const own = render(note({ markdown: "# Mine\n" }));
+  await user.click(within(own.container).getByRole("button", { name: "Widget settings" }));
+  await user.click(screen.getByRole("menuitem", { name: "Copy as Markdown", hidden: true }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("# Mine\n"));
+  expect(report).not.toHaveBeenCalled();
+});
+
 it("a note widget keeps an Edit it needs in sight, and shows none it can't use", async () => {
   const user = userEvent.setup();
   const onClick = vi.fn();
