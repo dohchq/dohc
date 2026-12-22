@@ -460,7 +460,13 @@ fn open_engine_db_configured(
 
     // Step 3: classify from read-only queries. A rejected store returns here
     // before any persistent pragma runs, so the file is left byte-unchanged.
-    let disposition = classify_fingerprint(&conn)?;
+    // One snapshot, so a store another opener commits meanwhile is seen whole.
+    let disposition = {
+        let snapshot = conn
+            .unchecked_transaction()
+            .map_err(StorageError::corrupt)?;
+        classify_fingerprint(&snapshot)?
+    };
     crate::migration::refuse_declared_v1_evidence(&conn)?;
     // A store whose pages failed a check after an earlier open, or whose
     // check could not finish, is checked before anything is written to it.
@@ -513,7 +519,9 @@ fn open_engine_db_configured(
     let newly_applied = if disposition == Disposition::Fresh {
         if !crate::new_store::create(&mut conn, &ctx, passive, &no_faults)? {
             // Another opener made this store since step 3. Its role and pages
-            // are checked as any existing store's are.
+            // are checked as any existing store's are, before a checkpoint.
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                .map_err(StorageError::corrupt)?;
             drop(checkpoints);
             drop(conn);
             return open_engine_db_configured(
