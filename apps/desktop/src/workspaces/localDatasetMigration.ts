@@ -61,12 +61,6 @@ interface MigrationAuthority {
     approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null;
     signal?: AbortSignal;
   }): Promise<{ revision: DatasetRevision; cursor: DatasetCursor }>;
-  discardMigrationCandidate(input: {
-    workspaceId: string;
-    datasetId: string;
-    candidateId: string;
-    signal?: AbortSignal;
-  }): Promise<unknown>;
 }
 /** `changeSha256` names the change a person was asked to apply. */
 type MigrationApproval = {

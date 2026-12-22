@@ -3,10 +3,10 @@ import { createDatasetHandler } from "../ipc/datasetIpc";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
 
 /**
- * Prepares and approves a file-based Collection change the way the app does,
- * through the handler its window and CLI call. One caller, in Main.
+ * Prepares and approves a file-based Collection change through the handler the
+ * window and CLI call. One caller, in Main, with no lock or session to change.
  */
-export function collectionChange(
+export function collectionReview(
   host: LocalDatasetHost,
   options: {
     adapter: VersionedLiveAdapter;

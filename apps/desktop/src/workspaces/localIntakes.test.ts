@@ -6,7 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import { createDatasetHandler } from "../ipc/datasetIpc";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { collectionChange } from "../testing/collectionChange";
+import { collectionReview } from "../testing/collectionReview";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -486,7 +486,7 @@ it.each(["rename", "add", "type"])(
     });
     files.set("data/migration.sql", migrationSql);
     const apply = async () => {
-      const { prepare, approval, approve } = collectionChange(f.host, {
+      const { prepare, approval, approve } = collectionReview(f.host, {
         adapter: sourceCaptureAdapter(files),
         datasetPath: "data/dataset.json",
         migrationPath: "data/migration.sql",
@@ -693,7 +693,7 @@ it("replays receipts across default-changing migrations and accounts binding byt
       numberMarks: { group: ",", decimal: "." },
     });
     files.set("data/migration.sql", migrationSql);
-    const { prepare, approval, approve } = collectionChange(f.host, {
+    const { prepare, approval, approve } = collectionReview(f.host, {
       adapter: sourceCaptureAdapter(files),
       datasetPath: "data/dataset.json",
       migrationPath: "data/migration.sql",

@@ -24,7 +24,7 @@ import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/loc
 import { sendCollectionsUp } from "../workspaces/collectionMove";
 import { createRemoteDatasetData } from "../workspaces/remoteDataset";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { collectionChange } from "../testing/collectionChange";
+import { collectionReview } from "../testing/collectionReview";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
@@ -796,7 +796,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     });
     const migSources = new Map(Object.entries(nextGen.files));
     migSources.set("orders/migration.sql", migrationSql);
-    const { prepare, approval, approve } = collectionChange(localHost, {
+    const { prepare, approval, approve } = collectionReview(localHost, {
       adapter: sourceCaptureAdapter(migSources, { workspaceId }),
       datasetPath: "orders/dataset.json",
       migrationPath: "orders/migration.sql",

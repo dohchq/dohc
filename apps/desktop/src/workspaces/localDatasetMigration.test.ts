@@ -20,7 +20,7 @@ import {
 import { deferred } from "../testing/deferred";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { unguardedCollections } from "../testing/collectionsHolder";
-import { collectionChange } from "../testing/collectionChange";
+import { collectionReview } from "../testing/collectionReview";
 import { prepareLocalDatasetMigration } from "./localDatasetMigration";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 
@@ -147,7 +147,7 @@ const call = (revision: DatasetRevision, operationId: string, input = {}, key = 
   idempotencyKey: key,
 });
 const change = (host: LocalDatasetHost, f: ReturnType<typeof fixture>) =>
-  collectionChange(host, {
+  collectionReview(host, {
     adapter: f.adapter,
     datasetPath: "items/dataset.json",
     migrationPath: "items/migration.sql",
@@ -288,7 +288,6 @@ describe("owner Collection migration", () => {
           approvedArtifacts: host.approvedArtifacts,
           prepareMigrationCandidate: host.prepareMigrationCandidate,
           approveMigrationCandidate: host.approveMigrationCandidate,
-          discardMigrationCandidate: host.discardMigrationCandidate,
         },
         {
           datasetId: id(1),
@@ -332,7 +331,6 @@ describe("a joined Admin's Collection change", () => {
       approvedArtifacts: () => ({ revision, cursor, active: true }),
       prepareMigrationCandidate,
       approveMigrationCandidate: vi.fn(),
-      discardMigrationCandidate: vi.fn(),
     };
     const prepare = () =>
       prepareLocalDatasetMigration(authority, {
