@@ -41,6 +41,7 @@ async function open(detail: WorkspaceEngineMomentDetail) {
     agent: () => "Owner",
     person: () => undefined,
     automation: (automationId) => ({ name: automationId, collection: "Tasks" }),
+    automationPerson: () => null,
     presentations: neutralHistoryPresentations,
   });
   vi.stubGlobal("dohcDesktop", { readEngineMoment: vi.fn().mockResolvedValue({ moment }) });
@@ -156,6 +157,7 @@ it("offers Undo run and Undo restore batch in diff header, and hides both when r
       agent: () => "Rover",
       person: () => undefined,
       automation: (id) => ({ name: id }),
+      automationPerson: () => null,
       presentations: neutralHistoryPresentations,
     },
   );
@@ -219,6 +221,7 @@ it("offers Undo run and Undo restore batch in diff header, and hides both when r
       agent: () => "Rover",
       person: () => "You",
       automation: (id) => ({ name: id }),
+      automationPerson: () => null,
       presentations: neutralHistoryPresentations,
     },
   );

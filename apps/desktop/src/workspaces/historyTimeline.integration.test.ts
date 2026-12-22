@@ -191,6 +191,7 @@ async function fixture() {
       agent: () => undefined,
       person: () => undefined,
       automation: () => null,
+      automationPerson: () => null,
       named: (a) => a.userId,
       presentations: neutralHistoryPresentations,
     },

@@ -8,6 +8,7 @@ import { relayJson } from "./helpers/relayPeer";
 import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   createTempWorkspace,
+  openCanvasSettings,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -316,8 +317,15 @@ test("@two-client shared Buttons use host identity and show the named presser in
         }),
       }),
     );
-    // #5502 retired the record History dialog that named the presser. The History entry above
-    // still records the Finish automation for the recipient.
+    const settings = await openCanvasSettings(owner.page);
+    await settings.getByRole("button", { name: "History", exact: true }).click();
+    const ownerHistory = owner.page.getByTestId("canvas-home-history-modal");
+    await expect(
+      ownerHistory
+        .getByRole("button", { name: `Open diff for ${COLLECTION}/Shared first.md` })
+        .filter({ hasText: "Finish in Tasks for e2e-recipient@dohc.test" }),
+    ).toBeVisible({ timeout: 30_000 });
+    await ownerHistory.getByRole("button", { name: "Close", exact: true }).click();
     for (const theme of ["light", "dark"]) {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
