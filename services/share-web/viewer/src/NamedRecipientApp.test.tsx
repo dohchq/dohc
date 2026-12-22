@@ -303,3 +303,165 @@ it("says the session ended when the account check refuses a file", async () => {
     "Your session ended, or this browser signed in to another account. Choose Refresh files to sign in again.",
   );
 });
+
+const AMOUNT = "amount-field";
+/** An invitation with one List. `state.user` is who the browser is signed in as. */
+function listInvitation(state: {
+  user: string | null;
+  refusal: () => Response;
+  edits: { idempotencyKey: string; value: unknown }[];
+}) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input),
+      body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (path === "/api/account/session")
+      return jsonResponse({
+        user: state.user
+          ? { id: state.user, name: state.user === "alice" ? "Alice" : "Bob" }
+          : null,
+      });
+    if (path === "/api/account/sign-in") {
+      state.user = String(body.email).split("@")[0]!;
+      return jsonResponse({ ok: true });
+    }
+    if (state.user !== "alice") return state.refusal();
+    if (path === "/api/live/named-documents") return jsonResponse(files());
+    const results: Record<string, unknown> = {
+      collections: { collections: [{ datasetId: "trip", name: "Trip budget" }], nextCursor: null },
+      collection: {
+        revision: 1,
+        revisionSha256: "a".repeat(64),
+        tables: [
+          {
+            tableId: "records",
+            name: "Trip budget",
+            fields: [
+              {
+                fieldId: AMOUNT,
+                name: "Amount",
+                type: "number",
+                editable: true,
+                reversible: false,
+              },
+            ],
+          },
+        ],
+      },
+      collectionRecords: {
+        status: "ready",
+        rows: [{ id: "hotel", version: 4, values: { [AMOUNT]: 960 } }],
+        nextCursor: null,
+        files: {},
+      },
+      collectionEdit: { saved: { version: 5 } },
+    };
+    if (body.operation === "collectionEdit") state.edits.push(body.args);
+    return jsonResponse({ ok: true, result: results[body.operation] });
+  });
+}
+const named = (name: string) =>
+  [...container.querySelectorAll("button")].find(
+    (node) => node.getAttribute("aria-label") === name || node.textContent === name,
+  );
+const alertText = () => container.querySelector('.named-sign-in [role="alert"]')?.textContent;
+const cell = () => container.querySelector<HTMLInputElement>(".named-cell-editor input");
+async function editAmount(value: string) {
+  await click("Trip budget");
+  await settle(() => named("Edit Amount: 960") !== undefined);
+  await act(async () => named("Edit Amount: 960")!.click());
+  setControlValue(cell()!, value);
+}
+const save = () =>
+  act(async () =>
+    container.querySelector<HTMLFormElement>("form.named-cell-editor")!.requestSubmit(),
+  );
+async function signInAs(email: string) {
+  setControlValue(container.querySelector('input[name="email"]')!, email);
+  setControlValue(container.querySelector('input[name="password"]')!, "secret");
+  await click("Sign in");
+}
+
+it.each([
+  ["no cookie", () => jsonResponse({ ok: false, error: "signed out", code: "signed_out" }, 401)],
+  ["an expired session", () => jsonResponse({ ok: false }, 404)],
+])("keeps an unsaved List edit through signing in again after %s", async (_cause, refusal) => {
+  const state = { user: "alice" as string | null, refusal, edits: [] as never[] };
+  const fetch = listInvitation(state);
+  vi.stubGlobal("fetch", fetch);
+  await render();
+  await editAmount("1010");
+  state.user = null;
+  await save();
+  await settle(() => alertText() !== undefined);
+  expect(alertText()).toBe("Your session ended. Sign in again.");
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+  expect(container.textContent).not.toContain("Alice");
+  const refused = fetch.mock.calls
+    .map(([, init]) => (init?.body ? JSON.parse(String(init.body)) : null))
+    .find((body) => body?.operation === "collectionEdit").args;
+
+  await signInAs("alice@example.test");
+  expect(container.querySelector(".named-sign-in")).toBeNull();
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(false);
+  expect(cell()?.value).toBe("1010");
+  expect(container.textContent).toContain("dohc could not confirm the save.");
+  expect(state.edits).toHaveLength(0);
+  await act(async () => named("Try again")!.click());
+  await settle(() => named("Edit Amount: 1010") !== undefined);
+  expect(state.edits).toEqual([refused]);
+});
+
+it("warns before an unsaved List edit goes when another account signs in, and sends nothing", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false }, 404),
+    edits: [] as never[],
+  };
+  vi.stubGlobal("fetch", listInvitation(state));
+  await render();
+  await editAmount("1010");
+  state.user = null;
+  await save();
+  await settle(() => alertText() !== undefined);
+  await signInAs("bob@example.test");
+  expect(container.querySelector("dialog")?.textContent).toContain("Discard this draft?");
+  await click("Keep reviewing");
+  expect(cell()?.value).toBe("1010");
+  expect(state.edits).toHaveLength(0);
+});
+
+it("shows the sign-in form when a List cannot open because the session ended", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false, code: "signed_out" }, 401),
+    edits: [] as never[],
+  };
+  vi.stubGlobal("fetch", listInvitation(state));
+  await render();
+  await settle(() => named("Trip budget") !== undefined);
+  state.user = null;
+  await click("Trip budget");
+  await settle(() => alertText() !== undefined);
+  expect(alertText()).toBe("Your session ended. Sign in again.");
+  expect(container.querySelector("main.layout")).toBeNull();
+});
+
+it("keeps today's message when a List refuses an account that is still signed in", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false }, 404),
+    edits: [] as never[],
+  };
+  const answer = listInvitation(state);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(init?.body).includes('"collectionEdit"')
+      ? jsonResponse({ ok: false }, 404)
+      : answer(input, init),
+  );
+  await render();
+  await editAmount("1010");
+  await save();
+  await settle(() => container.textContent!.includes("dohc could not confirm the save."));
+  expect(container.querySelector(".named-sign-in")).toBeNull();
+  expect(cell()?.value).toBe("1010");
+});

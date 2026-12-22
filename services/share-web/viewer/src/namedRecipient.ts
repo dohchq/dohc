@@ -32,6 +32,7 @@ export interface NamedRecipientFiles {
   files: { objectId: string; path: string }[];
   limits: NamedLiveBrowserLimits;
 }
+export const SESSION_ENDED = "Your session ended. Sign in again.";
 export class ShareAccessRemovedError extends Error {
   constructor() {
     super("The owner removed your access.");
