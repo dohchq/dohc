@@ -47,6 +47,7 @@ mod large_file;
 pub mod limits;
 pub mod links;
 pub mod materialize;
+mod new_store;
 pub mod recovery;
 pub mod remote_changes;
 pub mod replica;

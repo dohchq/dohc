@@ -427,7 +427,7 @@ pub(crate) fn open_engine_db_serving_first(
     clippy::too_many_arguments,
     reason = "one open ritual serves every kind of open"
 )]
-fn open_engine_db_configured(
+pub(crate) fn open_engine_db_configured(
     path: &Path,
     now_ms: i64,
     root_token: Option<&str>,
@@ -439,6 +439,7 @@ fn open_engine_db_configured(
 ) -> Result<OpenedEngineDb, StorageError> {
     // Step 1: "is this file empty?" is our question, not the VFS's.
     reject_undersized_database(path)?;
+    let (work_again, cancelled_again) = (work.clone(), cancelled.clone());
 
     let mut conn = crate::open_store(
         path,
@@ -461,7 +462,13 @@ fn open_engine_db_configured(
 
     // Step 3: classify from read-only queries. A rejected store returns here
     // before any persistent pragma runs, so the file is left byte-unchanged.
-    let disposition = classify_fingerprint(&conn)?;
+    // One snapshot, so a store another opener commits meanwhile is seen whole.
+    let disposition = {
+        let snapshot = conn
+            .unchecked_transaction()
+            .map_err(StorageError::corrupt)?;
+        classify_fingerprint(&snapshot)?
+    };
     crate::migration::refuse_declared_v1_evidence(&conn)?;
     // A store whose pages failed a check after an earlier open, or whose
     // check could not finish, is checked before anything is written to it.
@@ -511,27 +518,41 @@ fn open_engine_db_configured(
     }
     ctx.pages_checked_after_open = pages_unchecked;
     let no_faults = NoFaults;
-    // Migrations must not originate operations or queue work for passive stores.
-    // Fresh passive stores migrate as owner before the role switch below. They
-    // contain no versions; migrations must not seed versions or local work there.
-    let newly_applied = match run_migrations(
-        &mut conn,
-        BASELINE_MIGRATIONS,
-        &ctx,
-        &no_faults as &dyn FaultInjector,
-    )? {
-        MigrationOutcome::Applied { newly_applied } => newly_applied,
-        MigrationOutcome::Crashed => return Err(StorageError::MigrationFailed { source: None }),
+    let newly_applied = if disposition == Disposition::Fresh {
+        if !crate::new_store::create(&mut conn, &ctx, passive, &no_faults)? {
+            // Another opener made this store since step 3. Its role and pages
+            // are checked as any existing store's are, before a checkpoint.
+            conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                .map_err(StorageError::corrupt)?;
+            drop(checkpoints);
+            drop(conn);
+            return open_engine_db_configured(
+                path,
+                now_ms,
+                root_token,
+                work_again,
+                background_checkpoints,
+                passive,
+                cancelled_again,
+                pages_later,
+            );
+        }
+        0
+    } else {
+        match run_migrations(
+            &mut conn,
+            BASELINE_MIGRATIONS,
+            &ctx,
+            &no_faults as &dyn FaultInjector,
+        )? {
+            MigrationOutcome::Applied { newly_applied } => newly_applied,
+            MigrationOutcome::Crashed => {
+                return Err(StorageError::MigrationFailed { source: None });
+            }
+        }
     };
 
     if passive {
-        if disposition == Disposition::Fresh {
-            conn.execute(
-                "UPDATE engine_ownership SET store_role='passive' WHERE rowid_guard=1",
-                [],
-            )
-            .map_err(StorageError::persist)?;
-        }
         crate::store::install_passive_guards(&conn)?;
     }
 
@@ -786,7 +807,7 @@ fn probe_integrity_ok(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
+pub(crate) fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
     let count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
