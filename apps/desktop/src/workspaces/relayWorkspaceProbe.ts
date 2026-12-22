@@ -12,6 +12,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { relayRequest } from "./relayRequest";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
+import { NOT_ON_SERVER } from "./syncFailureWords";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
 
@@ -51,7 +52,7 @@ export async function assertServerKeepsWorkspace(
     if (options.signal?.aborted) throw error;
     if (error instanceof RelayWorkspaceUnavailableError)
       throw new RelayClaimRefusedError(
-        "Sync stopped. This server doesn't have this workspace for your account. Your work is still on this computer.",
+        `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
       );
     // A fetch that never reached the server rejects with a TypeError.
     if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();

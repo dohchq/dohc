@@ -1,5 +1,8 @@
 import type { CloudSyncFailure } from "./relaySyncEngine";
 
+/** The server answered, and doesn't have this workspace for the signed-in account. */
+export const NOT_ON_SERVER = "This server doesn't have this workspace for your account.";
+
 // The engine stops receiving once changes waiting on a record's open conflict
 // reach their limit. Its refusal is three sentences, then the counts in
 // parentheses for a report.
@@ -28,6 +31,8 @@ export function syncFailureWords(failure: Pick<CloudSyncFailure, "cause" | "deta
         ? "The server is busy. dohc will keep trying to sync this workspace."
         : failure.cause === "server-unreachable"
           ? "dohc could not reach the server. Check your connection."
-          : "dohc could not sync this workspace. Try again.",
+          : failure.cause === "workspace-unavailable"
+            ? `${NOT_ON_SERVER} dohc will keep trying to sync.`
+            : "dohc could not sync this workspace. Try again.",
   };
 }

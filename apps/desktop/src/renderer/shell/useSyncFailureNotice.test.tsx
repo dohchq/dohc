@@ -99,5 +99,16 @@ describe("useSyncFailureNotice", () => {
     expect(
       syncFailureNotice({ cause: "unknown", detail: "Error: disk full", sinceMs: 1, attempts: 1 }),
     ).toEqual({ message: "dohc could not sync this workspace. Try again." });
+    expect(
+      syncFailureNotice({
+        cause: "workspace-unavailable",
+        detail: "RelayWorkspaceUnavailableError: Relay workspace is unavailable.",
+        sinceMs: 1,
+        attempts: 1,
+      }),
+    ).toEqual({
+      message:
+        "This server doesn't have this workspace for your account. dohc will keep trying to sync.",
+    });
   });
 });
