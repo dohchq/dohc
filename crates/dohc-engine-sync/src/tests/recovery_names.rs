@@ -359,7 +359,7 @@ fn one_copy_survives_every_interruption(kind: Kind) {
             // The recovery runs again after the restart.
             device.recover(&NoFaults);
             assert_eq!(device.files(), [kept(&first)], "{context}");
-            assert_eq!(device.repair(), [first.clone()], "{context}");
+            assert_eq!(device.repair(), [first.as_str()], "{context}");
 
             device.occupy(&first);
             let fault = ScriptedFaults::crash_at(point);
@@ -372,7 +372,7 @@ fn one_copy_survives_every_interruption(kind: Kind) {
                 Build::Current => numbered(&short, 2),
             };
             for _ in 0..2 {
-                assert_eq!(device.repair(), [moved.clone()], "{context}");
+                assert_eq!(device.repair(), [moved.as_str()], "{context}");
                 device.recover(&NoFaults);
             }
             let mut expected = [persons(&first), kept(&moved)];
@@ -419,7 +419,7 @@ fn a_persons_file_with_a_recovered_name_is_never_taken_for_the_copy() {
         expected.sort();
         for _ in 0..2 {
             device.recover(&NoFaults);
-            assert_eq!(device.repair(), [copy.clone()], "{kind:?}");
+            assert_eq!(device.repair(), [copy.as_str()], "{kind:?}");
             assert_eq!(device.files(), expected, "{kind:?}");
         }
     }
