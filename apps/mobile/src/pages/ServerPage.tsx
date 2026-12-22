@@ -125,8 +125,8 @@ const pageScript = (
     touchSize: TOUCH,
   })}; true;`;
 
-// A link names the workspace it was made in. The page never shows from another, which may hold the same path. With no
-// workspace open, the page says why instead.
+// A link names the workspace it was made in. The page never shows from another, which may hold the same path. With none
+// open, it says why, unless the link also names a store instance, as a canvas card does.
 export function ServerPage() {
   const { data } = useAccountStores();
   const signIn = useSignIn();
