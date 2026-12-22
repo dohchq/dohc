@@ -23,6 +23,7 @@ import {
   DRIVE_SERVER_ORIGIN,
 } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
+import { NOT_ON_SERVER } from "../../workspaces/syncFailureWords";
 import { bridge } from "../bridge";
 import { DriveConnectionHelp } from "../CloudLogin";
 import { stopKeepingEngineDocs } from "../collab/engineDocLease";
@@ -43,6 +44,7 @@ import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
 import { SettingRow, SwitchControl } from "./SettingRow";
+import { WorkspaceCopyRow } from "./WorkspaceCopyRow";
 
 const SYNC_CODE_SECRET: CopySecret = {
   what: "the workspace code",
@@ -77,6 +79,8 @@ export type CloudSettings = {
   // The server stopped accepting this computer's sign-in, which only the
   // workspace's sync status knows: the saved session still matches.
   signInExpired?: boolean;
+  // Its last sync found that the server doesn't have this workspace.
+  notOnServer?: boolean;
   // Sync status's protected-file need and confirmation from the relay check.
   protectedFiles?: SyncStatusResult["protectedFiles"];
   protectedFilesConfirmed?: boolean;
@@ -132,6 +136,8 @@ export function CloudSyncSettings(props: {
     purpose: PassphrasePurpose;
     loginAttempt?: number;
   } | null>(null);
+  // Turning sync on was refused because the server doesn't have this workspace.
+  const [refusedNotOnServer, setRefusedNotOnServer] = useState(false);
   const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
@@ -155,6 +161,7 @@ export function CloudSyncSettings(props: {
     setPrompt(null);
     setPassphrase("");
     setDrive({ kind: "idle" });
+    setRefusedNotOnServer(false);
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useLayoutEffect(() => {
@@ -167,6 +174,7 @@ export function CloudSyncSettings(props: {
     setSyncError(null);
     setPrompt(null);
     setPassphrase("");
+    setRefusedNotOnServer(false);
   }, [status?.settled, status?.connected, status?.sessionKey]);
 
   const sync: WorkspaceSync = changed ?? {
@@ -229,6 +237,7 @@ export function CloudSyncSettings(props: {
     const purpose = passphrasePurpose;
     setSyncBusy("enable");
     setSyncError(null);
+    setRefusedNotOnServer(false);
     const keepAgain = stopKeepingEngineDocs(props.workspaceId);
     try {
       await bridge().cloudEnableSync({
@@ -271,6 +280,11 @@ export function CloudSyncSettings(props: {
               ? "That passphrase could not unlock synced secrets."
               : PASSPHRASE_TOO_SHORT,
         );
+        return;
+      }
+      // The row below says so, and offers the way on.
+      if (here() && message.includes(NOT_ON_SERVER)) {
+        setRefusedNotOnServer(true);
         return;
       }
       // Nothing on this page can fix an engine, relay, or claim failure, so
@@ -651,6 +665,14 @@ export function CloudSyncSettings(props: {
               />
             )}
           </SettingRow>
+          <WorkspaceCopyRow
+            workspaceId={props.workspaceId}
+            home={home}
+            offered={
+              status.connected &&
+              (refusedNotOnServer || (sync.workspaceSynced && props.cloud.notOnServer === true))
+            }
+          />
           {syncCode ? (
             <SettingRow title="Workspace code" testId="cloud-sync-code-block">
               <CopyButton

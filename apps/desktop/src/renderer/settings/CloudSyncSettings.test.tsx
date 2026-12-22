@@ -110,6 +110,27 @@ describe("CloudSyncSettings", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
+  it("offers a copy when turning sync on finds the server doesn't have the workspace", async () => {
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(
+      new Error("This server doesn't have this workspace for your account. Nothing was uploaded."),
+    );
+    const settings = cloud(SIGNED_IN);
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(screen.queryByTestId("settings-row-copy-workspace")).toBeNull();
+    fireEvent.click(syncSwitch());
+    expect(await screen.findByTestId("settings-row-copy-workspace")).toBeTruthy();
+    expect(settings.onError).not.toHaveBeenCalled();
+  });
+
+  it("offers a copy when a synced workspace's server no longer has it", () => {
+    const { rerender } = render(
+      <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { notOnServer: true })} />,
+    );
+    expect(screen.getByTestId("settings-row-copy-workspace")).toBeTruthy();
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED)} />);
+    expect(screen.queryByTestId("settings-row-copy-workspace")).toBeNull();
+  });
+
   it("ignores a stop that answers after another workspace opened", async () => {
     const stop = deferred<CloudStopSyncResult>();
     bridgeMock.cloudStopSync.mockReturnValueOnce(stop.promise);

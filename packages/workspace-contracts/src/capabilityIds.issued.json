@@ -402,6 +402,8 @@
   "work.link.resolve",
   "work.reference.describe",
   "work.reference.make",
+  "workspace.copy.create",
+  "workspace.copy.preview",
   "workspace.example.add",
   "workspace.example.approve",
   "workspace.example.create",

@@ -779,6 +779,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
     (
       notice: { title?: string; message: string; detail: string; toast: boolean },
       retry: () => void,
+      action?: ShellError["action"],
     ) =>
       push(
         {
@@ -786,6 +787,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           message: notice.message,
           details: [["Detail", notice.detail]],
           retry,
+          ...(action ? { action } : {}),
           kind: "cloud-sync",
         },
         notice.toast ? false : "quiet",

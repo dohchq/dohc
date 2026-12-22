@@ -66,6 +66,7 @@ import {
   type ReportShellFailure,
 } from "./useShellError";
 import { useStatusNotices } from "./useStatusNotices";
+import { NOT_ON_SERVER } from "../../workspaces/syncFailureWords";
 import { useSyncFailureNotice } from "./useSyncFailureNotice";
 import { useTypingRecoveryNotices } from "./useTypingRecoveryNotices";
 import { useWindowNotices } from "./useWindowNotices";
@@ -661,11 +662,23 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     }
   }, [observationFailure, reportShellFailure, clearIdentity]);
 
+  // Sync settings offer the way on when the server doesn't have this workspace.
+  const reportSyncProblem = useCallback(
+    (notice: Parameters<typeof reportSyncFailure>[0], retry: () => void) =>
+      reportSyncFailure(
+        notice,
+        retry,
+        notice.message.startsWith(NOT_ON_SERVER)
+          ? { label: "Open sync settings", run: openSyncSettings }
+          : undefined,
+      ),
+    [reportSyncFailure, openSyncSettings],
+  );
   const { retry: retrySyncFailure, noteDismissed } = useSyncFailureNotice({
     workspaceId,
     failure: syncStatus === null ? undefined : (syncStatus.syncFailure ?? null),
     retryCloudSync,
-    report: reportSyncFailure,
+    report: reportSyncProblem,
     clear: clearSyncFailure,
   });
   // One identity while its steps keep theirs, so the handle stays put.

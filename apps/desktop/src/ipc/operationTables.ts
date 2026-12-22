@@ -79,6 +79,7 @@ import {
 import { shareCopyOperations } from "./shareCopyOperations";
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
+import { workspaceCopyOperations } from "./workspaceCopyOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
 import { incomingWebhooksOperations } from "./incomingWebhooksOperations";
@@ -109,6 +110,7 @@ export const OPERATION_TABLES = [
   agentRunHistoryOperations,
   heldChangeOperations,
   workspaceSyncOperations,
+  workspaceCopyOperations,
   workspaceFolderNameOperations,
   systemMotionOperations,
   systemPrivacySettingsOperations,

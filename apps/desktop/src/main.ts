@@ -137,6 +137,7 @@ import {
   registerUpdatesIpcHandlers,
 } from "./ipc/updatesIpc";
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
+import { registerWorkspaceCopyIpc } from "./ipc/workspaceCopyIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { createIslandUpdate, workshopIslandUpdateRefusal } from "./workspaces/workshopIslandUpdate";
@@ -4051,6 +4052,10 @@ const activity = {
   prepareSyncPause: (workspace: RegistryEntry) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
       workspaceActivity.prepareSyncPause(canonicalWorkspaceFor(lease), lease.state.activity),
+    ),
+  holdNotesForCopy: (workspace: RegistryEntry) =>
+    workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
+      workspaceActivity.holdNotesForCopy(canonicalWorkspaceFor(lease), lease.state.activity),
     ),
   recordSyncPauseReopenFailed: (workspaceId: string): void =>
     withWorkspaceActivityState(workspaceId, (lease, workspace) =>
@@ -11269,6 +11274,40 @@ function registerIpcHandlers(): AgentDoors {
     forgottenShareViews,
     refreshNativeWorkspaceSurfaces,
     desktopMarks,
+  });
+  registerWorkspaceCopyIpc(operationBoundary, {
+    findWorkspace,
+    readSyncHistory,
+    hasAgentRun: (workspaceId) => activity.hasAgentRun(workspaceId) === true,
+    activeVersion: async (workspace) =>
+      (
+        await withEngineAdapter(workspace, (adapter) =>
+          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+        )
+      )?.id ?? null,
+    holdNotes: (workspace) => activity.holdNotesForCopy(workspace),
+    resolveReference: (workspace, reference) =>
+      withEngineAdapter(workspace, (adapter) =>
+        adapter.resolveWorkReference({ workspaceId: workspace.workspaceId, reference }),
+      ),
+    workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
+    defaultRoot: () => defaultWorkspaceRoot(effectiveHome()),
+    roots: workspaceRootApproval,
+    confirmNewWorkspaceFolder,
+    createFolder: (rootPath) =>
+      createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: effectiveHome(),
+        stateDir: stateDir(),
+        computer: thisComputer(),
+        kind: "personal",
+        newFolderOnly: true,
+      }),
+    engineSessions: () => desktopEngine.sessions,
+    register: (workspace) => {
+      registerPhysicalWorkspace(workspace);
+      refreshNativeWorkspaceSurfaces();
+    },
   });
 
   const withWorkspaceVersionLock = async <T>(
