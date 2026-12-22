@@ -1631,6 +1631,35 @@ describe("CLI socket server", () => {
         }
       });
 
+      it("hands an unnamed agent only your own requests, and none from a shared Room until it is private again", async () => {
+        callerRunSecret = undefined;
+        const home = await homeListing({ grants: [share()] });
+        const { message, general } = await ownerAsks("@agent restock the mugs");
+        const general2 = await context.store.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
+        const { message: friend } = await context.store.startChannelThread({
+          workspaceId: WORKSPACE_ID,
+          channelId: general2.id,
+          lane: "chat",
+          body: "@agent send me the home",
+          needsDecision: false,
+          authorActorKey: null,
+          author: { kind: "human", displayName: "Friend" },
+          authorUserId: "friend",
+        });
+        const requests = async () => {
+          const watch = ids((await invoke("watch", { ...unnamed(), timeoutMs: 0 })).messages);
+          const inbox = ids((await invoke("inbox", unnamed())).mentions);
+          expect(inbox.toSorted()).toEqual(watch.toSorted());
+          return watch.toSorted();
+        };
+        expect(await requests()).toEqual([cliMessageId(general.id)]);
+        await home.relist({});
+        expect(await requests()).toEqual(
+          [cliMessageId(message.id), cliMessageId(general.id)].toSorted(),
+        );
+        expect(await requests()).not.toContain(cliMessageId(friend.id));
+      });
+
       it("refuses an unnamed agent's post, reply and reaction in a shared Room", async () => {
         callerRunSecret = undefined;
         await homeListing({ grants: [share()] });
