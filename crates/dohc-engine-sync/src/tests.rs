@@ -1233,6 +1233,7 @@ pub(crate) mod owner_publication;
 mod record_file_edit;
 mod recover;
 mod recovery_converges;
+mod recovery_names;
 mod relay_pull;
 mod relay_pull_bench;
 mod remote_changes;

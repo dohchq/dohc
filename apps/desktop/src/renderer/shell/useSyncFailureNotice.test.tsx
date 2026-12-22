@@ -81,6 +81,17 @@ describe("useSyncFailureNotice", () => {
     await waitFor(() => expect(view.rows()).toEqual([]));
   });
 
+  it("checks the server on coming back online, whether or not a sync failed", () => {
+    const view = renderNotice({ failure: null });
+    act(() => void window.dispatchEvent(new Event("online")));
+    expect(view.retryCloudSync.mock.calls).toEqual([["ws-a", "reconnect"]]);
+
+    view.rerender({ workspaceId: "ws-a", failure: unreachable(100, 1) });
+    act(() => void window.dispatchEvent(new Event("online")));
+    expect(view.retryCloudSync).toHaveBeenCalledTimes(2);
+    expect(view.retryCloudSync).toHaveBeenLastCalledWith("ws-a", "reconnect");
+  });
+
   it("never claims the changes are saved", () => {
     expect(syncFailureNotice(unreachable(1, 1))).toEqual({
       message: "dohc could not reach the server. Check your connection.",

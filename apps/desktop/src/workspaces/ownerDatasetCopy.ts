@@ -24,7 +24,7 @@ import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
-import { DatasetCopyOfflineError } from "./remoteDatasetReplica";
+import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import { createOfflineCollectionWriteStore } from "./offlineCollectionWrites";
 import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
@@ -142,8 +142,7 @@ async function prefetch(
         if (record.cursor.revision !== ++revision || revision > through.revision)
           throw Error("The Collection history is out of order.");
       for (let i = 0; i < records.length; i += PREFETCH_CONCURRENCY) {
-        // Drain every open file before removing the spool. A transport error must
-        // not cancel a sibling response that could confirm access was revoked.
+        // Drain every open file before removing the spool.
         const fetched = await Promise.all(
           records.slice(i, i + PREFETCH_CONCURRENCY).map((record) =>
             fetchRecord(record).catch((error: unknown) => {
@@ -323,6 +322,7 @@ export async function createOwnerDatasetCopy(
   });
   const revoke = async () => {
     denied = true;
+    lifetime.abort();
     writes.clear(options.scope);
     reads.clear(options.scope);
     clearTimeout(retry);
@@ -384,7 +384,12 @@ export async function createOwnerDatasetCopy(
     });
   // What a read shows now, without asking the server. A copy that can't be
   // brought up to date takes no change either, as the page would not show it.
-  const notUpdated = () => updateFailed && !signedOut && reachable !== false && !slow;
+  // A server that refused still counts as refusing while the next try waits for its answer.
+  const notUpdated = () =>
+    updateFailed &&
+    !signedOut &&
+    reachable !== false &&
+    (!slow || failure instanceof DatasetCopyRefusedError);
   const offlineNow = () => signedOut || reachable === false || slow || updateFailed;
   const kept = () => {
     const copy = (savedAtMs: number) => ({
@@ -448,6 +453,7 @@ export async function createOwnerDatasetCopy(
       cursor: replica.state()?.cursor,
       offline: offlineNow(),
       updateFailed: notUpdated(),
+      refused: failure instanceof DatasetCopyRefusedError,
       archived: archived !== null,
     };
     const both = AbortSignal.any([signal, lifetime.signal]);
@@ -497,13 +503,7 @@ export async function createOwnerDatasetCopy(
       )
         minRevision = 0;
     } catch (error) {
-      if (denied) {
-        failure = error;
-        await revoke();
-        tellChanged();
-        return;
-      }
-      if (closing || both.aborted) return;
+      if (denied || closing || both.aborted) return;
       failure = error;
       if (passed(head, before.cursor)) {
         // This computer's own change took the copy past the head this update
@@ -512,7 +512,13 @@ export async function createOwnerDatasetCopy(
         updateFailed = false;
         failure = null;
       } else if (error instanceof DatasetCopyOfflineError) reachable = false;
-      else {
+      else if (error instanceof DatasetCopyRefusedError) {
+        // A server that lost its storage refuses like one that ended access, so the copy stays, as it
+        // may be the only one left. Only a confirmed deletion erases it. The page takes no new changes,
+        // as this server may never take them, so the copy shows as behind, not offline.
+        reachable = true;
+        updateFailed = true;
+      } else {
         // The server answered with an error, as a front whose server is down
         // does, or this computer could not write what it sent, as on a full
         // disk. An archived Collection, whose capture the host refuses,
@@ -536,9 +542,10 @@ export async function createOwnerDatasetCopy(
         tellChanged();
       }
     }
-    // A slow update showed the server out of reach in place of what it showed before.
+    // A slow update showed the server out of reach in place of what it showed before, unless the
+    // server had refused.
     const shownOffline = before.offline || slow,
-      shownUpdateFailed = before.updateFailed && !slow;
+      shownUpdateFailed = before.updateFailed && (!slow || before.refused);
     slow = false;
     if (reachable === false || updateFailed) scheduleRetry();
     const cursor = replica.state()?.cursor;
@@ -644,10 +651,6 @@ export async function createOwnerDatasetCopy(
     return dataset;
   };
   return {
-    // Called inside source requests. Revoke after catchUp settles, avoiding its serialized work queue.
-    accessLost() {
-      denied = true;
-    },
     revoke,
     bindBackground(remote: OwnerDatasetData, source: DatasetReplicaSource, signal: AbortSignal) {
       background = { remote, source, signal };
@@ -949,12 +952,6 @@ export async function createOwnerDatasetCopy(
             authorize(signal);
             // Not answering is not a refusal, and asking again would wait as long.
             if (error instanceof TypeError) throw unreachable();
-            // The replica source independently detects revoked access.
-            await source.capture(signal).catch(async (captureError: unknown) => {
-              if (!denied) return;
-              await revoke();
-              throw captureError;
-            });
             throw error;
           }
         },

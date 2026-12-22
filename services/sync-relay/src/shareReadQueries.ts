@@ -5,7 +5,7 @@ import {
 } from "./receivedIdentity";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { asRecord } from "@dohc/workspace-core";
 import { readAuthorized } from "./shareAuthorization";
 import { COLLECTION_CREATE_ORIGIN_PREFIX, COLLECTION_FILE_ORIGIN_PREFIX } from "./relayLogInputs";
@@ -17,6 +17,7 @@ import {
   fileSideOf,
   isGroupSelector,
   leavesOutCanvasLists,
+  outsideSharePaths,
   parseShareOpPayloadWithReferencedPaths,
   pathLevel,
   pathVisibleThroughShare,
@@ -41,6 +42,8 @@ import { sharedMomentAuthors } from "./sharedMomentAuthors";
 export const MAX_RAW_ROWS_PER_SHARE_PAGE = 10_000;
 // Freshness reads inspect at most 20 pages, or 10,000 rows at the default page size.
 export const LINK_FRESHNESS_PAGE_BUDGET = 20;
+// Each entry is about 200 bytes: a hash, a log position and an answer.
+export const MAX_REMEMBERED_FRESHNESS = 4_096;
 const ACCOUNTLESS_FILE_REPLAY_OP_KINDS = new Set([
   "workspace.init",
   "moment.append",
@@ -48,9 +51,14 @@ const ACCOUNTLESS_FILE_REPLAY_OP_KINDS = new Set([
 ]);
 const FILE_FRESHNESS_OP_KINDS = new Set(["moment.append", "version.create"]);
 
+type LinkFreshness =
+  | { lastSettledAtMs: number; lastSettledKnown: true }
+  | { lastSettledAtMs: null; lastSettledKnown: boolean };
+
 export function createShareReadQueries(
   storage: Pick<
     SyncRelayStorage,
+    | "canvasListFolders"
     | "findChannelCreateKind"
     | "findThreadCreateChannelWireId"
     | "findThreadCreateFileBinding"
@@ -142,7 +150,11 @@ export function createShareReadQueries(
     const files = fileSideOf(selector);
     const parsed = files && parseShareOpPayloadWithReferencedPaths(row.payloadJson);
     const record = parsed && asRecord(parsed.payload);
-    if (!files || !record || !hasValidShareMomentShape(record)) return null;
+    if (!files || !record || record.operation !== "rename") return null;
+    const ends = [record.payloadBeforePath, record.payloadAfterPath];
+    if (ends.every((path) => typeof path !== "string" || outsideSharePaths(files, path)))
+      return null;
+    if (!hasValidShareMomentShape(record)) return null;
     // The accountless replica never held what lies outside it, so it gets
     // only the half it sees. A path the share leaves out lies outside it.
     const moved = boundaryMove(
@@ -463,51 +475,78 @@ export function createShareReadQueries(
     return { ops: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore };
   };
 
+  // What each selector's log held up to `checkedTo`, least recently read first.
+  // Only committed rows may enter: a write that rolls back gives its relay
+  // sequences to other rows. Its callers are GET routes, outside any write.
+  const freshnessChecked = new Map<string, { checkedTo: number; freshness: LinkFreshness }>();
+
   const newestFilteredOpFreshness = (
     workspaceId: string,
-    selector: AnyShareSelector,
+    selector: ShareSelector,
     epochLogFloor: number,
-  ):
-    | { lastSettledAtMs: number; lastSettledKnown: true }
-    | { lastSettledAtMs: null; lastSettledKnown: true }
-    | { lastSettledAtMs: null; lastSettledKnown: false } => {
-    let beforeRelaySeq: number | null = null;
-    const chatResolver = chatResolverFor(workspaceId);
-    const fileSelector = fileSideOf(selector);
-    const accountlessProjection = fileSelector
-      ? createAccountlessPathProjection(fileSelector)
-      : null;
-    for (let pagesRead = 0; pagesRead < LINK_FRESHNESS_PAGE_BUDGET; pagesRead += 1) {
-      const rows = storage.fetchLogPageDescending({
-        workspaceId,
-        beforeRelaySeq,
-        limit: linkFreshnessPageSize,
-      });
-      for (const row of rows) {
-        if (row.settlementAdmission?.status === "refused" || row.relayAdmission !== undefined)
-          continue;
-        if (row.relaySeq <= epochLogFloor) {
-          return { lastSettledAtMs: null, lastSettledKnown: true };
+  ): LinkFreshness => {
+    const key = freshnessKey(workspaceId, selector, epochLogFloor);
+    const checked = key === null ? undefined : freshnessChecked.get(key);
+    const afterRelaySeq = checked?.checkedTo ?? epochLogFloor;
+    let checkedTo = afterRelaySeq;
+    const scan = (): LinkFreshness => {
+      let beforeRelaySeq: number | null = null;
+      const chatResolver = chatResolverFor(workspaceId);
+      const accountlessProjection = createAccountlessPathProjection(selector);
+      for (let pagesRead = 0; pagesRead < LINK_FRESHNESS_PAGE_BUDGET; pagesRead += 1) {
+        const rows = storage.fetchLogPageDescending({
+          workspaceId,
+          afterRelaySeq,
+          beforeRelaySeq,
+          limit: linkFreshnessPageSize,
+        });
+        if (pagesRead === 0 && rows.length > 0) checkedTo = rows[0]!.relaySeq;
+        for (const row of rows) {
+          if (row.settlementAdmission?.status === "refused" || row.relayAdmission !== undefined)
+            continue;
+          if (!FILE_FRESHNESS_OP_KINDS.has(row.opKind)) continue;
+          if (
+            filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver).allowed ||
+            matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver) !== null
+          ) {
+            return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
+          }
         }
-        if (!("kind" in selector) && !FILE_FRESHNESS_OP_KINDS.has(row.opKind)) {
-          continue;
+        // Every newer row is checked, so the earlier answer stands.
+        if (rows.length < linkFreshnessPageSize) {
+          return checked?.freshness ?? { lastSettledAtMs: null, lastSettledKnown: true };
         }
-        if (filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver).allowed) {
-          return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
-        }
-        if (
-          accountlessProjection !== null &&
-          matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver) !== null
-        ) {
-          return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
-        }
+        beforeRelaySeq = rows[rows.length - 1]!.relaySeq;
       }
-      if (rows.length < linkFreshnessPageSize) {
-        return { lastSettledAtMs: null, lastSettledKnown: true };
+      return { lastSettledAtMs: null, lastSettledKnown: false };
+    };
+    const freshness = scan();
+    if (key !== null) {
+      freshnessChecked.delete(key);
+      freshnessChecked.set(key, { checkedTo, freshness });
+      if (freshnessChecked.size > MAX_REMEMBERED_FRESHNESS) {
+        freshnessChecked.delete(freshnessChecked.keys().next().value!);
       }
-      beforeRelaySeq = rows[rows.length - 1]!.relaySeq;
     }
-    return { lastSettledAtMs: null, lastSettledKnown: false };
+    return freshness;
+  };
+
+  // Everything that decides whether a selector admits a file op already in the
+  // log, or null when that can change for reasons it can't name: a member's
+  // reach follows the workspace's rules and where each file is now.
+  const freshnessKey = (
+    workspaceId: string,
+    selector: ShareSelector,
+    epochLogFloor: number,
+  ): string | null => {
+    const leavesOutLists = leavesOutCanvasLists(selector);
+    if (("reach" in selector && selector.reach) || (selector.levelAt && !leavesOutLists)) {
+      return null;
+    }
+    const lists = leavesOutLists ? storage.canvasListFolders(workspaceId).sort() : null;
+    return createHash("sha256")
+      .update(JSON.stringify([workspaceId, epochLogFloor, selector, lists]))
+      .digest("base64");
   };
 
   // A named recipient's blob: the after-content of an op the log would serve.
@@ -703,7 +742,7 @@ export function createShareReadQueries(
     filteredLogPage,
     newestFilteredOpFreshness: (
       workspaceId: string,
-      authorize: () => AnyShareSelector,
+      authorize: () => ShareSelector,
       epochLogFloor: number,
     ) =>
       readAuthorized(storage, authorize, (selector) =>

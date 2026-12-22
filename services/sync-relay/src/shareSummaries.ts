@@ -248,6 +248,8 @@ export function createShareSummaries(
       granterEmail,
       sharerName,
       genericChatWritable,
+      // Opened from a share link in dohc, until the owner names its holder.
+      fromLink: row.grant.parentGrantId !== null,
     };
   };
 

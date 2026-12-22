@@ -43,6 +43,11 @@ export function holdTypeAhead(): TypeAheadHold {
   return hold;
 }
 
+/** Ends the current hold as a press anywhere does, and drops its text. */
+export function endTypeAhead(): void {
+  held?.end();
+}
+
 /** Ends this hold and returns what was typed during it, if it is still held. */
 export function takeTypeAhead(hold: TypeAheadHold | undefined): string {
   if (!hold || held !== hold) return "";

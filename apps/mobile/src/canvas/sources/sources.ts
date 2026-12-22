@@ -1,6 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
+import { routeParam } from "../../collections/documentCollectionRoute";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,
@@ -55,9 +56,6 @@ type Host = {
   documentCollections(): readonly NamedFolder[] | null;
 };
 
-// Expo decodes query values again in useLocalSearchParams.
-const param = (value: string) => value.replaceAll("%", "%25");
-
 function startPage({ browser }: Web, origin: string) {
   const url = new URL(browser.url);
   const address = browser.profile === "incognito" ? null : phonePageUrl(url, origin);
@@ -94,7 +92,7 @@ function sourceOf(to: WorkDestination, host: Host): Source {
 export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const { data, signIn, apps } = host;
   const { workspaceId, instance } = canvas;
-  const scope = { workspace: param(workspaceId), instance: String(instance) };
+  const scope = { workspace: routeParam(workspaceId), instance: String(instance) };
   const live = () =>
     !closed &&
     !data.joined &&
@@ -215,7 +213,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     if (folder && source.kind === "list") {
       return host.push({
         pathname: "/document-collection",
-        params: { ...scope, path: param(folder) },
+        params: { ...scope, path: routeParam(folder) },
       });
     }
     if (
@@ -226,7 +224,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const { path, objectId } = to;
       if (source.kind === "page") data.invalidate(views.page(path), true);
       if (source.kind === "sketch") data.invalidate(views.sketch(path), true);
-      const params = { ...scope, path: param(path), objectId: param(objectId) };
+      const params = { ...scope, path: routeParam(path), objectId: routeParam(objectId) };
       return host.push({ pathname: `/${source.kind}`, params });
     }
   }

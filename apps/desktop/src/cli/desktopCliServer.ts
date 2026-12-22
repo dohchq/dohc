@@ -81,7 +81,7 @@ import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersi
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { isCanvasFolder } from "../canvasFolder";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
-import { shareViewIsPresent } from "../workspaces/shareViewMarker";
+import { personalAppsAllowed, shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/shareViewRecords";
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
@@ -119,6 +119,7 @@ import type {
   LiveDocumentSessions,
 } from "../workspaces/engineYDocSessionIpc";
 import { createDrawing, editDrawing } from "../workspaces/drawingEdit";
+import { UNFINISHED_DOWNLOAD } from "../workspaces/unfinishedDownloadWords";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
 import {
   historyExcludesSubtree,
@@ -219,6 +220,8 @@ interface DesktopCliServerDependencies<State> {
   ): Promise<CliResultByVerb["canvasRead"]>;
   // Canvas web pages a Room's agent may use (cli/browser.ts).
   browser?(): CliBrowser | undefined;
+  // Whether a canvas widget's app is open; undefined before the windows can say.
+  appOpen?(workspaceId: string, widgetId: string): boolean | undefined;
   reads: DeclaredReadHandlers<WorkspaceAuthorityOperation<RegistryEntry, State>, never>;
   heldChanges: import("../workspaces/workspaceHeldChanges").WorkspaceHeldChanges;
   stopWorkspaceSync?(
@@ -500,10 +503,15 @@ interface DesktopCliServerDependencies<State> {
 }
 
 /**
- * A joined copy the engine closed for its access refuses every request, so the
- * CLI says why instead of passing on the engine's refusal code.
+ * An unfinished download may lack files, so an agent working there would take
+ * them for missing. A joined copy the engine closed for its access refuses
+ * every request, so the CLI says why instead of passing on the engine's
+ * refusal code.
  */
-function refuseClosedCopy(workspace: RegistryEntry): void {
+function refuseUnreadyWorkspace(workspace: RegistryEntry): void {
+  if (workspace.joinBootstrapPending) {
+    throw new Error(`${UNFINISHED_DOWNLOAD} Run this again once the home opens.`);
+  }
   const rebuild = workspace.shareView?.rebuild;
   if (!rebuild) return;
   if (workspace.shareView?.ended === true || rebuild.stopped?.reason === "ended") {
@@ -580,7 +588,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     if (!workspace || resolve(workspace.rootPath) !== resolve(requested.rootPath)) {
       throw new Error("dohc: not inside a dohc workspace");
     }
-    refuseClosedCopy(workspace);
+    refuseUnreadyWorkspace(workspace);
     await openWorkspaceActivity(workspace);
     // A share view has no capture. Its files resolve through the view's own
     // engine session, and its History is what its share imported.
@@ -940,6 +948,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       dispatchStore: agentDispatchStoreHandleFor(workspace).store,
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
+      personalApps: personalAppsAllowed(workspace.shareView),
       requesters: workspaceRequesters(workspace),
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
       ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
@@ -1698,7 +1707,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     withPhysicalWorkspaceOperation(requested.workspaceId, (operation) => {
       if (resolve(operation.workspace.rootPath) !== resolve(requested.rootPath))
         throw new Error("The workspace attachment changed.");
-      refuseClosedCopy(operation.workspace);
+      refuseUnreadyWorkspace(operation.workspace);
       return run(operation);
     });
 
@@ -1856,6 +1865,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       relistRoom: (workspaceId) => activity.relistRoom(workspaceId),
       waitRoom: (workspaceId) => activity.waitRoom(workspaceId),
       ...(dependencies.browser ? { browser: dependencies.browser } : {}),
+      ...(dependencies.appOpen ? { appOpen: dependencies.appOpen } : {}),
       agentRunWorkspace: (runId) => activity.agentRunWorkspace(runId),
       agentRunBySecret: (runSecret) => activity.agentRunBySecret(runSecret),
       connectedAgent: async (workspaceId, agentId) => {

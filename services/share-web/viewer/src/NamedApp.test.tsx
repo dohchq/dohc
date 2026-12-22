@@ -185,3 +185,63 @@ it("refuses a launch response whose destination is not an approved https bootstr
   expect(submitted).toHaveLength(0);
   expect(button("Open app")?.disabled).toBe(false);
 });
+
+it("shows the sign-in form when the session ended before the app opened", async () => {
+  let signedIn = true;
+  vi.stubGlobal(
+    "fetch",
+    account(
+      () => signedIn,
+      () => jsonResponse({ ok: false }, 404),
+    ),
+  );
+  await render();
+  signedIn = false;
+  await click("Open app");
+  await settle(() => Boolean(container.querySelector('[role="alert"]')));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "Your session ended. Sign in again.",
+  );
+  expect(container.querySelector('input[name="password"]')).not.toBeNull();
+  for (const shown of ["Alice", "Trip planner", "Ana"])
+    expect(container.textContent).not.toContain(shown);
+});
+
+it("asks for access only when the refused account is still signed in", async () => {
+  vi.stubGlobal(
+    "fetch",
+    account(
+      () => true,
+      () => jsonResponse({ ok: false }, 404),
+    ),
+  );
+  await render();
+  await click("Open app");
+  await settle(() => Boolean(container.querySelector('[role="alert"]')));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Ask the owner to share it with you.",
+  );
+  expect(button("Open app")?.disabled).toBe(false);
+});
+
+it("says the account check failed when a refused launch cannot be explained", async () => {
+  let reachable = true;
+  const answer = account(
+    () => true,
+    () => {
+      reachable = false;
+      return jsonResponse({ ok: false }, 404);
+    },
+  );
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
+    !reachable && String(input) === "/api/account/session"
+      ? jsonResponse({ ok: false }, 503)
+      : answer(input, init),
+  );
+  await render();
+  await click("Open app");
+  await settle(() => Boolean(container.querySelector('[role="alert"]')));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "dohc could not check your account. Try again.",
+  );
+});

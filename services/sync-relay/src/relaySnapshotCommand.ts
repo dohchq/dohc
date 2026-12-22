@@ -11,7 +11,12 @@ import {
   withRelaySnapshot,
 } from "./relaySnapshot";
 import { formatRelayUsage, readRelayUsage } from "./relayUsage";
-import { createSnapshotJob, pingHeartbeat, saveSnapshotJobState } from "./relaySnapshotJob";
+import {
+  createSnapshotJob,
+  pingHeartbeat,
+  repeatSnapshots,
+  saveSnapshotJobState,
+} from "./relaySnapshotJob";
 
 const usage = `run --database PATH --state-directory PATH
 Take an encrypted relay snapshot every hour and upload it to the configured S3-compatible bucket.
@@ -33,8 +38,6 @@ Report stored bytes per workspace owner, file contents and the database file.
 Reads the running relay read-only and needs no snapshot key. --top N lists the N largest owners' account ids.
 
 All paths must be absolute. DOHC_SNAPSHOT_KEY must hold the key that sealed the snapshot.`;
-
-const hour = 60 * 60 * 1000;
 
 function fields(rest: string[], expected: string[]): Map<string, string> {
   const values = new Map<string, string>();
@@ -130,18 +133,11 @@ async function main(args: string[]): Promise<void> {
       log: (message: string) => console.log(message),
     },
   );
-  // A restart takes a snapshot at once and can repeat an email, so a failed pass waits for the next hour instead.
-  for (;;) {
-    const started = Date.now();
-    try {
-      await pass();
-    } catch (error) {
-      console.error(
-        `The snapshot pass failed. The next pass runs in an hour. ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    await delay(Math.max(0, started + hour - Date.now()));
-  }
+  await repeatSnapshots(pass, {
+    wait: (milliseconds) => delay(milliseconds),
+    now: Date.now,
+    log: (message) => console.error(message),
+  });
 }
 
 main(process.argv.slice(2)).catch((error) => {

@@ -5,6 +5,7 @@ import {
   accountUser,
   namedFiles,
   namedRequest,
+  SESSION_ENDED,
   ShareAccessRemovedError,
   type NamedRecipientFiles,
 } from "./namedRecipient";
@@ -18,6 +19,8 @@ const NamedDocumentEditor = lazy(() => import("./NamedDocumentEditor"));
 type Account = { id: string; name: string };
 // `opened` counts asks, so opening the same file again opens it afresh.
 type Target = { path: string; objectId: string; opened: number };
+const OPEN_FAILED =
+  "dohc could not open this invitation. Retry or sign in with the invited account.";
 const NARROW_MEDIA = "(max-width: 720px), (pointer: coarse) and (max-height: 500px)";
 
 function useNarrow(): boolean {
@@ -42,6 +45,8 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   const [filesOpen, setFilesOpen] = useState(true);
   const [collection, setCollection] = useState<Collection | null>(null);
   const tableDirty = useRef(false);
+  // The session ended under an unsaved List edit: the edit waits, hidden, behind the sign-in form.
+  const [waiting, setWaiting] = useState(false);
   const request = useRef<AbortController | null>(null);
   const hadAccount = useRef(false);
   const filesToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -96,7 +101,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     if (controller.signal.aborted || request.current !== controller) return;
     if (!user && hadAccount.current) {
       hadAccount.current = false;
-      setError("Your session ended. Sign in again.");
+      setError(SESSION_ENDED);
     } else if (user) {
       hadAccount.current = true;
     }
@@ -112,17 +117,14 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     setFiles(result);
   };
   const refresh = () => {
+    setWaiting(false);
     clearSelection();
     setFiles(null);
     const controller = start();
     void load(controller)
       .catch((cause: unknown) => {
         if (!controller.signal.aborted)
-          setError(
-            cause instanceof ShareAccessRemovedError
-              ? cause.message
-              : "dohc could not open this invitation. Retry or sign in with the invited account.",
-          );
+          setError(cause instanceof ShareAccessRemovedError ? cause.message : OPEN_FAILED);
       })
       .finally(() => {
         if (!controller.signal.aborted) setBusy(false);
@@ -170,18 +172,40 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     focusFilesToggle.current = false;
     filesToggleRef.current?.focus();
   }, [narrow, chosen, filesOpen]);
+  /** Compares this browser's session with the account whose Lists the page shows. */
+  const recheck = async (signal: AbortSignal) => {
+    const user = accountUser(await namedRequest("/api/account/session", signal));
+    if (signal.aborted) return;
+    if (!user && tableDirty.current) {
+      if (!waiting) setError(SESSION_ENDED);
+      return setWaiting(true);
+    }
+    setWaiting(false);
+    if (user?.id !== account?.id) leave(refresh);
+  };
+  const listRefused = () => {
+    // A sign-in, sign-out or refresh aborts this signal and answers the question itself.
+    const signal = request.current?.signal;
+    if (signal) void recheck(signal).catch(() => {});
+  };
+  const resume = () => {
+    const controller = start();
+    void recheck(controller.signal)
+      .catch(() => {
+        if (!controller.signal.aborted) setError(OPEN_FAILED);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
+  };
   const signIn = (credentials: { email: string; password: string }) => {
     const controller = start();
     void namedRequest("/api/account/sign-in", controller.signal, credentials)
       .then(
         () =>
-          load(controller).catch((cause: unknown) => {
+          (waiting ? recheck(controller.signal) : load(controller)).catch((cause: unknown) => {
             if (!controller.signal.aborted)
-              setError(
-                cause instanceof ShareAccessRemovedError
-                  ? cause.message
-                  : "dohc could not open this invitation. Retry or sign in with the invited account.",
-              );
+              setError(cause instanceof ShareAccessRemovedError ? cause.message : OPEN_FAILED);
           }),
         (reason: unknown) => {
           if (!controller.signal.aborted) setError(signInErrorMessage(reason));
@@ -236,7 +260,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
             </p>
           )}
         </div>
-        {account && (
+        {account && !waiting && (
           <div className="header-actions">
             <span>{account.name}</span>
             <button disabled={busy} className="handoff-button secondary" onClick={signOut}>
@@ -249,16 +273,19 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
         <main className="download-card">
           <p>This invitation is unavailable. Open the invitation the owner shared with you.</p>
         </main>
-      ) : !account ? (
-        <NamedSignIn
-          title="Sign in to edit"
-          busy={busy}
-          error={error}
-          onSignIn={signIn}
-          onContinue={refresh}
-        />
       ) : (
-        <main className="layout named-recipient-layout">
+        (!account || waiting) && (
+          <NamedSignIn
+            title="Sign in to edit"
+            busy={busy}
+            error={error}
+            onSignIn={signIn}
+            onContinue={waiting ? resume : refresh}
+          />
+        )
+      )}
+      {grantId && account && (
+        <main className="layout named-recipient-layout" hidden={waiting}>
           <nav
             className={
               narrow && chosen && !filesOpen ? "named-file-list collapsed" : "named-file-list"
@@ -302,6 +329,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
                   selected={collection?.datasetId ?? null}
                   disabled={busy}
                   onOpen={openCollection}
+                  onRefused={listRefused}
                 />
               )}
               <button
@@ -339,6 +367,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               onDirty={(dirty) => {
                 tableDirty.current = dirty;
               }}
+              onRefused={listRefused}
             />
           ) : (
             <section className="content">

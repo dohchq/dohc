@@ -28,23 +28,26 @@ export const CollectionTableView = z.strictObject({
 });
 export type CollectionTableView = z.infer<typeof CollectionTableView>;
 
+/** The view a list widget saves. A missing view is a table. */
+export const WidgetView = z
+  .strictObject({ ...view, field: fieldId.optional() })
+  .partial({ search: true, filters: true, sort: true });
+
 const coordinate = z.number().min(-1_000_000).max(1_000_000);
+export const WidgetBounds = z.strictObject({
+  x: coordinate,
+  y: coordinate,
+  width: z.number().min(240).max(8000),
+  height: z.number().min(160).max(8000),
+});
 const placed = {
   z: z.int().nonnegative(),
-  bounds: z.strictObject({
-    x: coordinate,
-    y: coordinate,
-    width: z.number().min(240).max(8000),
-    height: z.number().min(160).max(8000),
-  }),
+  bounds: WidgetBounds,
 };
 /** The Room or a widget for a work reference. */
 export const WorkCard = z.strictObject({
   sticky: z.literal(true).optional(),
-  view: z
-    .strictObject({ ...view, field: fieldId.optional() })
-    .partial({ search: true, filters: true, sort: true })
-    .optional(),
+  view: WidgetView.optional(),
   id: z.uuid(),
   reference: z.union([z.literal("room"), WorkReference]),
   ...placed,
@@ -235,12 +238,52 @@ export const CanvasListResult = z.strictObject({
 export const CanvasReadInput = z.strictObject({
   canvas: CanvasFolder.optional(),
 });
+/** A hash of the saved card, so an edit can tell when someone changed it. */
+export const WidgetRevision = z.string().regex(/^[a-f\d]{64}$/);
+// A canvas received from someone else never carries `view`, `revision` or
+// `occupied`: a saved search or filter is its owner's.
 export const CanvasReadResult = z.strictObject({
   title: z.string(),
   folder: z.string(),
   references: z.array(WorkReference),
-  widgets: z.array(WorkCard.pick({ id: true, bounds: true }).extend({ reference: WorkReference })),
+  widgets: z.array(
+    WorkCard.pick({ id: true, bounds: true, view: true }).extend({
+      reference: WorkReference,
+      revision: WidgetRevision.optional(),
+    }),
+  ),
+  // Where the Room and web pages are, without a page's address.
+  occupied: z
+    .array(z.strictObject({ kind: z.enum(["room", "browser"]), bounds: WidgetBounds }))
+    .optional(),
   drawing: z.string().optional(),
+});
+
+const existingWidget = {
+  canvas: CanvasFolder.optional(),
+  widgetId: z.uuid(),
+  revision: WidgetRevision,
+};
+export const CanvasUpdateInput = z.strictObject({
+  ...existingWidget,
+  view: WidgetView.optional(),
+  bounds: WidgetBounds.optional(),
+});
+export const CanvasUpdateResult = z.strictObject({
+  title: z.string(),
+  widgetId: z.uuid(),
+  view: WidgetView.optional(),
+  bounds: WidgetBounds,
+  revision: WidgetRevision,
+});
+export const CanvasRemoveInput = z.strictObject(existingWidget);
+// What placing the widget again needs.
+export const CanvasRemoveResult = z.strictObject({
+  title: z.string(),
+  widgetId: z.uuid(),
+  reference: WorkReference,
+  view: WidgetView.optional(),
+  bounds: WidgetBounds,
 });
 
 export class LayoutConflict extends Error {

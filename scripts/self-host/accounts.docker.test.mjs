@@ -518,3 +518,68 @@ test(
     });
   },
 );
+
+test(
+  "an account change whose replication wait was interrupted is never reported as done",
+  {
+    skip: process.env.DOHC_RECOVERY_STANDBY !== "1",
+    timeout: 300000,
+  },
+  async (t) => {
+    const { db, api, serve, credentials, owner, removed, copy, revoke, waiting } =
+      await synchronousAccounts(t);
+    const leaving = await api((host) => signIn(host, credentials));
+    // The services must receive the warning even where the database hides warnings.
+    await db.admin("alter database current_accounts set client_min_messages = error");
+    const interrupt = async (send, pattern) => {
+      const start = Date.now();
+      const answer = send().then((response) => {
+        // The account pool gives up on a statement after five seconds, which is not this refusal.
+        assert.ok(Date.now() - start < 5000, "the answer came from a statement timeout");
+        return response;
+      });
+      const [response] = await Promise.all([
+        answer,
+        waiting(pattern).then((backend) =>
+          db.query("postgres", "select pg_cancel_backend($1)", [backend]),
+        ),
+      ]);
+      return response;
+    };
+    const post = (url, headers, data) =>
+      fetch(url, {
+        method: "POST",
+        headers: { origin: new URL(url).origin, "content-type": "application/json", ...headers },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(30000),
+      });
+    await copy.detach();
+    await serve(async (host) => {
+      const revoked = await interrupt(() => revoke(host), 'delete from "session"%');
+      assert.equal(revoked.status, 500);
+    });
+    await api(async (host) => {
+      const auth = host + "/api/auth";
+      const signedOut = await interrupt(
+        () => post(auth + "/sign-out", leaving.headers, {}),
+        'delete from "session"%',
+      );
+      assert.equal(signedOut.status, 503);
+      const signedIn = await interrupt(
+        () => post(auth + "/sign-in/email", {}, credentials),
+        '%into "session"%',
+      );
+      assert.ok(signedIn.status >= 500, "sign-in answered " + signedIn.status);
+      assert.equal(signedIn.headers.get("set-cookie"), null);
+    });
+    // Each refusal is an unknown outcome: this database made the change and the copy did not.
+    const ended = [removed.session, leaving.session];
+    assert.deepEqual(
+      await db.query("current_accounts", 'select 1 from "session" where id = any($1)', [ended]),
+      [],
+    );
+    copy.losePrimary();
+    for (const device of [removed, leaving])
+      assert.equal(copy.evidence(owner, device).ended_device_present, true);
+  },
+);

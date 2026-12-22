@@ -171,6 +171,7 @@ Those alias names are reserved for an `INTEGER PRIMARY KEY`; use other names for
 Prepare refuses deferred foreign-key violations and transactions ended by conflict handling before the host can commit a journal event.
 The persistent storage reservation defaults to 128 MiB and can be lowered. It includes internal cursor pages; other guest limits retain snapshot defaults.
 Under Node.js builds where SQLite compiles with `DEFAULT_MEMSTATUS=0` and ignores `PRAGMA hard_heap_limit`, persistent workers enforce a 256 MiB peak-RSS ceiling on their budget watch thread during budgeted steps, terminating and recycling an over-budget worker with `worker_budget`. Builds that honor `PRAGMA hard_heap_limit` enforce the 64 MiB SQLite limit directly without killing the worker.
+Where SQLite enforces its heap limit, as in Electron, opening a dataset maps its file into memory while the full integrity check runs, then unmaps it. Mapped pages use no SQLite heap. Builds under the peak-RSS ceiling do not map, because mapped pages count toward it.
 This reservation is a bound, not a measured performance or scale guarantee.
 Electron hosts must inject their utility-process launcher and package the `persistent-child` export.
 

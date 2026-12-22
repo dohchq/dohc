@@ -273,6 +273,7 @@ interface EngineYDocIpcOwnedSession {
   // The file was deleted outside dohc. The session stays, so Save it again
   // can write it back.
   noteDeletedOutside(): void;
+  noteMovedOutside(): Promise<void>;
   noteEditReceived(seq: number): void;
   isClean(): boolean;
   close: WorkspaceEngineYDocProviderSession["close"];
@@ -969,6 +970,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           throw error;
         }
 
+        let goneWithNothingUnsaved = false;
         const owned: EngineYDocIpcOwnedSession = {
           get readOnlyCause() {
             return currentReadOnlyCause;
@@ -995,11 +997,20 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             if (owned.deleted || shared) return;
             // With nothing unsaved, History holds the whole page. Unsaved
             // edits keep the session, so Save it again can put the file back.
-            if (owned.isClean()) return owned.markDeleted();
+            if (owned.isClean()) {
+              goneWithNothingUnsaved = true;
+              return owned.markDeleted();
+            }
             lastSaveState = "error";
             publish(() =>
               emit({ state: "error", seq: saveSeq.dirtySeq, saveFailure: { reason: "deleted" } }),
             );
+          },
+          async noteMovedOutside() {
+            owned.noteDeletedOutside();
+            // Capture records the move only once nothing holds the file at its
+            // old path. A page with unsaved edits keeps it, to save it again.
+            if (goneWithNothingUnsaved) await owned.provider.close();
           },
           noteEditReceived(seq: number) {
             if (seq > highestReceivedSeq) highestReceivedSeq = seq;
@@ -1919,6 +1930,18 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   noteDeletedOutside(authorityId: symbol, path: string): void {
     this.#owner.forEachSessionUnderPath(authorityId, path, (session) => {
       if (session.path === path) session.noteDeletedOutside();
+    });
+  }
+
+  /** Lets go of a file moved outside dohc, so the move can be recorded as a rename. */
+  noteMovedOutside(authorityId: symbol, path: string): void {
+    this.#owner.forEachSessionUnderPath(authorityId, path, (session) => {
+      if (session.path !== path) return;
+      void session
+        .noteMovedOutside()
+        .catch((error: unknown) =>
+          this.#onError(`[desktop] could not let go of ${path} after it moved`, error),
+        );
     });
   }
 

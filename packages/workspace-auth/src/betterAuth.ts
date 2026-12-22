@@ -1,4 +1,5 @@
 import { betterAuth, type BetterAuthPlugin } from "better-auth";
+import { deleteSessionCookie } from "better-auth/cookies";
 import {
   normalizeShareDiscussionDisplayName,
   SHARE_DISCUSSION_NAME_CODE_POINT_LIMIT,
@@ -613,6 +614,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
       // <session token>` (the device flow's access_token IS a session token).
       bearer(),
       phoneSessionGuard(),
+      confirmedSignOut(),
       ...(options.magicLink
         ? [
             magicLink({
@@ -820,6 +822,45 @@ function phoneSessionGuard() {
           }),
         },
       ],
+    },
+  } satisfies BetterAuthPlugin;
+}
+
+/**
+ * Better Auth's own sign-out answers success even when deleting the session
+ * failed. This one refuses, and leaves the cookie so the person can try again.
+ */
+function confirmedSignOut() {
+  return {
+    id: "dohc-confirmed-sign-out",
+    endpoints: {
+      signOut: createAuthEndpoint(
+        "/sign-out",
+        { method: "POST", operationId: "signOut", requireHeaders: true },
+        async (ctx) => {
+          const token = await ctx.getSignedCookie(
+            ctx.context.authCookies.sessionToken.name,
+            ctx.context.secret,
+          );
+          if (token) {
+            try {
+              // `internalAdapter.deleteSession` reads the session first and skips the delete if that fails.
+              await ctx.context.adapter.delete({
+                model: "session",
+                where: [{ field: "token", value: token }],
+              });
+            } catch (error) {
+              ctx.context.logger.error("Failed to delete session from database", error);
+              throw new APIError("SERVICE_UNAVAILABLE", {
+                code: "SIGN_OUT_UNCONFIRMED",
+                message: "Signing out could not be confirmed. It may still take effect. Try again.",
+              });
+            }
+          }
+          deleteSessionCookie(ctx);
+          return ctx.json({ success: true });
+        },
+      ),
     },
   } satisfies BetterAuthPlugin;
 }

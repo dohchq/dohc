@@ -24,8 +24,11 @@ export function startRelayWatch(input: {
   watched: (value: boolean) => void;
 }) {
   const lifetime = new AbortController();
-  let next: { since: number; stuck: boolean } | undefined;
+  // `probe` reads the cursor the watch already waits past once more, now.
+  let next: { since: number; why: "moved" | "stuck" | "probe" } | undefined;
   let watching: number | undefined;
+  // The last read failed, and no read has succeeded since.
+  let failing = false;
   let read: AbortController | undefined;
   let wake: (() => void) | undefined;
   let watched = false;
@@ -75,10 +78,22 @@ export function startRelayWatch(input: {
       let since: number | undefined;
       let backoff = false;
       let delayMs = input.initialDelayMs;
+      // When the current backoff ends. A probe that fails before then says
+      // nothing new about the outage, so the read it displaced stays where it
+      // was and the delay does not grow. A probe that ends later took that
+      // read's place. An outage then costs at most one read for each probe.
+      let dueAtMs: number | undefined;
+      const answered = () => {
+        failing = false;
+        delayMs = input.initialDelayMs;
+        dueAtMs = undefined;
+      };
       while (!lifetime.signal.aborted) {
         if (next !== undefined) {
-          ({ since, stuck: backoff } = next);
-          if (!backoff) delayMs = input.initialDelayMs;
+          since = next.since;
+          backoff = next.why === "stuck";
+          if (next.why === "moved") answered();
+          if (next.why === "stuck") dueAtMs = undefined;
           next = undefined;
         }
         if (since === undefined) {
@@ -87,10 +102,14 @@ export function startRelayWatch(input: {
         }
         if (backoff) {
           backoff = false;
-          const ms = delayMs;
-          delayMs = Math.min(input.maxDelayMs, delayMs * 2);
-          yield* untilNext(ms);
+          const nowMs = performance.now();
+          if (dueAtMs === undefined || dueAtMs <= nowMs) {
+            dueAtMs = nowMs + delayMs;
+            delayMs = Math.min(input.maxDelayMs, delayMs * 2);
+          }
+          yield* untilNext(dueAtMs - nowMs);
           if (next !== undefined) continue;
+          dueAtMs = undefined;
         }
         const from = since;
         const known = input.ownAppends?.known();
@@ -100,9 +119,11 @@ export function startRelayWatch(input: {
         if (result._tag === "Failure") {
           reportWatch(false);
           backoff = true;
+          failing = true;
           input.failed(Cause.squash(result.cause));
         } else {
           reportWatch(result.value.watched);
+          failing = false;
           // The relay counted `known` rows as ours, but an upload may have
           // added rows since. The recheck answers exactly. A failed one fails
           // like a read, and counts as a change.
@@ -120,10 +141,16 @@ export function startRelayWatch(input: {
               input.failed(Cause.squash(recheck.cause));
             } else {
               reportWatch(recheck.value.watched);
-              if (!recheck.value.hasMore) continue;
+              if (!recheck.value.hasMore) {
+                answered();
+                continue;
+              }
             }
           }
-          if (result.value.hasMore) {
+          // A stuck cursor also answers with a change, so only a read that
+          // found none ends the backoff.
+          if (!result.value.hasMore) answered();
+          else {
             since = undefined;
             watching = undefined;
             input.changed(from);
@@ -138,15 +165,34 @@ export function startRelayWatch(input: {
     }
   });
 
+  // Reads again now. After a sleep or a network change the current read may
+  // sit on a dead connection, and a backoff may have minutes left.
+  function probe(): void {
+    if (lifetime.signal.aborted || watching === undefined) return;
+    next ??= { since: watching, why: "probe" };
+    read?.abort();
+    wake?.();
+  }
+
   return {
-    // A cursor the watch already waits past changes nothing unless it is stuck.
-    watchPast(since: number, stuck: boolean): void {
-      if (lifetime.signal.aborted || (!stuck && watching === since)) return;
+    // A cursor the watch already waits past changes nothing unless it is
+    // stuck. A sync that recovered shows that the outage is over, so it ends a
+    // wait that a failed read left. Any other pull leaves that wait alone: a
+    // relay too full to hold reads still answers pulls.
+    watchPast(since: number, stuck: boolean, recovered: boolean): void {
+      if (lifetime.signal.aborted) return;
+      if (!stuck && watching === since) {
+        if (recovered && failing && wake !== undefined) probe();
+        return;
+      }
       watching = since;
-      next = { since, stuck };
+      next = { since, why: stuck ? "stuck" : "moved" };
       read?.abort();
       wake?.();
     },
+    probe,
+    // The read that runs now, to tell whether a later one replaced it.
+    reading: (): unknown => read,
     // Aborts at once, and settles when the current read has ended.
     stop(): Promise<void> {
       reportWatch(false);

@@ -10,6 +10,7 @@
 .named-recipient .header-actions { align-items: center; flex-wrap: wrap; }
 .named-recipient .header-actions > span { overflow-wrap: anywhere; }
 .named-recipient .named-recipient-layout { grid-template-columns: minmax(200px, 240px) minmax(0, 1fr); }
+.named-recipient-layout[hidden] { display: none; }
 .named-recipient .named-file-list { min-width: 0; padding: 24px 12px; }
 .named-file-list > .section-label { padding-inline: 8px; }
 .named-recipient .named-refresh { margin: 20px 8px 0; }

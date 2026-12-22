@@ -912,6 +912,18 @@ it("requires the trusted original workspace for the link door", async () => {
   expect(h.relay).not.toHaveBeenCalled();
 });
 
+it("keeps Personal apps out of a workspace you own", async () => {
+  const h = harness();
+  for (const input of [
+    { action: "personalFolder", workspaceId: "w" },
+    { action: "verifyFrontend", workspaceId: "w", appRoot: "app", personal: true },
+  ])
+    await expect(h.invoke(input), input.action).rejects.toThrow(
+      "Personal apps are for workspaces you joined and canvases shared with you. Build apps in this workspace.",
+    );
+  expect(h.relay).not.toHaveBeenCalled();
+});
+
 it("never returns a newly created credential after its grant rotates", async () => {
   const h = harness(),
     original = h.relay.getMockImplementation()!;

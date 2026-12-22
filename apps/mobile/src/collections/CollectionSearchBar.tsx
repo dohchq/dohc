@@ -1,4 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
+import { useEffect, useState } from "react";
+import { useBackCloses } from "../backCloses";
 import { Search, X } from "../icons";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useTheme } from "../theme";
@@ -48,6 +50,49 @@ export function CollectionSearchBar({
         </Pressable>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * A search bar that keeps its own text, so typing draws only the bar and not the records under it. `onSearch` hears
+ * the text after a pause, or at once when it is submitted or cleared. Android's Back clears the text and calls
+ * `onReset` while there is text or the records are `narrowed` another way.
+ */
+export function CollectionSearchField({
+  applied,
+  narrowed,
+  onSearch,
+  onReset,
+  accessibilityLabel,
+}: {
+  /** The search the records show, which the field starts with. */
+  applied: string;
+  narrowed: boolean;
+  onSearch(text: string): void;
+  onReset(): void;
+  accessibilityLabel: string;
+}) {
+  const [text, setText] = useState(applied);
+  useEffect(() => {
+    if (!text.trim()) {
+      onSearch("");
+      return;
+    }
+    const timer = setTimeout(() => onSearch(text), 200);
+    return () => clearTimeout(timer);
+  }, [text, onSearch]);
+  useBackCloses(text !== "" || narrowed, () => {
+    setText("");
+    onReset();
+  });
+  return (
+    <CollectionSearchBar
+      value={text}
+      onChangeText={setText}
+      onSubmit={() => onSearch(text)}
+      onClear={() => setText("")}
+      accessibilityLabel={accessibilityLabel}
+    />
   );
 }
 

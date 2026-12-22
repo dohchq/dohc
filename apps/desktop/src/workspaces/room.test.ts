@@ -505,10 +505,14 @@ describe("what a Room run is told", () => {
     expect(mcp).toContain("dohc_read_canvas");
     expect(mcp).toContain("dohc_edit_drawing");
     expect(mcp).toContain("dohc_place_widget");
+    expect(mcp).toContain("dohc_update_widget or dohc_remove_widget");
+    expect(mcp).not.toContain("dohc canvas update");
     expect(mcp).not.toContain("dohc canvas place");
     const cli = roomRunInstructions("argument", false);
     expect(cli).toContain("dohc canvas place <reference>");
     expect(cli).not.toContain("dohc_place_widget");
+    expect(cli).toContain("dohc canvas update or dohc canvas remove");
+    expect(cli).not.toContain("dohc_update_widget");
     expect(mcp).toContain("dohc_browser_snapshot");
     expect(mcp).not.toContain("dohc browser");
     expect(cli).toContain("dohc browser open");

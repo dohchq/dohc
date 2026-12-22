@@ -1076,13 +1076,24 @@ export function createDatasetHandler<
                 throw new Error("Your server session changed. Try again.");
             },
             approvedArtifacts: (datasetId: string) => data.approvedArtifacts(datasetId),
-            prepareMigrationCandidate: (
+            prepareMigrationCandidate: async (
               value: Parameters<NonNullable<OwnerDatasetData["prepareMigrationCandidate"]>>[0],
             ) => {
               migrationAuthority.assertCurrent();
               if (!data.prepareMigrationCandidate)
                 throw new Error("Collection rule changes are unavailable on this host.");
-              return data.prepareMigrationCandidate(value);
+              const candidate = await data.prepareMigrationCandidate(value);
+              // The host keeps one review per Collection, so this one replaced any
+              // earlier one. A refusal above can leave the earlier review alive. Only
+              // the entry ends here: undoing its source files would overwrite the ones
+              // just captured.
+              for (const pending of [...migrations.values()])
+                if (
+                  pending.workspaceId === input.workspaceId &&
+                  pending.review.revision.datasetId === value.revision.datasetId
+                )
+                  pending.clear();
+              return candidate;
             },
             approveMigrationCandidate: (
               value: Parameters<NonNullable<OwnerDatasetData["approveMigrationCandidate"]>>[0],

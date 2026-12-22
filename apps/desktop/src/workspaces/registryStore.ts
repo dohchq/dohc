@@ -234,6 +234,9 @@ export interface ShareViewIdentity {
   grantedSelector: ShareViewSelector;
   editingNotReady?: true;
   ended?: boolean;
+  // Opened from a share link, as the relay last said. Its holder builds no Personal apps
+  // until the owner names them.
+  fromLink?: boolean;
   // Ops this share's pulls skipped, and why. Durable on purpose: the cursor
   // has moved past them, so the content stays missing until the granter
   // writes those paths again. Cleared only when the user dismisses it.

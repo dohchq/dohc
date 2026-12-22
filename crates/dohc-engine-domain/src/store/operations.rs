@@ -1,3 +1,4 @@
+use super::history::imported;
 use super::{
     alias_object_id, blob_text, get_moment, get_snapshot, hash_fields, lookup_request,
     rename_text_in_tx, validate_identifier, validate_plaintext_storable_path,
@@ -30,18 +31,31 @@ pub fn operation_moments_in(
     raw_operation_moments_in(conn, ws, version, operation)
 }
 
+/// The moments of the operation `?2`, newest first. An operation is a few of a
+/// version's moments, so this names its index: SQLite would walk the version for
+/// the order instead.
+pub(super) fn operation_moments_sql() -> String {
+    let imported = imported("m");
+    format!(
+        "SELECT m.moment_id,m.object_id,m.operation,m.path,m.payload_before_path,m.moment_order \
+         FROM moments m INDEXED BY idx_moments_operation_correlation \
+         WHERE m.workspace_id=?1 AND m.metadata_correlation_id=?2 AND m.version_id=?3 \
+         AND coalesce(m.sync_record_only,0)=0 AND NOT {imported} \
+         AND NOT EXISTS (SELECT 1 FROM materialization_jobs j WHERE j.workspace_id=m.workspace_id \
+             AND j.job_id='restore-delete-mat_'||m.moment_id) \
+         ORDER BY m.moment_order DESC"
+    )
+}
+
 fn raw_operation_moments_in(
     conn: &Connection,
     ws: &str,
     version: &str,
     operation: &str,
 ) -> Result<Vec<OperationMoment>, DomainError> {
-    let mut stmt = conn.prepare_cached("SELECT m.moment_id,m.object_id,m.operation,m.path,m.payload_before_path,m.moment_order FROM moments m
-        WHERE m.workspace_id=?1 AND m.metadata_correlation_id=?2 AND m.version_id=?3 AND coalesce(m.sync_record_only,0)=0
-        AND NOT EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id AND r.imported=1
-            AND r.op_kind='moment.append' AND json_extract(r.payload_json,'$.momentId')=m.moment_id)
-        AND NOT EXISTS (SELECT 1 FROM materialization_jobs j WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)
-        ORDER BY m.moment_order DESC").map_err(DomainError::sql_corrupt)?;
+    let mut stmt = conn
+        .prepare_cached(&operation_moments_sql())
+        .map_err(DomainError::sql_corrupt)?;
     stmt.query_map(params![ws, operation, version], |r| {
         Ok(OperationMoment {
             moment_id: r.get(0)?,

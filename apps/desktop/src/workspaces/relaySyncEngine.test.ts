@@ -457,6 +457,396 @@ describe("relaySyncEngine", () => {
     await sync.stop();
   });
 
+  describe("receiving again after an outage nobody edited through", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    // Fails held reads until the wait on the relay backs off for its longest.
+    async function outage(waits: ReturnType<typeof relayWaits>) {
+      for (const backoffMs of [500, 1000, 2000]) {
+        waits.fail(new Error("fetch failed"));
+        await vi.advanceTimersByTimeAsync(backoffMs);
+      }
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+
+    it("asks the relay at once on reconnecting, and pulls only when something changed", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      const reads = waits.sinces().length;
+      // The status never showed this outage.
+      expect(sync.snapshot().syncFailure).toBeNull();
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+
+      waits.answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pullMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    });
+
+    it("replaces a held read whose connection may have died in a sleep", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.read(0).signal.aborted).toBe(true);
+      expect(waits.sinces()).toEqual([0, 0]);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      await sync.stop();
+    });
+
+    it("waits on the relay again once a failed sync recovers with nothing new", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      pushMock.mockRejectedValueOnce(new Error("fetch failed"));
+      await sync.retryNow({ countsAsAttempt: false });
+      expect(sync.snapshot().syncFailure).not.toBeNull();
+      const reads = waits.sinces().length;
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      expect(waits.current()!.signal.aborted).toBe(false);
+      await sync.stop();
+    });
+
+    it.each([
+      ["replaces the held read a recovered sync left alone", 0],
+      ["keeps the read a recovered sync started past a new cursor", 7],
+    ])("%s", async (_name, nextCursor) => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      pushMock.mockRejectedValueOnce(new Error("fetch failed"));
+      await sync.retryNow({ countsAsAttempt: false });
+      expect(sync.snapshot().syncFailure).not.toBeNull();
+      expect(waits.read(0).signal.aborted).toBe(false);
+
+      pullMock.mockImplementation(async () => ({ ...pullResult(), nextCursor }));
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.read(0).signal.aborted).toBe(true);
+      expect(waits.sinces()).toEqual([0, nextCursor]);
+      expect(waits.read(1).signal.aborted).toBe(false);
+      await sync.stop();
+    });
+
+    it("spends one pass and no read on each reconnect while a failed sync keeps failing", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      pushMock.mockRejectedValue(new Error("fetch failed"));
+      await sync.retryNow({ countsAsAttempt: true });
+      const attempts = sync.snapshot().syncFailure!.attempts;
+      const pushes = pushMock.mock.calls.length;
+      const reads = waits.sinces().length;
+
+      for (const passes of [1, 2, 3]) {
+        await sync.reconnect();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pushMock).toHaveBeenCalledTimes(pushes + passes);
+      }
+      expect(waits.sinces()).toHaveLength(reads);
+      expect(sync.snapshot().syncFailure!.attempts).toBe(attempts);
+      await sync.stop();
+    });
+
+    it("keeps backing off when a recovered sync did not move past a reported change", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      pushMock.mockRejectedValueOnce(new Error("fetch failed"));
+      await sync.retryNow({ countsAsAttempt: false });
+      waits.answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const pulls = pullMock.mock.calls.length;
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      expect(pullMock).toHaveBeenCalledTimes(pulls + 1);
+      expect(waits.sinces()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(2);
+      await sync.stop();
+    });
+
+    it("does not lengthen the retry delay for a reconnect that fails", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // Due in 500 ms, then 1,000 ms after that one fails.
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(100);
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(399);
+      expect(waits.sinces()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(3);
+
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(waits.sinces()).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(4);
+      await sync.stop();
+    });
+
+    it("lets a reconnect that outlasts the scheduled read take its place", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(400);
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(waits.sinces()).toHaveLength(2);
+
+      // Without the reconnect, the read due at 500 ms would have failed and
+      // left the same 1,000 ms delay, and 2,000 ms after that.
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(waits.sinces()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(3);
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(waits.sinces()).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(4);
+      await sync.stop();
+    });
+
+    it("forgets the old deadline once a reconnect gets an answer", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // The next read is due 2,000 ms from here.
+      await outage(waits);
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.answer(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const reads = waits.sinces().length;
+
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(reads);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
+    it("leaves a running read and a stuck wait alone when a recovered sync finds nothing", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      const failAndRecover = async () => {
+        pushMock.mockRejectedValueOnce(new Error("fetch failed"));
+        await sync.retryNow({ countsAsAttempt: false });
+        expect(sync.snapshot().syncFailure).not.toBeNull();
+        await sync.retryNow({ countsAsAttempt: false });
+        expect(sync.snapshot().syncFailure).toBeNull();
+      };
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // A retry read runs while the pull ends.
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(waits.sinces()).toHaveLength(2);
+      await failAndRecover();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.read(1).signal.aborted).toBe(false);
+      expect(waits.sinces()).toHaveLength(2);
+
+      waits.answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await failAndRecover();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(2);
+      await sync.stop();
+    });
+
+    it("spends one read on each reconnect while the outage lasts, and keeps its next retry", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // The next read is due 2,000 ms from here.
+      await outage(waits);
+      const reads = waits.sinces().length;
+
+      for (const probes of [1, 2, 3]) {
+        await vi.advanceTimersByTimeAsync(500);
+        await sync.reconnect();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(waits.sinces()).toHaveLength(reads + probes);
+        waits.fail(new Error("fetch failed"));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(reads + 3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(reads + 4);
+
+      // The delay is still the longest one.
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(waits.sinces()).toHaveLength(reads + 4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(reads + 5);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      await sync.stop();
+    });
+
+    it("retries soon after a computer that was receiving wakes before its network", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(3);
+      await sync.stop();
+    });
+
+    it("forgets an outage once a read succeeds, so the next brief failure retries soon", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      await vi.advanceTimersByTimeAsync(2000);
+      waits.answer(false);
+      await vi.advanceTimersByTimeAsync(0);
+      const reads = waits.sinces().length;
+
+      waits.fail(new Error("fetch failed"));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
+    it("keeps backing off while the relay answers pulls but refuses held reads", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // The next read is due 2,000 ms from here.
+      await outage(waits);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      const reads = waits.sinces().length;
+
+      for (const pulls of [2, 3, 4]) {
+        await vi.advanceTimersByTimeAsync(500);
+        await sync.retryNow({ countsAsAttempt: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pullMock).toHaveBeenCalledTimes(pulls);
+      }
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(reads);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
+    it("keeps backing off while each sync still fails after its pull", async () => {
+      const waits = relayWaits();
+      const local = capture();
+      const sync = engine({ capture: local, waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      const reads = waits.sinces().length;
+
+      vi.mocked(local.countOpenConflicts).mockRejectedValue(new Error("engine busy"));
+      for (const pulls of [2, 3, 4]) {
+        await sync.retryNow({ countsAsAttempt: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pullMock).toHaveBeenCalledTimes(pulls);
+        expect(sync.snapshot().syncFailure).not.toBeNull();
+        expect(waits.sinces()).toHaveLength(reads);
+      }
+
+      vi.mocked(local.countOpenConflicts).mockResolvedValue(0);
+      await sync.retryNow({ countsAsAttempt: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
+    it("pulls once on reconnecting when the same change keeps coming back", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pullMock).toHaveBeenCalledTimes(2);
+
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      waits.answer(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pullMock).toHaveBeenCalledTimes(3);
+      const reads = waits.sinces().length;
+      await vi.advanceTimersByTimeAsync(999);
+      expect(waits.sinces()).toHaveLength(reads);
+      expect(pullMock).toHaveBeenCalledTimes(3);
+      await sync.stop();
+    });
+
+    it("starts no read after stop() when a replaced read ends late", async () => {
+      const waits = relayWaits({ ignoreAbort: true });
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.sinces()).toHaveLength(1);
+
+      const stopped = sync.stop();
+      waits.answer(true);
+      await stopped;
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(waits.sinces()).toHaveLength(1);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("stops as sign-in expired when the relay refuses a held read", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const waits = relayWaits();

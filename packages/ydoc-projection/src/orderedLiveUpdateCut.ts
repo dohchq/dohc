@@ -1,7 +1,5 @@
 import {
   LIVE_UPDATE_YJS_CLIENT_ID_MAX,
-  LIVE_UPDATE_YJS_END_CLOCK_MAX,
-  LIVE_UPDATE_YJS_START_CLOCK_MAX,
   type LiveUpdateStructRange,
 } from "@dohc/live-session-contract";
 import * as decoding from "lib0/decoding";
@@ -10,6 +8,14 @@ import { digest as sha256 } from "lib0/hash/sha256";
 import * as string from "lib0/string";
 import * as Y from "yjs";
 import { parseBoundedV1Json, type BoundedV1JsonBudget } from "./boundedV1Json.js";
+
+/**
+ * The last clock a block or a deletion may end at. A position an update names is below it. The
+ * engine refuses anything later (`MAX_BLOCK_END_CLOCK` in `replay_parity.rs`), so this check does
+ * too. No writer reaches it: it is two billion of one client's edits.
+ */
+const END_CLOCK_MAX = 0x7fff_ffff;
+const START_CLOCK_MAX = END_CLOCK_MAX - 1;
 
 export interface OrderedLiveUpdateCutPolicy {
   readonly maxStructVisits: number;
@@ -1461,7 +1467,7 @@ class StrictUpdateDecoderV1 extends Y.UpdateDecoderV1 {
   readDsClock(): number {
     this.budget.visitDeleteInterval(this.stage);
     const clock = super.readDsClock();
-    if (!portableInteger(clock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX)) {
+    if (!portableInteger(clock, 0, START_CLOCK_MAX)) {
       fail("invalid-update", this.stage);
     }
     return clock;
@@ -1469,7 +1475,7 @@ class StrictUpdateDecoderV1 extends Y.UpdateDecoderV1 {
 
   readDsLen(): number {
     const length = super.readDsLen();
-    if (!portableInteger(length, 1, LIVE_UPDATE_YJS_END_CLOCK_MAX)) {
+    if (!portableInteger(length, 1, END_CLOCK_MAX)) {
       fail("invalid-update", this.stage);
     }
     return length;
@@ -1735,7 +1741,7 @@ function validateId(id: Y.ID | null, stage: OrderedLiveUpdateCutFailureStage): v
   if (
     id !== null &&
     (!portableInteger(id.client, 0, LIVE_UPDATE_YJS_CLIENT_ID_MAX) ||
-      !portableInteger(id.clock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX))
+      !portableInteger(id.clock, 0, START_CLOCK_MAX))
   ) {
     fail("invalid-update", stage);
   }
@@ -1749,14 +1755,14 @@ function rangeForStruct(
   const length = struct.length;
   if (
     !portableInteger(struct.id.client, 0, LIVE_UPDATE_YJS_CLIENT_ID_MAX) ||
-    !portableInteger(startClock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX) ||
-    !portableInteger(length, 1, LIVE_UPDATE_YJS_END_CLOCK_MAX) ||
-    length > LIVE_UPDATE_YJS_END_CLOCK_MAX - startClock
+    !portableInteger(startClock, 0, START_CLOCK_MAX) ||
+    !portableInteger(length, 1, END_CLOCK_MAX) ||
+    length > END_CLOCK_MAX - startClock
   ) {
     fail("invalid-update", stage);
   }
   const endClock = startClock + length;
-  if (!portableInteger(endClock, 1, LIVE_UPDATE_YJS_END_CLOCK_MAX)) {
+  if (!portableInteger(endClock, 1, END_CLOCK_MAX)) {
     fail("invalid-update", stage);
   }
   return { clientId: struct.id.client, startClock, endClock };
@@ -1993,9 +1999,9 @@ function deleteRangesAsSent(
     }
     for (const interval of intervals) {
       if (
-        !portableInteger(interval.clock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX) ||
-        !portableInteger(interval.len, 1, LIVE_UPDATE_YJS_END_CLOCK_MAX) ||
-        interval.len > LIVE_UPDATE_YJS_END_CLOCK_MAX - interval.clock
+        !portableInteger(interval.clock, 0, START_CLOCK_MAX) ||
+        !portableInteger(interval.len, 1, END_CLOCK_MAX) ||
+        interval.len > END_CLOCK_MAX - interval.clock
       ) {
         fail("invalid-update", stage);
       }
@@ -2195,7 +2201,7 @@ function requireCoveredIdentity(
   const clock = Number(identity.slice(separator + 1));
   if (
     !portableInteger(clientId, 0, LIVE_UPDATE_YJS_CLIENT_ID_MAX) ||
-    !portableInteger(clock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX) ||
+    !portableInteger(clock, 0, START_CLOCK_MAX) ||
     !rangeCovered(available.get(clientId) ?? [], clock, clock + 1, budget, stage)
   )
     fail("invalid-update", stage);
@@ -2249,7 +2255,7 @@ function closureDependencyId(
   const clock = Number(identity.slice(separator + 1));
   if (
     !portableInteger(clientId, 0, LIVE_UPDATE_YJS_CLIENT_ID_MAX) ||
-    !portableInteger(clock, 0, LIVE_UPDATE_YJS_START_CLOCK_MAX)
+    !portableInteger(clock, 0, START_CLOCK_MAX)
   )
     fail("invalid-update", stage);
   return { clientId, clock };

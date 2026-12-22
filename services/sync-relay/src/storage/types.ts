@@ -1616,6 +1616,7 @@ export interface SyncRelayStorage {
   logHasMoreThan(input: { workspaceId: string; sinceRelaySeq: number; count: number }): boolean;
   fetchLogPageDescending(input: {
     workspaceId: string;
+    afterRelaySeq: number;
     beforeRelaySeq: number | null;
     limit: number;
   }): SyncRelayLogRow[];

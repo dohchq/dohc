@@ -1,4 +1,5 @@
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
+import { LiveAuthorityUnavailableError } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { fetchShareWeb } from "./apiVersion";
 import { Icon } from "./icons";
@@ -116,16 +117,25 @@ export function targetKey(target: CollectionTarget): string {
   return "grantId" in target ? `g:${target.grantId}` : `w:${target.workspaceId}`;
 }
 
+/** Runs when the server refuses a request, since the refusal does not say why. */
+type OnRefused = (() => void) | undefined;
+/** The statuses `namedRequest` reads as a refusal. */
+const refused = (response: Response) => [401, 403, 404].includes(response.status);
+
 async function call(
   target: CollectionTarget,
   operation: string,
   args: object,
-  signal = new AbortController().signal,
+  signal: AbortSignal,
+  onRefused: OnRefused,
 ) {
   const value = (await namedRequest("/api/named/collections", signal, {
     ...target,
     operation,
     args,
+  }).catch((cause: unknown) => {
+    if (cause instanceof LiveAuthorityUnavailableError) onRefused?.();
+    throw cause;
   })) as { ok?: unknown; result?: unknown } | null;
   if (value?.ok !== true || !value.result || typeof value.result !== "object")
     throw Error("Unavailable");
@@ -144,6 +154,7 @@ async function uploadAttachment(
   },
   file: File,
   signal: AbortSignal,
+  onRefused: OnRefused,
 ): Promise<
   { fileId: string } | { rulesChanged: true } | { refused: { code: string; message: string } }
 > {
@@ -191,6 +202,7 @@ async function uploadAttachment(
   if (body && typeof body.code === "string" && typeof body.message === "string") {
     return { refused: { code: body.code, message: body.message } };
   }
+  if (refused(response)) onRefused?.();
   throw Error("Upload failed");
 }
 
@@ -205,6 +217,7 @@ async function downloadAttachment(
   },
   filename: string,
   signal: AbortSignal,
+  onRefused: OnRefused,
 ): Promise<void> {
   const response = await fetchShareWeb("/api/named/collection-attachment/read", {
     method: "POST",
@@ -213,6 +226,7 @@ async function downloadAttachment(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ...target, ...args }),
   });
+  if (refused(response)) onRefused?.();
   if (!response.ok) throw Error("Download failed");
   const blob = await response.blob();
   signal.throwIfAborted();
@@ -307,6 +321,7 @@ function RelationPicker(props: {
   disabled?: boolean;
   onChange(next: Array<string | number>): void;
   onOptionLabels?(labels: Record<string, string>): void;
+  onRefused: OnRefused;
 }) {
   const { target, datasetId, tableId, field, label, selected, disabled, onChange, onOptionLabels } =
     props;
@@ -348,6 +363,7 @@ function RelationPicker(props: {
           ...(after ? { after } : {}),
         },
         controller.signal,
+        props.onRefused,
       );
       if (controller.signal.aborted) return;
       if (page.searchUnsupported === true) {
@@ -490,6 +506,7 @@ export function CollectionList(props: {
   selected: string | null;
   disabled: boolean;
   onOpen(collection: Collection): void;
+  onRefused?: OnRefused;
 }) {
   const [collections, setCollections] = useState<Collection[] | null>(null),
     [failed, setFailed] = useState(false),
@@ -507,6 +524,7 @@ export function CollectionList(props: {
           "collections",
           cursor ? { cursor } : {},
           controller.signal,
+          props.onRefused,
         );
         if (controller.signal.aborted) return;
         all.push(...(page.collections as Collection[]));
@@ -549,6 +567,7 @@ export function CollectionTable(props: {
   target: CollectionTarget;
   collection: Collection;
   onDirty(dirty: boolean): void;
+  onRefused?: OnRefused;
 }) {
   const { target, collection } = props;
   const key = targetKey(target);
@@ -592,6 +611,7 @@ export function CollectionTable(props: {
         "collection",
         { datasetId: collection.datasetId },
         controller.signal,
+        props.onRefused,
       )) as unknown as Described;
       const picked = rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0];
       if (!picked) throw Error("Unavailable");
@@ -600,6 +620,7 @@ export function CollectionTable(props: {
         "collectionRecords",
         { datasetId: collection.datasetId, tableId: picked.tableId, ...(after ? { after } : {}) },
         controller.signal,
+        props.onRefused,
       );
       if (controller.signal.aborted) return;
       setDescribed(rules);
@@ -667,7 +688,9 @@ export function CollectionTable(props: {
       editing.notice !== undefined ||
       !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft));
   const createDirty = creating !== null;
-  const deleteDirty = deleting?.saving === true;
+  const deleteDirty =
+    deleting?.saving === true ||
+    (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
   const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
 
   useEffect(() => {
@@ -711,7 +734,13 @@ export function CollectionTable(props: {
     setEditing(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionEdit", attempt, controller.signal)) as Answer;
+      answer = (await call(
+        target,
+        "collectionEdit",
+        attempt,
+        controller.signal,
+        props.onRefused,
+      )) as Answer;
     } catch {
       if (controller.signal.aborted) return;
       return setEditing({ ...sending, saving: false, notice: "uncertain" });
@@ -774,6 +803,7 @@ export function CollectionTable(props: {
           recordId: edit.rowId,
         },
         controller.signal,
+        props.onRefused,
       );
       if (controller.signal.aborted) return;
       const current = (page.rows as Row[] | undefined)?.[0];
@@ -837,7 +867,13 @@ export function CollectionTable(props: {
     setCreating(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionCreate", attempt.args, controller.signal)) as Answer;
+      answer = (await call(
+        target,
+        "collectionCreate",
+        attempt.args,
+        controller.signal,
+        props.onRefused,
+      )) as Answer;
     } catch {
       if (controller.signal.aborted) return;
       return setCreating({
@@ -907,7 +943,13 @@ export function CollectionTable(props: {
     setDeleting(sending);
     let answer: Answer;
     try {
-      answer = (await call(target, "collectionDelete", attempt, controller.signal)) as Answer;
+      answer = (await call(
+        target,
+        "collectionDelete",
+        attempt,
+        controller.signal,
+        props.onRefused,
+      )) as Answer;
     } catch {
       if (controller.signal.aborted) return;
       return setDeleting({
@@ -1062,6 +1104,7 @@ export function CollectionTable(props: {
                 },
                 file,
                 controller.signal,
+                props.onRefused,
               )
                 .then((res) => {
                   if (controller.signal.aborted || uploads.current !== controller) return;
@@ -1122,6 +1165,7 @@ export function CollectionTable(props: {
       return (
         <RelationPicker
           target={target}
+          onRefused={props.onRefused}
           datasetId={collection.datasetId}
           tableId={table.tableId}
           field={field}
@@ -1407,6 +1451,7 @@ export function CollectionTable(props: {
                         },
                         filename,
                         controller.signal,
+                        props.onRefused,
                       )
                         .catch(() => {
                           if (!controller.signal.aborted && downloads.current === controller) {

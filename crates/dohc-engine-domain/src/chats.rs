@@ -5341,15 +5341,12 @@ impl<'a> LinkedChatStore<'a> {
                             COALESCE(ars.last_read_created_at_ms, 0), \
                             COALESCE(ars.last_read_message_id, '') \
                      FROM chat_threads t \
-                     JOIN chat_messages latest \
+                     CROSS JOIN chat_messages latest \
                        ON latest.workspace_id = t.workspace_id \
-                      AND latest.thread_id = t.thread_id \
-                      AND NOT EXISTS (SELECT 1 FROM chat_messages newer \
-                        WHERE newer.workspace_id = latest.workspace_id \
-                          AND newer.thread_id = latest.thread_id \
-                          AND (newer.created_at_ms > latest.created_at_ms \
-                            OR (newer.created_at_ms = latest.created_at_ms \
-                              AND newer.message_id > latest.message_id))) \
+                      AND latest.message_id = (SELECT m.message_id FROM chat_messages m \
+                        WHERE m.workspace_id = t.workspace_id \
+                          AND m.thread_id = t.thread_id \
+                        ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT 1) \
                      LEFT JOIN chat_agent_read_state ars \
                        ON ars.workspace_id = t.workspace_id \
                       AND ars.agent_id = ?6 AND ars.thread_id = t.thread_id \

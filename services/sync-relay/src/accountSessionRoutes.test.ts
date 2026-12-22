@@ -6,6 +6,7 @@ import {
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
+import { createAccountSessionRoutes } from "./accountSessionRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import type { StorageContext } from "./storage/context";
 import {
@@ -62,7 +63,7 @@ function sessionTable(rows: StoredSession[]): HandlerOverrides {
   };
 }
 
-async function relay() {
+async function relay(revokeSession?: AccountSessions["revoke"]) {
   const rows: StoredSession[] = [
     {
       userId: "ana",
@@ -89,9 +90,11 @@ async function relay() {
   const storage = (await testStorage()) as StorageContext;
   const activity = new DiscussionActivityHub();
   const sockets = { stopSession: vi.fn(), stopPhoneWorkspace: vi.fn() };
+  const table = sessionTable(rows);
+  if (revokeSession) table.accountSessions = { ...table.accountSessions!, revoke: revokeSession };
   const h = testHandler(storage, {
     discussionActivity: activity,
-    ...sessionTable(rows),
+    ...table,
     ownerLiveSockets: () => sockets,
   });
   return { rows, storage, activity, h, sockets };
@@ -183,6 +186,37 @@ describe("revoking a session", () => {
     expect(sockets.stopSession).toHaveBeenCalledExactlyOnceWith("ana", "ana-phone");
     expect((await h(list(as("token-ana-phone")))).status).toBe(401);
     expect((await h(list(as("token-ana-desktop")))).status).toBe(200);
+  });
+
+  it("ends the session's live connections even when the account store can't confirm the change", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const unconfirmed = async () => {
+      throw new Error("unconfirmed");
+    };
+    const { h, sockets, storage } = await relay(unconfirmed);
+    expect((await h(revoke("ana-desktop", as("token-ana-phone")))).status).toBe(500);
+    expect(sockets.stopSession).toHaveBeenCalledExactlyOnceWith("ana", "ana-desktop");
+
+    const { resolveAccountSession, accountSessions } = sessionTable([
+      { userId: "ana", sessionId: "ana-phone", token: "t", createdAtMs: 1, userAgent: null },
+    ]);
+    const revoked = vi.fn();
+    const respond = createAccountSessionRoutes({
+      storage,
+      resolveAccountSession: resolveAccountSession!,
+      sessions: { ...accountSessions!, revoke: unconfirmed },
+      feedWaits: { wakeAccount: vi.fn() },
+      nowMs: Date.now,
+      sockets,
+      revoked,
+    });
+    await expect(
+      respond(revoke("ana-desktop", as("t")), {
+        route: "account-session-revoke",
+        sessionId: "ana-desktop",
+      }),
+    ).rejects.toThrow("unconfirmed");
+    expect(revoked).toHaveBeenCalledExactlyOnceWith("ana", "ana-desktop");
   });
 
   it("answers another account's session, a missing one, and an impossible ID with the same bytes", async () => {

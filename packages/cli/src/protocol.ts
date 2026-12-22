@@ -1,4 +1,9 @@
-import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import {
+  CanvasFolder,
+  WidgetBounds,
+  WidgetRevision,
+  WidgetView,
+} from "@dohc/workspace-contracts/canvas";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { ChatLinksInput } from "@dohc/workspace-contracts/chat-links";
 import { DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-declarations";
@@ -1169,6 +1174,8 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
         ...argsBase,
         reference: WorkReference,
         canvas: CanvasFolder.optional(),
+        view: WidgetView.optional(),
+        bounds: WidgetBounds.optional(),
       }),
     })
     .strict(),
@@ -3083,6 +3090,8 @@ export const cliResultSchemas = distinct(
       title: z.string(),
       widgetId: z.uuid(),
       status: z.enum(["placed", "already-present"]),
+      bounds: WidgetBounds,
+      revision: WidgetRevision,
       link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
     }),
     // `link` goes in a message body as it is, and shows as a chip that opens

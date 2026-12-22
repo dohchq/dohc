@@ -31,6 +31,7 @@ pub use events::CAPTURE_IMPORT_PROGRESS_EVENT;
 pub use events::CAPTURE_INITIAL_SETTLED_EVENT;
 pub use events::CAPTURE_MOMENT_RECORDED_EVENT;
 pub use events::CAPTURE_NO_ATOMIC_PLACEMENT_EVENT;
+pub use events::CAPTURE_OPEN_FILE_MOVED_EVENT;
 pub use events::CAPTURE_WRITE_DEFERRED_EVENT;
 pub use events::COLLECTIONS_PROJECTED_EVENT;
 pub use events::EngineEventNotice;

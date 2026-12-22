@@ -181,10 +181,16 @@ describe("ordinary admitted authorship", () => {
       storage.fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 10 }).rows[0],
       storage.fetchLogPageDescending({
         workspaceId: "workspace",
+        afterRelaySeq: 0,
         beforeRelaySeq: null,
         limit: 10,
       })[0],
-      storage.fetchLogPageDescending({ workspaceId: "workspace", beforeRelaySeq: 2, limit: 10 })[0],
+      storage.fetchLogPageDescending({
+        workspaceId: "workspace",
+        afterRelaySeq: 0,
+        beforeRelaySeq: 2,
+        limit: 10,
+      })[0],
       storage.fetchLogCoordinate({ workspaceId: "workspace", originId: "device", originSeq: 0 }),
     ]) {
       expect(row?.admittedAuthorSnapshot).toEqual(snapshot);

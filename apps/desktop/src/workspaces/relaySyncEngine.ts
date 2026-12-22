@@ -140,6 +140,11 @@ export interface CloudSyncEngine {
   // does not count as an attempt (a retry on reconnecting or waking) updates
   // a failure's detail without adding to its attempts.
   retryNow(options: { countsAsAttempt: boolean }): Promise<void>;
+  // This computer woke or came back online. A failing sync runs a pass now.
+  // Once sync works, the wait on the relay reads again, which pulls only if
+  // another device changed something. If the relay is still away, this costs
+  // one request and leaves the automatic retry where it was.
+  reconnect(): Promise<void>;
   // Runs passes until a push leaves nothing behind, so what the workspace
   // recorded before the call is on the relay. Rejects when a pass fails.
   pushRecorded(): Promise<void>;
@@ -192,7 +197,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // What the pass that just pulled reached. The wait restarts from it once
   // that pass ends: a change reported while the pass still runs would
   // otherwise yield to a pass that has already pulled.
-  let pulled: { cursor: number; servedChange: number | undefined } | undefined;
+  let pulled: { cursor: number; servedChange: number | undefined; recovered: boolean } | undefined;
   let retryQueued = false;
   // Passes queued on the chain or running. Each of them pulls, except a
   // guard pass whose move stopped waiting.
@@ -402,9 +407,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // Wait past the cursor a successful pull reached. A pull that served a
   // reported change and did not move past it would see the same change at
   // once, so that wait backs off instead of turning into a loop of passes.
-  function watchPast(cursor: number, servedChange: number | undefined): void {
+  function watchPast(cursor: number, servedChange: number | undefined, recovered: boolean): void {
     forgetOwnAppends();
-    watch?.watchPast(cursor, servedChange !== undefined && cursor <= servedChange);
+    watch?.watchPast(cursor, servedChange !== undefined && cursor <= servedChange, recovered);
   }
 
   function countOwnAppends(rows: number): void {
@@ -639,7 +644,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
     bootstrapPullPending = false;
-    pulled = { cursor: pullResult.nextCursor, servedChange };
+    pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
     if (options.afterSuccessfulPull) {
       try {
         await options.afterSuccessfulPull({
@@ -808,9 +813,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         passesPending -= 1;
         if (guard) guardPassesPending -= 1;
         if (pulled !== undefined) {
-          const { cursor, servedChange } = pulled;
+          const { cursor, servedChange, recovered } = pulled;
           pulled = undefined;
-          watchPast(cursor, servedChange);
+          // The pass can still fail after its pull, and then nothing recovered.
+          watchPast(cursor, servedChange, recovered && syncFailure === null);
         }
         scheduleIdlePull();
         scheduleWatchedUpload();
@@ -818,6 +824,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     });
     chain = result.catch(() => undefined);
     return result;
+  }
+
+  function retryNow(options: { countsAsAttempt: boolean }): Promise<void> {
+    if (authExpired || stopped) return Promise.resolve();
+    return runPass(false, false, options);
   }
 
   return {
@@ -843,9 +854,18 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     queuePull,
     queueWatchedUpload,
 
-    retryNow(options) {
-      if (authExpired || stopped) return Promise.resolve();
-      return runPass(false, false, options);
+    retryNow,
+
+    async reconnect() {
+      if (!syncFailure) {
+        watch?.probe();
+        return;
+      }
+      // A pass that works starts the wait again if it was backing off or the
+      // cursor moved. A held read it left alone may sit on a dead connection.
+      const held = watch?.reading();
+      await retryNow({ countsAsAttempt: false });
+      if (!syncFailure && held !== undefined && watch?.reading() === held) watch.probe();
     },
 
     async pushRecorded() {

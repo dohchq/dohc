@@ -1,7 +1,7 @@
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
 import { normalizeShareLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
 import { useEffect, useRef, useState } from "react";
-import { accountUser, namedRequest } from "./namedRecipient";
+import { accountUser, namedRequest, SESSION_ENDED } from "./namedRecipient";
 import { NamedSignIn, signInErrorMessage } from "./NamedSignIn";
 import { AppLaunchError, LaunchFailure, launchSharedApp } from "./OpenSharedApp";
 import type { NamedAppTarget } from "./namedAppRoute";
@@ -75,14 +75,16 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
     void launchSharedApp(
       { workspaceId: target.workspaceId, publicationId: target.publicationId },
       controller.signal,
-    ).catch((reason: unknown) => {
-      const message =
-        !(reason instanceof AppLaunchError) || reason.status === 503
-          ? LAUNCH_UNAVAILABLE
-          : reason.status === 410
-            ? LINK_REFUSALS.app_collection_missing.error
-            : LAUNCH_REFUSED;
-      finish(controller, message);
+    ).catch(async (reason: unknown) => {
+      if (!(reason instanceof AppLaunchError) || reason.status === 503)
+        return finish(controller, LAUNCH_UNAVAILABLE);
+      if (reason.status === 410)
+        return finish(controller, LINK_REFUSALS.app_collection_missing.error);
+      // The server does not say why it refused, and the session may only have ended.
+      await load(controller).then(
+        (result) => finish(controller, result?.user ? LAUNCH_REFUSED : SESSION_ENDED),
+        () => finish(controller, CHECK_FAILED),
+      );
     });
   };
   const check = () => {

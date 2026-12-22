@@ -833,6 +833,13 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       await recordRecoveredPaths(target, captured);
       assertShareChangesJournalable(captured.unjournalablePaths);
       assertHeldSpellingsUnchanged(captured.unjournalablePaths);
+    } else {
+      await lifecycle.settleStoppedPull({
+        rootDir: target.rootPath,
+        workspaceId: target.storeWorkspaceId,
+        shareId: target.shareId,
+        store,
+      });
     }
     const before = await canonicalSnapshot(store, target.storeWorkspaceId, change);
     const storeResolver = () => store;

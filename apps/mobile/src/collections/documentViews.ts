@@ -50,7 +50,10 @@ export function recordsChanged(
   );
 }
 
-/** How many records the phone reads across pages before it sorts, filters or groups them, as the relay's search scans. */
+/**
+ * How many records the phone reads before it sorts, filters or groups them. It is also the most files the relay reads
+ * for one answer (its PHONE_DOC_COLLECTION_MAX_SCAN), so one answer holds them all unless some of those are hidden.
+ */
 export const SORT_SCAN_LIMIT = 200;
 
 /**
@@ -88,7 +91,7 @@ export function pageAtEnd(state: {
   return state.nextPath;
 }
 
-/** How many records the relay sends in a page (its PHONE_DOC_COLLECTION_PAGE). */
+/** How many records a plain list reads at a time. */
 export const RECORD_PAGE = 50;
 
 /**

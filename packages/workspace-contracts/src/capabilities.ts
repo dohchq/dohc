@@ -590,6 +590,10 @@ const LISTED_CAPABILITIES = {
       mcp: { owner: ["dohc_place_widget"] },
     },
   ),
+  "canvas.widget.update": capability(
+    "Change a widget's view or bounds on a canvas in the owning home.",
+  ),
+  "canvas.widget.remove": capability("Remove a widget from a canvas in the owning home."),
   "browser.open": capability("Open a web page on the current private Room's canvas.", {
     mcp: { owner: ["dohc_browser_open"] },
   }),
@@ -954,7 +958,7 @@ const LISTED_CAPABILITIES = {
   ),
   "app.link.create": capability("Create a share link for an app.", { mcp: publishAppTool }),
   "app.personal.folder": capability(
-    "Show a joined workspace's Personal app folder on this computer, and the apps in it.",
+    "Show your Personal app folder on this computer for a joined workspace or a canvas shared with you, and the apps in it.",
     { mcp: publishAppTool },
   ),
   "app.local.list": capability("List an app's publications on this computer.", {

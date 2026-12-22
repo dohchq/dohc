@@ -12,6 +12,7 @@ import {
 import { Text } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { documentCollectionName } from "../collections/documentCollectionName";
+import { documentCollectionRoute } from "../collections/documentCollectionRoute";
 import { views } from "../server/workspaceData";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Theme } from "../theme";
@@ -116,9 +117,9 @@ function Destination({
           chatWords.workLinkCollection)
         : chatWords.workLinkThread;
   const open = () => {
-    if (destination.kind === "documentCollection")
-      router.push({ pathname: "/document-collection", params: { path: destination.path } });
-    else if (destination.kind === "collection")
+    if (destination.kind === "documentCollection") {
+      if (data) router.push(documentCollectionRoute(data.workspaceId, destination.path));
+    } else if (destination.kind === "collection")
       router.push({
         pathname: "/collection",
         params: { id: destination.datasetId, table: destination.tableId },

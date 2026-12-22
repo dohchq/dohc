@@ -35,7 +35,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | Category | Tools |
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
-| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas) |
+| **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_update_widget`](#dohc_update_widget), [`dohc_remove_widget`](#dohc_remove_widget) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
@@ -185,9 +185,9 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. In a workspace you joined, dohc_list_member_apps lists published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
 
-- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
+- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
 Returns the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient or workspace members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.
 
@@ -355,7 +355,7 @@ Search visible workspace file paths and text contents. Hidden dohc internals, .g
 - `maxResults`: `integer`
 - `maxFileBytes`: `integer`
 
-Returns `{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[] }`.
+Returns `{ ok: true, query, root, mode, matches: { type, path, mediaType?, line?, column?, preview }[], matchCount, limitHit, skipped: { path, reason }[], skippedCount }`. `skipped` lists the first 100 skipped paths. `skippedCount` counts every path skipped before the search ended.
 
 ### `dohc_write_file`
 
@@ -416,14 +416,16 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas. External agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Give the reference from dohc_link for the Markdown file or the app or list folder. Returns the existing widget on a repeat. Placement grants no access. Put the returned link in your reply.
+Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For a list, view sets a table, board or calendar: a calendar needs a date field and a board needs a field to group by, in field. With view, the same list can have one widget per kind and field. Pass bounds in canvas coordinates to set place and size. Repeating a placement returns the existing widget as is, with its bounds and revision. Placement grants no access. Put the returned link in your reply.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `reference`: `string`. Required.
 - `canvas`: `string`
+- `view`: `{ kind: "table" | "board" | "calendar", search?: string, filters?: ({ fieldId: UUID, value: string | number | boolean | null | (string | number | boolean | null)[] })[], sort?: { fieldId: UUID, direction: "asc" | "desc" } | null, field?: UUID }`
+- `bounds`: `{ x: number, y: number, width: number, height: number }`
 
-Returns `{ title, widgetId, status, link }`.
+Returns `{ title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
 
 ### `dohc_browser_open`
 
@@ -575,11 +577,37 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect the canvas shared with you or a canvas in this home. A shared canvas includes only available files and granted lists. Resolve their references with dohc_links_work. A private Room run reads its own canvas; external agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has only one canvas. Returns the title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve apps and lists with dohc_links_work. Use file tools for authorized files.
+Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views, revisions or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.
 
 - `canvas`: `string`
 
-Returns `{ title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
+Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
+
+### `dohc_update_widget`
+
+Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `canvas`: `string`
+- `widgetId`: `UUID`. Required.
+- `revision`: `string`. Required.
+- `view`: `{ kind: "table" | "board" | "calendar", search?: string, filters?: ({ fieldId: UUID, value: string | number | boolean | null | (string | number | boolean | null)[] })[], sort?: { fieldId: UUID, direction: "asc" | "desc" } | null, field?: UUID }`
+- `bounds`: `{ x: number, y: number, width: number, height: number }`
+
+Returns `{ title, widgetId, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height }, revision }`.
+
+### `dohc_remove_widget`
+
+Remove a page, app or list widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, view and bounds dohc_place_widget needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+Changes the workspace, so a shared view does not offer it.
+
+- `canvas`: `string`
+- `widgetId`: `UUID`. Required.
+- `revision`: `string`. Required.
+
+Returns `{ title, widgetId, reference, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height } }`.
 
 ---
 
@@ -1474,7 +1502,7 @@ On Windows, dohc starts a chat agent with `NoDefaultCurrentDirectoryInExePath=1`
 
 ### `dohc canvas`
 
-List, inspect, and add widgets to canvases in this home.
+List and inspect canvases, and set up widgets in this home.
 
 A private Room run targets its own canvas. External and owner agents can pass --canvas <folder> or omit it when this home has one canvas.
 
@@ -1486,11 +1514,45 @@ dohc canvas place <reference> [options]
 
 Place a Markdown page, app or list without granting access.
 
-Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.
+Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
 
+- `--view <json>`: Show a list in this view.
+- `--bounds <json>`: Place it at { x, y, width, height }.
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, widgetId, status, link }`.
+With `--json`, prints `{ schemaVersion, title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
+
+#### `dohc canvas update`
+
+```sh
+dohc canvas update <widget-id> [options]
+```
+
+Change a widget's view or bounds.
+
+Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+- `--revision <revision>`: The revision canvas show gave for this widget.
+- `--view <json>`: Show a list in this view.
+- `--bounds <json>`: Move and size it to { x, y, width, height }.
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
+
+With `--json`, prints `{ schemaVersion, title, widgetId, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height }, revision }`.
+
+#### `dohc canvas remove`
+
+```sh
+dohc canvas remove <widget-id> [options]
+```
+
+Remove a widget and keep its page, app or list.
+
+Keeps the source and everyone's access. Refuses to remove an open app. Prints the reference, view and bounds canvas place needs to put it back. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+
+- `--revision <revision>`: The revision canvas show gave for this widget.
+- `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
+
+With `--json`, prints `{ schemaVersion, title, widgetId, reference, view?: { kind, search?, filters?, sort?, field? }, bounds: { x, y, width, height } }`.
 
 #### `dohc canvas list`
 
@@ -1512,7 +1574,7 @@ Show a canvas, its Sketch and widget placements.
 
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, reference }[], drawing? }`.
+With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
 
 ### `dohc browser`
 
@@ -3430,7 +3492,7 @@ Each verb takes one JSON object that names workspaceId (or - to read the JSON fr
 
 Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.
 
-Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app). For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app). For a Personal app, from personalFolder in a joined workspace or a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve. For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
@@ -3442,6 +3504,7 @@ Pass exactly one of appRoot (compile candidate without preparing an approval) or
 - `timeoutMs`: `integer`
 - `seed`: `({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[]`
 - `exampleData`: `boolean`
+- `personal`: `true`
 
 Returns `{ kind: "frontendVerified", ok, stage, target: { kind: "candidate", appRoot, sourceRevision? } | { kind: "publication", publicationId, appRoot, authorityRevision, audience?: "workspace", memberId? }, startupOk, stepsOk, handshake: { delivered, messageCount }, brokerCalls: { ok, op, operation?, status, rejectedBy?, reasonCode?, refusalCode? }[], steps: { kind, ok, index, code?, remedy? }[], diagnostics: { code, severity, detail?, path?, line?, column?, directive?, errorName?, op?, operation?, stepIndex?, remedy }[], externalRequestsBlocked }`.
 
@@ -3474,9 +3537,9 @@ Returns `{ kind: "linkCreated", shareId, grantId, selector: { paths, versionId }
 
 #### `dohc app personalFolder`
 
-Show your Personal app folder for a joined workspace, and the apps in it.
+Show your Personal app folder for a joined workspace or a canvas shared with you, and the apps in it.
 
-Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, from the joined workspace's folder. launchLocal and withdraw take the publicationId that listLocal shows. Set open to true to show the folder in your file manager.
+Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows. In a joined workspace, name a Collection by its datasetPath. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
 
 - `workspaceId`: `string`. Required.
 - `open`: `boolean`

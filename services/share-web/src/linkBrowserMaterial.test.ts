@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  createShareWebApplication,
-  LINK_SESSION_RENEWAL_GRACE_MS,
-  type CreateShareWebApplicationOptions,
-} from "./server";
+import { createShareWebApplication, type CreateShareWebApplicationOptions } from "./server";
+import { LINK_SESSION_RENEWAL_GRACE_MS } from "./linkSessions";
 
 const host = "share.example.test";
 const capability = Buffer.alloc(32, 1).toString("base64url");
