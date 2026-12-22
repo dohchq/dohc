@@ -68,7 +68,11 @@ async function settings(
   role: "menuitem" | "menuitemradio" = "menuitem",
 ) {
   await button(list, "Widget settings").click();
-  const item = list.page().getByRole(role, { name, exact: true });
+  const menu = list.page().getByRole("menu", { name: "Widget settings", exact: true });
+  const item = menu.getByRole(role, { name, exact: true });
+  const more = menu.getByRole("menuitem", { name: "More", exact: true });
+  await expect(item.or(more).first()).toBeVisible();
+  if (!(await item.isVisible())) await more.click();
   await expect(item).toBeEnabled();
   await item.click();
 }
