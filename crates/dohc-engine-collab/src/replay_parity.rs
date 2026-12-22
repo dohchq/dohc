@@ -22,7 +22,8 @@
 //!    hostile re-encode before any doc is touched;
 //!  - checks candidate delete endpoints, and any still-parked delete endpoints,
 //!    against the base ∪ candidate ∪ pending scalar structure, computed before
-//!    any delete removes it;
+//!    any delete removes it, and the edges of each collected block the same
+//!    way, because a collected block is deleted once it is stored;
 //!  - checks every candidate insertion boundary, and any still-parked
 //!    insertion boundary, against that same pre-delete scalar structure, so a
 //!    parked insert is caught at the moment its dependency integrates;
@@ -38,7 +39,10 @@
 //! discarded. It reads only that doc's state vector and pending-update bytes,
 //! both O(pending), never a full diff.
 //!
-//! The live/durable document is never mutated. This runs inside
+//! The live/durable document is never mutated here. What yrs does to the
+//! note when it stores an admitted update is in neither the bytes nor these
+//! facts, so every path that writes the update as a row then judges it on
+//! the note itself (see [`crate::sound_note`]). This runs inside
 //! `store.write_with`, so the whole computation is wrapped in `catch_unwind`.
 //! An internal library unwind the checks above did not prevent becomes a
 //! fail-closed rejection instead of poisoning the caller's transaction. That
@@ -484,6 +488,26 @@ struct WireStructure {
     /// The v2 differential oracle's complete client-local block topology. The
     /// gate's v1 scan leaves this empty, preserving its verdict fingerprint.
     blocks: BTreeMap<ClientID, Vec<BlockDescriptor>>,
+    cuts: WireCuts,
+}
+
+/// Where this wire happens to cut its blocks. Two wires that hold the same
+/// blocks cut differently are the same structure, so this never takes part
+/// in a comparison of structures.
+#[derive(Debug, Clone, Default)]
+struct WireCuts {
+    /// Both edges of every collected block (a GC block or a deleted-content
+    /// item), block by block. A collected block is part of the note's delete
+    /// set once it is stored, whether or not the wire's delete set names it.
+    collected_edges: Vec<ID>,
+    /// Each client's first clock this wire holds a block for.
+    first_held: BTreeMap<ClientID, u32>,
+}
+
+impl PartialEq for WireCuts {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1069,7 +1093,17 @@ pub(crate) fn replay_validated_batch(
             !require_complete,
         ) {
             Ok(mut validation) => {
-                if let Err(error) = doc.apply(bytes).and_then(|()| doc.check_format_two_roots()) {
+                // A batch replayed over a lineage's base is that lineage as
+                // its rows will rebuild it, so each update is judged on the
+                // running note (`sound_note`). A release replays over a copy
+                // of a note's full state instead, and its caller judges each
+                // update on the note itself.
+                let taken = if require_complete {
+                    crate::sound_note::apply_unjudged(&doc, bytes)
+                } else {
+                    crate::sound_note::apply(&doc, bytes)
+                };
+                if let Err(error) = taken.and_then(|()| doc.check_format_two_roots()) {
                     scratch = None;
                     frontier = None;
                     doc = Ydoc::wire();
@@ -1385,6 +1419,13 @@ fn validate_replay_parity_inner(
     // dangling delete's target may only now be forming a multi-unit scalar
     // because this candidate delivers the dependency that completes it,
     // which was invisible when the delete was first accepted in isolation.
+    //
+    // A collected block (a GC block or a deleted-content item) is deleted
+    // from the moment it is stored, whether or not a delete set names it,
+    // so its edges are delete endpoints too. Left untested, one stored at
+    // the first half of a pair some waiting text holds would put an
+    // endpoint inside that pair in the note's own delete set, and this
+    // check would then refuse every later candidate.
     let delete_boundary_conflict = match frontier {
         Some(frontier) => {
             frontier.has_unsafe_deletion_endpoint
@@ -1392,6 +1433,8 @@ fn validate_replay_parity_inner(
                     .deletion_boundaries
                     .iter()
                     .chain(pending_structure.deletion_boundaries.iter())
+                    .chain(candidate_structure.cuts.collected_edges.iter())
+                    .chain(pending_structure.cuts.collected_edges.iter())
                     .any(&boundary_is_unsafe)
                 || candidate_structure
                     .unsafe_boundaries
@@ -1406,6 +1449,8 @@ fn validate_replay_parity_inner(
             .iter()
             .chain(candidate_structure.deletion_boundaries.iter())
             .chain(pending_structure.deletion_boundaries.iter())
+            .chain(candidate_structure.cuts.collected_edges.iter())
+            .chain(pending_structure.cuts.collected_edges.iter())
             .any(&boundary_is_unsafe),
     };
     if delete_boundary_conflict {
@@ -1721,6 +1766,19 @@ fn record_identity(
     structure
         .identities
         .insert_identity(client, clock, identity);
+}
+
+/// Whether `update` holds a block at a clock `note` already holds. yrs keeps
+/// what it holds and cuts the rest off such a block, placing the new part
+/// beside the held one, so the update's own word on where the block sits
+/// is not what the note ends up with.
+pub(crate) fn carries_known_clock(note: &Ydoc, update: &[u8]) -> Result<bool, CollabError> {
+    let held = note.state_vector();
+    Ok(scan_v1(update)?
+        .cuts
+        .first_held
+        .iter()
+        .any(|(client, first)| *first < held.get(client)))
 }
 
 /// The pre-validator [`crate::durable::validate_update_bytes`] (the shared
@@ -2256,6 +2314,11 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
                     .entry(client)
                     .or_default()
                     .push((clock, end));
+                structure.cuts.collected_edges.push(ID::new(client, clock));
+                structure.cuts.collected_edges.push(ID::new(client, end));
+            }
+            if scanned.kind != BlockKind::Skip {
+                structure.cuts.first_held.entry(client).or_insert(clock);
             }
             if version == ScanVersion::V2 {
                 structure
@@ -2794,6 +2857,98 @@ mod tests {
             scan_v1(&plain(&wider)),
             Err(CollabError::ReplayParityViolation { reason }) if reason.contains("53 bits")
         ));
+    }
+
+    /// An emoji and a letter of client 1 at clock 0, placed before client
+    /// 2's first item, so they wait until that item arrives.
+    fn emoji_and_letter_waiting_for_client_two() -> Vec<u8> {
+        let mut update = vec![1, 1, 1, 0, 0x44, 2, 0, 5];
+        update.extend_from_slice("\u{1f600}x".as_bytes());
+        update.push(0);
+        update
+    }
+
+    #[test]
+    fn a_collected_blocks_edge_is_tested_as_a_delete_endpoint_is() {
+        let note = Ydoc::wire();
+        note.apply(&emoji_and_letter_waiting_for_client_two())
+            .expect("waiting text");
+        // A GC block over the emoji's first clock, and a deleted-content
+        // item over it whose delete set names the whole emoji: each block
+        // ends between the emoji's two clocks.
+        let gc = vec![1, 1, 1, 0, 0, 1, 0];
+        let mut deleted = vec![1, 1, 1, 0, 0x01, 1, 9];
+        deleted.extend_from_slice(b"plainText");
+        deleted.extend_from_slice(&[1, 1, 1, 1, 0, 2]);
+        for update in [&gc, &deleted] {
+            let answer = validate_replay_parity(&note, update);
+            assert!(
+                matches!(&answer, Err(CollabError::ReplayParityViolation { reason })
+                    if reason.contains("delete endpoint")),
+                "a collected block ending inside the pair was answered {answer:?}"
+            );
+        }
+        // Over the whole emoji, its edges fall on either side of the pair.
+        validate_replay_parity(&note, &[1, 1, 1, 0, 0, 2, 0]).expect("a block over the pair");
+
+        // The other way round the stored block's edge is the note's own
+        // delete endpoint, which this check already tested.
+        let note = Ydoc::wire();
+        note.apply(&gc).expect("a collected block");
+        let mut emoji = vec![1, 1, 1, 0, 0x04, 1, 9];
+        emoji.extend_from_slice(b"plainText");
+        emoji.push(5);
+        emoji.extend_from_slice("\u{1f600}x".as_bytes());
+        emoji.push(0);
+        assert!(validate_replay_parity(&note, &emoji).is_err());
+    }
+
+    #[test]
+    fn an_update_carries_a_known_clock_only_below_what_the_note_holds() {
+        let letters = |clock: u8, text: &str| {
+            let mut update = vec![1, 1, 1, clock, 0x04, 1, 9];
+            update.extend_from_slice(b"plainText");
+            update.push(text.len() as u8);
+            update.extend_from_slice(text.as_bytes());
+            update.push(0);
+            update
+        };
+        let note = Ydoc::wire();
+        note.apply(&letters(0, "ab")).expect("two letters");
+        assert!(carries_known_clock(&note, &letters(0, "abc")).expect("scan"));
+        assert!(carries_known_clock(&note, &letters(1, "bc")).expect("scan"));
+        assert!(!carries_known_clock(&note, &letters(2, "c")).expect("scan"));
+        // A gap over the held clocks, then a block past them.
+        let past_a_gap = vec![1, 2, 1, 0, 10, 2, 0x84, 1, 1, 1, b'c', 0];
+        assert!(!carries_known_clock(&note, &past_a_gap).expect("scan"));
+        // Another client's first clock.
+        let other = vec![1, 1, 2, 0, 0x84, 1, 1, 1, b'z', 0];
+        assert!(!carries_known_clock(&note, &other).expect("scan"));
+    }
+
+    #[test]
+    fn a_batch_judges_each_update_on_the_note_as_it_stands() {
+        // A keyed value under one root and a letter under the plain text;
+        // a letter placed between the two; an ordinary letter.
+        let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+        keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+        keyed_and_letter.extend_from_slice(b"plainText");
+        keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
+        let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
+        let ordinary = vec![1, 1, 7, 0, 0x84, 10, 0, 1, b'b', 0];
+        let batch = apply_replay_validated_batch(
+            &Ydoc::wire().encode_full_state(),
+            &[keyed_and_letter, between, ordinary],
+        )
+        .expect("the batch runs");
+        assert!(batch.outcomes[0].is_ok());
+        assert!(matches!(
+            batch.outcomes[1],
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
+        assert!(batch.outcomes[2].is_ok());
+        assert_eq!(batch.doc.plaintext_string(), "ab");
+        assert_eq!(batch.doc.first_misplaced_item(), None);
     }
 
     #[test]

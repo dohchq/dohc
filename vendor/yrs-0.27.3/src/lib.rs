@@ -616,6 +616,8 @@ mod alt;
 pub mod block;
 // dohc: see DOHC-PATCH.md.
 pub mod deleted_content;
+// dohc: see DOHC-PATCH.md.
+pub mod stored_items;
 mod block_store;
 pub mod doc;
 mod event;

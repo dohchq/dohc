@@ -20,11 +20,19 @@
 //! drain projection. Forced compaction, close, `claim_base`, origination, and
 //! lineage successor always fully reconstruct. Durable lineage bytes never
 //! come from the cache.
-//! Resident writer caches never mutate their document, frontier, tuple, map,
-//! or accounting inside a transaction. A transaction cache advances a private
-//! copy and discards it on rollback. The check-4 scratch applies a gated
-//! candidate in place, so the transaction probe keeps it only after an exact
-//! commit and evicts it after any rollback or post-mutation refusal.
+//! A resident writer cache never changes its frontier, tuple, map or
+//! accounting inside a transaction. On a hit its document does take the
+//! update there, after the row is written, because an update is judged on
+//! the note it changes (`sound_note`) and that note is this document. yrs
+//! cannot undo an apply, so the entry is marked first
+//! ([`WriterDocCache::note_takes_update`]). A marked entry is served to
+//! nobody, and only the step that has verified the append's commit unmarks
+//! it. Every other way out of the transaction leaves an entry that is
+//! removed by the hook that follows, or never served and replaced by the next
+//! install. A transaction cache advances a private copy and is discarded on
+//! rollback. The check-4 scratch applies a gated candidate in place, so the
+//! transaction probe keeps it only after an exact commit and evicts it after
+//! any rollback or post-mutation refusal.
 //!
 //! One workspace store has one writer thread (`worker_main`), and the cache is
 //! a plain local of that thread. The head-row sha probe is defense in depth.
@@ -126,6 +134,11 @@ struct CacheEntry {
     tuple: CacheTuple,
     approx_bytes: usize,
     last_used: Cell<u64>,
+    /// Set while `doc` holds an update whose commit has not been verified.
+    /// `tuple` still names the lineage without that update, and after a
+    /// rollback it matches the store again, so the mark is all that tells
+    /// this entry from a valid one.
+    unverified: Cell<bool>,
 }
 
 type CachedGateArtifacts<'a> = (&'a Ydoc, &'a IntegratedFrontier, Option<&'a Ydoc>);
@@ -176,6 +189,8 @@ pub(crate) struct GateBaseProbe {
     pub(crate) rebuilt_scratch: Option<Ydoc>,
     /// Set immediately before a resident scratch applies the candidate.
     pub(crate) scratch_mutated: bool,
+    /// Set immediately before the resident note applies the candidate.
+    pub(crate) note_applied: bool,
     commit: Option<CacheCommitToken>,
 }
 
@@ -197,9 +212,10 @@ pub(crate) struct ServedGateBase {
 
 pub(crate) enum GateBaseSource {
     Hit,
-    /// The rebuilt PRE-APPEND base doc, read inside the append transaction and
-    /// handed out with the frontier derived from that gate's exact base scan
-    /// for a post-commit install.
+    /// The note rebuilt inside the append transaction, with the appended
+    /// update applied to it there, handed out with the frontier derived from
+    /// that gate's scan of the note as it stood before the append, for a
+    /// post-commit install.
     Rebuilt {
         doc: Ydoc,
         frontier: IntegratedFrontier,
@@ -207,8 +223,8 @@ pub(crate) enum GateBaseSource {
 }
 
 /// Proof carried from an ordinary remote admission transaction to post-commit
-/// cache maintenance. The gate records the exact pre-append base and the sync
-/// caller captures the transaction's final replay tuple after projection.
+/// cache maintenance. The gate records the note it read and the sync caller
+/// captures the transaction's final replay tuple after projection.
 #[derive(Default)]
 #[doc(hidden)]
 pub struct RemoteAppendProbe {
@@ -219,6 +235,8 @@ pub struct RemoteAppendProbe {
     pub(crate) rebuilt_scratch: Option<Ydoc>,
     /// Set immediately before a resident scratch applies the candidate.
     pub(crate) scratch_mutated: bool,
+    /// Set immediately before the resident note applies the candidate.
+    pub(crate) note_applied: bool,
     commit: Option<CacheCommitToken>,
 }
 
@@ -237,6 +255,15 @@ impl RemoteAppendProbe {
 /// The final replay coordinates observed after all in-transaction append work.
 /// Only a normally committed outcome may consume this token.
 struct CacheCommitToken(Option<CacheTuple>);
+
+/// How a committed update reaches a resident note.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteAdvance {
+    /// A hit arm applied it inside the transaction and marked the entry.
+    AppliedInTransaction,
+    /// The transaction ran on a note of its own. Apply it now.
+    ApplyNow,
+}
 
 enum GateScratchAdvance {
     /// The cached append gate already applied this candidate in-transaction.
@@ -403,23 +430,44 @@ impl WriterDocCache {
         )))
     }
 
-    /// A cached-local gate can fail after mutating the resident check-4
-    /// scratch. The database transaction rolls back, but yrs cannot, so drop
-    /// only that companion and rebuild it cold on the next gate.
-    pub(crate) fn finish_local_gate_error(&mut self, key: &DocKey, probe: &GateBaseProbe) {
-        if probe.scratch_mutated {
+    /// Mark `key`'s entry before its note applies an update inside the
+    /// append's transaction. From here the entry is served to nobody until
+    /// [`Self::advance_committed`] has seen that append's commit verified.
+    pub(crate) fn note_takes_update(&self, key: &DocKey) {
+        if let Some(entry) = self.entries.get(key) {
+            entry.unverified.set(true);
+        }
+    }
+
+    /// Drop what a failed or rolled-back gate left changed. The database
+    /// transaction rolls back, but yrs cannot: a note that applied the
+    /// update goes with its whole entry, and a scratch that did is rebuilt
+    /// cold on the next gate.
+    fn drop_unverified(&mut self, key: &DocKey, note_applied: bool, scratch_mutated: bool) {
+        if note_applied || self.holds_unverified(key) {
+            self.remove(key);
+        } else if scratch_mutated {
             self.evict_gate_scratch(key);
         }
     }
 
-    /// An ordinary-remote transaction failed or rolled back after its gate
-    /// mutated the resident check-4 scratch. Keep the writer doc and frontier,
-    /// but discard the companion that yrs cannot roll back.
+    fn holds_unverified(&self, key: &DocKey) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.unverified.get())
+    }
+
+    /// A cached-local gate failed after the resident note or check-4 scratch
+    /// applied the candidate.
+    pub(crate) fn finish_local_gate_error(&mut self, key: &DocKey, probe: &GateBaseProbe) {
+        self.drop_unverified(key, probe.note_applied, probe.scratch_mutated);
+    }
+
+    /// An ordinary-remote transaction failed or rolled back after the
+    /// resident note or check-4 scratch applied the candidate.
     #[doc(hidden)]
     pub fn finish_remote_gate_error(&mut self, key: &DocKey, probe: &RemoteAppendProbe) {
-        if probe.scratch_mutated {
-            self.evict_gate_scratch(key);
-        }
+        self.drop_unverified(key, probe.note_applied, probe.scratch_mutated);
     }
 
     /// Serve a read-only consumer after validating the entry against the
@@ -444,6 +492,7 @@ impl WriterDocCache {
     pub(crate) fn missing_updates_after_append(&self, key: &DocKey) -> Option<bool> {
         self.entries
             .get(key)
+            .filter(|entry| !entry.unverified.get())
             .map(|entry| entry.doc.has_missing_updates())
     }
 
@@ -457,6 +506,12 @@ impl WriterDocCache {
             self.misses.set(self.misses.get() + 1);
             return Ok(None);
         };
+        // Its note holds an update no verified commit stands behind, and its
+        // tuple cannot say so.
+        if entry.unverified.get() {
+            self.misses.set(self.misses.get() + 1);
+            return Ok(None);
+        }
         // O(1) head-row probe: the row at the head seq must hold exactly the
         // sha the entry advanced with. A folded head (head == snapshot seq)
         // has no row and the tuple must agree.
@@ -506,6 +561,12 @@ impl WriterDocCache {
     ) {
         use crate::replication::ReplicationApplyOutcome;
 
+        // The deferred append ran on a note of its own, so it verifies nothing
+        // about an update this entry's note took and never saw committed.
+        if self.holds_unverified(key) {
+            self.remove(key);
+            return;
+        }
         match outcome {
             TxnOutcome::Committed(ReplicationApplyOutcome::Deduped { .. }) => {}
             TxnOutcome::Committed(ReplicationApplyOutcome::Applied { seq, .. }) => {
@@ -531,6 +592,7 @@ impl WriterDocCache {
                         candidate,
                         expected,
                         GateScratchAdvance::ApplyAfterCommit,
+                        NoteAdvance::ApplyNow,
                     );
                 } else {
                     self.remove(key);
@@ -553,12 +615,13 @@ impl WriterDocCache {
             candidate,
             rebuilt_scratch,
             scratch_mutated,
+            note_applied,
             commit,
         } = probe;
         let Some(served) = served else {
-            if scratch_mutated {
-                self.evict_gate_scratch(key);
-            }
+            // Nothing was served, or the update was refused after the gate
+            // and only its savepoint rolled back.
+            self.drop_unverified(key, note_applied, scratch_mutated);
             return;
         };
         let (Some(seq), Some(candidate), Some(CacheCommitToken(Some(fresh)))) =
@@ -582,9 +645,14 @@ impl WriterDocCache {
             }
         };
         match served.source {
-            GateBaseSource::Hit => {
-                self.advance_committed(key, update, candidate, fresh, scratch_advance)
-            }
+            GateBaseSource::Hit => self.advance_committed(
+                key,
+                update,
+                candidate,
+                fresh,
+                scratch_advance,
+                NoteAdvance::AppliedInTransaction,
+            ),
             GateBaseSource::Rebuilt { doc, frontier } => {
                 let GateScratchAdvance::Replace(scratch) = scratch_advance else {
                     self.remove(key);
@@ -598,7 +666,6 @@ impl WriterDocCache {
                         gate_scratch: Some(scratch),
                         candidate,
                     },
-                    update,
                     fresh,
                 )
             }
@@ -622,6 +689,8 @@ impl WriterDocCache {
         match outcome {
             TxnOutcome::Committed(app) if app.deduped => {
                 // A dedupe changed nothing: the entry (if any) is still valid.
+                // It returns before the gate, so no note took anything.
+                self.drop_unverified(key, probe.note_applied, false);
             }
             TxnOutcome::Committed(app) => {
                 let GateBaseProbe {
@@ -629,6 +698,7 @@ impl WriterDocCache {
                     candidate,
                     rebuilt_scratch,
                     scratch_mutated,
+                    note_applied: _,
                     commit,
                 } = probe;
                 let Some(served) = served else {
@@ -662,9 +732,14 @@ impl WriterDocCache {
                     }
                 };
                 match served.source {
-                    GateBaseSource::Hit => {
-                        self.advance_committed(key, update, candidate, fresh, scratch_advance)
-                    }
+                    GateBaseSource::Hit => self.advance_committed(
+                        key,
+                        update,
+                        candidate,
+                        fresh,
+                        scratch_advance,
+                        NoteAdvance::AppliedInTransaction,
+                    ),
                     GateBaseSource::Rebuilt { doc, frontier } => {
                         let GateScratchAdvance::Replace(scratch) = scratch_advance else {
                             self.remove(key);
@@ -678,7 +753,6 @@ impl WriterDocCache {
                                 gate_scratch: Some(scratch),
                                 candidate,
                             },
-                            update,
                             fresh,
                         )
                     }
@@ -687,18 +761,17 @@ impl WriterDocCache {
             // Durable-but-unacked: the head advanced without a verified
             // advancement path. Fail safe.
             TxnOutcome::Crashed { committed: true } => self.remove(key),
-            // The writer doc/frontier stay valid across rollback. A resident
-            // scratch already applied the candidate and has no rollback, so
-            // evict only that companion.
+            // The rows rolled back. A note or scratch that already applied
+            // the candidate cannot.
             TxnOutcome::Crashed { committed: false } => {
-                if probe.scratch_mutated {
-                    self.evict_gate_scratch(key);
-                }
+                self.drop_unverified(key, probe.note_applied, probe.scratch_mutated);
             }
         }
     }
 
-    /// Apply exactly the committed candidate bytes to the cached doc.
+    /// Bring the entry to the lineage as one verified commit of `applied`
+    /// left it. The caller has checked the commit's token and coordinates.
+    /// This is the only place an entry's mark is cleared.
     fn advance_committed(
         &mut self,
         key: &DocKey,
@@ -706,13 +779,21 @@ impl WriterDocCache {
         candidate: IntegratedFrontierDelta,
         tuple: CacheTuple,
         scratch_advance: GateScratchAdvance,
+        note: NoteAdvance,
     ) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
-        if entry.doc.apply(applied).is_err() {
-            // The gate admitted these bytes; an apply failure here means the
-            // cached doc cannot be trusted.
+        let unverified = entry.unverified.get();
+        let note_holds_the_commit = match note {
+            // The hit arm marked the entry and applied these bytes to it.
+            NoteAdvance::AppliedInTransaction => unverified,
+            // A marked note holds bytes that never committed. The gate
+            // admitted these bytes, so an apply failure also means the note
+            // cannot be trusted.
+            NoteAdvance::ApplyNow => !unverified && entry.doc.apply(applied).is_ok(),
+        };
+        if !note_holds_the_commit {
             self.remove(key);
             return;
         }
@@ -766,29 +847,22 @@ impl WriterDocCache {
         }
         self.advances += 1;
         let entry = &self.entries[key];
+        // Note, frontier, tuple and scratch now all stand at the commit.
+        entry.unverified.set(false);
         self.touch(entry);
         self.evict_to_budget();
     }
 
-    /// Warm the cache from the base doc rebuilt inside the just-committed
-    /// transaction, advanced with the committed candidate.
-    fn install_committed(
-        &mut self,
-        key: &DocKey,
-        install: CacheInstall,
-        applied: &[u8],
-        tuple: CacheTuple,
-    ) {
+    /// Warm the cache from the note rebuilt inside the just-committed
+    /// transaction, which took the committed candidate there, and the
+    /// frontier of the note as it stood before, advanced with that candidate.
+    fn install_committed(&mut self, key: &DocKey, install: CacheInstall, tuple: CacheTuple) {
         let CacheInstall {
             doc,
             mut frontier,
             gate_scratch,
             candidate,
         } = install;
-        if doc.apply(applied).is_err() {
-            self.remove(key);
-            return;
-        }
         frontier.fold(candidate);
         let gate_scratch = gate_scratch.map(PersistentGateScratch::new);
         let approx_bytes = approx_doc_bytes(&doc)
@@ -809,6 +883,7 @@ impl WriterDocCache {
             tuple,
             approx_bytes,
             last_used: Cell::new(0),
+            unverified: Cell::new(false),
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
@@ -829,6 +904,10 @@ impl WriterDocCache {
         snapshot_sha: &str,
     ) {
         if !self.entries.contains_key(key) {
+            return;
+        }
+        if self.holds_unverified(key) {
+            self.remove(key);
             return;
         }
         let read = store.read_with(|conn| -> Result<_, CollabError> {
@@ -882,6 +961,7 @@ impl WriterDocCache {
             tuple,
             approx_bytes,
             last_used: Cell::new(0),
+            unverified: Cell::new(false),
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
@@ -1045,6 +1125,17 @@ impl WriterDocCache {
                 .map_or(0, |scratch| scratch.approx_bytes);
             (entry.approx_bytes.saturating_sub(scratch), scratch)
         })
+    }
+
+    /// Mark the entry and apply `update` to its note, as an append does
+    /// inside its transaction, and stop there: no commit is ever verified.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn note_takes_update_for_test(&self, key: &DocKey, update: &[u8]) {
+        self.note_takes_update(key);
+        if let Some(entry) = self.entries.get(key) {
+            entry.doc.apply(update).expect("the update applies");
+        }
     }
 
     /// Whether an entry is resident (test evidence for eviction/removal).

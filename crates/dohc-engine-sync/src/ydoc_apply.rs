@@ -8419,7 +8419,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             .map_err(map_collab_hard_error)?
             .and_then(|marker| marker.lineage_claim_id);
         let validation = if active_claim.as_deref() == Some(payload.lineage_claim_id.as_str()) {
-            dohc_engine_collab::validate_remote_update(store, cache, &key, &queued, &bytes)
+            dohc_engine_collab::validate_remote_update(store, &key, &queued, &bytes)
         } else {
             // A foreign queued lineage is validated only against its own
             // relay-ordered prefix. Replaying it on the active winner even in
@@ -8439,7 +8439,10 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     break;
                 }
             }
-            validation.and_then(|()| dohc_engine_collab::validate_replay_parity(&scratch, &bytes))
+            // The drain judges the update on the note it appends it to.
+            validation
+                .and_then(|()| dohc_engine_collab::validate_replay_parity(&scratch, &bytes))
+                .and_then(|()| dohc_engine_collab::apply_keeping_note_sound(&scratch, &bytes))
         };
         if let Err(error) = validation {
             return match map_collab_payload_error(

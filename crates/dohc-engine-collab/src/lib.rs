@@ -44,7 +44,16 @@ pub mod replay_parity;
 pub mod replication;
 pub mod scene;
 mod scene_lifecycle;
+mod sound_note;
 pub mod ydoc;
+
+/// Apply `update` to `note`, a document of the caller's own that stands for
+/// the note the update's row will be appended to, and refuse it if it takes
+/// from the note what an update must leave it.
+#[doc(hidden)]
+pub fn apply_keeping_note_sound(note: &Ydoc, update: &[u8]) -> Result<(), CollabError> {
+    sound_note::apply(note, update)
+}
 
 pub use doc_cache::{CacheStats, RemoteAppendProbe, WriterDocCache};
 pub use durable::{
