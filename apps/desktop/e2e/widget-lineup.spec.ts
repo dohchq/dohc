@@ -133,15 +133,20 @@ test("widget lineup", async () => {
     await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
     await expect(app.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
     await expect(app.locator("webview")).toHaveCSS("opacity", "1");
-    await app
-      .locator("webview")
-      .evaluate((view) =>
-        (
-          view as HTMLElement & { executeJavaScript(code: string): Promise<unknown> }
-        ).executeJavaScript(
-          "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))",
+    // The app draws in a frame of its own inside the webview.
+    await expect
+      .poll(() =>
+        desktop!.app.evaluate(({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .find((entry) => entry.getType() === "webview")
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc")
+            ?.executeJavaScript(
+              "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(document.querySelector('button')?.textContent))))",
+            ),
         ),
-      );
+      )
+      .toBe("0");
     await shoot(page, "10-app");
 
     await blankCanvas(page);
