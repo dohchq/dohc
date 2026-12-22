@@ -1001,6 +1001,7 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
 - A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share.
+- The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
 - The list ends for good once the pinned object leaves `collection.yaml`. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused until the owner makes their access independent.
 - The recipient's desktop keeps the folders with its copy and applies the same limits, but the relay decides. Files already delivered stay on the recipient's computer when access ends.

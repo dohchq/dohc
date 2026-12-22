@@ -106,6 +106,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
         contents: "name: Tasks\nfields:\n  Title: {type: text}\n  Status: {type: text}\n",
       },
       { path: "Tasks/Book van.md", contents: record("Book van", "Open", "Ask about Friday.") },
+      { path: "Tasks/Call hall.md", contents: record("Call hall", "Open", "Ask for the keys.") },
       { path: "Tasks/Print signs.md", contents: record("Print signs", "Waiting", "Two sizes.") },
       ...Object.entries(priv).map(([path, contents]) => ({ path, contents })),
     ]);
@@ -122,7 +123,7 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     const row = sheet.getByTestId("canvas-share-collection-Tasks");
     await expect(row).toContainText("Not shared", { timeout: 30_000 });
     await sheet.getByRole("button", { name: "Include Tasks" }).click();
-    await expect(row).toContainText("2 records, and any added later: Book van, Print signs");
+    await expect(row).toContainText("3 records, and any added later: Book van, Call hall, Print signs");
     await sheet.getByTestId("share-access").click();
     await desk.getByTestId("share-access-edit").click();
     await expect(row).toContainText("They can add, change and delete records");
@@ -177,8 +178,16 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     await editCell(grid, grid.getByRole("gridcell").filter({ hasText: "Waiting" }), "Printed");
     await expect(grid).toContainText("Printed");
     const ownerFile = (path: string) => readFile(join(ownerTemp.rootPath, path), "utf8");
+    // The first change starts live editing on the server. A slow start keeps the change and offers Try again.
+    const again = grid.getByRole("button", { name: "Try again" }).first();
     await expect
-      .poll(() => ownerFile("Tasks/Print signs.md"), { timeout: 60_000 })
+      .poll(
+        async () => {
+          if (await again.isVisible()) await again.click();
+          return ownerFile("Tasks/Print signs.md");
+        },
+        { timeout: 90_000, intervals: [1_000] },
+      )
       .toContain("Status: Printed");
 
     // The recipient's own agent reads and edits the same records, and nothing beside them.
@@ -224,15 +233,15 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     }
 
     // A record that leaves the list leaves the recipient, and its new name isn't told.
-    const van = await ownerFile("Tasks/Book van.md");
-    await expect.poll(() => blob(van), { timeout: 60_000 }).toBe(200);
+    const hall = await ownerFile("Tasks/Call hall.md");
+    expect(await blob(hall)).toBe(200);
     await mkdir(join(ownerTemp.rootPath, "Private"), { recursive: true });
     await rename(
-      join(ownerTemp.rootPath, "Tasks/Book van.md"),
-      join(ownerTemp.rootPath, "Private/Van plan.md"),
+      join(ownerTemp.rootPath, "Tasks/Call hall.md"),
+      join(ownerTemp.rootPath, "Private/Hall plan.md"),
     );
-    await expect.poll(() => blob(van), { timeout: 60_000 }).toBe(404);
-    expect(await log()).not.toContain("Van plan");
+    await expect.poll(() => blob(hall), { timeout: 60_000 }).toBe(404);
+    expect(await log()).not.toContain("Hall plan");
     const refresh = () => page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect
       .poll(
@@ -242,15 +251,17 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
         },
         { timeout: 60_000, intervals: [2_000] },
       )
-      .not.toContain("Book van");
+      .not.toContain("Call hall");
     await expect(grid).toContainText("Print signs");
 
     // Once the list's definition moves, the list is no longer shared, and the owner's Sharing says so.
     const signs = await ownerFile("Tasks/Print signs.md");
-    expect(await blob(signs)).toBe(200);
+    await expect.poll(() => blob(signs), { timeout: 60_000 }).toBe(200);
     const lists = async () => {
       const sharing = await openCanvasSyncSettings(desk);
       await sharing.getByTestId("canvas-sharing-tab").click();
+      const canvasRow = sharing.getByTestId("sharing-item-toggle").first();
+      if ((await canvasRow.getAttribute("aria-expanded")) === "false") await canvasRow.click();
       return sharing.getByTestId("sharing-person-lists");
     };
     await expect(await lists()).toHaveText("Includes Tasks", { timeout: 30_000 });
