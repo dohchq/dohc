@@ -9,7 +9,7 @@ export class AccountStoreMismatch extends Error {
 }
 
 /** The change is committed on this database, but its required copy may lack it. It is not rolled back. */
-export class AccountChangeUnconfirmed extends Error {
+class AccountChangeUnconfirmed extends Error {
   readonly code = "ACCOUNT_CHANGE_UNCONFIRMED";
   constructor() {
     super("The account change could not be confirmed. It may still take effect.");
@@ -21,7 +21,7 @@ export class AccountChangeUnconfirmed extends Error {
 const CANCELLED_REPLICATION_WAIT = "SyncRepWaitForLSN";
 
 /** Makes a statement on this connection fail when Postgres stopped waiting for its commit to be replicated. */
-export function refuseUnconfirmedCommits(client: ClientBase): void {
+function refuseUnconfirmedCommits(client: ClientBase): void {
   let unconfirmed = false;
   client.on("notice", (notice) => {
     if (notice.routine === CANCELLED_REPLICATION_WAIT) unconfirmed = true;

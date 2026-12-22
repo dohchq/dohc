@@ -11,7 +11,6 @@ import {
   type AccountDeletionPreview,
   type AccountDeletionScope,
 } from "@dohc/workspace-auth/accountDeletion";
-import { AccountChangeUnconfirmed } from "@dohc/workspace-auth/accountStore";
 
 export function createAccountDeletion(options: {
   pool: Pool;
@@ -141,6 +140,7 @@ export function createAccountDeletion(options: {
       if (!matchesDeletionPreviewToken(previewKey, token, user.id, preview)) throw changed();
       await confirmPassword();
       const client = await pool.connect();
+      let committing = false;
       try {
         await client.query("BEGIN");
         const account = await client.query('SELECT email FROM "user" WHERE id=$1 FOR UPDATE', [
@@ -155,19 +155,22 @@ export function createAccountDeletion(options: {
         ]);
         await client.query('DELETE FROM "session" WHERE "userId"=$1', [user.id]);
         await client.query('DELETE FROM "deviceCode" WHERE "userId"=$1', [user.id]);
+        committing = true;
         await client.query("COMMIT");
+        committing = false;
       } catch (error) {
-        await client.query("ROLLBACK");
-        // The deletion may be recorded, so it can still run.
-        if (error instanceof AccountChangeUnconfirmed)
+        // A commit that fails, times out or loses its connection may still have recorded the
+        // deletion, which then runs.
+        if (committing)
           throw new APIError("SERVICE_UNAVAILABLE", {
             code: "DELETION_UNCONFIRMED",
             message:
               "The server could not confirm the deletion. Your account may still be deleted. Sign in again later to check.",
           });
+        await client.query("ROLLBACK");
         throw error;
       } finally {
-        client.release();
+        client.release(committing);
       }
       try {
         await finish(user);

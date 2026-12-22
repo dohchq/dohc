@@ -8,7 +8,6 @@ import {
   accountDeletionPreviewKey,
   mintDeletionPreviewToken,
 } from "@dohc/workspace-auth/accountDeletion";
-import { AccountChangeUnconfirmed } from "@dohc/workspace-auth/accountStore";
 import { createAccountDeletion } from "./accountDeletion";
 const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const probe = new Client({ connectionString, connectionTimeoutMillis: 2000 });
@@ -24,11 +23,12 @@ try {
 const secret = "account-deletion-test-secret-at-least-thirty-two-bytes",
   baseURL = "http://localhost:1786",
   password = "account-deletion-password";
-it("says a deletion Postgres could not confirm may still happen", async () => {
+it("says a deletion may still happen when its commit has no clear answer", async () => {
   const user = { id: "ana", email: "ana@dohc.test" };
   const client = {
     query: async (sql: string) => {
-      if (sql === "COMMIT") throw new AccountChangeUnconfirmed();
+      // As when the commit outlasts the client's limit: it can still land, and nothing sent after it answers.
+      if (sql === "COMMIT" || sql === "ROLLBACK") throw new Error("Query read timeout");
       return { rows: sql.startsWith("SELECT email") ? [{ email: user.email }] : [] };
     },
     release: () => undefined,
