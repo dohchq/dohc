@@ -857,6 +857,15 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     };
   const discardChange: CollectionMigrationReviewDialogProps["onDiscard"] = (input, signal) =>
     discardCollectionChange(bridge(), input, signal);
+  // A cancelled view no longer has a usable signal. Release its host preview independently.
+  function abandonReview(preparationId: string) {
+    void discardCollectionChange(bridge(), { workspaceId, preparationId }).catch(() => {});
+  }
+  function requireCleanRecovery(review: DatasetMigrationPreparation) {
+    if (!review.candidate.restoredField || clean()) return;
+    abandonReview(review.preparationId);
+    throw Error("Finish saving or discard your drafts, then review the field in History again.");
+  }
   if (deleted)
     return (
       <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted">
@@ -1066,6 +1075,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           const sequence = request.current;
           const result = await bridge().dataset({
             action: "prepareHistoryRestore",
+            reviewRemovedField: true,
             workspaceId,
             datasetPath,
             expectedDatasetId: datasetId,
@@ -1074,10 +1084,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             targetRevisionSha256,
             changedRevisionSha256,
           });
-          signal.throwIfAborted();
-          if (sequence !== request.current) return;
+          // The host can finish preparing after History closes or the list refreshes.
+          if (signal.aborted || sequence !== request.current) {
+            if (result.kind === "migration-prepared") abandonReview(result.preparationId);
+            return;
+          }
           if (result.kind !== "migration-prepared")
             throw Error("dohc could not prepare this reversal. Refresh History.");
+          requireCleanRecovery(result);
           setHistoryRestore(result);
           setHistory(null);
           setReviewingSchema(true);
@@ -1486,12 +1500,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               change,
             });
             if (signal.aborted) {
-              if (result.kind === "migration-prepared") {
-                void discardChange(
-                  { workspaceId, preparationId: result.preparationId },
-                  new AbortController().signal,
-                ).catch(() => undefined);
-              }
+              if (result.kind === "migration-prepared") abandonReview(result.preparationId);
               signal.throwIfAborted();
             }
             if (result.kind !== "migration-prepared")
@@ -1540,7 +1549,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
               throw Error("dohc could not prepare this change.");
             return result;
           }}
-          onApprove={approveChange()}
+          onApprove={async (input, signal) => {
+            if (historyRestore?.preparationId === input.preparationId)
+              requireCleanRecovery(historyRestore);
+            await approveChange()(input, signal);
+          }}
           onDiscard={discardChange}
         />
       )}

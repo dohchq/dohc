@@ -5,6 +5,7 @@ import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import {
   CollectionMigrationReviewDialog,
+  isSafeDirectSchemaChange,
   type CollectionMigrationReviewDialogProps,
 } from "./CollectionMigrationReviewDialog";
 
@@ -149,6 +150,38 @@ function setup(overrides: Partial<CollectionMigrationReviewDialogProps> = {}) {
 }
 afterEach(cleanup);
 describe("CollectionMigrationReviewDialog", () => {
+  it("reviews restored values by record and never applies them directly", async () => {
+    const review = prep();
+    review.preservesAccess = true;
+    review.candidate.restoredField = id(4);
+    review.revision.definition.tables[0]!.fields[1]!.type = "text";
+    review.candidate.preview.firstPage.changes[0]!.after = { name: "Old name", receipt: "Friday" };
+    const { onApprove, props } = setup({
+      initialPreparation: review,
+      canvas: true,
+      generatedChange: true,
+    });
+    expect(isSafeDirectSchemaChange({ ...props, preparation: review })).toBe(false);
+    expect(screen.getByRole("dialog", { name: "Restore Receipt" }).textContent).toContain(
+      "Deleted records stay deleted",
+    );
+    expect(screen.getByText("Friday")).toBeTruthy();
+    expect(screen.queryByText("Show migration SQL")).toBeNull();
+    expect(screen.queryByTestId("migration-undo-summary")).toBeNull();
+    expect(onApprove).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Restore Receipt" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
+  });
+  it("explains why restoring a field will bring back no values on an empty list", () => {
+    const review = prep();
+    review.preservesAccess = true;
+    review.candidate.restoredField = id(4);
+    review.candidate.preview = { tables: [], firstPage: { changes: [], nextCursor: null } };
+    setup({ initialPreparation: review });
+    expect(
+      screen.getByText("This list has no records. Only the field will be restored."),
+    ).toBeTruthy();
+  });
   it("requires fresh preparation after an uncertain approval instead of replaying migration SQL", async () => {
     const onApprove = vi
       .fn<CollectionMigrationReviewDialogProps["onApprove"]>()

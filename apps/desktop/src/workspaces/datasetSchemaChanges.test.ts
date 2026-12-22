@@ -257,6 +257,144 @@ const approve = async (
   return result;
 };
 
+it("recovers a removed field without rolling back later records", async () => {
+  const list = structuredClone(definition);
+  list.operations.push({
+    operationId: id(9),
+    name: "remove",
+    label: "Delete",
+    tableId: id(2),
+    kind: "delete",
+    access: "owner",
+    readOnly: false,
+    fieldIds: [],
+  });
+  const f = await fixture(list);
+  const added = await approve(
+    f,
+    await f.prepare({
+      kind: "addField",
+      tableId: id(2),
+      field: { name: "Delivery", type: "text", required: false, unique: false },
+    }),
+  );
+  const field = added.revision.definition.tables[0]!.fields.at(-1)!.fieldId;
+  const create = async (revision: DatasetRevision, name: string, value?: string) => {
+    const result = await f.host.action(
+      call(
+        revision,
+        id(6),
+        {
+          values: { [id(4)]: name, ...(value === undefined ? {} : { [field]: value }) },
+        },
+        name,
+      ),
+    );
+    return (result.result as { id: string }).id;
+  };
+  const coffee = await create(added.revision, "Coffee", "Private delivery note");
+  const deleted = await create(added.revision, "Juice", "Deleted note");
+  const removed = await approve(
+    f,
+    await f.prepare({ kind: "removeField", tableId: id(2), fieldId: field }),
+  );
+  const revision = removed.revision;
+  await f.host.action(
+    call(
+      revision,
+      id(7),
+      {
+        id: coffee,
+        expectedVersion: 1,
+        values: { [id(4)]: "Coffee paid" },
+      },
+      "update",
+    ),
+  );
+  const tea = await create(revision, "Tea");
+  await f.host.action(call(revision, id(9), { id: deleted, expectedVersion: 1 }, "delete"));
+  const files = new Map(f.files);
+  const request = {
+    action: "prepareHistoryRestore",
+    datasetPath: "people/dataset.json",
+    expectedDatasetId: id(1),
+    workspaceId: "w",
+    revision: revision.revision,
+    revisionSha256: revision.revisionSha256,
+    changedRevisionSha256: revision.revisionSha256,
+    targetRevisionSha256: added.revision.revisionSha256,
+  } as const;
+  // Chat-card Undo must never prepare a change that brings back private values.
+  await expect(f.handler("owner", request)).rejects.toThrow(/altered fields/);
+  const prepare = async () => {
+    const review = await f.handler("owner", { ...request, reviewRemovedField: true });
+    if (review.kind !== "migration-prepared") throw Error("Expected a review");
+    return review;
+  };
+  const first = await prepare();
+  expect(first.candidate.restoredField).toBe(field);
+  await expect(approve(f, first, true)).rejects.toThrow(/review/i);
+  await expect(
+    f.host.approveMigrationCandidate({
+      workspaceId: "w",
+      datasetId: id(1),
+      candidateId: first.candidate.candidateId,
+      checkpointSha256: first.candidate.checkpointSha256,
+    }),
+  ).rejects.toThrow();
+  f.policy.drafts = true;
+  await expect(approve(f, first)).rejects.toThrow(/review/i);
+  f.policy.drafts = false;
+  const discard = await prepare();
+  await f.handler("owner", {
+    action: "discardMigration",
+    workspaceId: "w",
+    preparationId: discard.preparationId,
+  });
+  await expect(approve(f, discard)).rejects.toThrow(/expired/i);
+  const stale = await prepare();
+  await f.host.action(
+    call(
+      revision,
+      id(7),
+      {
+        id: coffee,
+        expectedVersion: 2,
+        values: { [id(4)]: "Coffee paid again" },
+      },
+      "second-update",
+    ),
+  );
+  await expect(approve(f, stale)).rejects.toThrow(/review/i);
+  const review = await prepare();
+  expect(review.candidate.restore).toBeUndefined();
+  expect(review.migrationSql).not.toContain("Private delivery note");
+  expect(f.files).toEqual(files);
+  const restored = await approve(f, review);
+  const { rows } = (await f.host.query(call(restored.revision, id(5)))).result as {
+    rows: unknown[];
+  };
+  expect(rows).toHaveLength(2);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: coffee,
+        version: 3,
+        values: expect.objectContaining({
+          [id(4)]: "Coffee paid again",
+          [field]: "Private delivery note",
+        }),
+      }),
+      expect.objectContaining({
+        id: tea,
+        version: 1,
+        values: expect.objectContaining({ [id(4)]: "Tea", [field]: null }),
+      }),
+    ]),
+  );
+  expect(f.files).toEqual(files);
+}, 30_000);
+
 it("adds a required defaulted field through captured approval and keeps row IDs, values and stable operation IDs", async () => {
   const f = await fixture();
   const added = await f.host.action(
@@ -1052,37 +1190,58 @@ it("rechecks saved work before a conditional approval and keeps ordinary review 
   expect(await approve(f, await f.remove())).toMatchObject({ kind: "migrated" });
 });
 
-it("checks grants inside the journal transition, after the final cursor read", async () => {
-  const f = await withNotes();
-  const review = await f.remove();
-  expect(review.unusedField).toBe(f.fieldId);
-  const read = f.host.approvedArtifacts;
-  const db = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
-  try {
-    vi.spyOn(f.host, "approvedArtifacts").mockImplementationOnce((datasetId) => {
-      const head = read(datasetId);
-      db.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
-        "w",
-        id(1),
-        "new-reader",
-        JSON.stringify({
-          revision: f.revision.revision,
-          revisionSha256: f.revision.revisionSha256,
-          operationIds: [id(5)],
-          discover: true,
-        }),
-        "reader-token",
-      );
-      return head;
-    });
-    await expect(f.apply(review)).rejects.toThrow(/review/i);
-    expect(f.host.privateList(id(1))).toBe(false);
-    expect(read(id(1)).cursor).toEqual(review.expected);
-    expect((await f.remove()).unusedField).toBeUndefined();
-  } finally {
-    db.close();
-  }
-});
+it.each(["remove", "restore"])(
+  "checks grants inside the journal transaction when approving %s",
+  async (mode) => {
+    const f = await withNotes();
+    const removal = await f.remove();
+    expect(removal.unusedField).toBe(f.fieldId);
+    const prepareRecovery = async () => {
+      const removed = await approve(f, removal, true);
+      await f.host.action(call(removed.revision, id(6), { values: { [id(4)]: "Later" } }, "later"));
+      const review = await f.handler("owner", {
+        action: "prepareHistoryRestore",
+        workspaceId: "w",
+        datasetPath: "people/dataset.json",
+        revision: removed.revision.revision,
+        revisionSha256: removed.revision.revisionSha256,
+        changedRevisionSha256: removed.revision.revisionSha256,
+        targetRevisionSha256: f.added.revision.revisionSha256,
+        reviewRemovedField: true,
+      });
+      if (review.kind !== "migration-prepared") throw Error("Expected a review");
+      expect(review.candidate.restoredField).toBe(f.fieldId);
+      return review;
+    };
+    const review = mode === "restore" ? await prepareRecovery() : removal;
+    const read = f.host.approvedArtifacts;
+    const db = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
+    try {
+      vi.spyOn(f.host, "approvedArtifacts").mockImplementationOnce((datasetId) => {
+        const head = read(datasetId);
+        db.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
+          "w",
+          id(1),
+          "new-reader",
+          JSON.stringify({
+            revision: f.revision.revision,
+            revisionSha256: f.revision.revisionSha256,
+            operationIds: [id(5)],
+            discover: true,
+          }),
+          "reader-token",
+        );
+        return head;
+      });
+      await expect(approve(f, review, mode === "remove")).rejects.toThrow(/review/i);
+      expect(f.host.privateList(id(1))).toBe(false);
+      expect(read(id(1)).cursor).toEqual(review.expected);
+      if (mode === "remove") expect((await f.remove()).unusedField).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  },
+);
 
 it("refuses a changed record and a replay without losing the newer value", async () => {
   const f = await withNotes();

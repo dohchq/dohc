@@ -271,7 +271,7 @@ export function isSafeDirectSchemaChange(input: {
   const { preparation } = input;
   if ((input.reviewer ?? "owner") !== "owner") return false;
   if (!matchingCandidate(preparation, input.workspaceId, input.datasetId)) return false;
-  if (preparation.preservesAccess !== true) return false;
+  if (preparation.candidate.restoredField || preparation.preservesAccess !== true) return false;
   if (preparation.boundAppsIncomplete) return false;
   if ((preparation.boundApps ?? []).some((app) => app.status !== "compatible")) return false;
   if (preparation.warnings?.length) return false;
@@ -457,6 +457,12 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   // Undoing the latest change restores the records saved just before it instead of running
   // SQL, so it loses nothing and its summary replaces the loss warning.
   const undo = !!preparation?.candidate.restore;
+  const restored =
+    preparation?.candidate.restoredField && candidateMatches && preservesAccess && !warningHeadline
+      ? definition?.tables[0]?.fields.find(
+          (field) => field.fieldId === preparation.candidate.restoredField,
+        )
+      : undefined;
   const requiresConfirm =
     !undo &&
     (hasDangerConfirm ||
@@ -491,6 +497,12 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     ) {
       setPreparation(null);
       setConfirmed(false);
+      if (restored) {
+        props.onClose();
+        const message = "This review expired. Open History to review the field again.";
+        props.onError(message, new Error(message), null);
+        return;
+      }
       setInvalid("This review expired. Prepare the change again.");
       return;
     }
@@ -541,6 +553,11 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
           setPreparation(null);
           setConfirmed(false);
         }
+        if (restored) {
+          props.onClose();
+          props.onError("Check History before trying to restore the field again.", cause, null);
+          return;
+        }
         props.onError(
           kind === "prepare"
             ? "dohc could not prepare this Collection change."
@@ -586,12 +603,16 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       >
         <div>
           <h2 id="collection-migration-title" className="m-0 text-base font-semibold text-ink">
-            {`${undo ? "Undo" : "Review"} ${props.canvas ? "list" : "Collection"} change`}
+            {restored
+              ? `Restore ${restored.name}`
+              : `${undo ? "Undo" : "Review"} ${props.canvas ? "list" : "Collection"} change`}
           </h2>
           <p className="m-0 text-[12px] text-muted">
-            {props.generatedChange
-              ? "Review the fields before applying this change."
-              : "Review the captured source before applying it. dohc does not edit custom actions."}
+            {restored
+              ? `Restore saved ${restored.name} values to records that still exist. Later edits stay in place. Records added since then will have a blank ${restored.name} field. Deleted records stay deleted.`
+              : props.generatedChange
+                ? "Review the fields before applying this change."
+                : "Review the captured source before applying it. dohc does not edit custom actions."}
           </p>
         </div>
         {!preparation ? (
@@ -665,10 +686,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   )}
                   <p className="m-0 text-muted">
                     {removedField && owner
-                      ? "Use History to restore the field and its values before anyone saves a record or changes the list again. To keep a copy, discard this review and choose Export recovery first."
+                      ? "You can undo this removal in History before anyone saves a record or changes the list again. After a record changes, only some private lists can recover field values. To keep a copy, discard this review and choose Export recovery first."
                       : hasConfirmedLoss
                         ? owner
-                          ? "You can undo this change from History before anyone saves a record or changes the list again. After that, History cannot bring back removed records, dropped fields, or cleared or overwritten values. To keep a copy, choose Export recovery before you approve."
+                          ? "You can undo this change from History before anyone saves a record or changes the list again. After that, History may be unable to recover lost values. To keep a copy, choose Export recovery before you approve."
                           : "Removed records, dropped fields, and cleared or overwritten values can't be restored after approval."
                         : owner
                           ? "Check the record preview to confirm your values moved. You can undo this change from History before anyone saves a record or changes the list again. After that, History cannot bring back removed or overwritten values. To keep a copy, choose Export recovery before you approve."
@@ -677,7 +698,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </div>
               </div>
             ) : null}
-            {!namesOnly && (
+            {!namesOnly && !restored && (
               <div className="flex items-center gap-3 border-b border-line pb-3 text-[12px] text-muted">
                 <span>
                   Current revision{" "}
@@ -694,71 +715,73 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </span>
               </div>
             )}
-            <section aria-label="Field changes">
-              <h3 className="m-0 text-[12px] font-semibold text-ink">Fields</h3>
-              {hiddenField && (
-                <p role="alert" className="text-[13px] text-warning">
-                  {hiddenField.name} won’t appear in this list until its custom read action includes
-                  the field. Edit the rules in source and review the change.
-                </p>
-              )}
-              {diff.length ? (
-                <ul className="m-0 mt-2 flex list-none flex-col gap-3 p-0">
-                  {diff.map((change, index) => {
-                    const ChangeIcon =
-                      change.kind === "removed" ? Minus : change.kind === "added" ? Plus : Pencil;
-                    return (
-                      <li
-                        key={`${change.table}:${change.field}:${index}`}
-                        className="rounded-lg border border-line text-[12px]"
-                      >
-                        <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel-2 px-3 py-2">
-                          <span
-                            className={`inline-flex items-center gap-1 ${change.kind === "removed" ? "text-danger" : change.kind === "added" ? "text-success" : "text-ink"}`}
-                          >
-                            <ChangeIcon size={12} strokeWidth={1.9} aria-hidden />
-                            {change.kind === "removed"
-                              ? "Removed"
-                              : change.kind === "added"
-                                ? "Added"
-                                : "Changed"}
-                          </span>
-                          <span className="font-medium text-ink">
-                            {change.table}
-                            {change.field ? ` · ${change.field}` : ""}
-                          </span>
-                          <span className="ml-auto text-[12px] text-muted">{change.detail}</span>
-                        </div>
-                        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 p-3">
-                          <div className="min-w-0">
-                            <span className="text-[12px] text-muted">Before</span>
-                            <p className="m-0 mt-1 whitespace-pre-wrap break-words text-muted">
-                              {change.before ?? "None"}
-                            </p>
+            {!restored && (
+              <section aria-label="Field changes">
+                <h3 className="m-0 text-[12px] font-semibold text-ink">Fields</h3>
+                {hiddenField && (
+                  <p role="alert" className="text-[13px] text-warning">
+                    {hiddenField.name} won’t appear in this list until its custom read action
+                    includes the field. Edit the rules in source and review the change.
+                  </p>
+                )}
+                {diff.length ? (
+                  <ul className="m-0 mt-2 flex list-none flex-col gap-3 p-0">
+                    {diff.map((change, index) => {
+                      const ChangeIcon =
+                        change.kind === "removed" ? Minus : change.kind === "added" ? Plus : Pencil;
+                      return (
+                        <li
+                          key={`${change.table}:${change.field}:${index}`}
+                          className="rounded-lg border border-line text-[12px]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-panel-2 px-3 py-2">
+                            <span
+                              className={`inline-flex items-center gap-1 ${change.kind === "removed" ? "text-danger" : change.kind === "added" ? "text-success" : "text-ink"}`}
+                            >
+                              <ChangeIcon size={12} strokeWidth={1.9} aria-hidden />
+                              {change.kind === "removed"
+                                ? "Removed"
+                                : change.kind === "added"
+                                  ? "Added"
+                                  : "Changed"}
+                            </span>
+                            <span className="font-medium text-ink">
+                              {change.table}
+                              {change.field ? ` · ${change.field}` : ""}
+                            </span>
+                            <span className="ml-auto text-[12px] text-muted">{change.detail}</span>
                           </div>
-                          <ArrowRight
-                            size={14}
-                            strokeWidth={1.9}
-                            aria-hidden
-                            className="mt-6 text-muted"
-                          />
-                          <div className="min-w-0">
-                            <span className="text-[12px] text-muted">After</span>
-                            <p className="m-0 mt-1 whitespace-pre-wrap break-words text-ink">
-                              {change.after ?? "None"}
-                            </p>
+                          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-3 p-3">
+                            <div className="min-w-0">
+                              <span className="text-[12px] text-muted">Before</span>
+                              <p className="m-0 mt-1 whitespace-pre-wrap break-words text-muted">
+                                {change.before ?? "None"}
+                              </p>
+                            </div>
+                            <ArrowRight
+                              size={14}
+                              strokeWidth={1.9}
+                              aria-hidden
+                              className="mt-6 text-muted"
+                            />
+                            <div className="min-w-0">
+                              <span className="text-[12px] text-muted">After</span>
+                              <p className="m-0 mt-1 whitespace-pre-wrap break-words text-ink">
+                                {change.after ?? "None"}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <p className="m-0 mt-2 text-[12px] text-muted">
-                  No field changes in this revision.
-                </p>
-              )}
-            </section>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="m-0 mt-2 text-[12px] text-muted">
+                    No field changes in this revision.
+                  </p>
+                )}
+              </section>
+            )}
             {undo ? (
               <p
                 data-testid="migration-undo-summary"
@@ -777,6 +800,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   previousRevision={preparation.previousRevision}
                   revision={preparation.revision}
                   preview={preparation.candidate.preview}
+                  restoredField={restored?.fieldId}
                   onLoad={props.onLoadPreview}
                   onError={props.onError}
                 />
@@ -785,8 +809,9 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   This review has no matching data preview. Prepare the change again.
                 </p>
               ))}
-            {JSON.stringify(preparation.previousRevision.definition.operations) !==
-            JSON.stringify(preparation.revision.definition.operations) ? (
+            {!restored &&
+            JSON.stringify(preparation.previousRevision.definition.operations) !==
+              JSON.stringify(preparation.revision.definition.operations) ? (
               <details>
                 <summary className="cursor-pointer text-[12px] text-warning">
                   Actions or permissions changed
@@ -807,7 +832,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </div>
               </details>
             ) : null}
-            {!namesOnly && !undo && (
+            {!namesOnly && !undo && !restored && (
               <>
                 <details>
                   <summary className="cursor-pointer text-[12px] text-muted">
@@ -901,37 +926,40 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
               </section>
             ) : null}
             <p className="m-0 text-[12px] text-muted">
-              This preview used a saved copy. Approval applies this exact result if the Collection
-              has not changed.
+              {restored
+                ? "If the list changes during review, open History to review it again."
+                : "This preview used a saved copy. Approval applies this exact result if the Collection has not changed."}
             </p>
-            <p
-              className={
-                namesOnly && !hasAffectedBoundApps && !preparation.boundAppsIncomplete
-                  ? "m-0 text-[12px] text-muted"
-                  : "m-0 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
-              }
-            >
-              {preservesAccess
-                ? hasAffectedBoundApps
-                  ? `This change keeps current access rules, though the connected apps listed above still need review.${!noRecordChanges && candidateMatches ? " Review the record changes above before approving." : ""}`
-                  : preparation.boundAppsIncomplete
-                    ? `This change keeps current access rules, though some connected apps could not be checked right now.${!noRecordChanges && candidateMatches ? " Review the record changes above before approving." : ""}`
-                    : !noRecordChanges && candidateMatches
-                      ? "Existing shared apps keep working and access stays unchanged. Review the record changes above before approving."
-                      : "Existing shared apps keep working. Access stays unchanged."
-                : candidateMatches && !undo
-                  ? "Review changed values before approval. Changed rules require renewed app and collaborator approval."
-                  : "Changed rules require renewed app and collaborator approval."}
-              {!warningHeadline && owner && !undo
-                ? namesOnly && historyCanReverse
-                  ? " Collection History can reverse name and button changes."
-                  : historyCanReverse
-                    ? noRecordChanges
-                      ? " Collection History can reverse name, button, and action changes."
-                      : " Collection History can reverse name, button, and action changes. It can undo record changes only until a record is saved after this change."
-                    : " Collection History can undo this change only until a record is saved after it."
-                : ""}
-            </p>
+            {(!restored || requiresConfirm) && (
+              <p
+                className={
+                  namesOnly && !hasAffectedBoundApps && !preparation.boundAppsIncomplete
+                    ? "m-0 text-[12px] text-muted"
+                    : "m-0 rounded-lg border border-warning/50 bg-panel-2 p-3 text-[12px] text-ink"
+                }
+              >
+                {preservesAccess
+                  ? hasAffectedBoundApps
+                    ? `This change keeps current access rules, though the connected apps listed above still need review.${!noRecordChanges && candidateMatches ? " Review the record changes above before approving." : ""}`
+                    : preparation.boundAppsIncomplete
+                      ? `This change keeps current access rules, though some connected apps could not be checked right now.${!noRecordChanges && candidateMatches ? " Review the record changes above before approving." : ""}`
+                      : !noRecordChanges && candidateMatches
+                        ? "Existing shared apps keep working and access stays unchanged. Review the record changes above before approving."
+                        : "Existing shared apps keep working. Access stays unchanged."
+                  : candidateMatches && !undo
+                    ? "Review changed values before approval. Changed rules require renewed app and collaborator approval."
+                    : "Changed rules require renewed app and collaborator approval."}
+                {!warningHeadline && owner && !undo
+                  ? namesOnly && historyCanReverse
+                    ? " Collection History can reverse name and button changes."
+                    : historyCanReverse
+                      ? noRecordChanges
+                        ? " Collection History can reverse name, button, and action changes."
+                        : " Collection History can reverse name, button, and action changes. It can undo record changes only until a record is saved after this change."
+                      : " Collection History can undo this change only until a record is saved after it."
+                  : ""}
+              </p>
+            )}
             {requiresConfirm && (
               <label className="flex items-center gap-2 text-[12px] text-ink">
                 <input
@@ -951,9 +979,11 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
               </p>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
-              <SecondaryButton disabled={busy} onClick={() => void discard(false)}>
-                Review another change
-              </SecondaryButton>
+              {!restored && (
+                <SecondaryButton disabled={busy} onClick={() => void discard(false)}>
+                  Review another change
+                </SecondaryButton>
+              )}
               <SecondaryButton disabled={busy} onClick={() => void discard()}>
                 Discard review
               </SecondaryButton>
@@ -962,7 +992,13 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                   disabled={busy || (requiresConfirm && !confirmed) || !candidateMatches}
                   onClick={() => void run("approve")}
                 >
-                  {busy ? "Applying…" : undo ? "Undo change" : "Approve change"}
+                  {busy
+                    ? "Applying…"
+                    : restored
+                      ? `Restore ${restored.name}`
+                      : undo
+                        ? "Undo change"
+                        : "Approve change"}
                 </ApproveButton>
               )}
             </div>

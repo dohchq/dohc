@@ -96,8 +96,9 @@ export function CollectionHistoryRevisionDetails(
       {versions && (
         <>
           <p className="m-0 text-muted">
-            Current records and access stay unchanged. Conflicting changes must be edited in source.
-            Restoring a source file does not apply its rules.
+            Review what will change before you approve. For a private list, History can also restore
+            an optional, owner-only field after later edits if its removal was the last change to
+            the list’s rules.
           </p>
           <div className="grid gap-3">
             {versions.map((version, index) => (

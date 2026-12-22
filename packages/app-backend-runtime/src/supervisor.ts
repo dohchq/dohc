@@ -35,6 +35,7 @@ import {
   PersistentRuntimeError,
   type OperationMetrics,
   type PersistentAppBackend,
+  type PersistentOpenInput,
   type PersistentRuntimeOptions,
   type PersistentSqlParam,
   type PersistentSqlResult,
@@ -122,6 +123,11 @@ export interface DatasetSqlQuery extends DatasetAccess {
   explain?: boolean;
   maxRows?: number;
 }
+type PreviewMigration = DatasetMigration & {
+  authorityKey: string;
+  restoreThrough?: DatasetCursor;
+  fieldRecovery?: { before: DatasetCursor; fieldId: string; column: string };
+};
 export interface DatasetMigrationCandidate {
   candidateId: string;
   expected: DatasetCursor;
@@ -133,6 +139,7 @@ export interface DatasetMigrationCandidate {
   preview: { tables: MigrationPreviewTableSummary[]; firstPage: MigrationPreviewReportPage };
   /** Set when the candidate holds the records saved at this journal revision instead of running SQL. */
   restore?: { revision: number };
+  restoredField?: string;
 }
 export interface DatasetMigrationCandidateAccess extends DatasetAccess {
   candidateId: string;
@@ -1313,6 +1320,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     lane: Lane,
     input: DatasetAccess,
     through: DatasetCursor,
+    recovery?: {
+      before: DatasetCursor;
+      snapshot: NonNullable<PersistentOpenInput["fieldRecovery"]>;
+    },
   ): Promise<Worker> {
     await stopWorker(lane);
     const owner = await owned();
@@ -1333,12 +1344,22 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       return bytes;
     };
     try {
-      const checkpoint = options.journal.checkpointBefore({
-        scope: input.scope,
-        revision: through.revision + 1,
-        authorize,
-      });
-      if (checkpoint.cursor.approvedRevisionHash !== through.approvedRevisionHash)
+      // Field recovery must start at the removal itself, never a newer materialization.
+      const checkpoint = recovery
+        ? options.journal.captureExport({
+            scope: input.scope,
+            authorize,
+            capture: () => null,
+          }).checkpoint
+        : options.journal.checkpointBefore({
+            scope: input.scope,
+            revision: through.revision + 1,
+            authorize,
+          });
+      if (
+        !sameAuthority(checkpoint.cursor, through) ||
+        (recovery && (!checkpoint.previous || !sameCursor(checkpoint.previous, recovery.before)))
+      )
         throw new Error("This Collection's saved history is damaged.");
       directory = await owner.createDirectory();
       const checkpointPath = join(directory, "checkpoint.sqlite"),
@@ -1372,6 +1393,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           directory,
           checkpointPath,
           schemaSql: checkpoint.schemaSql,
+          fieldRecovery: recovery?.snapshot,
           tables: parseDatasetRevision(JSON.parse(checkpoint.definitionJson)).definition.tables.map(
             (table) => table.sqlName,
           ),
@@ -1426,7 +1448,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
 
   async function prepareMigration(
     lane: Lane,
-    input: DatasetMigration & { authorityKey: string; restoreThrough?: DatasetCursor },
+    input: PreviewMigration,
   ): Promise<DatasetMigrationCandidate> {
     // Its reservations come before its worker, so the folder, and the startup
     // maintenance that reclaims stages nothing holds, must come before both.
@@ -1455,6 +1477,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         "The Collection changed before this preview. Preview the change again.",
       );
     preparingCandidates++;
+    let priorDirectory: string | undefined;
     let worker: Worker | undefined, directory: string | undefined;
     const reservations: CheckpointStage[] = [];
     const abort = () => {
@@ -1464,7 +1487,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (input.accountStage && !options.maintenanceStorage)
         throw new Error("Migration previews require host-lifetime storage accounting.");
       if (options.maintenanceStorage)
-        for (let index = 0; index < 2; index++)
+        for (let index = 0; index < (input.fieldRecovery ? 3 : 2); index++)
           reservations.push(
             options.journal.stageCheckpoint({
               scope: input.scope,
@@ -1475,11 +1498,37 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             }),
           );
       const from = input.restoreThrough ?? captured.cursor;
-      worker = input.restoreThrough
-        ? await openRestoreWorker(lane, input, input.restoreThrough)
-        : await recover(lane, input);
-      standing(input);
       input.signal?.addEventListener("abort", abort, { once: true });
+      if (input.fieldRecovery) {
+        const { before, column } = input.fieldRecovery;
+        worker = await openRestoreWorker(lane, input, before);
+        standing(input);
+        priorDirectory = await (await owned()).createDirectory();
+        const path = join(priorDirectory, "prior.sqlite");
+        const snapshot = await worker.runtime.snapshot(path);
+        if (
+          snapshot.path !== path ||
+          snapshot.cursor.revision !== before.revision ||
+          snapshot.cursor.digest !== before.digest
+        )
+          throw new Error("These records do not match the list before the field was removed.");
+        // openRestoreWorker closes the first worker before reserving the next.
+        worker = undefined;
+        worker = await openRestoreWorker(lane, input, captured.cursor, {
+          before,
+          snapshot: {
+            path,
+            column,
+            schemaSql: input.schemaSql,
+            approvedRevisionHash: before.approvedRevisionHash,
+            cursor: snapshot.cursor,
+          },
+        });
+      } else
+        worker = input.restoreThrough
+          ? await openRestoreWorker(lane, input, input.restoreThrough)
+          : await recover(lane, input);
+      standing(input);
       directory = await (await owned()).createDirectory();
       const path = join(directory, "candidate.sqlite"),
         reportPath = join(directory, "report.jsonl");
@@ -1491,7 +1540,21 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         migrationSql: input.migrationSql,
       });
       // A restore worker holds earlier records, so no later work may reuse it.
-      if (input.restoreThrough) await stopWorker(lane);
+      if (input.restoreThrough || input.fieldRecovery) {
+        worker = undefined;
+        await stopWorker(lane);
+      }
+      if (priorDirectory) {
+        await removeDirectory(priorDirectory);
+        priorDirectory = undefined;
+        if (options.maintenanceStorage) {
+          options.journal.discardCheckpoint({
+            stage: reservations[2]!,
+            ...options.maintenanceStorage,
+          });
+          reservations.pop();
+        }
+      }
       if (
         migrated.path !== path ||
         !migrated.report ||
@@ -1568,6 +1631,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           firstPage: readMigrationPreviewReportPage({ path: reportPath, limit: 100 }),
         },
         ...(input.restoreThrough ? { restore: { revision: input.restoreThrough.revision } } : {}),
+        ...(input.fieldRecovery ? { restoredField: input.fieldRecovery.fieldId } : {}),
       };
       const candidate: Candidate = {
         result,
@@ -1595,12 +1659,29 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     } finally {
       preparingCandidates--;
       input.signal?.removeEventListener("abort", abort);
-      if (directory) await removeDirectory(directory);
+      // A locked file keeps its own reservation until exclusive startup cleanup.
+      // Still remove the other folder and preserve the original preparation error.
+      async function removePreview(path: string | undefined) {
+        if (!path) return true;
+        try {
+          await removeDirectory(path);
+          return true;
+        } catch (error) {
+          reportMaintenanceError(lane.scope, error);
+          return false;
+        }
+      }
+      const priorRemoved = await removePreview(priorDirectory);
+      const candidateRemoved = await removePreview(directory);
       if (options.maintenanceStorage)
-        for (const stage of reservations)
+        for (const [index, stage] of reservations.entries()) {
+          if (index === 2 ? !priorRemoved : !candidateRemoved) continue;
           try {
             options.journal.discardCheckpoint({ stage, ...options.maintenanceStorage });
-          } catch {}
+          } catch (error) {
+            reportMaintenanceError(lane.scope, error);
+          }
+        }
     }
   }
 
@@ -1983,11 +2064,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     /** Called only after durable dataset deletion reclaimed all checkpoint reservations. */
     retireMigrationCandidates,
     /** With `restoreThrough`, the candidate holds the records saved at that earlier cursor instead of running SQL. */
-    prepareMigration(
-      raw: DatasetMigration & { authorityKey: string; restoreThrough?: DatasetCursor },
-    ): Promise<DatasetMigrationCandidate> {
+    prepareMigration(raw: PreviewMigration): Promise<DatasetMigrationCandidate> {
       try {
-        const through = raw.restoreThrough;
+        const through = raw.restoreThrough ?? raw.fieldRecovery?.before;
         if (
           through &&
           (through.workspaceId !== raw.scope.workspaceId ||
@@ -1999,7 +2078,11 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         const input = {
           ...migrationInput(raw),
           authorityKey: boundedText(raw.authorityKey, 4096, "Migration authority"),
-          ...(through ? { restoreThrough: { ...through } } : {}),
+          ...(raw.fieldRecovery
+            ? { fieldRecovery: structuredClone(raw.fieldRecovery) }
+            : through
+              ? { restoreThrough: { ...through } }
+              : {}),
         };
         return enqueue(
           input,

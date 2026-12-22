@@ -12,6 +12,7 @@ import {
 import {
   createCanvas,
   activeWorkspace,
+  manageList,
   cleanupDesktopWorkspace,
   createTempWorkspace,
   seedWorkspaceManifest,
@@ -97,6 +98,87 @@ async function addCard(list: Locator, action: string, name: string) {
   await expect(panel).toBeHidden();
   await expect(list.getByText(name, { exact: true }).first()).toBeVisible();
 }
+
+test("History restores a removed field and keeps later records across restarts", async ({}, info) => {
+  test.setTimeout(150_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launch>> | null = null;
+  try {
+    desktop = await launch(workspace);
+    let { page } = desktop;
+    await button(page, "Create folder and canvas").click();
+    const list = await createList(page, "Table", "Orders");
+    const fields = page.getByRole("dialog", { name: "Fields and names" });
+    for (const name of ["Price", "Delivery"]) {
+      await settings(list, "Fields and names");
+      await fields.getByLabel("Name", { exact: true }).fill(name);
+      await addField(page, name);
+      await fieldCells(list, name);
+    }
+    for (const name of ["Coffee", "Juice"]) {
+      await createRecord(list, name);
+      await page.keyboard.press("Escape");
+      await expect((await fieldCells(list, "Name")).filter({ hasText: name })).toHaveCount(1);
+    }
+    await editCell(list, (await fieldCells(list, "Price")).first(), "10");
+    const deliveries = await fieldCells(list, "Delivery");
+    await editCell(list, deliveries.first(), "Friday");
+    await editCell(list, deliveries.last(), "Monday");
+    await expect(deliveries).toHaveText(["Friday", "Monday"]);
+    await settings(list, "Fields and names");
+    await fields.getByLabel("Change", { exact: true }).selectOption("removeField");
+    await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Delivery" });
+    await button(fields, "Remove field").click();
+    const remove = page.getByRole("dialog", { name: "Review list change" });
+    await remove.getByRole("checkbox").check();
+    await button(remove, "Approve change").click();
+    await expect(remove).toBeHidden();
+    await expect(list.getByRole("columnheader").filter({ hasText: "Delivery" })).toHaveCount(0);
+    await editCell(list, (await fieldCells(list, "Price")).first(), "12");
+    await createRecord(list, "Tea");
+    await page.keyboard.press("Escape");
+    const names = await fieldCells(list, "Name");
+    await expect(names).toHaveText(["Coffee", "Juice", "Tea"]);
+    await names.nth(1).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete record…" }).click();
+    await button(page, "Delete record").click();
+    await expect(names).toHaveText(["Coffee", "Tea"]);
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await desktop.close();
+    desktop = await launch(workspace);
+    page = desktop.page;
+    const reopened = widget(page, "Orders");
+    await expect((await fieldCells(reopened, "Price")).first()).toHaveText("12");
+    await manageList(reopened, "History");
+    const history = page.getByTestId("collection-history-panel");
+    const removal = history
+      .locator("details")
+      .filter({ has: page.locator("summary", { hasText: "Fields and rules" }) })
+      .first();
+    await removal.locator("summary").first().click();
+    await button(removal, "Compare change").click();
+    await expect(button(removal, "Review reversal")).toBeVisible();
+    await page.screenshot({ path: info.outputPath("history.png"), animations: "disabled" });
+    await button(removal, "Review reversal").click();
+    const review = page.getByRole("dialog", { name: "Restore Delivery" });
+    await expect(review.getByRole("row").filter({ hasText: "Coffee" })).toContainText("Friday");
+    await expect(review.getByRole("row").filter({ hasText: "Tea" })).toContainText("Empty");
+    await expect(review).not.toContainText("Monday");
+    await page.screenshot({ path: info.outputPath("restore.png"), animations: "disabled" });
+    await button(review, "Restore Delivery").click();
+    await expect(review).toBeHidden();
+    await expect((await fieldCells(reopened, "Delivery")).first()).toHaveText("Friday");
+    await desktop.close();
+    desktop = await launch(workspace);
+    const result = widget(desktop.page, "Orders");
+    await expect(await fieldCells(result, "Name")).toHaveText(["Coffee", "Tea"]);
+    await expect((await fieldCells(result, "Price")).first()).toHaveText("12");
+    await expect(await fieldCells(result, "Delivery")).toHaveText(["Friday", ""]);
+    await desktop.page.screenshot({ path: info.outputPath("result.png"), animations: "disabled" });
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("canvas lists share edits across canvases and keep the source after removal and restart", async ({}, info) => {
   test.setTimeout(180_000);

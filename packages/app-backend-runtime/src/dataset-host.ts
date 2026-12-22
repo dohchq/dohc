@@ -34,6 +34,7 @@ import {
   datasetRevisionsCompatibleWithSources,
   hasGeneratedDatasetSchema,
   hasGeneratedDatasetSources,
+  removedOwnerField,
 } from "./dataset-sources.js";
 export {
   datasetRevisionsCompatibleWithSources,
@@ -419,6 +420,8 @@ export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacit
    * Only the Owner can, and only until a record is saved after the change.
    */
   restore?: true;
+  /** Explicit private History review. The host derives the field from its journal. */
+  restoreRemovedField?: true;
 }
 type StoredGrant = DatasetDataGrant;
 type Permission = {
@@ -635,13 +638,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       restore?: true;
     }
   >();
-  /** The cursor just before the latest rules change, when `approved` is the rules it replaced and no record was saved since. */
+  /** Verify the saved sources against the actual predecessor of the latest rules change. */
   function restorePoint(
     key: DatasetScope,
     approved: DatasetRevision,
     raw: MigrateDatasetInput,
     authorize: () => void,
-  ): DatasetCursor {
+  ) {
     const { cursor, checkpoint } = options.journal.captureExport({
       scope: key,
       authorize,
@@ -650,7 +653,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     const before = checkpoint.previous;
     if (!before || before.approvedRevisionHash === checkpoint.cursor.approvedRevisionHash)
       throw new DatasetHostError("conflict", "This Collection has no change of its rules to undo.");
-    if (cursor.revision !== checkpoint.cursor.revision)
+    if (!raw.restoreRemovedField && cursor.revision !== checkpoint.cursor.revision)
       throw new DatasetHostError(
         "conflict",
         "Records were saved after this change, so undoing it would lose them. A change can be undone only until the first record is saved after it.",
@@ -670,7 +673,25 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         "conflict",
         "Undoing a change restores the rules it replaced. Refresh History and try again.",
       );
-    return before;
+    if (raw.restoreRemovedField) {
+      const current = readDatasetHistoryRevision(db, key, checkpoint.cursor.approvedRevisionHash);
+      const field = removedOwnerField(saved, current);
+      if (
+        raw.restore ||
+        !field ||
+        checkpoint.cursor.revision !== before.revision + 1 ||
+        cursor.hostEpoch !== before.hostEpoch ||
+        checkpoint.cursor.hostEpoch !== cursor.hostEpoch ||
+        checkpoint.cursor.approvedRevisionHash !== raw.expected.approvedRevisionHash ||
+        cursor.revision <= checkpoint.cursor.revision
+      )
+        throw new DatasetHostError(
+          "conflict",
+          "History can only restore one optional, owner-only field from the latest list change. You can add a blank field in Fields and names.",
+        );
+      return { fieldRecovery: { ...field, before } };
+    }
+    return { restoreThrough: before };
   }
   const transaction = <T>(run: () => T): T =>
       synchronous(() => options.transaction(() => synchronous(run))),
@@ -1200,7 +1221,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         key = scope({ workspaceId: raw.workspaceId, datasetId: approved.datasetId }),
         previous = revision(key),
         expected = { ...raw.expected },
-        restore = raw.restore === true;
+        restore = raw.restore === true || raw.restoreRemovedField === true;
       live(key);
       // Undoing a change rolls records back, so only the Owner can.
       if (restore) owner(context, key);
@@ -1222,7 +1243,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (!options.isIntakeScope?.(key)) assertDatasetAttemptsCommitted(db, key);
       };
       authorize();
-      const restoreThrough = restore ? restorePoint(key, approved, raw, authorize) : undefined;
+      const recovery = restore ? restorePoint(key, approved, raw, authorize) : undefined;
       const schemaSql = raw.schemaSql,
         source = raw.operationSource,
         migrationSql = restore ? "SELECT 1;" : text(raw.migrationSql, 256 * 1024),
@@ -1241,7 +1262,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         authorize,
         authorityKey,
         signal: raw.signal,
-        ...(restoreThrough ? { restoreThrough } : {}),
+        ...recovery,
         ...(options.accountCheckpointStage
           ? {
               accountStage: (allocation) =>
@@ -1294,6 +1315,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "This preview is no longer available. Preview the change again.",
         );
       if (saved.restore) owner(context, key);
+      if (saved.candidate.restoredField && !beforeCommit) denied();
       const approver = governor(context, key),
         authorityKey = governance(context, key);
       const authorize = () => {
@@ -1956,6 +1978,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       context: Context,
       raw: MigrateDatasetInput,
     ): Promise<{ revision: DatasetRevision; cursor: DatasetCursor }> {
+      if (raw.restoreRemovedField) denied();
       if (options.accountMigration && !options.accountCheckpointStage)
         throw new Error("Dataset migration requires checkpoint staging quota accounting.");
       const approved = verifyDatasetArtifacts(raw),

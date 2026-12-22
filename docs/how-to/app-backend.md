@@ -375,7 +375,7 @@ Use that file's History to inspect its file changes. Restoring a file does not a
 Choose **Review reversal** to prepare a new revision against the current records.
 The reversal targets the selected change and preserves unrelated later names, rules, records, and current access.
 If the same rules or names changed again, resolve the conflict before approving.
-Structural changes need **Fields and names** or **Review source migration**; dohc does not infer an inverse for arbitrary SQL.
+For other structural changes, use **Fields and names** or **Review source migration**. dohc cannot reverse arbitrary SQL automatically.
 Review the resulting change, then choose **Approve change**.
 If records changed after preparation, prepare a new review. Accepted registrations are never replaced with an older database copy.
 
@@ -399,6 +399,19 @@ An undo leaves workspace rule files as they are.
 
 To undo an app update that migrated its Collection, undo the Collection change first. Then, in the app's **Earlier versions**, choose **Review** on the version saved before the update and approve it.
 It runs on the restored records. Through the CLI, prepare the undo with `dataset prepareHistoryRestore`, approve it with `dataset approveMigration`, then run `app reviewReactivation` and `app approve` for the earlier version.
+
+### Restore one field after saving more records
+
+On desktop, open a private local list’s **History**. Expand the latest **Fields and rules** entry and choose **Compare change**, then **Review reversal**.
+If that change removed a single optional field, you may see **Restore Delivery** (or the name of your field).
+Check the saved values beside the current record names before choosing **Restore Delivery**.
+Later edits stay in place. Records added after removal get a blank field, and deleted records stay deleted.
+If someone saves a record during review, open History again for a fresh preview.
+
+This review is available to the owner on Main for lists with generated rules, no other versions or drafts, and no grants, connected apps or forms.
+The field must belong only to owner actions. Required fields, unique fields, fields with defaults and lists with attachments or relations do not qualify.
+The desktop checks the saved records and their IDs before offering a preview. Restoring the field leaves workspace rule files unchanged.
+The CLI, agents and Undo notices cannot request this field recovery.
 
 ## Archive or delete a Collection
 

@@ -398,6 +398,8 @@ export const DatasetMigrationCandidate = z
     changeSha256: sha256,
     expiresAtMs: z.number().int().positive(),
     preview: migrationPreview,
+    /** The saved field whose values return to surviving records in this review. */
+    restoredField: identity.optional(),
     /** Set when approving restores the records saved at this journal revision, undoing the latest rules change. */
     restore: z.object({ revision: z.number().int().nonnegative() }).strict().optional(),
   })
@@ -835,7 +837,10 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
-    historyRestoreRequest.extend({ undoRemoval: identity.optional() }),
+    historyRestoreRequest.extend({
+      undoRemoval: identity.optional(),
+      reviewRemovedField: z.literal(true).optional(),
+    }),
     ...DATASET_REQUEST_OPTIONS.filter(
       (
         option,
