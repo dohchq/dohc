@@ -82,7 +82,7 @@ export async function readCanvases(
   for (const path of source.canvases) {
     try {
       const layout = Layout.parse(JSON.parse(await readFile(join(rootPath, path), "utf8")));
-      // A canvas folder copied by hand still holds the first one's layout. dohc shows neither twice.
+      // A canvas folder copied by hand still holds the first one's layout, and dohc doesn't show it.
       if (marker(layout.id) !== path) left.push(path);
       else if (!layout.deleted) coming.push({ path, layout });
     } catch {
