@@ -111,7 +111,6 @@ function Room({ shareId }: { shareId: string }) {
   }
   if (!visible) return null;
   if (page === null) return <HoldScreen />;
-  if (typeof page === "string") return <ScreenFailure text={page} onRetry={() => refresh()} />;
   const discardButton = (
     <ActionPill
       destructive
@@ -125,6 +124,26 @@ function Room({ shareId }: { shareId: string }) {
       }
     />
   );
+  // Access can end while someone types. Keep their words on screen to copy.
+  const unsent = !!text && (
+    <>
+      <ScrollView style={{ maxHeight: 120 }}>
+        <Text selectable style={{ color: theme.ink, fontSize: 17 }}>
+          {text}
+        </Text>
+      </ScrollView>
+      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>{discardButton}</View>
+    </>
+  );
+  if (typeof page === "string")
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <ScreenFailure text={page} onRetry={() => refresh()} />
+        {unsent && (
+          <View style={{ gap: 8, padding: 12, paddingBottom: bottom + 12 }}>{unsent}</View>
+        )}
+      </View>
+    );
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", padding: 12 }}>
@@ -196,19 +215,7 @@ function Room({ shareId }: { shareId: string }) {
         ) : (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.muted }}>{words.roomReadOnly}</Text>
-            {/* Access can end while someone types. Keep their words here to copy. */}
-            {!!text && (
-              <>
-                <ScrollView style={{ maxHeight: 120 }}>
-                  <Text selectable style={{ color: theme.ink, fontSize: 17 }}>
-                    {text}
-                  </Text>
-                </ScrollView>
-                <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-                  {discardButton}
-                </View>
-              </>
-            )}
+            {unsent}
           </View>
         )}
       </Dock>
