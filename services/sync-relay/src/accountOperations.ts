@@ -870,17 +870,22 @@ function serverFiles(
   member: PhoneMember | null,
 ): FilesHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+  // A Member reads a layout as its shared copy, wherever the layout has moved.
+  const readsSharedLayout = (path: string, objectId: string, sha256: string) =>
+    member !== null &&
+    (isCanvasLayoutPath(path) || storage.isLayoutRevision(workspaceId, objectId, sha256));
   return {
     async list() {
       const version = await files.getActiveVersion({ workspaceId });
       if (version === null) return [];
       return (await files.listTextFileMetadata({ workspaceId, versionId: version.id }))
         .filter((file) => pathShown(member, file.path))
-        .map(({ path, objectId, contentKind, byteLength }) => ({
+        .map(({ path, objectId, contentKind, byteLength, sha256 }) => ({
           path,
           objectId,
           contentKind,
-          byteLength,
+          // The size of a shared copy isn't known until it is read.
+          byteLength: readsSharedLayout(path, objectId, sha256) ? null : byteLength,
         }));
     },
     async readText(path) {
@@ -899,12 +904,9 @@ function serverFiles(
       if (file.contentKind !== "text") return { kind: "binary" };
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
-      const text =
-        member &&
-        (isCanvasLayoutPath(path) ||
-          storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
-          ? sharedLayout(Buffer.from(file.text)).toString("utf8")
-          : file.text;
+      const text = readsSharedLayout(path, file.objectId, file.blobSha256)
+        ? sharedLayout(Buffer.from(file.text)).toString("utf8")
+        : file.text;
       return { kind: "text", text };
     },
     errorDetail: "operation-only",
