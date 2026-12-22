@@ -147,6 +147,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   const name = nameOf(path);
   return (
     <RipplePressable
+      give={WIDE_GIVE}
       radius={8}
       clipStyle={styles.buttonClip}
       onPress={open}

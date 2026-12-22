@@ -100,8 +100,6 @@ export function Widget({
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
       onPress={onPress}
-      // The canvas scrolls under it, so a scroll's start doesn't press it.
-      unstable_pressDelay={60}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
         compact ? styles.line : styles.widget,
