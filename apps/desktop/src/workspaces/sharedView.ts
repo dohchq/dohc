@@ -638,8 +638,9 @@ async function writeDiskContentToStore(input: {
 // the folder. A record dohc can't trust, because another user owns it or can
 // change it, it has a second name, or its folder is not one only this user can
 // change, never lets a refresh do more than it would with the record intact:
-// - pull-in-flight.marker: anything at its name reads as a pull in flight, so
-//   capture checks every tracked path. Only a missing marker means finished.
+// - pull-in-flight.marker: anything at its name reads as a pull in flight. It
+//   holds what each tracked path had on disk before the pull. Unusable, it
+//   makes capture check every tracked path. Only a missing marker means finished.
 // - pending-materialization.json: reads as damaged. Capture sets it aside,
 //   checks every tracked path, and deletes no file on its word.
 // - share-collision-record.json: stops the refresh with nothing changed.
@@ -829,8 +830,15 @@ async function recordIn(folder: string | null | "unusable", name: string): Promi
   return { status: "untrusted", place: "file", reason: read.status };
 }
 
-async function writePullInFlightMarker(records: ShareViewRecords): Promise<void> {
-  await writeRecord(records, PULL_IN_FLIGHT_FILE, "");
+async function writePullInFlightMarker(
+  records: ShareViewRecords,
+  projected: ReadonlyMap<string, string | null>,
+): Promise<void> {
+  await writeRecord(
+    records,
+    PULL_IN_FLIGHT_FILE,
+    JSON.stringify({ projected: Object.fromEntries(projected) }),
+  );
 }
 
 // With no marker there is nothing to remove, so nothing waits for the open.
@@ -839,7 +847,7 @@ async function clearPullInFlightMarker(records: ShareViewRecords): Promise<void>
   if (read.status !== "missing") await removeRecord(records, PULL_IN_FLIGHT_FILE);
 }
 
-async function pullMayBeInFlight(rootDir: string): Promise<boolean> {
+async function readPullInFlightMarker(rootDir: string): Promise<RecordRead> {
   const read = await readRecord(rootDir, PULL_IN_FLIGHT_FILE);
   if (read.status === "untrusted") {
     console.error(
@@ -847,84 +855,124 @@ async function pullMayBeInFlight(rootDir: string): Promise<boolean> {
         `(${read.reason}); verifying every tracked path.`,
     );
   }
-  return read.status !== "missing";
+  return read;
+}
+
+async function pullMayBeInFlight(rootDir: string): Promise<boolean> {
+  return (await readPullInFlightMarker(rootDir)).status !== "missing";
+}
+
+function isProjectedHashes(value: unknown): value is ProjectedHashes {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((hash) => hash === null || typeof hash === "string")
+  );
+}
+
+// Null when the marker can't say, as one an older build left empty can't.
+function markerHashes(marker: RecordRead): Map<string, string | null> | null {
+  if (marker.status !== "read") return null;
+  try {
+    const parsed: unknown = JSON.parse(marker.content);
+    if (parsed === null || typeof parsed !== "object" || !("projected" in parsed)) return null;
+    return isProjectedHashes(parsed.projected) ? new Map(Object.entries(parsed.projected)) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function readPendingMaterializationPaths(rootDir: string): Promise<Set<string>> {
   return withExclusiveWorkspaceOperation(
     recordPath(rootDir, PENDING_MATERIALIZATION_FILE),
-    async () => new Set(Object.keys(await readPendingFileUnlocked(rootDir))),
+    async () => new Set(Object.keys((await readPendingFileUnlocked(rootDir)).counts)),
   );
 }
 
-async function readPendingMaterializationPathsForCapture(
+// Turns what a stopped refresh left behind into debt for each path it may have
+// left stale, then ends the marker. It runs before anything else moves a head:
+// later, a head that differs from the marker could be the recipient's own save.
+async function settleStoppedPull(
   records: ShareViewRecords,
-  trackedPaths: readonly string[],
-  repairRecord = true,
+  heads: ReadonlyMap<string, string | null>,
 ): Promise<{
-  paths: Set<string>;
+  pending: PendingMaterializationRecord;
+  // The paths recorded before this pass, not ones it added to verify.
   recordedPaths: Set<string>;
   canClearRecord: boolean;
-  pullInFlight: boolean;
 }> {
-  const pullInFlight = await pullMayBeInFlight(records.rootPath);
   return withExclusiveWorkspaceOperation(
     recordPath(records.rootPath, PENDING_MATERIALIZATION_FILE),
     async () => {
+      let pending: PendingMaterializationRecord;
+      let recordedPaths = new Set<string>();
+      let canClearRecord = true;
+      let changed = false;
+      const owe = (path: string, hash: string | null) => {
+        if (classifyEngineFilePath(path).kind !== "tracked") return;
+        pending.counts[path] ??= 1;
+        if (!(path in pending.projected)) pending.projected[path] = hash;
+        changed = true;
+      };
       try {
-        const recordedPaths = new Set(Object.keys(await readPendingFileUnlocked(records.rootPath)));
-        const paths = new Set(recordedPaths);
-        if (pullInFlight) {
-          for (const path of trackedPaths) paths.add(path);
-        }
-        return {
-          paths,
-          recordedPaths,
-          canClearRecord: true,
-          pullInFlight,
-        };
+        pending = await readPendingFileUnlocked(records.rootPath);
+        recordedPaths = new Set(Object.keys(pending.counts));
       } catch (error) {
         // A read the view's open didn't hold throughout found nothing wrong
         // with the record. The refresh refuses, and the record stays.
         if (error instanceof LocalStateUnavailableError) throw error;
-        if (!repairRecord)
-          return {
-            paths: new Set(trackedPaths),
-            recordedPaths: new Set(),
-            canClearRecord: false,
-            pullInFlight,
-          };
         console.error(
           `[desktop] pending materialization record at ${recordPath(records.rootPath, PENDING_MATERIALIZATION_FILE)} ` +
             "is unreadable; quarantining it and verifying every tracked path. Pending paths " +
             `that are no longer tracked cannot be recovered: ${String(error)}`,
         );
-        const quarantined = await quarantineRecord(
+        canClearRecord = await quarantineRecord(
           records,
           PENDING_MATERIALIZATION_FILE,
           "pending materialization record",
         );
-        return {
-          paths: new Set(trackedPaths),
-          recordedPaths: new Set(),
-          canClearRecord: quarantined,
-          pullInFlight,
-        };
+        pending = emptyPendingMaterializationRecord();
+        for (const path of heads.keys()) owe(path, null);
       }
+      const marker = await readPullInFlightMarker(records.rootPath);
+      if (marker.status !== "missing") {
+        const projected = markerHashes(marker);
+        for (const path of new Set([...heads.keys(), ...(projected?.keys() ?? [])])) {
+          const hash = projected?.get(path) ?? null;
+          if (hash === null || hash !== heads.get(path)) owe(path, hash);
+        }
+      }
+      if (canClearRecord) {
+        if (changed) await writePendingFileUnlocked(records, pending);
+        if (marker.status !== "missing") await removeRecord(records, PULL_IN_FLIGHT_FILE);
+      }
+      return { pending, recordedPaths, canClearRecord };
     },
   );
 }
 
 type PendingMaterializationCounts = Record<string, number>;
+// The hash of what dohc last put on disk at each path, which tells an old copy
+// from the recipient's edit. Null when dohc can't know.
+type ProjectedHashes = Record<string, string | null>;
+interface PendingMaterializationRecord {
+  counts: PendingMaterializationCounts;
+  // A counted path with no hash is a change made in the app, not a pull's.
+  projected: ProjectedHashes;
+}
 const INVALID_PENDING_MATERIALIZATION_RECORD = "Invalid pending-materialization record.";
 
-function emptyPendingMaterializationCounts(): PendingMaterializationCounts {
-  return Object.create(null) as PendingMaterializationCounts;
+function emptyPendingMaterializationRecord(): PendingMaterializationRecord {
+  return {
+    counts: Object.create(null) as PendingMaterializationCounts,
+    projected: Object.create(null) as ProjectedHashes,
+  };
 }
 
-async function readPendingFileUnlocked(rootDir: string): Promise<PendingMaterializationCounts> {
+async function readPendingFileUnlocked(rootDir: string): Promise<PendingMaterializationRecord> {
   const read = await readRecord(rootDir, PENDING_MATERIALIZATION_FILE);
-  if (read.status === "missing") return emptyPendingMaterializationCounts();
+  if (read.status === "missing") return emptyPendingMaterializationRecord();
   // Read like a damaged record, so capture checks every tracked path.
   if (read.status === "untrusted") {
     throw new Error(`Untrusted pending-materialization record (${read.reason}).`);
@@ -949,41 +997,49 @@ async function readPendingFileUnlocked(rootDir: string): Promise<PendingMaterial
         typeof count === "number" &&
         Number.isInteger(count) &&
         count > 0,
-    )
+    ) ||
+    ("projected" in parsed && !isProjectedHashes(parsed.projected))
   ) {
     throw new Error(INVALID_PENDING_MATERIALIZATION_RECORD);
   }
-  return Object.assign(
-    emptyPendingMaterializationCounts(),
-    parsed.counts as PendingMaterializationCounts,
-  );
+  const record = emptyPendingMaterializationRecord();
+  Object.assign(record.counts, parsed.counts);
+  if ("projected" in parsed) Object.assign(record.projected, parsed.projected);
+  // An older build kept no hashes, so its paths could hold old copies or edits.
+  else for (const path of Object.keys(record.counts)) record.projected[path] = null;
+  return record;
 }
 
 async function writePendingFileUnlocked(
   records: ShareViewRecords,
-  counts: Readonly<PendingMaterializationCounts>,
+  pending: Readonly<PendingMaterializationRecord>,
 ): Promise<void> {
-  if (Object.keys(counts).length === 0) {
+  if (Object.keys(pending.counts).length === 0) {
     await removeRecord(records, PENDING_MATERIALIZATION_FILE);
   } else {
     // Durable before the projection changes, so a crash can't make an
     // interrupted materialization look like a user edit.
-    await writeRecord(records, PENDING_MATERIALIZATION_FILE, JSON.stringify({ counts }));
+    await writeRecord(records, PENDING_MATERIALIZATION_FILE, JSON.stringify(pending));
   }
 }
 
 async function writePendingMaterializationPaths(
   records: ShareViewRecords,
   paths: readonly string[],
+  // For a pull, what each path had on disk before it. The first hash stays:
+  // later attempts have not reached the disk either.
+  projected?: ReadonlyMap<string, string | null>,
 ): Promise<void> {
   await withExclusiveWorkspaceOperation(
     recordPath(records.rootPath, PENDING_MATERIALIZATION_FILE),
     async () => {
-      const counts = await readPendingFileUnlocked(records.rootPath);
+      const pending = await readPendingFileUnlocked(records.rootPath);
       for (const path of new Set(paths)) {
-        counts[path] = (counts[path] ?? 0) + 1;
+        pending.counts[path] = (pending.counts[path] ?? 0) + 1;
+        if (projected && !(path in pending.projected))
+          pending.projected[path] = projected.get(path) ?? null;
       }
-      await writePendingFileUnlocked(records, counts);
+      await writePendingFileUnlocked(records, pending);
     },
   );
 }
@@ -999,7 +1055,8 @@ async function clearPendingCounts(
   await withExclusiveWorkspaceOperation(
     recordPath(records.rootPath, PENDING_MATERIALIZATION_FILE),
     async () => {
-      const counts = await readPendingFileUnlocked(records.rootPath);
+      const pending = await readPendingFileUnlocked(records.rootPath);
+      const { counts, projected } = pending;
       let changed = false;
       for (const path of new Set(paths)) {
         const count = counts[path];
@@ -1007,11 +1064,12 @@ async function clearPendingCounts(
         changed = true;
         if (all || count <= 1) {
           delete counts[path];
+          delete projected[path];
         } else {
           counts[path] = count - 1;
         }
       }
-      if (changed) await writePendingFileUnlocked(records, counts);
+      if (changed) await writePendingFileUnlocked(records, pending);
     },
   );
 }
@@ -1435,14 +1493,15 @@ type CaptureObservation =
       disk: DiskTextState;
       current: CaptureCurrentEntry;
       before: CaptureSnapshotIdentity | null | undefined;
+      projected: string | null | undefined;
       pendingRecorded: boolean;
-      pullInFlight: boolean;
     }
   | {
       row: "untracked-pending";
       path: string;
       disk: DiskTextState;
       before: CaptureSnapshotIdentity | null | undefined;
+      projected: string | null | undefined;
     }
   | {
       row: "tracked-ordinary";
@@ -1600,12 +1659,27 @@ function classifyCaptureObservation(
           resolveCollision: false,
         };
       }
-      const matchesPreimage =
-        observation.before === null
-          ? observation.disk.kind === "absent"
-          : observation.before !== undefined &&
-            diskMatchesSnapshot(observation.disk, observation.before);
-      if (matchesPreimage || observation.disk.kind === "absent") {
+      if (observation.disk.kind === "untracked-content" || observation.disk.kind === "unreadable") {
+        return {
+          kind: "unjournalable",
+          action: { kind: "none" },
+          resolveCollision: false,
+          path: unjournalableFromDisk(observation.path, observation.disk),
+        };
+      }
+      const { projected } = observation;
+      // The owner has written nothing newer than the file dohc last put here,
+      // so different bytes are the recipient's. A missing file is not proof of
+      // a delete: a failed write leaves none either.
+      const ownerUnchanged =
+        typeof projected === "string" && projected === observation.current.sha256;
+      const oldCopy =
+        (typeof projected === "string" &&
+          diskMatchesSnapshot(observation.disk, { sha256: projected })) ||
+        (observation.before !== null &&
+          observation.before !== undefined &&
+          diskMatchesSnapshot(observation.disk, observation.before));
+      if (observation.disk.kind === "absent" || (oldCopy && !ownerUnchanged)) {
         return {
           kind: "repaired",
           action: {
@@ -1615,19 +1689,13 @@ function classifyCaptureObservation(
           resolveCollision: false,
         };
       }
+      // The owner wrote something newer, and this file is neither that nor the
+      // old copy, so both are kept. So is a file dohc knows nothing about.
       if (
-        observation.pullInFlight &&
-        (observation.disk.kind === "text" || observation.disk.kind === "binary")
+        projected === null ||
+        (projected !== undefined && !ownerUnchanged && allowLocalJournaling)
       ) {
         return unjournalableVerdict(observation.path, "local-collision");
-      }
-      if (observation.disk.kind === "untracked-content" || observation.disk.kind === "unreadable") {
-        return {
-          kind: "unjournalable",
-          action: { kind: "none" },
-          resolveCollision: false,
-          path: unjournalableFromDisk(observation.path, observation.disk),
-        };
       }
       return allowLocalJournaling
         ? {
@@ -1657,9 +1725,11 @@ function classifyCaptureObservation(
         };
       }
       if (
-        observation.before !== null &&
-        observation.before !== undefined &&
-        diskMatchesSnapshot(observation.disk, observation.before)
+        (observation.before !== null &&
+          observation.before !== undefined &&
+          diskMatchesSnapshot(observation.disk, observation.before)) ||
+        (typeof observation.projected === "string" &&
+          diskMatchesSnapshot(observation.disk, { sha256: observation.projected }))
       ) {
         return {
           kind: "repaired",
@@ -1808,6 +1878,11 @@ async function captureSharedViewLocalDivergence(
   if (preservedPaths === null) {
     for (const entry of tracked) preserved.add(entry.path);
   }
+  const pendingState = await settleStoppedPull(
+    records,
+    new Map(everyTracked.map((entry) => [entry.path, entry.sha256])),
+  );
+  const { counts: pendingCounts, projected: projectedHashes } = pendingState.pending;
   let collisionRecordQuarantined = false;
   const everyCollisionRecordedPath = await readCollisionRecordPaths(
     records,
@@ -1815,11 +1890,6 @@ async function captureSharedViewLocalDivergence(
     recoverCollisionRecord
       ? {
           rebuild: async () => {
-            const pending = await readPendingMaterializationPathsForCapture(
-              records,
-              everyTracked.map((entry) => entry.path),
-              false,
-            );
             const kept = new Set<string>();
             for (const entry of everyTracked) {
               if (classifyEngineFilePath(entry.path).kind !== "tracked") continue;
@@ -1831,7 +1901,9 @@ async function captureSharedViewLocalDivergence(
                   async (target) => {
                     const disk = await readDiskContent(target);
                     if (diskMatchesSnapshot(disk, entry)) return;
-                    if (pending.paths.has(entry.path)) {
+                    if (entry.path in pendingCounts) {
+                      const projected = projectedHashes[entry.path];
+                      if (projected && diskMatchesSnapshot(disk, { sha256: projected })) return;
                       const latest = await store.getMoment({
                         workspaceId,
                         momentId: entry.latestMomentId,
@@ -1859,11 +1931,7 @@ async function captureSharedViewLocalDivergence(
         }
       : undefined,
   );
-  const pendingState = await readPendingMaterializationPathsForCapture(
-    records,
-    tracked.map((entry) => entry.path),
-  );
-  const pendingPaths = new Set([...pendingState.paths].filter(pathIsInScope));
+  const pendingPaths = new Set(Object.keys(pendingCounts).filter(pathIsInScope));
   const collisionRecordedPaths = new Set([...everyCollisionRecordedPath].filter(pathIsInScope));
   if (preservedPaths === null) {
     for (const path of [...pendingPaths, ...collisionRecordedPaths]) preserved.add(path);
@@ -1947,6 +2015,7 @@ async function captureSharedViewLocalDivergence(
     unjournalablePaths: [] as UnjournalablePath[],
     resolvedCollisionPaths: [] as string[],
     clearedPendingPaths: [] as string[],
+    heldPaths: [] as string[],
     failedPaths: [] as string[],
   };
   // The paths capture keeps its hands off so far: preserved ones, and ones it
@@ -2034,8 +2103,8 @@ async function captureSharedViewLocalDivergence(
           disk,
           current,
           before: latestMoment?.payload.before,
+          projected: projectedHashes[work.path],
           pendingRecorded: pendingState.recordedPaths.has(work.path),
-          pullInFlight: pendingState.pullInFlight,
         };
       }
       case "untracked-pending": {
@@ -2050,6 +2119,7 @@ async function captureSharedViewLocalDivergence(
             path: work.path,
             disk: { kind: "unreadable" },
             before: undefined,
+            projected: undefined,
           };
         }
         const latestMoment =
@@ -2059,6 +2129,7 @@ async function captureSharedViewLocalDivergence(
           path: work.path,
           disk,
           before: latestMoment?.payload.before,
+          projected: projectedHashes[work.path],
         };
       }
       case "tracked-ordinary": {
@@ -2168,7 +2239,9 @@ async function captureSharedViewLocalDivergence(
   const held = new Set<string>();
   const knownSpellings = spellingGroups(
     new Set(
-      [...spellings.values()].flat().concat([...pendingState.paths, ...everyCollisionRecordedPath]),
+      [...spellings.values()]
+        .flat()
+        .concat([...Object.keys(pendingCounts), ...everyCollisionRecordedPath]),
     ),
   );
   const executeWork = async (work: CaptureWorkItem): Promise<CaptureVerdict> => {
@@ -2237,7 +2310,9 @@ async function captureSharedViewLocalDivergence(
           (await spellingSharingFile(rootDir, work.path, resolvedTarget, knownSpellings)) !== null,
       ).catch(() => undefined));
     if (sharedSpelling === undefined) return unjournalableVerdict(work.path, "unreadable");
-    if (preserved.has(work.path) && !sharedSpelling && !work.collision) {
+    // A pending path may hold an old copy, or nothing after a failed write, so
+    // its row below decides what is the recipient's.
+    if (preserved.has(work.path) && !sharedSpelling && !work.collision && !work.pending) {
       // These bytes predate the restriction. Journal them locally before
       // releasing protection, even when this copy is now read-only.
       return withCaptureMutationLock(rootDir, work.path, workspaceLease, async (resolvedTarget) => {
@@ -2283,7 +2358,10 @@ async function captureSharedViewLocalDivergence(
         workspaceLease,
         async (resolvedTarget) => {
           const observation = await observeLocked(work, row, resolvedTarget, ordinaryPreLock);
-          const verdict = classifyCaptureObservation(observation, journalsAt(work.path));
+          const verdict = classifyCaptureObservation(
+            observation,
+            journalsAt(work.path) || (work.pending && preserved.has(work.path)),
+          );
           if ("reportMissingTracked" in verdict && verdict.reportMissingTracked) {
             console.error(
               `[desktop] shared view store lost tracked path ${work.path} ` +
@@ -2331,14 +2409,21 @@ async function captureSharedViewLocalDivergence(
       everyCollisionRecordedPath.delete(work.path);
       return;
     }
-    if (work.pending && !work.collision) {
-      if (
-        verdict.kind !== "unjournalable" &&
-        pendingState.canClearRecord &&
-        pendingState.recordedPaths.has(work.path)
-      ) {
-        settlement.clearedPendingPaths.push(work.path);
-      }
+    if (
+      verdict.kind === "unjournalable" &&
+      verdict.path.reason === "local-collision" &&
+      work.pending &&
+      (!work.collision || collisionRecordedPaths.has(work.path))
+    ) {
+      settlement.heldPaths.push(work.path);
+    }
+    if (
+      work.pending &&
+      !work.collision &&
+      verdict.kind !== "unjournalable" &&
+      pendingState.canClearRecord
+    ) {
+      settlement.clearedPendingPaths.push(work.path);
     }
   };
 
@@ -2362,7 +2447,15 @@ async function captureSharedViewLocalDivergence(
     if (settlement.clearedPendingPaths.length > 0) {
       failurePath = settlement.clearedPendingPaths[0]!;
       const toClear = settlement.clearedPendingPaths.splice(0);
-      await clearPendingMaterializationPaths(records, toClear);
+      await clearAllPendingMaterializationPaths(records, toClear);
+    }
+
+    if (settlement.heldPaths.length > 0) {
+      failurePath = settlement.heldPaths[0]!;
+      // Recorded as kept before the debt that protects them ends.
+      await recordCollisionPaths(records, shareId, settlement.heldPaths);
+      if (pendingState.canClearRecord)
+        await clearAllPendingMaterializationPaths(records, settlement.heldPaths);
     }
 
     if (settlement.resolvedCollisionPaths.length > 0) {
@@ -2372,22 +2465,10 @@ async function captureSharedViewLocalDivergence(
       await clearAllPendingMaterializationPaths(records, settlement.resolvedCollisionPaths);
       await clearCollisionRecordPaths(records, shareId, settlement.resolvedCollisionPaths);
     }
-
-    if (
-      paths === undefined &&
-      pendingState.pullInFlight &&
-      // A spelling collision is a settled state, not a crash's debt.
-      settlement.unjournalablePaths.every((path) => path.reason === "spelling-collision") &&
-      settlement.failedPaths.length === 0
-    ) {
-      // Only a full successful pass proves that broad crash debt is settled.
-      failurePath = posix.join(records.shown, PULL_IN_FLIGHT_FILE);
-      await clearPullInFlightMarker(records);
-    }
   } catch (error) {
     if (settlement.clearedPendingPaths.length > 0) {
       const toClear = settlement.clearedPendingPaths.splice(0);
-      await clearPendingMaterializationPaths(records, toClear).catch(() => {});
+      await clearAllPendingMaterializationPaths(records, toClear).catch(() => {});
     }
     throw new CapturePartialFailureError(
       settlement.capturedPaths,
@@ -2497,21 +2578,24 @@ async function refreshSharedViewOnce(
     unjournalablePaths?: readonly UnjournalablePath[];
     trackPendingMaterialization?: boolean;
     preTrackedPaths?: ReadonlySet<string>;
+    // With `trackPendingMaterialization`, the store's hash at each of them.
+    projectedHashes?: ReadonlyMap<string, string | null>;
   },
   records: ShareViewRecords,
 ): Promise<RefreshSharedViewOutcome> {
   const grantedSelector = recordedShareSelector(input.pinnedSelector);
   if (grantedSelector === null) throw new SharePinInvalidError(input.shareId);
+  const projectedHashes = input.projectedHashes ?? new Map<string, string | null>();
   if (input.trackPendingMaterialization) {
     // A pull that can't say it is in flight doesn't start.
-    await writePullInFlightMarker(records);
+    await writePullInFlightMarker(records, projectedHashes);
   }
   const recordedChangedPaths = new Set<string>();
   const recordChangedPaths = input.trackPendingMaterialization
     ? async (paths: readonly string[]) => {
         const newPaths = [...new Set(paths)].filter((path) => !recordedChangedPaths.has(path));
         if (newPaths.length === 0) return;
-        await writePendingMaterializationPaths(records, newPaths);
+        await writePendingMaterializationPaths(records, newPaths, projectedHashes);
         for (const path of newPaths) recordedChangedPaths.add(path);
       }
     : undefined;
@@ -2767,6 +2851,7 @@ type ShareViewRefreshCompositionInput = { preservedPaths?: readonly string[] | n
   | "unjournalablePaths"
   | "trackPendingMaterialization"
   | "preTrackedPaths"
+  | "projectedHashes"
 >;
 
 async function refreshCapturedShareView(
@@ -2780,14 +2865,15 @@ async function refreshCapturedShareView(
   const main = await refreshInput.store.ensureMainVersion({
     workspaceId: refreshInput.workspaceId,
   });
-  const preTrackedPaths = new Set(
+  const projectedHashes = new Map(
     (
       await refreshInput.store.listTextFileMetadata({
         workspaceId: refreshInput.workspaceId,
         versionId: main.id,
       })
-    ).map((entry) => entry.path),
+    ).map((entry) => [entry.path, entry.sha256]),
   );
+  const preTrackedPaths = new Set(projectedHashes.keys());
   const outcome = await refreshSharedViewOnce(
     {
       ...refreshInput,
@@ -2810,6 +2896,7 @@ async function refreshCapturedShareView(
       unjournalablePaths: captured.unjournalablePaths,
       trackPendingMaterialization: true,
       preTrackedPaths,
+      projectedHashes,
     },
     records,
   );
@@ -2874,6 +2961,24 @@ export function createShareViewLifecycle(owner: ShareViewFilesOwnerCapability) {
     },
     captureSharedRefresh: (input: Parameters<typeof captureSharedViewLocalDivergence>[0]) =>
       active(input, (records) => captureSharedViewLocalDivergence(input, records, true)),
+    // For a change that captures nothing first, so its own writes are never
+    // read as the owner's.
+    settleStoppedPull: (input: {
+      rootDir: string;
+      workspaceId: string;
+      shareId: string;
+      store: CaptureVersionedTextStore;
+    }): Promise<void> =>
+      active(input, async (records) => {
+        if (!(await pullMayBeInFlight(input.rootDir))) return;
+        const { workspaceId, store } = input;
+        const main = await store.ensureMainVersion({ workspaceId });
+        const tracked = await store.listTextFileMetadata({ workspaceId, versionId: main.id });
+        await settleStoppedPull(
+          records,
+          new Map(tracked.map((entry) => [entry.path, entry.sha256])),
+        );
+      }),
     captureStandalone: (
       input: Parameters<typeof captureStandaloneShareViewDivergence>[0],
     ): Promise<CaptureSharedViewLocalDivergenceOutcome> => {
