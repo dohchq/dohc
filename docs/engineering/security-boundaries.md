@@ -51,7 +51,14 @@ the workspace's transactional Collections through `/sync/live/named-collections`
 (standard table read, edit, create, delete, and relation lookups only — never
 custom actions, bulk operations, webhooks, or raw SQL) and lists reachable
 workspace and Member apps through `/sync/live/named-apps`, re-checking ownership
-and account fence standing on every read and commit. The other account
+and account fence standing on every read and commit. `/sync/live/named-canvases`
+opens one of the owner's canvases: its layout, its Room's ID, and where each work
+reference on it leads. It takes only a workspace ID and a canvas ID, resolves only
+references that layout holds, and names only files the owner's file reads show. It
+gives an app an address only when the owner published that folder to the
+workspace, never a Member app with the same folder name. It checks the session
+again, then checks ownership and builds the whole answer in one read. It refuses
+an intake workspace. The other account
 routes, member management, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already

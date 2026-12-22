@@ -26,6 +26,7 @@ import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
 import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
+import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
 import {
   createNamedCollectionAttachmentsRoute,
   createNamedCollectionsRoute,
@@ -1073,6 +1074,19 @@ export function createSyncRelayHandler({
           datasetHost,
           resolveAccountSession: accountUsageSessions,
           lookupUserDisplayName,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
+          limiter: accountOperationRateLimiter,
+          nowMs,
+        })
+      : undefined;
+  const namedCanvases =
+    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
+      ? createNamedCanvasesRoute({
+          storage,
+          datasetHost,
+          collections: phoneCollections,
+          resolveAccountSession: accountUsageSessions,
           publicOrigin: shareWebOrigin,
           hasExchangeKey: hasValidRelayExchangeKey,
           limiter: accountOperationRateLimiter,
@@ -2374,6 +2388,9 @@ export function createSyncRelayHandler({
       }
       if (pathname === NAMED_APPS_PATH) {
         return namedApps ? await namedApps(request) : errorResponse(notFound());
+      }
+      if (pathname === NAMED_CANVASES_PATH) {
+        return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());
       }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
