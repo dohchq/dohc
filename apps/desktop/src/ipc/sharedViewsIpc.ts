@@ -12,6 +12,7 @@ import {
   UPDATING_ACCESS_MESSAGE,
 } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
+import type { LinkedRoom } from "../workspaces/linkedRoom";
 import {
   engineStoreRefusalDetailOf,
   engineStoreRefusalOf,
@@ -25,6 +26,7 @@ import { parseShareCode, relayUrlsMatch } from "../workspaces/syncCode";
 import {
   RelayUnauthorizedError,
   ShareUnavailableError,
+  type RoomPushMode,
   type ShareReachSignatures,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
@@ -105,6 +107,11 @@ export function registerSharedViewsIpcHandlers<
   engineDaemonStartup(): Promise<unknown>;
   fetchShareViewInfo: typeof fetchShareViewInfo;
   fetchShareViewAccess: typeof fetchShareViewAccess;
+  // A received canvas's Room, pulled in under its own grant, or null.
+  readLinkedRoom(workspaceId: string): Promise<LinkedRoom | null>;
+  // Pushes this view's Room: Try again sends its unsent posts while the Room
+  // takes them.
+  sendLinkedRoomPosts(workspaceId: string, mode: RoomPushMode): Promise<unknown>;
   fetchShareViewReach: typeof fetchShareViewReach;
   probeShareViewLog: typeof probeShareViewLog;
   usableRoot(path: string): string;
@@ -1470,6 +1477,17 @@ export function registerSharedViewsIpcHandlers<
         const { accessSaved: _dismissed, ...rest } = view;
         await setWorkspaceShareView(input.workspaceId, rest);
         notifyRenderer({ workspaceId: input.workspaceId, summaryChanged: true });
+      },
+      sharedRoom: async (input, { operation }) => {
+        operation.assertCurrent();
+        const room = await dependencies.readLinkedRoom(input.workspaceId);
+        operation.assertCurrent();
+        // The result's schema keeps only which Room it is and this person's access.
+        return { room };
+      },
+      sendSharedRoomPosts: async (input, { operation }) => {
+        operation.assertCurrent();
+        await dependencies.sendLinkedRoomPosts(input.workspaceId, "send");
       },
       checkSharedViewAccess: async (input, { event }): Promise<CheckSharedViewAccessResult> => {
         if (checks.has(event.sender)) return { status: "unverified" };

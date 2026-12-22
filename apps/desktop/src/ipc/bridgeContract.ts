@@ -2730,6 +2730,9 @@ export const ChatMessageRecord = z
     attachments: z.array(ChatAttachmentRecord).optional(),
     // When the relay deleted the message. Its line shows only who wrote it and when.
     deletedAtMs: z.number().int().optional(),
+    // Where this person's own post in a received canvas's Room stands on this
+    // device, until it's sent. See workspaces/linkedRoomPosts.ts.
+    delivery: z.enum(["waiting", "unanswered", "not-sent", "withheld", "refused"]).optional(),
   })
   .refine((message) => message.body !== "" || message.deletedAtMs !== undefined, {
     message: "Only a deleted message has an empty body.",
@@ -7099,6 +7102,18 @@ export const CheckSharedViewAccessResult = z.object({
 });
 export type CheckSharedViewAccessResult = z.infer<typeof CheckSharedViewAccessResult>;
 
+// A received canvas's Room under its own chat grant: which Room, and what this
+// person may do in it now. See workspaces/linkedRoom.ts.
+export const SharedRoom = z.object({
+  roomShareId: z.string().min(1),
+  channelWireId: z.string().min(1),
+  access: ChatShareAccess,
+  recipientUserId: z.string().min(1),
+});
+export type SharedRoom = z.infer<typeof SharedRoom>;
+export const SharedRoomResult = z.object({ room: SharedRoom.nullable() });
+export type SharedRoomResult = z.infer<typeof SharedRoomResult>;
+
 export const sharedViewAccessOperations = {
   openSharedView: {
     capabilityId: "share.view.open",
@@ -7165,6 +7180,25 @@ export const sharedViewAccessOperations = {
     payload: CheckSharedViewAccessPayload,
     result: CheckSharedViewAccessResult,
     guard: "trusted-sender",
+  },
+  // Brings the Room in first, so the panel opens on its history.
+  sharedRoom: {
+    capabilityId: "share.access.read",
+    scope: "workspace",
+    channel: "desktop:shared-room",
+    payload: WorkspaceIdPayload,
+    result: SharedRoomResult,
+    guard: "active-workspace",
+    inactiveMessage: "This shared canvas is no longer open in this window.",
+  },
+  // Sends this person's waiting and not-sent posts in a received canvas's Room.
+  sendSharedRoomPosts: {
+    capabilityId: "chat.reply",
+    scope: "workspace",
+    channel: "desktop:send-shared-room-posts",
+    payload: WorkspaceIdPayload,
+    guard: "active-workspace",
+    inactiveMessage: "This shared canvas is no longer open in this window.",
   },
 } satisfies OperationTable;
 

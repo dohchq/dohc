@@ -82,6 +82,8 @@ export function ThreadedChat(props: {
   notice?: ReactNode;
   centerNoticeWhenEmpty?: boolean;
   composer: (inset: "stream" | "narrow") => ReactNode;
+  // Shown instead of the composer, when the reader can't post.
+  composerNotice?: ReactNode;
   // Shown in a thread instead of its composer, when the reader can't reply.
   replyNotice?: ReactNode;
   // Sends a reply in a message's thread; true once it's sent. `answers` is
@@ -547,7 +549,9 @@ export function ThreadedChat(props: {
               {hasList ? props.failed : null}
               {props.belowList}
               {centerNotice ? null : props.notice}
-              {props.asking ? null : props.composer(narrow ? "narrow" : "stream")}
+              {props.asking
+                ? null
+                : (props.composerNotice ?? props.composer(narrow ? "narrow" : "stream"))}
             </div>
           </div>
         </div>

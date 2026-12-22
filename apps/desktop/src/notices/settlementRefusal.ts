@@ -16,3 +16,8 @@ export const SHARE_CHAT_REFUSED =
 // canvas's comment dohc set aside unsent once the share no longer took comments.
 export const SHARE_COMMENT_LEVEL_LOWERED =
   "The share no longer takes comments. dohc kept this comment here and did not send it.";
+
+// Keep this message equal to relay::SHARE_CHAT_WITHHELD: a post in a received
+// canvas's Room dohc set aside unsent once the Room didn't take its author's posts.
+export const SHARE_CHAT_WITHHELD =
+  "This Room wasn't taking your posts when dohc tried to send this message. dohc kept it here and won't send it.";

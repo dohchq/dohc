@@ -250,8 +250,38 @@ export interface PullSharedChannelResult {
   nextCursor: number;
 }
 
+// Where a post a push named stands once it returns: the relay took it, may
+// hold it after an answer that never came, or it was withheld, refused or is
+// still to send.
+export const SHARED_POST_STATES = ["sent", "unanswered", "withheld", "refused", "unsent"] as const;
+export type SharedPostState = (typeof SHARED_POST_STATES)[number];
+
 export interface PushSharedChannelResult {
   pushed: number;
+  // Each post the push was asked about that the engine has, and where it stands.
+  posts?: { messageId: string; state: SharedPostState }[];
+}
+
+// How a push of a received canvas's Room treats this person's unsent posts.
+// `send` (a post or Try again) sends every one it can. `unlessPostsWait` (a
+// reaction or an answer) sends nothing while an earlier post in the Room is
+// unsent or waits for the relay's answer. `setAsideOnly` (a write the Room
+// refused) never sends, and sets the posts aside when the Room doesn't take
+// them.
+export type RoomPushMode = "send" | "unlessPostsWait" | "setAsideOnly";
+
+// A Room push that failed, with where each post it was asked about stands.
+export class SharedChannelPushError extends Error {
+  readonly posts: NonNullable<PushSharedChannelResult["posts"]>;
+
+  constructor(posts: NonNullable<PushSharedChannelResult["posts"]>, options: { cause: unknown }) {
+    super(
+      options.cause instanceof Error ? options.cause.message : "The Room push failed.",
+      options,
+    );
+    this.name = "SharedChannelPushError";
+    this.posts = posts;
+  }
 }
 
 export class ShareUnavailableError extends Error {

@@ -367,6 +367,8 @@
     "desktop:share-direct-writes-pushed",
     "desktop:share-handoff-status",
     "desktop:connect-server-request",
+    "desktop:shared-room",
+    "desktop:send-shared-room-posts",
     "desktop:shared-view-pull-progress",
     "desktop:start-agent-run",
     "desktop:start-channel-thread",

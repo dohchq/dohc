@@ -7,6 +7,7 @@ import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
+import { RelayUnauthorizedError, SharedChannelPushError } from "@dohc/workspace-contracts/relay";
 import {
   allowInsecureLoopbackRelayForTests,
   EngineRelayClient,
@@ -301,6 +302,128 @@ describe("EngineRelayClient", () => {
     ]);
     await sessions.closeAll();
   });
+
+  it("asks the engine to withhold a Room's posts and to say where each named post stands", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? {
+            pushed: 1,
+            setAside: 1,
+            posts: [
+              { messageId: "m1", state: "sent" },
+              { messageId: "m2", state: "withheld" },
+            ],
+          }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    await expect(
+      client.pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        mode: "unlessPostsWait",
+        withhold: true,
+        posts: ["m1", "m2"],
+      }),
+    ).resolves.toEqual({
+      pushed: 1,
+      posts: [
+        { messageId: "m1", state: "sent" },
+        { messageId: "m2", state: "withheld" },
+      ],
+    });
+    const sent = daemon.requests.find((request) => request.method === "share.channel.push")!;
+    expect(sent.params).toEqual({
+      workspaceId: "workspace-a",
+      shareId: "room-share",
+      channelWireId: "room-wire",
+      mode: "unlessPostsWait",
+      withhold: true,
+      posts: ["m1", "m2"],
+    });
+    await sessions.closeAll();
+  });
+
+  it("says where each named post stands when a Room push fails, and why it failed", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? {
+            pushed: 1,
+            setAside: 0,
+            posts: [
+              { messageId: "m1", state: "sent" },
+              { messageId: "m2", state: "unanswered" },
+            ],
+            failed: { code: "AUTH_FAILED", message: "workspace operation failed", retry: "no" },
+          }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    const failed = await client
+      .pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        mode: "send",
+        posts: ["m1", "m2"],
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(failed).toBeInstanceOf(SharedChannelPushError);
+    expect((failed as SharedChannelPushError).cause).toBeInstanceOf(RelayUnauthorizedError);
+    expect((failed as SharedChannelPushError).posts).toEqual([
+      { messageId: "m1", state: "sent" },
+      { messageId: "m2", state: "unanswered" },
+    ]);
+    await sessions.closeAll();
+  });
+
+  it.each([
+    { failed: "down" },
+    { failed: { code: "NOT_A_CODE", message: "x", retry: "no" } },
+    { failed: { code: "AUTH_FAILED", message: 7, retry: "no" } },
+    { failed: { code: "AUTH_FAILED", message: "x", retry: "later" } },
+  ])("refuses a push answer that fails without saying why: $failed", async ({ failed }) => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "share.channel.push"
+        ? { pushed: 0, setAside: 0, posts: [], failed }
+        : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    await expect(
+      client.pushSharedChannel({
+        shareId: "room-share",
+        channelWireId: "room-wire",
+        mode: "send",
+        posts: [],
+      }),
+    ).rejects.toThrow("must say why the push failed");
+    await sessions.closeAll();
+  });
+
+  it.each([
+    { posts: "m2" },
+    { posts: [{ messageId: "", state: "sent" }] },
+    { posts: [{ messageId: 7, state: "sent" }] },
+    { posts: [{ messageId: "m2", state: "lost" }] },
+  ])(
+    "refuses a push answer whose posts aren't message ids and states: $posts",
+    async ({ posts }) => {
+      const daemon = new MockDaemon((request) =>
+        request.method === "share.channel.push" ? { pushed: 0, setAside: 1, posts } : undefined,
+      );
+      const { sessions, client } = await harness(daemon);
+      await expect(
+        client.pushSharedChannel({
+          shareId: "room-share",
+          channelWireId: "room-wire",
+          posts: ["m2"],
+        }),
+      ).rejects.toThrow("must name each post and where it stands");
+      await sessions.closeAll();
+    },
+  );
 
   // A membership's page selected under other reach signatures applied nothing,
   // so the loop stops there and says so rather than pulling past it.

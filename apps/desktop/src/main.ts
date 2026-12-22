@@ -856,6 +856,8 @@ import { createExactMountOperationRunner } from "./workspaces/exactMountOperatio
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
+import { resolveLinkedRoom, type LinkedRoom } from "./workspaces/linkedRoom";
+import { createLinkedRoomSync, type LinkedRoomRelay } from "./workspaces/linkedRoomPosts";
 import { createMoveAcceptedEditsGuard } from "./workspaces/moveAcceptedEditsGuard";
 import { createRelayLogWait } from "./workspaces/relayLogWait";
 import {
@@ -8181,31 +8183,91 @@ function shareViewChatPush(
     (!shareViewTakesPosts(scope) && (scope.membership || scope.ended))
   )
     return null;
-  return receivedShareEngine
-    .relayFor({
-      engineWorkspaceId: workspace.workspaceId,
-      rootPath: workspace.rootPath,
-      ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
-      relay,
-    })
-    .pushShareViewChat({
-      shareId: view.shareId,
-      grantedSelector: pin,
-      reach: storedShareViewReach(view),
-    });
+  return receivedRelayClient(workspace, relay).pushShareViewChat({
+    shareId: view.shareId,
+    grantedSelector: pin,
+    reach: storedShareViewReach(view),
+  });
 }
 
-async function pushShareViewChat(workspaceId: string): Promise<unknown> {
+// The engine's relay client for a received share's own store.
+function receivedRelayClient(
+  workspace: Pick<RegistryEntry, "workspaceId" | "rootPath"> & { attachmentId?: symbol },
+  relay: { baseUrl: string; token: string },
+) {
+  return receivedShareEngine.relayFor({
+    engineWorkspaceId: workspace.workspaceId,
+    rootPath: workspace.rootPath,
+    ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
+    relay,
+  });
+}
+
+// A received canvas's Room as the relay states it now, with the engine client
+// that pulls it and sends this view's posts to it.
+function linkedRoomRelay(
+  workspace: RegistryEntry & { attachmentId?: symbol },
+  relay: { baseUrl: string; token: string },
+): LinkedRoomRelay {
+  const view = workspace.shareView;
+  return {
+    resolve: async () => (view ? await roomOf(workspace.workspaceId, view, relay) : null),
+    client: receivedRelayClient(workspace, relay),
+  };
+}
+
+// The Room linked to a received canvas, as the relay states it now.
+function roomOf(
+  workspaceId: string,
+  shareView: NonNullable<RegistryEntry["shareView"]>,
+  relay: { baseUrl: string; token: string },
+): Promise<LinkedRoom | null> {
+  return resolveLinkedRoom(
+    { workspaceId, shareView },
+    { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
+  );
+}
+
+async function withReceivedRelay<Result>(
+  workspaceId: string,
+  work: (
+    workspace: RegistryEntry & { attachmentId?: symbol },
+    relay: { baseUrl: string; token: string },
+  ) => Promise<Result> | null,
+): Promise<Result | null> {
   await warmCredentialCache();
   return await workspaceAuthorities.withAuthority(workspaceId, async (lease) => {
     const workspace = canonicalWorkspaceFor(lease);
     const credentials = cachedCredentials;
     const view = workspace.shareView;
     if (!view || !joinedByAccount(view, credentials)) return null;
-    return await shareViewChatPush(workspace, {
-      baseUrl: credentials.relayUrl,
-      token: credentials.token,
-    });
+    return await work(workspace, { baseUrl: credentials.relayUrl, token: credentials.token });
+  });
+}
+
+const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
+  withReceivedRelay<unknown>(workspaceId, shareViewChatPush);
+
+// A received canvas's Room pushes only when its person writes there or asks
+// to send again: no Refresh or pull sends it.
+const linkedRoomSync = createLinkedRoomSync({
+  changed: (workspaceId) => {
+    signalChatWrite(workspaceId);
+    notifyRenderer({ workspaceId, chatChanged: true });
+  },
+  reach: (workspaceId, push) =>
+    withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
+});
+
+// The write gate's question, asked on each write without holding the workspace.
+async function linkedRoomFor(workspaceId: string): Promise<LinkedRoom | null> {
+  await warmCredentialCache();
+  const view = findWorkspace(workspaceId)?.shareView;
+  const credentials = cachedCredentials;
+  if (!view || !joinedByAccount(view, credentials)) return null;
+  return await roomOf(workspaceId, view, {
+    baseUrl: credentials.relayUrl,
+    token: credentials.token,
   });
 }
 
@@ -8236,6 +8298,10 @@ const chatWrites = createChatWrites({
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
   syncSharedChannelsForChatTarget,
   pushShareViewChat,
+  sendRoomPosts: linkedRoomSync.send,
+  linkedRoomFor,
+  roomPostQueued: (workspaceId, messageId, room) =>
+    linkedRoomSync.queued(workspaceId, messageId, room),
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
@@ -13969,6 +14035,11 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
+    readLinkedRoom: (workspaceId) =>
+      withReceivedRelay(workspaceId, (workspace, relay) =>
+        linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
+      ),
+    sendLinkedRoomPosts: linkedRoomSync.send,
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,
@@ -14254,6 +14325,8 @@ function registerIpcHandlers(): AgentDoors {
     chatRelayIdentityFor,
     readWorkspace: findWorkspace,
     roomHome,
+    roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
+    roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

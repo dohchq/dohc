@@ -204,6 +204,27 @@ function setup(
               },
       } as RoomWorkspace;
     },
+    // The requests' chat is the Room of a canvas this computer received. The
+    // view's copy of its channel records no folder. Without `view`, the home
+    // is a local one, read as an older dohc read the view: as no Room at all.
+    received: (view = true) => {
+      channels = [
+        { id: "c", kind: "channel", type: "chat", name: "Fair", wireId: "channel_wire_fair" },
+      ];
+      home = view
+        ? ({
+            shareView: {
+              shareId: "share-canvas",
+              grantedSelector: {
+                paths: ["canvas-1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8"],
+                versionId: null,
+                access: "comment",
+              },
+            },
+            roster: null,
+          } as unknown as RoomWorkspace)
+        : { roster: null };
+    },
     // What a new listing of the home's shares does, once asked for.
     onRelist: (listing: () => void) => {
       relisted = listing;
@@ -411,6 +432,32 @@ describe("agent threads", () => {
         expect(order).not.toContain("sent reminder");
       }
     }
+  });
+
+  it("forwards nothing from a received canvas's Room", async () => {
+    const { agentThreads, order, received, arrive } = started(setup({ chief }, []));
+    const messages = () => order.filter((step) => step === "sent message");
+    received();
+    agentThreads.watch(WORKSPACE);
+    arrive("m1");
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(messages()).toEqual([]);
+  });
+
+  it("reminds no thread of work from a received canvas's Room, though an older dohc forwarded it", async () => {
+    const { agentThreads, order, tool, received } = started(setup({ chief }));
+    received(false);
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(order).toContain("sent message"));
+    tool.state = {
+      ...tool.state,
+      working: false,
+      runs: [{ id: "run-1", state: "ended", requestedAtMs: 1, startedAtMs: 2, endedAtMs: 3 }],
+    };
+    received();
+    agentThreads.look(WORKSPACE);
+    for (let turn = 0; turn < 5; turn++) await settled();
+    expect(order).not.toContain("sent reminder");
   });
 
   it("forwards nothing after it stops", async () => {

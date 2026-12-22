@@ -10,7 +10,7 @@ import type {
   ChatThread,
   LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
-import { roomChannel, roomOf } from "./room";
+import { homeRoom, type RoomWorkspace } from "./room";
 
 // A Room thread's heading: the Room's name and when the thread started, since
 // an untitled thread is named after its first message, whoever wrote it. A
@@ -53,18 +53,21 @@ export function roomRunReads(
   store: LinkedChatStore,
   workspaceId: string,
   keep: Keep,
+  home: () => RoomWorkspace | null,
 ): RoomRunReads {
   let rooms: Promise<Map<string, string>> | undefined;
-  // Every Room in the home, by its channel's id, with the Room's name.
+  // Every Room in the home, by its channel's id, with the Room's name. A
+  // channel dohc can't tell is a Room or not reads as one.
   const roomNames = () =>
     (rooms ??= store.listChannels({ workspaceId }).then(async (channels) => {
       const found = new Map<string, string>();
       for (const channel of channels) {
-        const place = roomChannel({ thread: { lane: "chat" }, channel });
-        if (!place) continue;
-        const wireId =
-          channel.wireId ?? (await store.getChannelWireId({ workspaceId, channelId: channel.id }));
-        if (roomOf(place, wireId)) found.set(channel.id, channel.name);
+        const room = await homeRoom(
+          home(),
+          { thread: { lane: "chat" }, channel },
+          () => channel.wireId ?? store.getChannelWireId({ workspaceId, channelId: channel.id }),
+        );
+        if (room !== null) found.set(channel.id, channel.name);
       }
       return found;
     }));

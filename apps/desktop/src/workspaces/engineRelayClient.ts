@@ -27,6 +27,9 @@ import {
   type SharingDeclined,
   type PullWorkspaceFromRelayResult,
   type PushSharedChannelResult,
+  type RoomPushMode,
+  SharedChannelPushError,
+  SHARED_POST_STATES,
   type PushWorkspaceToRelayResult,
   type RecoverRelayOriginResult,
   type DirectWriteReport,
@@ -40,6 +43,7 @@ import { engineGrantedSelector, type GrantedSelector } from "./shareViewRecords"
 import type { ListedReach } from "@dohc/security-contract/listed-reach";
 import {
   DaemonRefusalError,
+  parseWireError,
   decodeKeyEnvelopeResult,
   decodeWorkspaceResult,
   KEY_ENVELOPE_METHOD,
@@ -586,6 +590,14 @@ export interface EngineRelayWorkspaceClient {
   pushSharedChannel(input: {
     shareId: string;
     channelWireId: string;
+    // A received canvas's Room: what this push may send (`RoomPushMode`).
+    // Without it, a joined workspace's channel sends everything.
+    mode?: RoomPushMode;
+    // Sets this view's unsent posts aside for good instead of sending them.
+    // Only a Room's push, with a mode, withholds.
+    withhold?: true;
+    // The posts to say where each stands once the push returns.
+    posts?: string[];
   }): Promise<PushSharedChannelResult>;
   // A joined workspace's own posts in its Groups and comments on its files,
   // with Comment or Edit somewhere.
@@ -1026,17 +1038,54 @@ export class EngineRelayClient {
           nextCursor,
         };
       },
-      pushSharedChannel: async ({ shareId, channelWireId }) => {
+      pushSharedChannel: async ({ shareId, channelWireId, mode, withhold, posts }) => {
         const result = resultRecord(
           await request("share.channel.push", {
             workspaceId: workspace.workspaceId,
             shareId,
             channelWireId,
+            ...(mode ? { mode } : {}),
+            ...(withhold ? { withhold } : {}),
+            ...(posts ? { posts } : {}),
           }),
           "share.channel.push",
         );
+        const states = result.posts;
+        if (
+          states !== undefined &&
+          (!Array.isArray(states) ||
+            !states.every(
+              (post) =>
+                typeof post === "object" &&
+                post !== null &&
+                !Array.isArray(post) &&
+                typeof post.messageId === "string" &&
+                post.messageId !== "" &&
+                (SHARED_POST_STATES as readonly unknown[]).includes(post.state),
+            ))
+        ) {
+          throw new Error(
+            "Rust engine share.channel.push.posts must name each post and where it stands.",
+          );
+        }
+        const named = (states ?? []) as NonNullable<PushSharedChannelResult["posts"]>;
+        // A Room push that failed still says where each post stands.
+        if (result.failed !== undefined) {
+          const failed = parseWireError(result.failed);
+          if (!failed) {
+            throw new Error("Rust engine share.channel.push.failed must say why the push failed.");
+          }
+          let cause: unknown;
+          try {
+            translateRelayError("share.channel.push", new DaemonRefusalError(failed, undefined));
+          } catch (error) {
+            cause = error;
+          }
+          throw new SharedChannelPushError(named, { cause });
+        }
         return {
           pushed: numberField(result, "pushed", "share.channel.push"),
+          ...(states ? { posts: named } : {}),
         };
       },
       pushShareViewChat: async ({ shareId, grantedSelector, reach }) => {

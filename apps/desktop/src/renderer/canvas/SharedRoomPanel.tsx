@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ChatMessageRecord, SharedRoom } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import { RetryRow, SecondaryButton } from "../ui/controls";
+import type { ComposerPollDraft } from "../workbench/chatPoll";
+import { ChatLane } from "../workbench/ChatLane";
+import { createTextDraft, type TextDraft } from "../workbench/textDraft";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { roomDraft } from "./CanvasRoom";
+
+export type { SharedRoom };
+
+const READ_ONLY = "You can read this Room. Posting needs Comment or Edit on the canvas.";
+const WITHHELD = "Not sent. The Room wasn't taking your posts when dohc tried to send it.";
+const REFUSED = "Not sent. The server didn't accept it.";
+const NO_CANDIDATES: never[] = [];
+const scopeOf = (viewWorkspaceId: string, room: SharedRoom) =>
+  "dohc:shared-room:" + JSON.stringify([room.recipientUserId, viewWorkspaceId, room.roomShareId]);
+const line = (testId: string, words: string) => (
+  <p className="mt-1 text-[12px] text-muted" data-testid={testId}>
+    {words}
+  </p>
+);
+// A draft that can't be saved on this device still holds while the Room is open.
+const keepQuiet = () => undefined;
+// The composer's text while it takes no post, which no one edits.
+const IDLE = createTextDraft("");
+
+/** The unsent post in a received Room, kept on this device. None at View. */
+export function useSharedRoomDraft(viewWorkspaceId: string, room: SharedRoom): TextDraft | null {
+  const scope = scopeOf(viewWorkspaceId, room);
+  const draft = useMemo(() => roomDraft(scope, keepQuiet), [scope]);
+  return room.access === "read-write" ? draft : null;
+}
+
+/**
+ * The Room a received canvas came with, read and posted to under the Room's
+ * own chat grant. The view's workspace id only scopes this device's copy and
+ * drafts. No agent runs here. Each check of the Room hands it a new `room`.
+ */
+export function SharedRoomPanel(props: {
+  viewWorkspaceId: string;
+  room: SharedRoom;
+  // Why the Room couldn't be checked just now, shown in place of the composer.
+  unchecked?: ReactNode;
+  onError: (message: string, cause?: unknown, retry?: () => void) => void;
+}) {
+  const { viewWorkspaceId, room, unchecked, onError } = props;
+  const session = useWorkspaceSession();
+  const channel = useWorkspaceQuery(session, {
+    key: `shared-room:${room.roomShareId}:${room.channelWireId}`,
+    load: async () =>
+      (
+        await bridge().listChatChannels({ workspaceId: viewWorkspaceId, localOnly: true })
+      ).channels.find((entry) => entry.wireId === room.channelWireId) ?? null,
+  });
+  // A check of the Room pulls it in, so a channel this device couldn't read reads again.
+  const readAgain = useRef<(() => Promise<void>) | null>(null);
+  readAgain.current = channel.value === null || channel.error ? channel.retry : null;
+  useEffect(() => void readAgain.current?.(), [room]);
+  const scope = scopeOf(viewWorkspaceId, room);
+  const draft = useSharedRoomDraft(viewWorkspaceId, room);
+  const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
+  const replyDraft = useCallback(
+    (id: string) => roomDraft(`${scope}:reply:${id}`, keepQuiet),
+    [scope],
+  );
+  const [sending, setSending] = useState(false);
+  // A send answers only the panel that asked, while it still shows this view.
+  const shown = useRef<object | null>(null);
+  useEffect(() => {
+    shown.current = session;
+    return () => {
+      shown.current = null;
+    };
+  }, [session]);
+  const sendAgain = useCallback(async () => {
+    const asked = session;
+    setSending(true);
+    try {
+      await bridge().sendSharedRoomPosts({ workspaceId: viewWorkspaceId });
+    } catch (error) {
+      if (shown.current === asked)
+        onError("dohc could not send your post.", error, () => void sendAgain());
+    } finally {
+      if (shown.current === asked) setSending(false);
+    }
+  }, [onError, session, viewWorkspaceId]);
+  const writable = room.access === "read-write";
+  const delivery = useCallback(
+    (message: ChatMessageRecord) =>
+      message.delivery === "unanswered" && writable ? (
+        // The relay may hold it, so it's never called not sent. Try again
+        // sends it once more.
+        <div
+          className="mt-1 flex flex-wrap items-center gap-2"
+          data-testid="shared-room-post-waiting"
+        >
+          <span className="text-[12px] text-muted">Waiting to send</span>
+          <SecondaryButton size="compact" disabled={sending} onClick={() => void sendAgain()}>
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : message.delivery === "waiting" || message.delivery === "unanswered" ? (
+        // Its send is still running, or at View a Try again could only set it aside.
+        line("shared-room-post-waiting", "Waiting to send")
+      ) : message.delivery === "not-sent" ? (
+        // At View a Try again could only set it aside, so it waits for Comment.
+        writable ? (
+          <RetryRow
+            testId="shared-room-post-not-sent"
+            disabled={sending}
+            onRetry={() => void sendAgain()}
+          >
+            Not sent
+          </RetryRow>
+        ) : (
+          line("shared-room-post-not-sent", "Not sent")
+        )
+      ) : message.delivery === "withheld" ? (
+        line("shared-room-post-withheld", WITHHELD)
+      ) : message.delivery === "refused" ? (
+        line("shared-room-post-refused", REFUSED)
+      ) : null,
+    [sendAgain, sending, writable],
+  );
+  if (!channel.value)
+    return channel.error || channel.value === null ? (
+      <div className="cv-empty">
+        <RetryRow testId="shared-room-unread" onRetry={() => void channel.retry()}>
+          This Room can't be shown right now.
+        </RetryRow>
+      </div>
+    ) : (
+      <p role="status" className="cv-empty">
+        Opening Room…
+      </p>
+    );
+  return (
+    <div className="cv-room" data-shared-room>
+      <ChatLane
+        workspaceId={viewWorkspaceId}
+        channel={channel.value}
+        revision={0}
+        mentionCandidates={NO_CANDIDATES}
+        draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
+        {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
+        messageFooter={delivery}
+        room={{
+          title: "Room",
+          picker: null,
+          picture: null,
+          emptyLabel: draft ? "Send a message to the Room" : "No messages in this Room yet",
+          replyDraft,
+        }}
+        onError={onError}
+      />
+    </div>
+  );
+}

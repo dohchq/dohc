@@ -517,11 +517,60 @@ pub struct SharedChannelPullOutcome {
     pub next_cursor: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SharedChannelPushOutcome {
     pub pushed: usize,
     /// Ops the relay refused, set aside as refusals Notices shows.
     pub set_aside: usize,
+    /// Where each post the push was asked about stands after it.
+    pub posts: Vec<SharedPost>,
+    /// How a Room push failed. `posts` still says where each post stands.
+    pub failed: Option<RelayError>,
+}
+
+/// What a push in a shared channel may do with this view's posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedChannelPush {
+    /// A joined channel's: every op not yet sent goes.
+    Joined,
+    /// A received canvas's Room. With `withhold` the Room takes none of this
+    /// person's posts now, so each one not yet sent is set aside unsent.
+    Room { mode: RoomPushMode, withhold: bool },
+}
+
+/// The write that asked a Room to push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomPushMode {
+    /// A post, or Try again: every op not yet sent goes.
+    Send,
+    /// A reaction, or an answer with a saved reply: nothing goes while an
+    /// older message of this person's in the Room hasn't surely reached the
+    /// relay. It goes with that message's next send.
+    UnlessPostsWait,
+    /// A write the Room refused: nothing goes, and only a withhold sets
+    /// anything aside.
+    SetAsideOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedPost {
+    pub message_id: String,
+    pub state: SharedPostState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedPostState {
+    /// The relay took it.
+    Sent,
+    /// Sent without an answer, so the relay may hold it. Only a push that
+    /// takes posts sends it again, and the relay skips its copy.
+    Unanswered,
+    /// Set aside unsent because the Room no longer took this person's posts.
+    Withheld,
+    /// Set aside because the relay refused it.
+    Refused,
+    /// Not sent yet.
+    Unsent,
 }
 
 /// Why a pushed chat op is set aside. Keep the desktop's
@@ -533,6 +582,11 @@ pub const SHARE_CHAT_REFUSED: &str =
 /// takes comments. Keep the desktop's `SHARE_COMMENT_LEVEL_LOWERED` equal to it.
 pub const SHARE_COMMENT_LEVEL_LOWERED: &str =
     "The share no longer takes comments. dohc kept this comment here and did not send it.";
+
+/// Why a post that was waiting to go is never sent: its Room no longer took
+/// this person's posts, read-only or closed. Keep the desktop's
+/// `SHARE_CHAT_WITHHELD` equal to it.
+pub const SHARE_CHAT_WITHHELD: &str = "This Room wasn't taking your posts when dohc tried to send this message. dohc kept it here and won't send it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareViewChangedPath {
@@ -5308,25 +5362,73 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         })
     }
 
+    /// Sends this view's posts in a shared channel. A Room's push does what
+    /// the write that asked it may: with `withhold` it sets aside each post
+    /// not yet sent and sends none, since the Room no longer takes this
+    /// person's posts. Each stays as a refusal Notices shows, and no later
+    /// push sends it. A post sent without an answer is never set aside: the
+    /// relay may hold it. The outcome says where each of `posts`, message ids,
+    /// stands, a failed Room push's included.
+    #[allow(clippy::too_many_arguments)]
     pub fn push_shared_channel(
         &self,
         store: &mut EngineStore,
         workspace_id: &str,
         share_id: &str,
         channel_wire_id: &str,
+        push: SharedChannelPush,
+        posts: &[String],
         faults: &dyn FaultInjector,
     ) -> Result<SharedChannelPushOutcome, RelayError> {
-        let identity = read_sync_identity(store, workspace_id)
-            .map_err(local)?
-            .ok_or(RelayError::InvalidResponse)?;
-        self.push_shared_chat(
-            store,
-            workspace_id,
-            share_id,
-            &identity,
-            SharedPushScope::Channel(channel_wire_id),
-            faults,
-        )
+        // A view that never posted has no identity and nothing to send.
+        let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
+            return Ok(SharedChannelPushOutcome::default());
+        };
+        let scope = SharedPushScope::Channel(channel_wire_id);
+        let SharedChannelPush::Room { mode, withhold } = push else {
+            return self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults);
+        };
+        let set_aside = |store: &mut EngineStore| {
+            set_unsent_shared_chat_aside(
+                store,
+                workspace_id,
+                share_id,
+                &identity,
+                scope,
+                SHARE_CHAT_WITHHELD,
+                faults,
+            )
+        };
+        let mut outcome = match mode {
+            RoomPushMode::SetAsideOnly if !withhold => SharedChannelPushOutcome::default(),
+            RoomPushMode::UnlessPostsWait
+                if message_waits(store, workspace_id, share_id, &identity.origin_id, scope)? =>
+            {
+                SharedChannelPushOutcome::default()
+            }
+            _ if withhold => set_aside(store)?,
+            _ => {
+                match self.push_shared_chat(store, workspace_id, share_id, &identity, scope, faults)
+                {
+                    Ok(outcome) => outcome,
+                    // The Room went read-only or closed since this person's last
+                    // check of it.
+                    Err(RelayError::ShareReadOnly | RelayError::ShareUnavailable) => {
+                        set_aside(store)?
+                    }
+                    Err(error @ (RelayError::Local(_) | RelayError::ValidationPending(_))) => {
+                        return Err(error);
+                    }
+                    Err(error) => SharedChannelPushOutcome {
+                        failed: Some(error),
+                        ..SharedChannelPushOutcome::default()
+                    },
+                }
+            }
+        };
+        outcome.posts =
+            shared_post_states(store, workspace_id, share_id, &identity.origin_id, posts)?;
+        Ok(outcome)
     }
 
     /// Send a share view's own posts to the owner, through the share's append
@@ -5370,10 +5472,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         };
         let Some(identity) = read_sync_identity(store, workspace_id).map_err(local)? else {
-            return Ok(SharedChannelPushOutcome {
-                pushed: 0,
-                set_aside: 0,
-            });
+            return Ok(SharedChannelPushOutcome::default());
         };
         if lowered {
             return set_unsent_shared_chat_aside(
@@ -5419,9 +5518,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut state = read_shared_push_state(store, workspace_id, share_id)?;
         let mut pushed = 0_usize;
         let mut set_aside = 0_usize;
-        // Only a received canvas's Comments are ever set aside unsent, so only
-        // they record a batch before it goes.
-        let record = matches!(scope, SharedPushScope::FileComments);
+        // Every push but a membership's records each batch before it goes: a
+        // received canvas's Comments and a Room's posts may be set aside
+        // unsent, and none is while the relay may hold it.
+        let record = !matches!(scope, SharedPushScope::WorkspaceGroups);
         let own = self
             .continuation
             .take_awaited_share_push(workspace_id, share_id, state);
@@ -5544,7 +5644,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             dense_seq,
             faults,
         )?;
-        Ok(SharedChannelPushOutcome { pushed, set_aside })
+        Ok(SharedChannelPushOutcome {
+            pushed,
+            set_aside,
+            ..SharedChannelPushOutcome::default()
+        })
     }
 
     /// Sends one batch of chat ops, each paired with its local sequence, and
@@ -5554,7 +5658,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// as a refusal, so it holds back no later op. A refused op takes no
     /// relay sequence, so the ops after it stay dense.
     ///
-    /// With `record`, for a received canvas's Comments, the push moves past
+    /// With `record`, for any push but a membership's, the push moves past
     /// the batch and records it as unanswered in one write before it goes,
     /// from `after`, the scan position before it. An answer, which means the
     /// relay stored nothing, puts the push back before the batch. No answer
@@ -5642,8 +5746,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         self.send_shared_ops_singly(store, workspace_id, share_id, batch, held, faults)
     }
 
-    /// Sends a received canvas's Comments that went without an answer again,
-    /// before anything newer: the same ops under the same relay sequences.
+    /// Sends the ops of a batch that went without an answer again, before
+    /// anything newer: the same ops under the same relay sequences.
     /// The relay skips the ones it already holds. Any other answer says
     /// nothing of the earlier send, so the record stays, and a share lowered
     /// to View still never sets these aside. The scan position never moves
@@ -8575,6 +8679,12 @@ enum RecordedSend {
 /// post that Notices calls unsent for a later push to send. A batch recorded
 /// as unanswered sits at or before the push position, so it is never set
 /// aside here, and its record stays.
+///
+/// A Room's thread or channel is no post. The push moves only as far as the
+/// last post set aside, and a create it moves past is journaled again after
+/// it in the same write. A later push gives the relay the thread once, and a later
+/// post in it reaches the owner. Only the thread goes, never the posts set
+/// aside in it.
 fn set_unsent_shared_chat_aside(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -8603,17 +8713,24 @@ fn set_unsent_shared_chat_aside(
     if !(-1..=crate::MAX_WIRE_INTEGER).contains(&dense_seq) {
         return Err(RelayError::InvalidResponse);
     }
-    let mut last_scanned = state.scanned_seq;
+    // What was journaled before this started: a thread journaled again here
+    // waits for a later push.
+    let through = local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
+    let mut pushed_seq = state.scanned_seq;
+    let mut after = state.scanned_seq;
     let mut set_aside = 0_usize;
+    // Thread and channel creates not yet behind the push position.
+    let mut threads = Vec::new();
     loop {
-        let page = list_replication_ops(
+        let mut page = list_replication_ops(
             store,
             workspace_id,
             &identity.origin_id,
-            last_scanned,
+            after,
             crate::MAX_PULL_OPS,
         )
         .map_err(local)?;
+        page.retain(|op| op.origin_seq <= through);
         let Some(page_last) = page.last().map(|op| op.origin_seq) else {
             break;
         };
@@ -8621,10 +8738,29 @@ fn set_unsent_shared_chat_aside(
             return Err(RelayError::InvalidResponse);
         }
         let mut unsent = Vec::new();
+        let mut passed = Vec::new();
         for op in page {
-            if shared_chat_op_allowed(store, workspace_id, scope, &op)? {
+            if !shared_chat_op_allowed(store, workspace_id, scope, &op)? {
+                continue;
+            }
+            if matches!(scope, SharedPushScope::Channel(_))
+                && matches!(
+                    op.op_kind.as_str(),
+                    "chat.channel.create" | "chat.thread.create"
+                )
+            {
+                let payload =
+                    serde_json::to_string(&op.payload).map_err(|_| RelayError::InvalidResponse)?;
+                threads.push((op.op_kind, payload, op.recorded_at_ms));
+            } else {
+                passed.append(&mut threads);
+                pushed_seq = op.origin_seq;
                 unsent.push((op.origin_seq, op.op_kind));
             }
+        }
+        after = page_last;
+        if unsent.is_empty() {
+            continue;
         }
         let outcome = store
             .write_with(faults, |tx| {
@@ -8644,12 +8780,21 @@ fn set_unsent_shared_chat_aside(
                     )
                     .map_err(SyncError::persist)?;
                 }
+                for (op_kind, payload, recorded_at_ms) in &passed {
+                    crate::journal::journal_local_payload_json_in_tx(
+                        tx,
+                        workspace_id,
+                        op_kind,
+                        payload,
+                        *recorded_at_ms,
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO shared_channel_push_state \
                      (workspace_id,share_id,pushed_seq,dense_seq) VALUES (?1,?2,?3,?4) \
                      ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
                      pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq",
-                    params![workspace_id, share_id, page_last, dense_seq],
+                    params![workspace_id, share_id, pushed_seq, dense_seq],
                 )
                 .map_err(SyncError::persist)?;
                 Ok::<(), SyncError>(())
@@ -8659,22 +8804,109 @@ fn set_unsent_shared_chat_aside(
             return Err(RelayError::Local("injected-crash".to_owned()));
         }
         set_aside += unsent.len();
-        last_scanned = page_last;
     }
-    if state.dense_seq.is_none() && last_scanned == state.scanned_seq {
-        write_shared_push_state(
-            store,
-            workspace_id,
-            share_id,
-            last_scanned,
-            dense_seq,
-            faults,
-        )?;
+    if state.dense_seq.is_none() && pushed_seq == state.scanned_seq {
+        write_shared_push_state(store, workspace_id, share_id, pushed_seq, dense_seq, faults)?;
     }
     Ok(SharedChannelPushOutcome {
-        pushed: 0,
         set_aside,
+        ..SharedChannelPushOutcome::default()
     })
+}
+
+/// Whether a message of this view's in `scope` hasn't surely reached the
+/// relay: one not yet sent, or one sent in a batch without an answer.
+fn message_waits(
+    store: &EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    origin_id: &str,
+    scope: SharedPushScope<'_>,
+) -> Result<bool, RelayError> {
+    let state = read_shared_push_state(store, workspace_id, share_id)?;
+    let unanswered = |seq: i64| {
+        state
+            .unanswered
+            .is_some_and(|batch| batch.after < seq && seq <= batch.through)
+    };
+    let mut after = state.unanswered.map_or(state.scanned_seq, |batch| {
+        batch.after.min(state.scanned_seq)
+    });
+    loop {
+        let page = list_replication_ops(store, workspace_id, origin_id, after, crate::MAX_PULL_OPS)
+            .map_err(local)?;
+        let Some(page_last) = page.last().map(|op| op.origin_seq) else {
+            return Ok(false);
+        };
+        for op in page {
+            if op.op_kind == "chat.message.append"
+                && (op.origin_seq > state.scanned_seq || unanswered(op.origin_seq))
+                && shared_chat_op_allowed(store, workspace_id, scope, &op)?
+            {
+                return Ok(true);
+            }
+        }
+        after = page_last;
+    }
+}
+
+/// Where each named post of this view stands in a shared channel's push:
+/// set aside, sent without an answer, sent, or not yet sent. All of it is
+/// read from what this device keeps, so it holds whatever earlier passes and
+/// pushes did, failed ones included. A name this view never posted is left
+/// out.
+fn shared_post_states(
+    store: &EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    origin_id: &str,
+    posts: &[String],
+) -> Result<Vec<SharedPost>, RelayError> {
+    if posts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let state = read_shared_push_state(store, workspace_id, share_id)?;
+    let names = serde_json::to_string(posts).map_err(|_| RelayError::InvalidResponse)?;
+    let rows: Vec<(String, i64, Option<String>)> = store
+        .read_with(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT json_extract(r.payload_json,'$.messageId'),r.origin_seq,p.reason_message \
+                     FROM replication_log r LEFT JOIN replication_pending_refusals p \
+                       ON p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
+                      AND p.origin_seq=r.origin_seq \
+                     WHERE r.workspace_id=?1 AND r.origin_id=?2 AND r.op_kind='chat.message.append' \
+                       AND json_extract(r.payload_json,'$.messageId') IN (SELECT value FROM json_each(?3)) \
+                     ORDER BY r.origin_seq",
+                )
+                .map_err(SyncError::corrupt)?;
+            statement
+                .query_map(params![workspace_id, origin_id, names], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .map_err(SyncError::corrupt)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(SyncError::corrupt)
+        })
+        .map_err(local)?;
+    Ok(rows
+        .into_iter()
+        .map(|(message_id, origin_seq, reason)| {
+            let state = match reason.as_deref() {
+                Some(SHARE_CHAT_WITHHELD) => SharedPostState::Withheld,
+                Some(_) => SharedPostState::Refused,
+                None if state.unanswered.is_some_and(|batch| {
+                    batch.after < origin_seq && origin_seq <= batch.through
+                }) =>
+                {
+                    SharedPostState::Unanswered
+                }
+                None if origin_seq <= state.scanned_seq => SharedPostState::Sent,
+                None => SharedPostState::Unsent,
+            };
+            SharedPost { message_id, state }
+        })
+        .collect())
 }
 
 /// Keeps a chat op the relay refused as a pending refusal on its local

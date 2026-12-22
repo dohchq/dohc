@@ -693,6 +693,9 @@ struct PagedShareRelay {
     /// Threads the share log refuses. As the relay does, it refuses a whole
     /// batch that holds an op on one of them and stores nothing of it.
     refused_threads: std::collections::BTreeSet<String>,
+    /// As a Room does, refuse a post, reaction, decision or attachment on a
+    /// thread the share log never took the create of.
+    threads_required: bool,
     /// The share took no appends any more, as at View: the relay refuses every
     /// push whole as read-only.
     read_only: std::sync::atomic::AtomicBool,
@@ -731,6 +734,7 @@ impl PagedShareRelay {
             collection_write_answers: Mutex::new(std::collections::VecDeque::new()),
             blob_upload_errors: Mutex::new(std::collections::VecDeque::new()),
             refused_threads: std::collections::BTreeSet::new(),
+            threads_required: false,
             read_only: std::sync::atomic::AtomicBool::new(false),
             share_logs: Mutex::new(BTreeMap::new()),
             lose_next_answer: std::sync::atomic::AtomicBool::new(false),
@@ -859,6 +863,17 @@ impl RelayTransport for PagedShareRelay {
         let mut held = log.clone();
         let mut inserted = 0;
         for op in &req.ops {
+            if self.threads_required
+                && op.op_kind != "chat.thread.create"
+                && let Some(thread) = op.payload["threadId"].as_str()
+                && !held.iter().chain(&req.ops).any(|created| {
+                    created.op_kind == "chat.thread.create"
+                        && created.payload["threadId"] == thread
+                        && created.origin_seq < op.origin_seq
+                })
+            {
+                return Err(RelayError::ShareOperationRejected);
+            }
             let seq = usize::try_from(op.origin_seq).map_err(|_| RelayError::Conflict)?;
             match held.get(seq) {
                 Some(existing) if existing == op => {}

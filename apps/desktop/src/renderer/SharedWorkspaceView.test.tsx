@@ -17,6 +17,10 @@ import { reportTextSave } from "./shell/useDocumentSaveNotices";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
+import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
+import { inMemoryChat } from "./workbench/chatThreadView.testHarness";
+import { ReactionStoreProvider } from "./workbench/reactionStore";
+import { PendingSendsProvider } from "./workbench/pendingSends";
 import {
   resetWriteQueuesForTests,
   writeQueueFor,
@@ -208,6 +212,7 @@ const known: Record<string, (...args: never[]) => unknown> = {
   dataset: async () => ({ kind: "list", datasets: [], nextCursor: null }),
   cloudStatus: async () => ({ connected: false }),
   checkSharedViewAccess: async () => ({ status: "unverified" }),
+  sharedRoom: async () => ({ room: null }),
   refreshSharedView: async (payload: RefreshSharedViewPayload) => refreshResult(payload),
   onCloudSessionChanged: (listener: (event: { phase: "settled" | "starting" }) => void) => {
     cloudListeners.add(listener);
@@ -1031,7 +1036,8 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   expect(pageInspector.dataset.editable).toBe("true");
   // A received HTML file is never trusted to run on its own.
   expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
-  expect(widget("Room").textContent).toContain("isn't available in shared canvases");
+  // No Room is confirmed for this person, so none shows.
+  expect(widget("Room").textContent).toContain("This Room isn't open to you now.");
   await waitFor(() =>
     expect(widget("shop").textContent).toContain("isn’t available in this share"),
   );
@@ -1058,6 +1064,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   ])
     expect(called(name)).toEqual([]);
   expect(called("openWorkspace")).toEqual([[{ workspaceId: ID }]]);
+  expect(called("sharedRoom")[0]).toEqual([{ workspaceId: ID }]);
 
   // History stays in the share. One visible change can be reviewed before asking.
   fake("listHistory").mockResolvedValue({
@@ -1202,6 +1209,173 @@ it("opens only the selected shared build, and closes it when the grant disappear
     viewId: open.viewId,
   });
   expect(called("publishOwnerApp")).toEqual([]);
+});
+
+// A received canvas with a Room card, and this device's copy of its Room.
+function receivedRoomCanvas(access: "view" | "comment") {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const layout = {
+    version: 1,
+    id: canvasId,
+    title: "Print fair",
+    channelName: "Print fair room",
+    roomId: "room-1",
+    cards: [
+      {
+        id: crypto.randomUUID(),
+        reference: "room",
+        z: 1,
+        bounds: { x: 0, y: 0, width: 400, height: 300 },
+      },
+    ],
+  };
+  files = [`${folder}/canvas.dohc.json`];
+  fake("readWorkspaceText").mockResolvedValue({
+    text: JSON.stringify(layout),
+    truncated: false,
+    contentHash: "h1",
+  });
+  const chat = inMemoryChat(ID);
+  chat.addChannel("room-wire", { name: "Print fair room" });
+  chat.addThread("earlier", "room-wire");
+  chat.post("earlier", "m1", "Stock is low on prints");
+  for (const [name, method] of Object.entries({ ...bridgeMock, ...chat.port }))
+    if (typeof method === "function" && !(name in known))
+      fake(name).mockImplementation(method as never);
+  // As the desktop holds every view.
+  const held = (share: Parameters<typeof withShare>[0]) => (
+    <ReactionStoreProvider workspaceId={ID}>
+      <PendingSendsProvider workspaceId={ID}>{show(withShare(share))}</PendingSendsProvider>
+    </ReactionStoreProvider>
+  );
+  const view = render(held({ access }));
+  return { chat, rerender: (share: Parameters<typeof withShare>[0]) => view.rerender(held(share)) };
+}
+const linkedRoom = {
+  roomShareId: "room-share",
+  channelWireId: "room-wire",
+  recipientUserId: "ben",
+  access: "read-only" as const,
+};
+const roomWidget = async () =>
+  within(await screen.findByRole("region", { name: "Print fair" })).getByRole("article", {
+    name: "Room",
+  });
+const UNCHECKED = "dohc can't reach the server to check this Room. Try again when you're online.";
+
+it("shows a received canvas's Room from this device's copy, read-only at View", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: linkedRoom });
+  const { chat } = receivedRoomCanvas("view");
+  const widget = await roomWidget();
+  // The Room's history comes from this view's own pulled copy.
+  await waitFor(() =>
+    expect(called("listChatMessages")).toContainEqual([{ workspaceId: ID, threadId: "earlier" }]),
+  );
+  expect(within(widget).getByTestId("chats-lane-read-only").textContent).toContain(
+    "Posting needs Comment or Edit",
+  );
+  expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull();
+  expect(called("sharedRoom")[0]).toEqual([{ workspaceId: ID }]);
+  // Only the view's own copy is read; nothing reaches the owner's home.
+  for (const [input] of called("listChatChannels") as [{ workspaceId: string }][])
+    expect(input).toMatchObject({ workspaceId: ID, localOnly: true });
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+
+  // The Room's grant ends: the panel goes.
+  fake("sharedRoom").mockResolvedValue({ room: null });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(widget.textContent).toContain("This Room isn't open to you now."));
+});
+
+it("stops posting in a received Room when a refresh can't check it, and says why", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  // The Room stays to read, with why it can't take a post where the composer was.
+  expect(
+    within(within(widget).getByTestId("chats-lane-read-only")).getByTestId("shared-room-unchecked")
+      .textContent,
+  ).toContain("dohc can't reach the server to check this Room.");
+
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await within(widget).findByTestId("chats-lane-composer");
+  expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
+});
+
+it("checks the Room again after a Refresh that failed, and posts nothing while it can't", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+
+  fake("refreshSharedView").mockRejectedValue(new Error("offline"));
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  expect(within(widget).getByTestId("shared-room-unchecked").textContent).toContain(
+    "dohc can't reach the server to check this Room.",
+  );
+});
+
+it("takes no post while the Room is checked again after a check failed", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await within(widget).findByTestId("shared-room-unchecked");
+
+  let answer!: (result: { room: Omit<typeof linkedRoom, "access"> & { access: string } }) => void;
+  fake("sharedRoom").mockImplementation(() => new Promise((done) => (answer = done)));
+  const asked = called("sharedRoom").length;
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(called("sharedRoom").length).toBe(asked + 1));
+  await act(async () => undefined);
+  expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull();
+  answer({ room: { ...linkedRoom, access: "read-write" } });
+  await within(widget).findByTestId("chats-lane-composer");
+});
+
+it("closes the Room once access to the canvas ends, whatever the last check said", async () => {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  const { rerender } = receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await within(widget).findByTestId("chats-lane-composer");
+  const asked = called("sharedRoom").length;
+  rerender({ access: "comment", ended: true });
+  await waitFor(() => expect(within(widget).queryByTestId("chats-lane-composer")).toBeNull());
+  expect(widget.querySelector("[data-shared-room]")).toBeNull();
+  // An ended canvas asks the server nothing about its Room.
+  await act(async () => undefined);
+  expect(called("sharedRoom")).toHaveLength(asked);
+});
+
+it("shows no Room while the server can't be reached to check it, and checks again on Try again", async () => {
+  fake("sharedRoom").mockRejectedValue(new Error(UNCHECKED));
+  receivedRoomCanvas("comment");
+  const widget = await roomWidget();
+  await waitFor(() =>
+    expect(within(widget).getByTestId("shared-room-unchecked").textContent).toContain(
+      "dohc can't reach the server to check this Room.",
+    ),
+  );
+  expect(called("listChatChannels")).toEqual([]);
+  expect(called("listChatMessages")).toEqual([]);
+
+  fake("sharedRoom").mockResolvedValue({ room: linkedRoom });
+  fireEvent.click(within(widget).getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(called("listChatMessages")).toContainEqual([{ workspaceId: ID, threadId: "earlier" }]),
+  );
+  expect(within(widget).queryByTestId("shared-room-unchecked")).toBeNull();
 });
 
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {

@@ -13,6 +13,7 @@ import {
   CanvasBuildRefusal,
   canvasTitleOffer,
   createCanvasBuildCheck,
+  homeRoom,
   offersCanvasTitle,
   ownRoomMessage,
   roomChannel,
@@ -106,6 +107,60 @@ describe("which thread is a Room", () => {
     ["an unknown wire id", at("chat", {}, null)],
   ])("is not %s", (_, room) => {
     expect(room).toBeNull();
+  });
+});
+
+describe("which thread of a home's copy is a Room, for an agent", () => {
+  const received = {
+    shareView: {
+      shareId: "share-canvas",
+      grantedSelector: { paths: [FOLDER], versionId: null, access: "comment" },
+    },
+    roster: null,
+  } as unknown as RoomWorkspace;
+  const local = { roster: null } as unknown as RoomWorkspace;
+  const at = (
+    home: RoomWorkspace | null,
+    lane: "chat" | "posts" | undefined,
+    channel: Partial<Pick<ChatChannel, "kind" | "type" | "folderPath">>,
+    wireId: string | null = WIRE,
+  ) =>
+    homeRoom(
+      home,
+      { thread: { lane }, channel: { id: "channel", kind: "channel", type: "chat", ...channel } },
+      () => wireId,
+    );
+
+  it.each([
+    ["the chat lane of a Group chat", "chat", {}],
+    ["the posts lane of a Group chat", "posts", {}],
+    ["a thread with no lane", undefined, {}],
+    ["a Group of type both", "chat", { type: "both" }],
+    ["a posts Group", "posts", { type: "posts" }],
+  ] as const)("takes %s in a received canvas's view for its Room", async (_, lane, channel) => {
+    expect(await at(received, lane, channel)).toEqual({ wireId: WIRE, folder: FOLDER });
+  });
+
+  it("takes no Direct message there for the Room, and can't tell a Group whose wire id is unknown", async () => {
+    expect(await at(received, "chat", { kind: "dm" })).toBeNull();
+    expect(await at(received, "chat", {}, null)).toBeUndefined();
+  });
+
+  it("takes each Group for a Room it can't check when there's no home to tell", async () => {
+    expect(await at(null, "posts", { type: "both" })).toEqual({ wireId: WIRE, folder: "" });
+    expect(await at(null, "chat", { folderPath: FOLDER })).toEqual({
+      wireId: WIRE,
+      folder: FOLDER,
+    });
+  });
+
+  it("goes by the store's rows in any other home", async () => {
+    expect(await at(local, "chat", { folderPath: FOLDER })).toEqual({
+      wireId: WIRE,
+      folder: FOLDER,
+    });
+    expect(await at(local, "posts", { folderPath: FOLDER })).toBeNull();
+    expect(await at(local, "chat", {})).toBeNull();
   });
 });
 

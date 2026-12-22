@@ -8,8 +8,10 @@ import {
   createLinkedRoomReader,
   pullLinkedRoom,
   resolveLinkedRoom,
+  RoomUncheckedError,
   type LinkedRoom,
 } from "./linkedRoom";
+import { createLinkedRoomSync } from "./linkedRoomPosts";
 import type { ShareViewIdentity } from "./registryStore";
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
@@ -20,6 +22,7 @@ const VIEW: ShareViewIdentity = {
   granterEmail: null,
   genericChatWritable: false,
   recipientUserId: "ben",
+  relayUrl: "https://relay.test",
   grantedSelector: { paths: [CANVAS], versionId: null, access: "comment" },
 };
 type Body = Record<string, unknown>;
@@ -127,20 +130,12 @@ describe("resolveLinkedRoom", () => {
     ["the view names no owner", {}, { ...VIEW, granterUserId: undefined }],
     ["the canvas share ended", { canvas: null }, VIEW],
     ["the canvas names no Room", { canvas: canvasBody({ roomShareId: undefined }) }, VIEW],
-    ["the canvas answer is for another share", { canvas: canvasBody({ shareId: "other" }) }, VIEW],
     [
       "the canvas belongs to someone else now",
       { canvas: canvasBody({ granterUserId: "mallory" }) },
       VIEW,
     ],
-    [
-      "the canvas grant's generation is missing",
-      { canvas: canvasBody({ generation: undefined }) },
-      VIEW,
-    ],
     ["the Room share ended", { room: null }, VIEW],
-    ["the Room answer is for another share", { room: roomBody({ shareId: "other" }) }, VIEW],
-    ["the Room grant's generation is missing", { room: roomBody({ generation: undefined }) }, VIEW],
     ["the Room is someone else's", { room: roomBody({ granterUserId: "mallory" }) }, VIEW],
     [
       "the Room is a group with a folder",
@@ -175,7 +170,6 @@ describe("resolveLinkedRoom", () => {
       },
       { ...VIEW, granterUserId: undefined },
     ],
-    ["the Room level is unreadable", { room: roomBody({ access: "edit" }) }, VIEW],
     [
       "the Room comes from another home than the canvas",
       { room: roomBody({ receivedSource: `share-source:v1:${"b".repeat(64)}` }) },
@@ -186,16 +180,70 @@ describe("resolveLinkedRoom", () => {
     await expect(resolve(bodies, view).result).resolves.toBeNull();
   });
 
-  it("shows no Room when the relay can't be reached", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
-      throw new TypeError("offline");
-    });
+  it.each([
+    [
+      "can't be reached",
+      async () => {
+        throw new TypeError("offline");
+      },
+    ],
+    ["fails", async () => new Response(null, { status: 503 })],
+    ["turns down this session", async () => new Response(null, { status: 401 })],
+  ])("says it can't check the Room when the relay %s, and shows none", async (_why, answer) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(answer);
     await expect(
       resolveLinkedRoom(
         { workspaceId: "view", shareView: VIEW },
         { baseUrl: "https://relay.test", token: "t", fetch },
       ),
-    ).resolves.toBeNull();
+    ).rejects.toBeInstanceOf(RoomUncheckedError);
+  });
+
+  it.each([
+    ["the canvas answer is for another share", { canvas: canvasBody({ shareId: "other" }) }],
+    ["the canvas grant's generation is missing", { canvas: canvasBody({ generation: undefined }) }],
+    ["the canvas answer isn't an object", { canvas: [] as unknown as Body }],
+    ["the Room answer is for another share", { room: roomBody({ shareId: "other" }) }],
+    ["the Room grant's generation is missing", { room: roomBody({ generation: undefined }) }],
+    ["the Room answer names no home", { room: roomBody({ receivedSource: undefined }) }],
+    ["the Room level is unreadable", { room: roomBody({ access: "edit" }) }],
+    ["the Room level is missing", { room: roomBody({ access: undefined }) }],
+  ])("says it can't check the Room when %s", async (_why, bodies) => {
+    await expect(resolve(bodies).result).rejects.toBeInstanceOf(RoomUncheckedError);
+  });
+
+  it("sets nothing aside when it can't read the Room's level", async () => {
+    const pushSharedChannel = vi.fn(async () => ({ pushed: 0 }));
+    const room = createLinkedRoomSync({
+      changed: () => undefined,
+      reach: async (_view, push) =>
+        await push({
+          resolve: () => resolve({ room: roomBody({ access: "edit" }) }).result,
+          client: { pullSharedChannel: vi.fn(), pushSharedChannel },
+        }),
+    });
+    room.queued("view", "m1", {
+      roomShareId: "room-share",
+      fileShareId: "canvas-share",
+      ownerWorkspaceId: SOURCE,
+      channelWireId: "room-wire",
+      granterUserId: "owner",
+      recipientUserId: "ben",
+      access: "read-write",
+      grant: { grantId: "g2", generation: 2 },
+    });
+    await expect(room.send("view", "send")).rejects.toBeInstanceOf(RoomUncheckedError);
+    expect(pushSharedChannel).not.toHaveBeenCalled();
+    expect(room.delivery("view", "m1")).toBe("not-sent");
+  });
+
+  it.each([
+    ["another server", "https://other.test"],
+    ["no server", undefined],
+  ])("shows no Room for a view received on %s, and asks no one", async (_why, relayUrl) => {
+    const { fetch, result } = resolve({}, { ...VIEW, relayUrl });
+    await expect(result).resolves.toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("asks the relay with the caller's signal, and answers nothing once it's aborted", async () => {
@@ -307,6 +355,20 @@ describe("the linked Room reader", () => {
     await expect(test.read("view", "t1", "m1")).resolves.toEqual({ ...READ, room: regranted });
     release();
     await expect(first).resolves.toBeNull();
+  });
+
+  it("keeps a read under one Room share when a read under another overlaps it in the same view", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const other = { ...ROOM, roomShareId: "room-share-2", grant: { grantId: "g9", generation: 1 } };
+    // The first read resolves before and after the second one runs.
+    const test = reader({ rooms: [ROOM, other, other, ROOM] });
+    test.pull.mockImplementationOnce(async () => held);
+    const first = test.read("view", "t1", "m1");
+    await vi.waitFor(() => expect(test.pull).toHaveBeenCalledOnce());
+    await expect(test.read("view", "t1", "m1")).resolves.toEqual({ ...READ, room: other });
+    release();
+    await expect(first).resolves.toEqual(READ);
   });
 
   it("reads nothing a regrant overtook while it read the copy", async () => {

@@ -967,6 +967,7 @@
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-file.spec.ts": 30.779,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-page.spec.ts": 35.208,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-private-ask.spec.ts": 33.717,
+  "desktop:@canvas-cutover-shares:apps/desktop/e2e/shared-canvas-room.spec.ts": 71,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/shared-canvas.spec.ts": 69.309,
   "desktop:@live-owner-open": 38.924,
   "desktop:@new-note-format": 32.339,

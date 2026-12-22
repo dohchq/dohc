@@ -3,6 +3,7 @@ import { AccessShareRow } from "@dohc/workspace-contracts/access";
 import { readStoredRoster } from "@dohc/automation-executor/roster-listing";
 import { createAccessIndex, createAccessQuery } from "./accessQuery";
 import { parseReceivedInventory } from "../workspaces/receivedShareStore";
+import { shareSubject } from "../renderer/workbench/shareSubject";
 
 const grant = (id: string, patch: object = {}) => ({
   shareId: id,
@@ -181,6 +182,96 @@ it("pages the account's full received inventory but confines an object's answer 
     query.answer({ ...base, recipientUserId: "other-account", cursor: first.nextCursor! })
       .freshness,
   ).toBe("unknown");
+});
+it("lists a received canvas once, by its title, with its Room folded in", () => {
+  const folder = "canvas-11111111-2222-4333-8444-555555555555";
+  const inventory = parseReceivedInventory({
+    received: [
+      {
+        ...grant("canvas"),
+        subjectName: "Print fair",
+        selector: { paths: [folder], versionId: null },
+        access: "comment",
+        roomShareId: "room",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+      {
+        ...grant("room"),
+        subjectName: "Print fair",
+        selector: { kind: "chat", channelWireId: "room-wire" },
+        access: "read-write",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+      { ...grant("notes"), createdAtMs: 1, genericChatWritable: false },
+    ],
+    removed: [],
+  })!;
+  const rows = createAccessQuery()
+    .answer({
+      ...input(),
+      observation: { inventory, checkedAtMs: 100, freshness: "fresh" as const },
+      recipientUserId: "recipient",
+      ref: null,
+      coverage: "received-account" as const,
+    })
+    .rows.filter((row): row is AccessShareRow => row.kind === "share");
+  const shown = rows;
+  expect(shown.map((row) => row.shareId)).toEqual(["canvas", "notes"]);
+  expect(shareSubject(shown[0]!)).toMatchObject({ name: "Print fair", path: folder });
+  expect(shareSubject(shown[1]!).name).toBe("Notes");
+});
+it("folds a received canvas's Room into it before paging, wherever each falls", () => {
+  const folder = "canvas-11111111-2222-4333-8444-555555555555";
+  const inventory = parseReceivedInventory({
+    received: [
+      // The Room sorts first and its canvas last, a page apart.
+      {
+        ...grant("a-room"),
+        selector: { kind: "chat", channelWireId: "room-wire" },
+        access: "read-write",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+      ...Array.from({ length: 100 }, (_, n) => ({
+        ...grant(`b-${String(n).padStart(3, "0")}`),
+        createdAtMs: 1,
+        genericChatWritable: false,
+      })),
+      {
+        ...grant("z-canvas"),
+        selector: { paths: [folder], versionId: null },
+        access: "comment",
+        roomShareId: "a-room",
+        createdAtMs: 1,
+        genericChatWritable: false,
+      },
+    ],
+    removed: [],
+  })!;
+  const query = createAccessQuery(),
+    base = {
+      ...input(),
+      observation: { inventory, checkedAtMs: 100, freshness: "fresh" as const },
+      recipientUserId: "recipient",
+      ref: null,
+      coverage: "received-account" as const,
+    };
+  const pages: string[][] = [];
+  let cursor: string | undefined;
+  do {
+    const page = query.answer({ ...base, cursor });
+    pages.push(page.rows.map((row) => (row.kind === "share" ? row.shareId : "")));
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  expect(pages.map((page) => page.length)).toEqual([100, 1]);
+  expect(pages.flat()).not.toContain("a-room");
+  expect(pages.at(-1)).toEqual(["z-canvas"]);
+  // The Room's own row still answers a question about the Room.
+  expect(
+    query.answer({ ...base, coverage: "received-own-grant", shareId: "a-room" }).rows,
+  ).toMatchObject([{ shareId: "a-room" }]);
 });
 it("excludes revoked named grants, former automation writers and ended links from object matching", () => {
   const revoked = grant("former", { status: "revoked", access: "edit" });

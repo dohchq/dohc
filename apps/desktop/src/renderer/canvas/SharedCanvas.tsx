@@ -34,6 +34,10 @@ import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasList
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
+import { SharedRoomPanel } from "./SharedRoomPanel";
+import { readError } from "../../ipc/errorWords";
+import { RetryRow } from "../ui/controls";
+import { bridge } from "../bridge";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
 import "./shell.css";
@@ -61,9 +65,10 @@ type Props = {
 };
 
 const ICONS = { room: MessageCircle, app: AppWindow, browser: Globe, table: Table2 };
-// A web page would load in this person's signed-in browser.
+// Widgets a shared canvas doesn't open. A web page would load in this
+// person's signed-in browser.
 const LATER: Record<"room" | "browser", string> = {
-  room: "The Room isn't available in shared canvases yet.",
+  room: "This Room isn't open to you now.",
   browser: "Web pages don't open in shared canvases.",
 };
 
@@ -72,7 +77,8 @@ const LATER: Record<"room" | "browser", string> = {
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
-  const canvas = useWorkspaceQuery(useWorkspaceSession(), {
+  const session = useWorkspaceSession();
+  const canvas = useWorkspaceQuery(session, {
     key: `shared-canvas:${canvasId}`,
     manual: true,
     load: async () => {
@@ -129,6 +135,38 @@ export function SharedCanvas(props: Props) {
       return next;
     });
   }, []);
+  // The canvas's Room, under its own chat grant, asked again on each refresh
+  // until access to the canvas ends.
+  const hasRoom = placements.some(({ source }) => source?.kind === "room");
+  const room = useWorkspaceQuery(session, {
+    key: "shared-room",
+    manual: true,
+    load: async () => (await bridge().sharedRoom({ workspaceId })).room,
+  });
+  const askRoom = room.retry;
+  useEffect(() => {
+    if (hasRoom && !accessEnded) void askRoom();
+  }, [askRoom, hasRoom, listRevision, accessEnded]);
+  // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
+  const [failure, setFailure] = useState<unknown>(null);
+  useEffect(() => {
+    if (room.error) setFailure(room.error);
+    else if (!room.pending) setFailure(null);
+  }, [room.error, room.pending]);
+  const failed = room.error ?? failure;
+  // Why the Room couldn't be checked just now. Until it can, nothing posts in it.
+  const unchecked =
+    hasRoom && failed ? (readError(failed).words ?? "dohc could not check this Room.") : null;
+  const checked = hasRoom ? room.value : null;
+  const linked = useMemo(
+    () => (checked && unchecked ? { ...checked, access: "read-only" as const } : checked),
+    [checked, unchecked],
+  );
+  const roomUnchecked = unchecked ? (
+    <RetryRow testId="shared-room-unchecked" onRetry={() => void askRoom()}>
+      {unchecked}
+    </RetryRow>
+  ) : null;
   const [titles, setTitles] = useState<Record<string, string>>({});
   const stage = useRef<CanvasStageHandle>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
@@ -240,6 +278,26 @@ export function SharedCanvas(props: Props) {
             mark={mark}
           />
         );
+      // Once access ends, the Room is closed whatever its last check said.
+      if (source?.kind === "room" && !accessEnded) {
+        if (linked)
+          return (
+            <SharedRoomPanel
+              key={linked.roomShareId}
+              viewWorkspaceId={workspaceId}
+              room={linked}
+              {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
+              onError={report}
+            />
+          );
+        if (roomUnchecked) return <div className="cv-empty px-4">{roomUnchecked}</div>;
+        if (room.pending)
+          return (
+            <p role="status" className="cv-empty">
+              Opening Room…
+            </p>
+          );
+      }
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -276,6 +334,10 @@ export function SharedCanvas(props: Props) {
       expanded,
       workspaceId,
       report,
+      linked,
+      room.pending,
+      roomUnchecked,
+      accessEnded,
     ],
   );
 

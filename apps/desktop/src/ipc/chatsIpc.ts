@@ -1,4 +1,5 @@
 import type { AgentModel } from "../agents/agentToolCatalog";
+import { othersAuthorName } from "../workspaces/shareAuthorName";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { createJoinedGroup, type JoinedGroupInput } from "../workspaces/joinedGroupCreate";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -12,6 +13,7 @@ import {
   ownActorPresentation,
 } from "../workspaces/actorPresentation";
 import type { ActorPresentation, ChatDecisionRecord, ChatThreadWorkRecord } from "./bridgeContract";
+import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
 import {
@@ -235,6 +237,10 @@ export function registerChatsIpcHandlers<
   readWorkspace(workspaceId: string): RegistryEntry | null;
   // A home as its Rooms are checked, with what this computer knows of its shares now.
   roomHome(workspaceId: string): RoomWorkspace | null;
+  // Where this person's own post in a received canvas's Room stands, until it's sent.
+  roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
+  // How many times where those posts stand has changed, which no thread revision counts.
+  roomDeliveryChanges?(workspaceId: string): number;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -337,6 +343,7 @@ export function registerChatsIpcHandlers<
   // The relay names every pulled author by that same account id.
   function namedForViewer<
     Record extends {
+      id?: string;
       authorKind: string;
       authorDisplayName: string;
       authorUserId?: string;
@@ -344,13 +351,20 @@ export function registerChatsIpcHandlers<
     },
   >(scope: Pick<ChatScope, "kind" | "workspace">, record: Record): Record {
     if (scope.kind !== "share" || record.authorKind !== "human") return record;
-    if (record.presentation?.self === true) return { ...record, authorDisplayName: "You" };
-    const viewer = scope.workspace.shareView?.recipientUserId;
-    if (viewer === undefined || record.authorUserId !== viewer) return record;
+    const delivery =
+      record.id === undefined
+        ? undefined
+        : dependencies.roomPostDelivery?.(scope.workspace.workspaceId, record.id);
+    const own = { authorDisplayName: "You", ...(delivery ? { delivery } : {}) };
+    if (record.presentation?.self === true) return { ...record, ...own };
+    const view = scope.workspace.shareView;
+    const viewer = view?.recipientUserId;
+    if (viewer === undefined || record.authorUserId !== viewer)
+      return view ? { ...record, authorDisplayName: othersAuthorName(record, view) } : record;
     const mine = ownActorPresentation(localInstallationId(), currentCredentials());
     return {
       ...record,
-      authorDisplayName: "You",
+      ...own,
       presentation: record.presentation
         ? { ...record.presentation, hue: mine.hue, self: true }
         : mine,
@@ -480,10 +494,13 @@ export function registerChatsIpcHandlers<
                   ),
                 ),
               ),
-              resolvedMarks: reactionsForViewer(resolvedMarks.map(chatReactionForIpc), {
-                viewerAuthorId,
-                localFallbackAuthorId: localInstallationId(),
-              }),
+              resolvedMarks: reactionsForViewer(
+                resolvedMarks.map((mark) => chatReactionForIpc(mark)),
+                {
+                  viewerAuthorId,
+                  localFallbackAuthorId: localInstallationId(),
+                },
+              ),
               viewerAuthorId,
             };
           }),
@@ -620,12 +637,16 @@ export function registerChatsIpcHandlers<
     });
   };
   const getChatThreadRevision: ChatHandler<"getChatThreadRevision"> = async (input) => {
-    const { workspace, store } = await requireChatScope(input.workspaceId);
-    const revision = await store.getThreadRevision({
+    const { kind, workspace, store } = await requireChatScope(input.workspaceId);
+    const stored = await store.getThreadRevision({
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
     });
-    return GetChatThreadRevisionResult.parse({ revision });
+    // A sent Room post changes no stored message. Both counts only grow, so
+    // the sum moves whenever either does.
+    const delivered =
+      kind === "share" ? (dependencies.roomDeliveryChanges?.(workspace.workspaceId) ?? 0) : 0;
+    return GetChatThreadRevisionResult.parse({ revision: stored + delivered });
   };
 
   // A send holds the sending window's workspace operation itself. Once
@@ -817,7 +838,8 @@ export function registerChatsIpcHandlers<
       | undefined,
     presentation: ActorPresentation | null,
   ) {
-    const openingReactions = summary.openingMessage?.reactions.map(chatReactionForIpc) ?? [];
+    const openingReactions =
+      summary.openingMessage?.reactions.map((reaction) => chatReactionForIpc(reaction)) ?? [];
     return {
       ...chatThreadForIpc(summary.thread),
       channelId: summary.thread.channelId ?? "",
@@ -1291,10 +1313,15 @@ export function registerChatsIpcHandlers<
                 ),
               }
             : {}),
-          reactions: reactionsForViewer(item.reactions.map(chatReactionForIpc), {
-            viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
-            localFallbackAuthorId,
-          }),
+          reactions: reactionsForViewer(
+            item.reactions.map((reaction) =>
+              chatReactionForIpc(reaction, scope, viewerByThread.get(item.thread.id)),
+            ),
+            {
+              viewerAuthorId: viewerByThread.get(item.thread.id) ?? localFallbackAuthorId,
+              localFallbackAuthorId,
+            },
+          ),
           matchedBy: item.matchedBy,
         })),
       ),
@@ -1546,15 +1573,32 @@ export function registerChatsIpcHandlers<
   // Durable, commutative emoji reactions. Identity is main-derived: the viewer
   // reacts as the local user (never renderer-supplied), so a reaction is an
   // authored act attributable and, once syncing, relay-verifiable.
-  function chatReactionForIpc(reaction: ChatReaction) {
+  // Someone else's reaction in a share names them as their posts do.
+  function chatReactionForIpc(
+    reaction: ChatReaction,
+    scope?: Pick<ChatScope, "kind" | "workspace">,
+    viewerAuthorId?: string,
+  ) {
+    const { author } = reaction;
+    const view = scope?.kind === "share" ? scope.workspace.shareView : undefined;
+    const someoneElse =
+      author.kind === "human" &&
+      author.authorId !== viewerAuthorId &&
+      author.authorId !== localInstallationId();
     return {
       reactionId: reaction.reactionId,
       messageId: reaction.messageId,
       threadId: reaction.threadId,
       emoji: reaction.emoji,
-      authorId: reaction.author.authorId,
-      authorKind: reaction.author.kind,
-      authorDisplayName: reaction.author.displayName,
+      authorId: author.authorId,
+      authorKind: author.kind,
+      authorDisplayName:
+        view && someoneElse
+          ? othersAuthorName(
+              { authorDisplayName: author.displayName, authorUserId: author.authorId },
+              view,
+            )
+          : author.displayName,
       ...(reaction.author.agentId ? { authorAgentId: reaction.author.agentId } : {}),
     };
   }
@@ -1576,17 +1620,18 @@ export function registerChatsIpcHandlers<
     // Reachable from a share view at every level. The panel loads
     // messages and reactions together, so a capture gate here refuses the
     // whole thread open, not just its reactions.
-    const { workspace, store } = await requireChatScope(input.workspaceId);
+    const scope = await requireChatScope(input.workspaceId);
+    const { workspace, store } = scope;
     const viewerAuthorId = await viewerAuthorIdFor(workspace, input.threadId, store);
     const reactions = await store.listReactions({
       workspaceId: workspace.workspaceId,
       threadId: input.threadId,
     });
     return ListChatReactionsResult.parse({
-      reactions: reactionsForViewer(reactions.map(chatReactionForIpc), {
-        viewerAuthorId,
-        localFallbackAuthorId: localInstallationId(),
-      }),
+      reactions: reactionsForViewer(
+        reactions.map((reaction) => chatReactionForIpc(reaction, scope, viewerAuthorId)),
+        { viewerAuthorId, localFallbackAuthorId: localInstallationId() },
+      ),
       viewerAuthorId,
     });
   };

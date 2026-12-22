@@ -578,6 +578,8 @@ describe("CLI socket server", () => {
     serverOptions = {
       localPersonId: () => "person-local",
       stateDir,
+      // As the desktop's server, which always has the home it reads.
+      roomHome: () => testRoomHome(chatRow),
       listWorkspaces() {
         calls.listWorkspaces += 1;
         return [registryWorkspace];
@@ -1051,9 +1053,10 @@ describe("CLI socket server", () => {
         expect(ids).not.toContain(cliMessageId(byAgent.id));
       }
       chatRow = {
-        shareView: { recipientUserId: "verified-user-id" } as unknown as NonNullable<
-          RegistryEntry["shareView"]
-        >,
+        shareView: {
+          recipientUserId: "verified-user-id",
+          grantedSelector: { paths: ["notes"], versionId: null, access: "comment" },
+        } as unknown as NonNullable<RegistryEntry["shareView"]>,
       };
       for (const ids of [await watched(), await inboxed()]) {
         expect(ids).toEqual([cliMessageId(own.id)]);
@@ -1198,7 +1201,7 @@ describe("CLI socket server", () => {
     }
 
     // The owner types the agent's handle in the canvas's Room, and in General.
-    async function ownerAsks(body = "@terminal restock the mugs") {
+    async function ownerAsks(body = "@terminal restock the mugs", lane: "chat" | "posts" = "chat") {
       const workspaceId = WORKSPACE_ID;
       const channels = await context.store.listChannels({ workspaceId });
       const channel =
@@ -1214,7 +1217,7 @@ describe("CLI socket server", () => {
       const { thread, message } = await context.store.startChannelThread({
         workspaceId,
         channelId: channel.id,
-        lane: "chat",
+        lane,
         body,
         needsDecision: false,
         authorActorKey: null,
@@ -1317,6 +1320,51 @@ describe("CLI socket server", () => {
       expect((await watched()).sort()).toEqual(expected);
       expect((await mentioned()).sort()).toEqual(expected);
     });
+
+    // The Room of a canvas this computer received, with the owner's mention
+    // in it. The view's copy of its channel records no folder, as the relay
+    // serves it, and its type and lane as the owner wrote them.
+    async function receivedRoomAsks(
+      type: "chat" | "both" | "posts" = "chat",
+      lane: "chat" | "posts" = "chat",
+    ) {
+      serverOptions.roomHome = (workspaceId) =>
+        workspaceId === WORKSPACE_ID
+          ? ({
+              shareView: {
+                shareId: "share-canvas",
+                grantedSelector: { paths: [folder], versionId: null, access: "comment" },
+              },
+              roster: null,
+            } as never)
+          : null;
+      await context.store.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type,
+        name: "Fair",
+      });
+      return await ownerAsks(undefined, lane);
+    }
+
+    // A received canvas's copy holds its Room alone, so every Group in it is taken for the Room.
+    it.each([
+      ["chat", "chat"],
+      ["both", "chat"],
+      ["posts", "posts"],
+      ["chat", "posts"],
+    ] as const)(
+      "hands it nothing from a received canvas's Room, a Group of type %s in its %s lane, and marks none of its threads unread",
+      async (type, lane) => {
+        const { thread } = await receivedRoomAsks(type, lane);
+        expect(await watched()).toEqual([]);
+        expect(await mentioned()).toEqual([]);
+        expect(await unreadIn(thread.id)).toBe(false);
+        // Read by id, it reads as it is.
+        const shown = await invoke("show", { ...terminal(), target: thread.id, peek: true });
+        expect(JSON.stringify(shown)).toContain("restock the mugs");
+      },
+    );
 
     describe("posting", () => {
       const refusal = "Terminal doesn't take part in shared Rooms.";
@@ -2497,6 +2545,12 @@ describe("CLI socket server", () => {
           ).resolves.toMatchObject({ status: "done" });
         });
 
+        it("refuses a Members delete of another's message in a received canvas's Room", async () => {
+          const { thread, message } = await receivedRoomAsks();
+          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
+          expect(deleted).toEqual([]);
+        });
+
         it("refuses a delete in a shared Room before the relay is asked", async () => {
           await homeListing({ grants: [share()] });
           const { thread, message } = await ownerAsks();
@@ -3479,14 +3533,15 @@ describe("CLI socket server", () => {
 
   describe("while a Room's run works in the home", () => {
     const folder = "canvas-6e2a8b0c-4d3f-4a51-9c7e-9fa0b1c2d3e4";
-    async function room() {
+    // The Room's channel records `folderPath`, unless a test gives null.
+    async function room(folderPath: string | null = folder) {
       const workspaceId = WORKSPACE_ID;
       const channel = await context.store.createChannel({
         workspaceId,
         kind: "channel",
         type: "chat",
         name: "Fair",
-        folderPath: folder,
+        ...(folderPath !== null && { folderPath }),
       });
       const { thread, message: friend } = await context.store.startChannelThread({
         workspaceId,
@@ -3553,6 +3608,30 @@ describe("CLI socket server", () => {
       expect(ids).not.toContain(cliMessageId(friend.id));
       const inbox = await invoke("inbox", { cwd: workspaceRoot, actor: "agent" });
       expect(JSON.stringify(inbox)).not.toContain("supplier margins");
+    });
+
+    it("reads everyone's messages in a Group that isn't a Room", async () => {
+      await room();
+      const channel = await context.store.createChannel({
+        workspaceId: WORKSPACE_ID,
+        kind: "channel",
+        type: "chat",
+        name: "Stall",
+      });
+      const { thread } = await context.store.startChannelThread({
+        workspaceId: WORKSPACE_ID,
+        channelId: channel.id,
+        lane: "chat",
+        body: "The stall opens at nine",
+        needsDecision: false,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Friend" },
+        authorUserId: "friend",
+      });
+      const raw = JSON.stringify(
+        await invokeAny("chat", { cwd: workspaceRoot, actor: "agent", threadId: thread.id }),
+      );
+      expect(raw).toContain("The stall opens at nine");
     });
 
     it("counts, reacts and exports a Room thread from the owner's messages alone", async () => {
@@ -3794,6 +3873,24 @@ describe("CLI socket server", () => {
       await read({ agentId: "terminal" });
       callerRunSecret = RUN_SECRET;
       await read();
+    });
+
+    it("reads a received canvas's Room as the owner's alone, though its copy records no folder", async () => {
+      const { thread } = await room(null);
+      serverOptions.roomHome = () =>
+        ({
+          shareView: {
+            shareId: "share-canvas",
+            grantedSelector: { paths: [folder], versionId: null, access: "comment" },
+          },
+          roster: null,
+        }) as never;
+      const chat = JSON.stringify(
+        await invokeAny("chat", { cwd: workspaceRoot, actor: "human", threadId: thread.id }),
+      );
+      expect(chat).toContain("restock the mugs");
+      expect(chat).not.toContain("supplier margins");
+      expect(chat).toContain(ROOM_READ_NOTE);
     });
 
     it("refuses a chat read when the Room's run ends while it reads", async () => {

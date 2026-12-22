@@ -114,6 +114,10 @@ function fixture(
       createdAtMs: message.createdAtMs,
     }));
   }
+  const roomPostDelivery = vi.fn<
+    (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
+  >(() => undefined);
+  const roomDeliveryChanges = vi.fn<(workspaceId: string) => number>(() => 0);
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
     getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
@@ -467,6 +471,8 @@ function fixture(
     },
     readWorkspace: () => workspace,
     roomHome: () => testRoomHome(workspace),
+    roomPostDelivery,
+    roomDeliveryChanges,
     currentCredentialGeneration: () => 0,
     stateDir: () => stateDirectory,
     warmCredentialCache,
@@ -502,6 +508,8 @@ function fixture(
   }
   return {
     invoke,
+    roomPostDelivery,
+    roomDeliveryChanges,
     chatLinks,
     chatWrites,
     workspace,
@@ -1151,5 +1159,92 @@ describe("listChatChannels Room sharing", () => {
     delete (h.workspace as { shareRoster?: unknown }).shareRoster;
     h.workspace.remote = { ownerUserId: "owner", serverUrl: "https://relay.test" };
     expect(await roomShared(h)).toBe(true);
+  });
+});
+
+describe("a received canvas's Room as this person reads it", () => {
+  const mine = (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    threadId: "thread",
+    author: { kind: "human" as const, displayName: "Ben", userId: "owner" },
+    authorUserId: "owner",
+    body: `Post ${id}`,
+    createdAtMs: 3,
+    attachments: [],
+  });
+
+  it("shows each of this person's own posts as waiting or not sent until it's sent", async () => {
+    const h = fixture("comment");
+    h.storeMethods.listMessages.mockResolvedValue([
+      mine("waits"),
+      mine("failed"),
+      mine("sent"),
+      { ...mine("theirs"), authorUserId: "someone", author: { kind: "human", displayName: "Kai" } },
+    ]);
+    const held = new Map([
+      ["waits", "waiting"],
+      ["failed", "not-sent"],
+      ["theirs", "waiting"],
+    ] as const);
+    h.roomPostDelivery.mockImplementation((_workspaceId, id) => held.get(id as never));
+    const { messages } = (await h.invoke(chatOperations.listChatMessages.channel, {
+      workspaceId: "workspace",
+      threadId: "thread",
+    })) as { messages: { id: string; delivery?: string }[] };
+    expect(messages.map(({ id, delivery }) => [id, delivery])).toEqual([
+      ["waits", "waiting"],
+      ["failed", "not-sent"],
+      ["sent", undefined],
+      // Someone else's post is theirs to send.
+      ["theirs", undefined],
+    ]);
+    expect(h.roomPostDelivery).toHaveBeenCalledWith("workspace", "waits");
+  });
+
+  it("moves a thread's revision when one of this person's posts is sent, so the window reads it again", async () => {
+    const h = fixture("view");
+    const revision = async () =>
+      (
+        (await h.invoke(chatOperations.getChatThreadRevision.channel, {
+          workspaceId: "workspace",
+          threadId: "thread",
+        })) as { revision: number }
+      ).revision;
+    const before = await revision();
+    // Where a post stands moved, though no message in the store changed.
+    h.roomDeliveryChanges.mockReturnValue(1);
+    expect(await revision()).not.toBe(before);
+    expect(h.roomDeliveryChanges).toHaveBeenCalledWith("workspace");
+  });
+
+  it("names the owner's reaction the way it names their post when they have no profile name", async () => {
+    const h = fixture("view");
+    Object.assign(h.workspace.shareView!, { granterUserId: "granter", sharerName: "Ana" });
+    h.storeMethods.listReactions.mockResolvedValue([
+      {
+        reactionId: "r1",
+        threadId: "thread",
+        messageId: "message",
+        emoji: "👍",
+        author: { authorId: "granter", kind: "human", displayName: "You" },
+        state: "added",
+        atMs: 1,
+      },
+      {
+        reactionId: "r2",
+        threadId: "thread",
+        messageId: "message",
+        emoji: "🎉",
+        author: { authorId: "kai", kind: "human", displayName: "Kai" },
+        state: "added",
+        atMs: 2,
+      },
+    ]);
+    const { reactions } = (await h.invoke(chatOperations.listChatReactions.channel, {
+      workspaceId: "workspace",
+      threadId: "thread",
+    })) as { reactions: { authorDisplayName: string }[] };
+    expect(reactions.map(({ authorDisplayName }) => authorDisplayName)).toEqual(["Ana", "Kai"]);
   });
 });

@@ -62,7 +62,7 @@ function save(key: string, value: string, report: Report) {
 
 // An import can finish while its room is closed, or after a new view of the room opened.
 const activeDrafts = new Map<string, Set<(value: string) => void>>();
-function roomDraft(key: string, report: Report): TextDraft {
+export function roomDraft(key: string, report: Report): TextDraft {
   let current = read(key);
   const subscribers = new Set<() => void>();
   const update = (value: string) => {

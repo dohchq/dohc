@@ -29,6 +29,7 @@ import {
   SETTLEMENT_ATTRIBUTION_REFUSED,
   SETTLEMENT_BINDING_CHANGED,
   SHARE_CHAT_REFUSED,
+  SHARE_CHAT_WITHHELD,
   SHARE_COMMENT_LEVEL_LOWERED,
 } from "../../notices/settlementRefusal";
 import { opensNote } from "../../notices/refusalNoticeKind";
@@ -849,7 +850,9 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           const attributionRefused = reason === SETTLEMENT_ATTRIBUTION_REFUSED;
           // A set-aside chat message is not a save to review: it toasts once, in the window open when it happened.
           const chatRefused =
-            reason === SHARE_CHAT_REFUSED || reason === SHARE_COMMENT_LEVEL_LOWERED;
+            reason === SHARE_CHAT_REFUSED ||
+            reason === SHARE_COMMENT_LEVEL_LOWERED ||
+            reason === SHARE_CHAT_WITHHELD;
           const path = notice.target?.path;
           // Taking a step reads the row, so its toast closes and doesn't come back at the next start.
           const step = (label: string, run: () => void) => ({

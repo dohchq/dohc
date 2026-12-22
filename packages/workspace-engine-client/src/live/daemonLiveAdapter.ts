@@ -473,8 +473,12 @@ const RETRYABILITIES: readonly Retryability[] = [
 // import the desktop app. Source of truth:
 // packages/workspace-engine-client/src/daemon/engineClient.ts:422-447.
 function wireErrorFrom(error: unknown): WireError | null {
-  if (!isRecord(error) || !isRecord(error.wireError)) return null;
-  const candidate = error.wireError;
+  return isRecord(error) ? parseWireError(error.wireError) : null;
+}
+
+// A wire error as the engine states it, or null when it isn't one.
+export function parseWireError(candidate: unknown): WireError | null {
+  if (!isRecord(candidate)) return null;
   if (
     typeof candidate.code !== "string" ||
     !DAEMON_ERROR_CODES.includes(candidate.code as DaemonErrorCode) ||

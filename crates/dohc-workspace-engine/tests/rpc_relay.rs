@@ -135,6 +135,8 @@ struct RelayState {
     // Takes the next direct write, then answers 500, as when its answer is
     // lost on the way back.
     lose_share_write_answer: bool,
+    // Refuses every share log push as unauthorized, storing nothing.
+    refuse_share_pushes: bool,
 }
 
 struct FakeRelay {
@@ -267,6 +269,11 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
             let body = request.json();
             let ops = body["ops"].as_array().expect("share push ops");
             *state.share_posts.entry(share_id.to_owned()).or_default() += 1;
+            if state.refuse_share_pushes {
+                let mut refused = TestResponse::json(json!({ "error": "unauthorized" }));
+                refused.status = 401;
+                return refused;
+            }
             let current = ops
                 .last()
                 .and_then(|op| op["originSeq"].as_i64())
@@ -2050,4 +2057,259 @@ async fn a_pull_under_another_visibility_closes_the_copy_before_it_answers() {
     let mut tagged = pull;
     tagged["rebuildId"] = json!(rebuild_id);
     call(&transport, &handle, &mut id, "share.view.pull", tagged).await;
+}
+
+/// `share.channel.push` with `withhold` sets this view's unsent posts aside
+/// and never reaches the relay, and says where each named post stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_withheld_channel_push_sets_its_posts_aside_without_the_relay() {
+    let relay = FakeRelay::start(RelayState::default());
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, &relay, 1, "rpc-room").await;
+    let mut id = 1;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    let wire = call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.getWireId",
+        json!({ "channelId": "room" }),
+    )
+    .await["wireId"]
+        .as_str()
+        .expect("the Room's wire id")
+        .to_owned();
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.threads.start",
+        json!({
+            "channelId": "room",
+            "threadId": "thread",
+            "messageId": "m-withheld",
+            "authorKind": "human",
+            "authorDisplayName": "Alice",
+            "authorUserId": "alice",
+            "body": "Kept here",
+            "nowMs": 20,
+        }),
+    )
+    .await;
+    let withheld = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        json!({
+            "workspaceId": "rpc-room",
+            "shareId": "room-share",
+            "channelWireId": wire,
+            "mode": "send",
+            "withhold": true,
+            "posts": ["m-withheld", "m-unknown"],
+        }),
+    )
+    .await;
+    assert_eq!(withheld["pushed"], json!(0));
+    assert_eq!(withheld["setAside"], json!(1));
+    assert_eq!(
+        withheld["posts"],
+        json!([{ "messageId": "m-withheld", "state": "withheld" }])
+    );
+    assert!(relay.state.lock().expect("relay state").requests.is_empty());
+    let over = (0..=1_000).map(|n| format!("m-{n}")).collect::<Vec<_>>();
+    let unnamed = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            id + 1,
+            "share.channel.push",
+            Some(handle.clone()),
+            json!({
+                "workspaceId": "rpc-room",
+                "shareId": "room-share",
+                "channelWireId": wire,
+                "withhold": true,
+            }),
+        ),
+    )
+    .await
+    .expect_err("only a Room withholds");
+    id += 1;
+    assert_eq!(unnamed.code, ErrorCode::InvalidParams);
+    id += 1;
+    let error = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            id,
+            "share.channel.push",
+            Some(handle.clone()),
+            json!({
+                "workspaceId": "rpc-room",
+                "shareId": "room-share",
+                "channelWireId": wire,
+                "posts": over,
+            }),
+        ),
+    )
+    .await
+    .expect_err("too many posts named");
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+    assert_eq!(
+        error.message,
+        "share.channel.push reports on at most 1000 posts; this asked about 1001."
+    );
+    close(&transport, &handle, &mut id).await;
+}
+
+/// A Room push the relay refuses still says where each post stands, a
+/// reaction behind the post that wasn't sent sends nothing, and a
+/// set-aside-only push sends nothing once the Room takes posts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_room_push_says_where_each_post_stands_and_holds_a_reaction() {
+    let relay = FakeRelay::start(RelayState {
+        refuse_share_pushes: true,
+        ..RelayState::default()
+    });
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, &relay, 1, "rpc-room").await;
+    let mut id = 1;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    let wire = call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.getWireId",
+        json!({ "channelId": "room" }),
+    )
+    .await["wireId"]
+        .as_str()
+        .expect("the Room's wire id")
+        .to_owned();
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.threads.start",
+        json!({
+            "channelId": "room",
+            "threadId": "thread",
+            "messageId": "m-refused",
+            "authorKind": "human",
+            "authorDisplayName": "Alice",
+            "authorUserId": "alice",
+            "body": "Not sent",
+            "nowMs": 20,
+        }),
+    )
+    .await;
+    let push = |mode: &str| {
+        json!({
+            "workspaceId": "rpc-room",
+            "shareId": "room-share",
+            "channelWireId": wire,
+            "mode": mode,
+            "posts": ["m-refused"],
+        })
+    };
+    let refused = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        push("send"),
+    )
+    .await;
+    assert_eq!(
+        refused["posts"],
+        json!([{ "messageId": "m-refused", "state": "unsent" }])
+    );
+    assert_eq!(refused["failed"]["code"], json!("AUTH_FAILED"));
+    let sends = || {
+        relay
+            .state
+            .lock()
+            .expect("relay state")
+            .share_posts
+            .get("room-share")
+            .copied()
+    };
+    let tried = sends();
+    assert!(tried.is_some_and(|sends| sends > 0));
+
+    id += 1;
+    call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        dohc_engine_protocol::wire::Request {
+            idempotency_key: Some("react-1".to_owned()),
+            ..request(
+                id,
+                "chats.reactions.set",
+                Some(handle.clone()),
+                json!({
+                    "threadId": "thread",
+                    "messageId": "m-refused",
+                    "emoji": "👍",
+                    "state": "added",
+                    "author": { "authorId": "alice", "kind": "human", "displayName": "Alice" },
+                    "replicationAuthorId": "alice",
+                    "nowMs": 30,
+                }),
+            )
+        },
+    )
+    .await
+    .expect("a reaction");
+    let held = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        push("unlessPostsWait"),
+    )
+    .await;
+    assert_eq!(
+        held["posts"],
+        json!([{ "messageId": "m-refused", "state": "unsent" }])
+    );
+    assert!(held.get("failed").is_none(), "{held}");
+    assert_eq!(sends(), tried, "the reaction sent nothing");
+
+    // Without a withhold, a set-aside-only push sends nothing, even once the
+    // Room takes posts again.
+    relay.state.lock().expect("relay state").refuse_share_pushes = false;
+    let set_aside_only = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        push("setAsideOnly"),
+    )
+    .await;
+    assert_eq!(
+        set_aside_only["posts"],
+        json!([{ "messageId": "m-refused", "state": "unsent" }])
+    );
+    assert_eq!(set_aside_only["pushed"], json!(0));
+    assert_eq!(sends(), tried, "a set-aside-only push sent nothing");
+    close(&transport, &handle, &mut id).await;
 }

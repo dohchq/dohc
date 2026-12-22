@@ -1212,17 +1212,61 @@ async function canvasRoom(f: Fixture) {
   const read = () => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM });
   const roomChat = async () => ids((await ok(await read())) as ChatPage);
   const send = (as: string, path: string, body: unknown) => f.h(request(as, path, jsonBody(body)));
-  const shareCanvas = async () =>
+  const shareCanvas = async (access: "view" | "comment" | "edit" = "comment") =>
     (await ok(
       await send(OWNER, `/sync/${WS_A}/canvas-shares`, {
         canvasFolder: CANVAS,
         channelWireId: ROOM,
         recipientUserId: BEN,
-        access: "comment",
+        access,
       }),
     )) as { shareId: string; roomShareId: string };
   return { agent, read, roomChat, send, shareCanvas };
 }
+
+describe("a post in a received canvas's Room", () => {
+  it("lands only in the Room, only at Comment or Edit, and not once the canvas share ends", async () => {
+    const f = await fixture();
+    const { send, shareCanvas } = await canvasRoom(f);
+    fromComputer(f, WS_A, [
+      chatChannelCreate("wire-other", { folderPath: OTHER_CANVAS, type: "chat" }),
+      chatThreadCreate("thread-other", "wire-other", { lane: "chat" }),
+    ]);
+    const posted = () => logOf(f, WS_A).filter((row) => payloadOf(row).authorUserId === BEN);
+    const post = (roomShareId: string, id: string, threadId = "thread-room") =>
+      // Each from its own origin, so only its channel and grant decide it.
+      send(BEN, `/sync/shares/${roomShareId}/log`, {
+        originId: `ben-${id}`,
+        ops: sequenced([
+          chatMessageAppend(id, threadId, id, { authorUserId: BEN, authorDisplayName: "Ben" }),
+        ]),
+      });
+
+    // At View the Room is read-only for Ben.
+    const atView = await shareCanvas("view");
+    expect((await post(atView.roomShareId, "at-view")).status).toBe(403);
+    await ok(
+      await f.h(request(OWNER, `/sync/shares/${atView.shareId}/revoke`, { method: "POST" })),
+    );
+
+    // At Comment a post lands in the Room, and in no other channel.
+    const atComment = await shareCanvas("comment");
+    await ok(await post(atComment.roomShareId, "in-room"));
+    const elsewhere = await post(atComment.roomShareId, "elsewhere", "thread-other");
+    expect([403, 404]).toContain(elsewhere.status);
+
+    // Once the canvas share ends, so does the Room's.
+    await ok(
+      await f.h(request(OWNER, `/sync/shares/${atComment.shareId}/revoke`, { method: "POST" })),
+    );
+    expect((await post(atComment.roomShareId, "after-end")).status).toBe(404);
+
+    // At Edit a post lands in the Room too.
+    const atEdit = await shareCanvas("edit");
+    await ok(await post(atEdit.roomShareId, "at-edit"));
+    expect(posted().map((row) => payloadOf(row).messageId)).toEqual(["in-room", "at-edit"]);
+  });
+});
 
 describe("a personal agent in a canvas Room", () => {
   it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
