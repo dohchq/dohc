@@ -1078,7 +1078,7 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ### `dohc_share_canvas`
 
-Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.
+Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.
 
 Sharing belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 
@@ -2098,7 +2098,7 @@ dohc share canvas <canvas> [options]
 
 Share a canvas, its Room and the lists you name with one person by email.
 
-<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title. They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read. You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
+<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read. You or an agent you run can share. A Room's agent or an automation can't, since others can steer them, and while one is working on this computer only an agent you run can.
 
 - `--to <email>`: The person to share with.
 - `--level <view|comment|edit>`: What they can do. Default: view.

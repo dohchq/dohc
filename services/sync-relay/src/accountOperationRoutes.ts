@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { isCanvasLayoutPath } from "./canvasPaths";
+import { sharedLayout } from "./sharedLayout";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import {
   jsonResponse,
@@ -505,9 +508,10 @@ export function createAccountOperationRoute(options: {
           throw notFound();
         return { found, byteLength };
       };
+      const project = member !== null && isCanvasLayoutPath(rawPath);
       let { found, byteLength } = lookup();
       let etag = `"${found.blobSha256}"`;
-      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+      if (!project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
         await authorize();
         ({ found, byteLength } = lookup());
         etag = `"${found.blobSha256}"`;
@@ -529,8 +533,10 @@ export function createAccountOperationRoute(options: {
         );
       let streamed = false;
       try {
-        const bytes = storage.getBlob(route.workspaceId, found.blobSha256);
-        if (!bytes || bytes.byteLength !== byteLength) throw notFound();
+        const original = storage.getBlob(route.workspaceId, found.blobSha256);
+        if (!original || original.byteLength !== byteLength) throw notFound();
+        const bytes = project ? sharedLayout(original) : original;
+        if (project) etag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
         const response = guardedStreamResponse(
           bytes,
           {
@@ -538,7 +544,7 @@ export function createAccountOperationRoute(options: {
             "x-content-type-options": "nosniff",
             "cache-control": "private, no-cache",
             etag,
-            "content-length": String(byteLength),
+            "content-length": String(bytes.byteLength),
           },
           {
             register: () => () => undefined,

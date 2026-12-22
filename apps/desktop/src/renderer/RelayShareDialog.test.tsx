@@ -633,7 +633,7 @@ describe("RelayShareDialog", () => {
       />,
     );
     expect((await screen.findByTestId("canvas-share-link-terms")).textContent).toBe(
-      "A link shares the canvas files and its layout as it is, with saved searches, filters and web addresses, but not the Room or lists.",
+      "A link shares the canvas files and layout without the Room or lists. Updated servers leave out web widgets, saved searches and filters. Older servers and existing copies may still show them.",
     );
     view.unmount();
     render(

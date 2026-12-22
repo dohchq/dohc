@@ -1,3 +1,5 @@
+import { isCanvasLayoutPath } from "./canvasPaths";
+import { sharedLayout } from "./sharedLayout";
 import {
   serverOperationArgsSchemas,
   type CliResultByVerb,
@@ -894,7 +896,11 @@ function serverFiles(
       if (file.contentKind !== "text") return { kind: "binary" };
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
-      return { kind: "text", text: file.text };
+      const text =
+        member && isCanvasLayoutPath(path)
+          ? sharedLayout(Buffer.from(file.text)).toString("utf8")
+          : file.text;
+      return { kind: "text", text };
     },
     errorDetail: "operation-only",
   };

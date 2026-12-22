@@ -134,6 +134,7 @@ import {
   DISCUSSION_MESSAGE_RATE_LIMIT,
   DISCUSSION_LIFETIME_MESSAGE_LIMIT,
   DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
+  SHARED_BLOB_CANDIDATE_LIMIT,
   SYNC_RELAY_BUSY_TIMEOUT_MS,
 } from "./storage/limits";
 import { LINK_SESSIONS_PER_GRANT_LIMIT } from "./linkSecurity";
@@ -454,6 +455,56 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   ) {
     return workReferenceStorage.prepareWorkReferenceRegistration(this, input);
   }
+  sharedLayoutHash(workspaceId: string, original: string) {
+    const row = this.db
+      .prepare(
+        "SELECT projected FROM sync_relay_shared_layouts WHERE workspace_id=? AND original=?",
+      )
+      .get(workspaceId, original);
+    return row ? String(row.projected) : null;
+  }
+  indexSharedLayouts(
+    workspaceId: string,
+    layouts: Parameters<SyncRelayStorage["indexSharedLayouts"]>[1],
+  ) {
+    if (!layouts.size) return;
+    this.tx(() => {
+      const insert = this.db
+        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts (workspace_id,original,projected,byte_length)
+        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+      for (const [original, layout] of layouts)
+        insert.run(layout.sha256, layout.byteLength, workspaceId, original);
+    });
+  }
+  *sharedLayoutSources(workspaceId: string, projected: string, versionId: string) {
+    for (const row of this.db
+      .prepare(
+        // Many private search edits can produce one recipient hash. A current
+        // file must still be found after the owner reverts to an old search.
+        `WITH recent AS (
+           SELECT original, byte_length FROM sync_relay_shared_layouts
+           WHERE workspace_id = ? AND projected = ? ORDER BY rowid DESC LIMIT ?
+         )
+         SELECT original, byte_length FROM recent
+         UNION ALL
+         SELECT layout.original, layout.byte_length FROM sync_relay_shared_layouts layout
+         WHERE layout.workspace_id = ? AND layout.projected = ?
+           AND layout.original NOT IN (SELECT original FROM recent)
+           AND EXISTS (SELECT 1 FROM sync_relay_current_files f
+             WHERE f.workspace_id = layout.workspace_id AND f.version_id = ?
+               AND f.blob_sha256 = layout.original)`,
+      )
+      .iterate(
+        workspaceId,
+        projected,
+        SHARED_BLOB_CANDIDATE_LIMIT,
+        workspaceId,
+        projected,
+        versionId,
+      ))
+      yield { sha256: String(row.original), byteLength: Number(row.byte_length) };
+  }
+
   indexReceivedWorkTargets(rows: Parameters<SyncRelayStorage["indexReceivedWorkTargets"]>[0]) {
     workReferenceStorage.indexReceivedWorkTargets(this, rows);
   }

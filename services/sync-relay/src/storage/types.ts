@@ -751,6 +751,16 @@ export type CommittedLiveUpdateResult =
   | { readonly kind: "retry"; readonly reason: "host-unavailable" };
 
 export interface SyncRelayStorage {
+  sharedLayoutHash(workspaceId: string, original: string): string | null;
+  indexSharedLayouts(
+    workspaceId: string,
+    layouts: ReadonlyMap<string, { sha256: string; byteLength: number }>,
+  ): void;
+  sharedLayoutSources(
+    workspaceId: string,
+    projected: string,
+    versionId: string,
+  ): Iterable<{ sha256: string; byteLength: number }>;
   indexReceivedWorkTargets(
     rows: Parameters<typeof import("./workReferences").indexReceivedWorkTargets>[1],
   ): void;

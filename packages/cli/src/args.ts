@@ -3304,7 +3304,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         ],
         notes: [
           "<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title.",
-          "They see the Room's whole history and the layout as it is, with each widget's saved filters and web addresses. Lists come only when named, and below edit can only be read.",
+          "They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read.",
           SHARE_WHO,
         ],
         parse: (input) => {

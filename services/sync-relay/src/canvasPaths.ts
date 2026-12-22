@@ -13,7 +13,7 @@ export function isCanvasLayoutPath(path: string): boolean {
   const slash = path.lastIndexOf("/");
   return (
     pathCollisionKey(path.slice(slash + 1)) === "canvas.dohc.json" &&
-    CanvasFolder.safeParse(path.slice(0, slash)).success
+    CanvasFolder.safeParse(pathCollisionKey(path.slice(0, slash))).success
   );
 }
 

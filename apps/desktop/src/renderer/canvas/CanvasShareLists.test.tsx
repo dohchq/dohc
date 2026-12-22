@@ -447,8 +447,8 @@ describe("What this invitation includes", () => {
     expect(detail("Quotes")).toContain("List folder left out");
     await userEvent.setup().click(more);
     expect(detail("Prices")).toContain("Another owner");
-    expect(detail("fair.test")).toContain("page won’t open");
-    expect(preview().textContent).toContain("Needs a newer dohc");
+    expect(detail("fair.test")).toContain("Web widget left out");
+    expect(preview().textContent).toContain("Left out · needs a newer dohc");
     expect(preview().textContent).toContain("Couldn’t check");
     expect(preview().textContent).toContain("Unavailable here too");
     expect(preview().textContent).not.toMatch(/secret|private|token|Hidden|Library\//);

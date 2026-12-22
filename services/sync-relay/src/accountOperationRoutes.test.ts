@@ -35,7 +35,17 @@ import { startServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_WAKE_CONFIRM_MS, chatWakeId } from "./storage/chatWakes";
 import type { StorageContext } from "./storage/context";
-import { closeTestStorages, denialBytes, json, testHandler, testStorage } from "./testing";
+import { newCanvas, marker, print } from "@dohc/workspace-contracts/canvas";
+import {
+  appendLog,
+  moment,
+  putBlob,
+  closeTestStorages,
+  denialBytes,
+  json,
+  testHandler,
+  testStorage,
+} from "./testing";
 import { PhoneWriteEngine, seedPhoneChats } from "./testing/phoneWriteEngine";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -1402,6 +1412,47 @@ describe("a Member's phone reads in a workspace they joined", () => {
   const files = (result: Record<string, unknown>) =>
     (result.files as Array<{ path: string }>).map((file) => file.path);
 
+  it("keeps private canvas searches out of a member's phone text and byte reads", async () => {
+    const { engine, h } = await joined();
+    const plan = newCanvas("Shop");
+    const path = marker(plan.id);
+    const card = {
+      id: plan.id,
+      reference: "r".repeat(43),
+      bounds: { x: 0, y: 0, width: 440, height: 320 },
+      z: 1,
+    };
+    const original = print({
+      ...plan,
+      cards: [{ ...card, view: { kind: "table", search: "owner-only" } }],
+    });
+    const clean = print({ ...plan, cards: [{ ...card, view: { kind: "table" } }] });
+    engine.files.seedTextFile({
+      workspace: "trip",
+      path,
+      text: original,
+      objectId: "object-layout",
+    });
+    await putBlob(h, "ana", "trip", original);
+    await appendLog(h, "ana", "trip", [moment(path, original, { objectId: "object-layout" })], {
+      replicationEpoch: "epoch",
+      streamIdentity: "stream",
+    });
+    for (const [headers, expected] of [
+      [signedIn("ana"), original],
+      [asBen, clean],
+    ] as const) {
+      const bytes = await h(
+        new Request("http://relay.test/sync/trip/ops/fileBytes?path=" + encodeURIComponent(path), {
+          headers,
+        }),
+      );
+      expect(bytes.status).toBe(200);
+      expect.soft(await bytes.text()).toBe(expected);
+      const text = await answer(await h(op("trip", "readText", { path }, headers)), "readText");
+      expect.soft(text).toMatchObject({ text: expected });
+    }
+  });
   it("lists, reads and comments only within the Member's reach", async () => {
     const { h, onBudget } = await joined();
     expect(files(await answer(await h(op("trip", "listFiles")), "listFiles"))).toContain(

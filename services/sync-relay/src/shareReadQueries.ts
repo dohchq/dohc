@@ -32,6 +32,7 @@ import {
   type SyncRelayLogRow,
   type SyncRelayStorage,
 } from "./storage";
+import { type BlobSource, matchesSource, projectLayouts, readSharedLayout } from "./sharedLayout";
 import { LINK_REVISION_SCAN_LIMIT } from "./storage/limits";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { sharedMomentAuthors } from "./sharedMomentAuthors";
@@ -62,6 +63,9 @@ export function createShareReadQueries(
     | "listObjectMomentLogRowsByBlob"
     | "listVersionCreateLogRowsByBlob"
     | "getBlob"
+    | "indexSharedLayouts"
+    | "sharedLayoutHash"
+    | "sharedLayoutSources"
     | "currentObjectBlobByteLength"
     | "laterObjectMomentPaths"
     | "listLinkRevisionLogRows"
@@ -146,7 +150,7 @@ export function createShareReadQueries(
       (path) => projection.projectPath(path) !== null && visibleSharePath(files, path) !== null,
       chatResolver,
     );
-    return moved?.decision.allowed ? projection.projectPayload(moved.decision.payload) : null;
+    return moved?.decision.allowed ? moved.decision.payload : null;
   };
 
   // Below Edit a recipient reads current files only. A moment or fork
@@ -248,6 +252,7 @@ export function createShareReadQueries(
     currentOnly = false,
     epochLogFloor = 0,
     maxRawRows = MAX_RAW_ROWS_PER_SHARE_PAGE,
+    owner = false,
   ): {
     ops: Array<Record<string, unknown>>;
     nextCursor: number;
@@ -257,6 +262,7 @@ export function createShareReadQueries(
       string,
       Parameters<SyncRelayStorage["indexReceivedWorkTargets"]>[0][number]
     >();
+    const layouts = projectLayouts(storage, workspaceId, owner);
     const page = readAuthorized(storage, authorize, (selector) => {
       const identity = createReceivedIdentity(
         linkKey,
@@ -310,13 +316,22 @@ export function createShareReadQueries(
             half,
           );
           let payload = decision.allowed
-            ? accountlessProjection
-              ? accountlessProjection.projectPayload(decision.payload)
-              : decision.payload
+            ? decision.payload
             : accountlessProjection
               ? matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver)
               : null;
           if (payload === null) return null;
+          // Classify the original path before a link shortens its roots. The
+          // current feed below uses the latest file, not this row's revision.
+          if (!currentOnly && !owner) {
+            const served = payload as Record<string, unknown>;
+            if (row.opKind === "moment.append" && !layouts.moment(served)) return null;
+            if (row.opKind === "version.create") layouts.snapshots(served);
+          }
+          if (accountlessProjection) {
+            payload = accountlessProjection.projectPayload(payload);
+            if (payload === null) return null;
+          }
           const authenticatedMoment =
             audience === "authenticated" && row.opKind === "moment.append";
           const original =
@@ -365,17 +380,21 @@ export function createShareReadQueries(
               current === null || visibleSharePath(fileSelector, current.path) === null
                 ? null
                 : accountlessProjection.projectPath(current.path);
+            const sha =
+              current && projected !== null
+                ? layouts.project(current.path, current.blobSha256)
+                : null;
             return {
               relaySeq: row.relaySeq,
               opKind: "file.current",
               payload: {
                 objectId: receivedObject,
                 file:
-                  current && projected !== null
+                  current && projected !== null && sha
                     ? {
                         objectId: receivedObject,
                         path: projected,
-                        blobSha256: current.blobSha256,
+                        blobSha256: sha,
                         contentKind: current.contentKind,
                       }
                     : null,
@@ -437,6 +456,7 @@ export function createShareReadQueries(
         },
       );
     });
+    layouts.save();
     if (observed.size) storage.indexReceivedWorkTargets([...observed.values()]);
     return { ops: page.items, nextCursor: page.nextCursor, hasMore: page.hasMore };
   };
@@ -493,10 +513,11 @@ export function createShareReadQueries(
   // current files: a cap on historical candidates could hide a current file
   // whose bytes many newer objects once held, and the recipient's pull would
   // stop at it. An earlier version needs Edit where the op wrote it.
-  const namedShareBlob = (
+  const authorizedBlob = (
     workspaceId: string,
     selector: AnyShareSelector,
     sha256: string,
+    source: BlobSource,
   ): Uint8Array | null => {
     if (
       isGroupSelector(selector) &&
@@ -513,6 +534,7 @@ export function createShareReadQueries(
     if (level !== "edit") {
       // Page past rows the share filter refuses, so they cannot hide an admitted file.
       const produced = ({ path, row }: { path: string; row: SyncRelayLogRow }) => {
+        if (!matchesSource(path, source)) return false;
         const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
         if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
         const served = decision.payload as Record<string, unknown>;
@@ -553,16 +575,30 @@ export function createShareReadQueries(
     const reachable = candidates.some((row) => {
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
-      if (level === "edit") return true;
       const served = decision.payload as Record<string, unknown>;
       return row.opKind === "version.create"
         ? (Array.isArray(served.forkSnapshots) ? served.forkSnapshots : []).some(
             (snapshot: Record<string, unknown>) =>
-              snapshot.blobSha256 === sha256 && editAt(selector, snapshot.path),
+              snapshot.blobSha256 === sha256 &&
+              matchesSource(snapshot.path, source) &&
+              (level === "edit" || editAt(selector, snapshot.path)),
           )
-        : momentAtEdit(selector, served, row);
+        : matchesSource(served.payloadAfterPath, source) &&
+            (level === "edit" || momentAtEdit(selector, served, row));
     });
     return reachable ? storage.getBlob(workspaceId, sha256) : null;
+  };
+
+  const namedShareBlob = (workspaceId: string, selector: AnyShareSelector, sha256: string) => {
+    const ordinary = authorizedBlob(workspaceId, selector, sha256, "ordinary");
+    if (ordinary) return ordinary;
+    const files = fileSideOf(selector);
+    if (!files) return null;
+    for (const source of storage.sharedLayoutSources(workspaceId, sha256, targetVersionId(files))) {
+      const original = authorizedBlob(workspaceId, selector, source.sha256, "layout");
+      if (original) return readSharedLayout(original, sha256);
+    }
+    return null;
   };
 
   // A share link reads an earlier revision only of a file still in the share
@@ -576,9 +612,10 @@ export function createShareReadQueries(
     selector: ShareSelector,
     sha256: string,
     epochLogFloor: number,
+    source: BlobSource,
   ): number | null => {
     if ("reach" in selector && selector.reach)
-      return namedShareBlob(workspaceId, selector, sha256)?.byteLength ?? null;
+      return authorizedBlob(workspaceId, selector, sha256, source)?.byteLength ?? null;
     const versionId = targetVersionId(selector);
     const candidates = [
       ...storage.listLinkRevisionLogRows({
@@ -600,7 +637,7 @@ export function createShareReadQueries(
     for (const row of candidates) {
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) continue;
-      for (const objectId of revisionObjectIds(selector, row, sha256)) {
+      for (const objectId of revisionObjectIds(selector, row, sha256, source)) {
         // The object must have stayed where this share admits it since the
         // revision: a delete, or any path the filter refuses, withdraws it.
         const laterPaths = storage.laterObjectMomentPaths({
@@ -650,9 +687,10 @@ export function createShareReadQueries(
       authorize: () => ShareSelector,
       sha256: string,
       epochLogFloor: number,
+      source: BlobSource,
     ) =>
       readAuthorized(storage, authorize, (selector) =>
-        linkRevisionByteLength(workspaceId, selector, sha256, epochLogFloor),
+        linkRevisionByteLength(workspaceId, selector, sha256, epochLogFloor, source),
       ),
   };
 }
@@ -698,6 +736,7 @@ function revisionObjectIds(
   selector: ShareSelector,
   row: Pick<SyncRelayLogRow, "opKind" | "payloadJson">,
   sha256: string,
+  source: BlobSource,
 ): string[] {
   let payload: unknown;
   try {
@@ -709,12 +748,17 @@ function revisionObjectIds(
   const record = payload as Record<string, unknown>;
   const objectId = (value: unknown): value is string =>
     typeof value === "string" && value.length > 0;
-  if (row.opKind === "moment.append") return objectId(record.objectId) ? [record.objectId] : [];
+
+  if (row.opKind === "moment.append")
+    return matchesSource(record.payloadAfterPath, source) && objectId(record.objectId)
+      ? [record.objectId]
+      : [];
   if (row.opKind !== "version.create" || !Array.isArray(record.forkSnapshots)) return [];
   return record.forkSnapshots.flatMap((raw: unknown) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
     const snapshot = raw as Record<string, unknown>;
-    return snapshot.blobSha256 === sha256 &&
+    return matchesSource(snapshot.path, source) &&
+      snapshot.blobSha256 === sha256 &&
       objectId(snapshot.objectId) &&
       typeof snapshot.path === "string" &&
       visibleSharePath(selector, snapshot.path) === snapshot.path
