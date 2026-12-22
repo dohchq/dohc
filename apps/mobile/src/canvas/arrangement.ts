@@ -159,6 +159,17 @@ export function widgetKey(source: CanvasSource | WorkDestination) {
     return JSON.stringify([source.datasetId, source.tableId]);
 }
 
+export function placedKeys(cards: Cards, target: (reference: string) => WorkDestination) {
+  return new Set(
+    cards.flatMap((card) => {
+      if (card.reference === "room") return ["room"];
+      if (card.view && (card.view.kind !== "table" || card.view.field)) return [];
+      const key = widgetKey(card.choice?.source ?? target(card.reference));
+      return key ? [key] : [];
+    }),
+  );
+}
+
 export function place(cards: Cards, choice: Choice, id: string): DraftCard {
   const size = widgetSize(choice.source);
   const x = limit(

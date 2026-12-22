@@ -10,6 +10,7 @@ import {
   fit,
   magnify,
   place,
+  placedKeys,
   shifted,
   penPoint,
   sampleStroke,
@@ -182,6 +183,15 @@ it("after a refused save, takes each added App as the catalog has it now, and le
   const only = approvedNow([room, place([room], rsvpChoice!, "rsvp")], appChoices([newer]));
   expect(only?.left).toEqual(["rsvp"]);
   expect(additions(only!.cards)).toEqual([]);
+});
+
+it("hides the default placement and keeps other table views available", () => {
+  const source = { kind: "collection" as const, datasetId: "set", tableId: "people" };
+  const key = widgetKey(source);
+  const card = cards[1]!;
+  expect(placedKeys([cards[0]!, card], () => source)).toEqual(new Set(["room", key]));
+  for (const view of [{ kind: "calendar" }, { kind: "board" }, { kind: "table", field: "other" }])
+    expect(placedKeys([{ ...card, view }], () => source)).toEqual(new Set());
 });
 
 it("matches resolved work by identity across renames and keeps separate tables", () => {

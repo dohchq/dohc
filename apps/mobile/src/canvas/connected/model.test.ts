@@ -19,6 +19,7 @@ import {
 } from "../../server/workspaceData";
 import { FEED_HOLD_MS } from "../../server/workspaceReads";
 import { roomBinding } from "../overview";
+import { changeWidget } from "./widget";
 import { canvasCreation } from "./create";
 import { connectedCanvases, nextCanvasTitle, shownCards } from "./model";
 
@@ -78,6 +79,100 @@ function fixture() {
   }
   return { server, open, current, cache, signIn };
 }
+
+const widget = {
+  id: crypto.randomUUID(),
+  reference: "b".repeat(43),
+  z: 2,
+  bounds: { x: 0, y: 400, width: 336, height: 244 },
+};
+const target = { id, objectId: "a", roomId: "stable", channelName: layout.channelName };
+const add = {
+  ...target,
+  requestId: crypto.randomUUID(),
+  changes: [],
+  additions: [
+    {
+      id: widget.id,
+      bounds: widget.bounds,
+      source: { kind: "file", path: "List.md", objectId: "list" },
+    },
+  ],
+} as const;
+const arrange = prefix + "arrangeCanvas";
+const receipt = op({ ok: true, path, objectId: "a", insertedCard: widget });
+const withWidget = (card = widget) => read({ ...layout, cards: [...layout.cards, card] });
+
+it("offers Undo for the inserted widget and checks removal against the live marker", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on("POST", arrange, receipt, op({ ok: true, path, objectId: "a" }));
+  server.on("POST", prefix + "readText", withWidget(), read(layout));
+  const added = await changeWidget(data, signIn, add);
+  expect(added).toEqual({ status: "added", original: widget });
+  if (added.status !== "added" || !added.original) throw Error("Missing placement");
+  const undo = {
+    ...target,
+    requestId: crypto.randomUUID(),
+    changes: [{ before: added.original, to: null }],
+  };
+  expect(await changeWidget(data, signIn, undo)).toEqual({ status: "removed" });
+  expect(server.calls.filter((call) => call.path === arrange).map((call) => call.body)).toEqual([
+    add,
+    undo,
+  ]);
+  close();
+  data.stop();
+});
+
+it("never adopts a later desktop edit or a lost reply as the original widget", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on(
+    "POST",
+    arrange,
+    receipt,
+    receipt,
+    receipt,
+    "offline",
+    op({ ok: true, path, objectId: "a" }),
+  );
+  server.on(
+    "POST",
+    prefix + "readText",
+    withWidget({ ...widget, reference: "c".repeat(43) }),
+    withWidget({ ...widget, z: 7 }),
+    withWidget({ ...widget, bounds: { ...widget.bounds, x: 100 } }),
+    withWidget(),
+    withWidget(),
+    read(layout),
+  );
+  for (let i = 0; i < 5; i++)
+    expect(await changeWidget(data, signIn, add)).toEqual({ status: "added" });
+  expect(await changeWidget(data, signIn, add)).toEqual({ status: "unconfirmed" });
+  expect(server.calls.filter((call) => call.path === arrange)).toHaveLength(6);
+  close();
+  data.stop();
+});
+
+it("checks the original canvas, sign-in and marker object across a placement", async () => {
+  const { open, server, signIn, current } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  server.on("POST", arrange, receipt);
+  for (const change of [{ roomId: "another" }, { channelName: "other" }, { objectId: "b" }])
+    expect(await changeWidget(data, signIn, { ...add, ...change })).toEqual({ status: "refused" });
+  server.on("POST", prefix + "readText", withWidget());
+  server.on("POST", prefix + "listFiles", files("replacement"));
+  expect(await changeWidget(data, signIn, add)).toEqual({ status: "unconfirmed" });
+  current.mockReturnValue(false);
+  expect(await changeWidget(data, signIn, add)).toEqual({ status: "closed" });
+  expect(server.calls.filter((call) => call.path === arrange)).toHaveLength(1);
+  close();
+  data.stop();
+});
 
 it("keeps repeated placements and binds only the exact wire, folder and chat Group", async () => {
   const { open, server } = fixture();

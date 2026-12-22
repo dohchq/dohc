@@ -2,12 +2,13 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import {
   isCanvasFile,
+  KnownCard,
   type ArrangeCanvas,
   type CreateCanvas,
   type DrawCanvas,
 } from "@dohc/workspace-contracts/canvas";
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
-import { type Model, isFields, okAnswer, segment, text } from "./api";
+import { type Model, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { writesIn } from "./phoneWrites";
 import type { WorkspaceData } from "./workspaceData";
@@ -32,6 +33,7 @@ export type FileWriteResult =
       readonly objectId: string;
       readonly fromPath?: string;
       readonly deleteMomentId?: string;
+      readonly insertedCard?: Model<typeof KnownCard>;
     }
   | { readonly ok: false; readonly refusal: FileWriteRefusal; readonly reason: string };
 
@@ -93,8 +95,10 @@ function readFileWriteResult(body: unknown): FileWriteResult | null {
     if (!text(result.path, 1024) || !text(result.objectId, 256)) return null;
     if (result.fromPath !== undefined && !text(result.fromPath, 1024)) return null;
     if (result.deleteMomentId !== undefined && !text(result.deleteMomentId, 256)) return null;
+    const insertedCard = result.insertedCard !== undefined && parse(KnownCard, result.insertedCard);
     return {
       ok: true,
+      ...(insertedCard && { insertedCard }),
       path: result.path,
       objectId: result.objectId,
       ...(result.fromPath !== undefined ? { fromPath: result.fromPath } : {}),

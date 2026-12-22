@@ -2,6 +2,7 @@ import {
   ArrangeCanvas,
   DrawCanvas,
   arrangeCanvas,
+  insertedWidget,
   canvasFolder,
   CreateCanvas,
   createdRoomId,
@@ -202,6 +203,13 @@ export function arrangeSampleCanvas(args: unknown, reads: Map<string, unknown>) 
     for (const [ref, file] of files)
       if (file.path === source.path && file.objectId === source.objectId) refs.set(id, ref);
   }
-  reads.set(key, { status: "ready", layout: arrangeCanvas(value.layout, edit, refs) });
-  return { key, path: marker(edit.id), objectId: edit.objectId };
+  const layout = arrangeCanvas(value.layout, edit, refs);
+  reads.set(key, { status: "ready", layout });
+  const insertedCard = insertedWidget(value.layout, layout, edit);
+  return {
+    key,
+    path: marker(edit.id),
+    objectId: edit.objectId,
+    ...(insertedCard && { insertedCard }),
+  };
 }

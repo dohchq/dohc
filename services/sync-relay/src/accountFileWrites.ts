@@ -7,7 +7,13 @@ import {
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
-import { ArrangeCanvas, CreateCanvas, DrawCanvas, marker } from "@dohc/workspace-contracts/canvas";
+import {
+  ArrangeCanvas,
+  CreateCanvas,
+  DrawCanvas,
+  type KnownCard,
+  marker,
+} from "@dohc/workspace-contracts/canvas";
 import { isCanvasLayoutPath, isCanvasDrawing } from "./canvasPaths";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
@@ -85,6 +91,7 @@ export type AccountFileWriteResult =
       readonly objectId: string;
       readonly fromPath?: string;
       readonly linksUpdated?: number;
+      readonly insertedCard?: KnownCard;
       readonly deleteMomentId?: string;
     }
   | { readonly ok: false; readonly refusal: AccountFileWriteRefusal; readonly reason: string };

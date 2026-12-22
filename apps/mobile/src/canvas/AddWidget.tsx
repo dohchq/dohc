@@ -2,6 +2,7 @@ import { canvasWords as words, workspaceWords } from "@dohc/interface-words/work
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,14 +10,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { FlatList, TextInput, Text, View, ActivityIndicator } from "react-native";
+import { FlatList, Pressable, TextInput, Text, View, ActivityIndicator } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { SheetModal } from "../home/FileNameSheet";
+import { ChevronRight, Layers } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
 import { collectionOperations, type PhoneCollection } from "../server/phoneCollections";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { TOUCH } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useView } from "../workspace/useView";
 import { appChoices, tableChoices, webChoice, widgetKey, type Choice } from "./arrangement";
 import { fileSource } from "./sources/sources";
@@ -32,10 +34,12 @@ const browser = {
 } as const;
 export function AddWidget({
   placed,
+  library,
   add,
   close,
 }: {
   placed: Set<string>;
+  library?: ReactNode;
   add(choice: Choice): void;
   close(): void;
 }) {
@@ -55,6 +59,7 @@ export function AddWidget({
   const lists = useView(collections ? views.collections : null);
   const theme = useTheme();
   const [query, search] = useState("");
+  const [browse, setBrowse] = useState(false);
   const [web, setWeb] = useState(false);
   const [collection, open] = useState<PhoneCollection>();
   const [tables, show] = useState<Choice[] | null>();
@@ -97,6 +102,7 @@ export function AddWidget({
   const address = web && signIn && webChoice(query, signIn.client.origin);
   const submit = address ? () => add(address) : undefined;
   const back = () => {
+    if (browse) return setBrowse(false);
     search("");
     setWeb(false);
     open(undefined);
@@ -106,80 +112,107 @@ export function AddWidget({
   return (
     <SheetModal
       open
-      title={web ? words.browser : (collection?.name ?? words.add)}
-      closeLabel={web || collection ? workspaceWords.back : undefined}
-      onClose={web || collection ? back : close}
+      title={browse ? words.onCanvas : web ? words.browser : (collection?.name ?? words.add)}
+      closeLabel={browse || web || collection ? workspaceWords.back : undefined}
+      onClose={browse || web || collection ? back : close}
       actionLabel={words.add}
       onAction={submit}
       avoidKeyboard
     >
-      <View style={{ padding: 16, flex: 1, gap: 8 }}>
-        <TextInput
-          key={web ? "url" : "search"}
-          value={query}
-          onChangeText={search}
-          placeholder={web ? words.address : words.find}
-          accessibilityLabel={web ? words.address : words.find}
-          placeholderTextColor={theme.muted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType={web ? "url" : "default"}
-          onSubmitEditing={submit}
-          style={{
-            color: theme.ink,
-            backgroundColor: theme.panel,
-            borderRadius: 14,
-            paddingHorizontal: 14,
-            fontSize: 16,
-            minHeight: TOUCH,
-          }}
-        />
-        {web ? (
-          <Text numberOfLines={3} style={{ color: theme.muted }}>
-            {address && address.source.kind === "browser" ? address.source.url : words.publicUrl}
-          </Text>
-        ) : (
-          <>
-            {!collection && !match ? (
-              <Widget compact source={browser} onPress={() => setWeb(true)} />
-            ) : null}
-            {collection && tables === null ? (
-              <ActionPill label={words.loadFailed} onPress={() => open({ ...collection })} />
-            ) : !collection && problem ? (
-              <ActionPill label={words.loadFailed} onPress={problem.retry} />
-            ) : null}
-            <FlatList
-              data={rows}
-              keyboardShouldPersistTaps="handled"
-              automaticallyAdjustKeyboardInsets
-              keyExtractor={(item) =>
-                "datasetId" in item ? "list:" + item.datasetId : widgetKey(item.source)!
-              }
-              ListEmptyComponent={
-                (collection ? tables === undefined : files.state.loading) ? (
-                  <ActivityIndicator />
-                ) : match || tables ? (
-                  <Text style={{ color: theme.muted }}>{words.noMatches}</Text>
-                ) : undefined
-              }
-              renderItem={({ item }) =>
-                "datasetId" in item ? (
-                  <Widget
-                    compact
-                    source={{ kind: "list", name: item.name }}
-                    onPress={() => {
-                      search("");
-                      open(item);
-                    }}
-                  />
-                ) : (
-                  <Widget compact source={item.display} onPress={() => add(item)} />
-                )
-              }
-            />
-          </>
-        )}
-      </View>
+      {browse ? (
+        library
+      ) : (
+        <View style={{ padding: 16, flex: 1, gap: 8 }}>
+          {library && !web && !collection ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setBrowse(true)}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [
+                {
+                  minHeight: TOUCH,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 14,
+                  paddingHorizontal: 8,
+                },
+                pressOpacity(pressed),
+              ]}
+            >
+              <Layers size={22} color={theme.muted} />
+              <Text style={{ color: theme.ink, fontSize: 17, flex: 1, fontWeight: "600" }}>
+                {words.onCanvas}
+              </Text>
+              <ChevronRight size={20} color={theme.muted} />
+            </Pressable>
+          ) : null}
+          <TextInput
+            key={web ? "url" : "search"}
+            value={query}
+            onChangeText={search}
+            placeholder={web ? words.address : words.find}
+            accessibilityLabel={web ? words.address : words.find}
+            placeholderTextColor={theme.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType={web ? "url" : "default"}
+            onSubmitEditing={submit}
+            style={{
+              color: theme.ink,
+              backgroundColor: theme.panel,
+              borderRadius: 14,
+              paddingHorizontal: 14,
+              fontSize: 16,
+              minHeight: TOUCH,
+            }}
+          />
+          {web ? (
+            <Text numberOfLines={3} style={{ color: theme.muted }}>
+              {address && address.source.kind === "browser" ? address.source.url : words.publicUrl}
+            </Text>
+          ) : (
+            <>
+              {!collection && !match ? (
+                <Widget compact source={browser} onPress={() => setWeb(true)} />
+              ) : null}
+              {collection && tables === null ? (
+                <ActionPill label={words.loadFailed} onPress={() => open({ ...collection })} />
+              ) : !collection && problem ? (
+                <ActionPill label={words.loadFailed} onPress={problem.retry} />
+              ) : null}
+              <FlatList
+                data={rows}
+                keyboardShouldPersistTaps="handled"
+                automaticallyAdjustKeyboardInsets
+                keyExtractor={(item) =>
+                  "datasetId" in item ? "list:" + item.datasetId : widgetKey(item.source)!
+                }
+                ListEmptyComponent={
+                  (collection ? tables === undefined : files.state.loading) ? (
+                    <ActivityIndicator />
+                  ) : match || tables ? (
+                    <Text style={{ color: theme.muted }}>{words.noMatches}</Text>
+                  ) : undefined
+                }
+                renderItem={({ item }) =>
+                  "datasetId" in item ? (
+                    <Widget
+                      compact
+                      source={{ kind: "list", name: item.name }}
+                      onPress={() => {
+                        search("");
+                        open(item);
+                      }}
+                    />
+                  ) : (
+                    <Widget compact source={item.display} onPress={() => add(item)} />
+                  )
+                }
+              />
+            </>
+          )}
+        </View>
+      )}
     </SheetModal>
   );
 }

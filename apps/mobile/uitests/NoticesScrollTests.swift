@@ -119,7 +119,7 @@ final class NoticesScrollTests: XCTestCase {
   }
 
   @MainActor
-  func testAddAndArrangeCanvasWidget() {
+  func testAddAndUndoCanvasWidget() {
     let app = launchOnCanvas()
     func tap(_ label: String) {
       let button = app.buttons[label].firstMatch
@@ -130,6 +130,34 @@ final class NoticesScrollTests: XCTestCase {
     tap("New canvas")
     XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
     tap("Library")
+    tap("packing-list")
+    XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].isHittable)
+    XCTAssertTrue(app.buttons["packing-list"].isHittable)
+    XCTAssertFalse(app.buttons["Save"].exists)
+    keep(app, "added-widget")
+    tap("Undo")
+    XCTAssertTrue(waitUntil(10) {
+      app.buttons["Switch canvas, Canvas"].isHittable && !app.buttons["packing-list"].exists
+    })
+    tap("Switch canvas, Canvas")
+    tap("Travel plans")
+    tap("packing-list")
+    XCTAssertTrue(app.webViews.firstMatch.staticTexts["packing-list"].waitForExistence(timeout: 45))
+  }
+
+  @MainActor
+  func testAddAndArrangeCanvasWidget() {
+    let app = launchOnCanvas()
+    func tap(_ label: String) {
+      let button = app.buttons[label].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 15) && button.isEnabled, label)
+      button.tap()
+    }
+    tap("Switch canvas, Travel plans")
+    tap("New canvas")
+    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].waitForExistence(timeout: 10))
+    tap("Arrange widgets")
     tap("Add widget")
     tap("packing-list")
     tap("Move right")

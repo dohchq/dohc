@@ -36,6 +36,7 @@ import { documentEditUpdate } from "@dohc/ydoc-projection";
 
 import { readWorkReferences } from "../../../apps/mobile/src/server/workspaceReads";
 import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
+import { changeWidget } from "../../../apps/mobile/src/canvas/connected/widget";
 import { canvasCreation } from "../../../apps/mobile/src/canvas/connected/create";
 import {
   connectedCanvases,
@@ -1310,8 +1311,8 @@ describe.skipIf(engine.missing)(
         ).toMatchObject(stale);
         expect(await read()).toEqual(saved);
         const duplicate = { ...edit, requestId: randomUUID(), additions: [room] };
-        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(canvas);
-        expect(await phone.arrangeCanvas(duplicate)).toMatchObject(canvas);
+        expect(await phone.arrangeCanvas(duplicate)).toEqual(canvas);
+        expect(await phone.arrangeCanvas(duplicate)).toEqual(canvas);
         expect(
           await phone.arrangeCanvas({ ...duplicate, additions: [{ ...room, id: randomUUID() }] }),
         ).toMatchObject(stale);
@@ -1319,13 +1320,30 @@ describe.skipIf(engine.missing)(
         await stack.restartCopies();
         expect(await phone.arrangeCanvas(duplicate)).toMatchObject(stale);
         expect((await read()).cards).toEqual(saved.cards.slice(1));
-        expect(
-          await phone.arrangeCanvas({
-            ...edit,
-            requestId: randomUUID(),
-            additions: [{ ...web, id: randomUUID() }],
-          }),
-        ).toMatchObject(canvas);
+        const single = {
+          ...edit,
+          requestId: randomUUID(),
+          additions: [{ ...web, id: randomUUID() }],
+        };
+        const { data, signIn, model } = openPhoneCanvases(stack);
+        await expect
+          .poll(() => model.snapshot().canvases.find((c) => c.id === id)?.status)
+          .toBe("ready");
+        const inserted = await changeWidget(data, signIn, single);
+        const before = KnownCard.parse((await read()).cards.at(-1));
+        expect(inserted).toEqual({ status: "added", original: before });
+        expect(await phone.arrangeCanvas(single)).toEqual(canvas);
+        const undo = { ...edit, requestId: randomUUID(), changes: [{ before, to: null }] };
+        const moved = { ...before, bounds: { ...before.bounds, y: 700 } };
+        await writeOnDesktop([...saved.cards.slice(1), moved]);
+        expect(await changeWidget(data, signIn, undo)).toEqual({ status: "refused" });
+        expect((await read()).cards.at(-1)).toEqual(moved);
+        const others = saved.cards.slice(1).map((c) => ({ ...c, bounds: { ...c.bounds, x: 90 } }));
+        await writeOnDesktop([...others, before]);
+        const remove = { ...undo, requestId: randomUUID() };
+        expect(await changeWidget(data, signIn, remove)).toEqual({ status: "removed" });
+        expect(await phone.arrangeCanvas(remove)).toEqual(canvas);
+        expect((await read()).cards).toEqual(others);
       },
       2 * REAL_DAEMON_DEADLINE_MS,
     );

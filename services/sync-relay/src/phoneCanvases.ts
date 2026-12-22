@@ -3,6 +3,8 @@ import { drawingRevisions } from "@dohc/excalidraw-scene/agent";
 import { penLine } from "@dohc/excalidraw-scene/canvas";
 import {
   type ArrangeCanvas,
+  type KnownCard,
+  insertedWidget,
   type DrawCanvas,
   inkPath,
   arrangeCanvas,
@@ -290,6 +292,7 @@ export async function editPhoneCanvas(
     storage.objectIdAtPathInVersion(target) === objectId &&
     storage.currentFileBlobSha256(target) === hash &&
     storage.findChannelCreateFolderPath(workspaceId, roomId) === folder;
+  let insertedCard: KnownCard | undefined;
   const save = async () => {
     const chats = new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId });
     const [file, channels, conflict, version] = await Promise.all([
@@ -354,6 +357,7 @@ export async function editPhoneCanvas(
       metadata: { origin: "api", correlationId },
       author: { kind: "human", humanId: replica.ownerUserId },
     });
+    insertedCard = insertedWidget(layout, next, input);
     return saved.snapshot.sha256;
   };
   try {
@@ -370,7 +374,7 @@ export async function editPhoneCanvas(
     }
     await replica.sync(signal);
     if ((await hasConflict(files, workspaceId, path)) || !current(hash)) return null;
-    return { ok: true, path, objectId } as const;
+    return { ok: true, path, objectId, ...(insertedCard && { insertedCard }) } as const;
   } catch (error) {
     if (
       error instanceof LayoutConflict ||
