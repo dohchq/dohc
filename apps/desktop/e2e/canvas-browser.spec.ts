@@ -81,6 +81,10 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
 
     // A press the page sees as a person's, so Chromium keeps the entry it leaves in history.
     const press = async (url: string, id: string) => {
+      // Chromium drops a press on a page that has not painted yet.
+      await expect
+        .poll(() => inGuest(url, "performance.getEntriesByType('paint').length"))
+        .toBeGreaterThan(0);
       const view = await first.getByTestId("browser-view-webview").boundingBox();
       const link = (await inGuest(
         url,
