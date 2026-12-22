@@ -518,3 +518,203 @@ async fn a_last_look_from_before_a_switch_leaves_a_change_missed() {
     );
     home.close().await;
 }
+
+/// After create-and-switch, closed: capture's last look matches every head,
+/// and the startup list leaves the files off. The tests below then leave the
+/// store as a crash, a conflict or a hold would have, so only the newest job
+/// and the holds tell dohc's own bytes from an outside edit.
+async fn switched_and_closed() -> (Home, String) {
+    let home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+    home.close().await;
+    (home, draft)
+}
+
+fn store(home: &Home) -> rusqlite::Connection {
+    rusqlite::Connection::open(engine_db_path(&home.scratch).expect("db")).expect("db")
+}
+
+/// A write job at `path` in this workspace, planned now.
+fn insert_job(
+    conn: &rusqlite::Connection,
+    id: &str,
+    path: &str,
+    sha256: &str,
+    generation: i64,
+    status: &str,
+    preimage: Option<&str>,
+) {
+    let now_ms = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    conn.execute(
+        "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+           preimage_present, preimage_sha256, target_generation, status, created_at_ms, \
+           operation, workspace_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'write', ?9)",
+        rusqlite::params![
+            id,
+            path,
+            sha256,
+            preimage.is_some(),
+            preimage,
+            generation,
+            status,
+            now_ms,
+            WS
+        ],
+    )
+    .expect("insert job");
+}
+
+/// The object, latest moment order and update time of the head at `path`.
+fn head_ids(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64, i64) {
+    conn.query_row(
+        "SELECT a.object_id, m.moment_order, s.updated_at_ms \
+         FROM path_aliases a JOIN snapshots s USING (workspace_id, version_id, object_id) \
+         JOIN moments m ON m.workspace_id = a.workspace_id AND m.moment_id = s.latest_moment_id \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+        rusqlite::params![WS, version, path],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .expect("head ids")
+}
+
+/// dohc was killed after its write reached the disk and before the job
+/// completed. Startup replays the job before capture starts, so the newest
+/// job there did not write the head, and dohc's own bytes are not taken for
+/// an outside edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_dohc_was_killed_during_is_not_an_outside_edit() {
+    let (mut home, draft) = switched_and_closed().await;
+    let written = b"Main gone\n";
+    insert_job(
+        &store(&home),
+        "sync-mat_killed",
+        "plan.md",
+        &sha(written),
+        1_000_000,
+        "pending",
+        Some(&sha(b"Main plan\n")),
+    );
+    write_file(home.root(), "plan.md", written);
+    home.reopen().await;
+
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Main plan\n", "api"));
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&written[..]));
+    home.close().await;
+}
+
+/// dohc's newest job at the file could not write this head because the
+/// file had changed. The conflict stays the newest job for the readers that
+/// show it, so the change is not recorded at startup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_whose_newest_job_conflicted_stays_missed() {
+    let (mut home, draft) = switched_and_closed().await;
+    {
+        let conn = store(&home);
+        let (_, order, _) = head_ids(&conn, &draft, "plan.md");
+        insert_job(
+            &conn,
+            "sync-mat_conflicted",
+            "plan.md",
+            &sha(b"Main plan\n"),
+            order,
+            "conflict",
+            None,
+        );
+    }
+    write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    home.reopen().await;
+
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Main plan\n", "api"));
+    assert_eq!(
+        home.disk("plan.md").as_deref(),
+        Some(&b"plan edited while closed\n"[..])
+    );
+    home.close().await;
+}
+
+/// The version on disk's own switch job at a held file, completed without
+/// writing. While the hold lasts the file stays off the list. Once capture
+/// has looked at the held bytes and saved that look, it stays off after the
+/// hold is cleared. If dohc was killed before that save, the held bytes, an
+/// edit made in the version on disk, are recorded in that version.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_file_stays_missed_until_its_hold_clears() {
+    let (mut home, draft) = switched_and_closed().await;
+    let outside = b"outside bytes held in the draft\n";
+    {
+        let mut conn = store(&home);
+        let (object_id, _, updated_at_ms) = head_ids(&conn, &draft, "plan.md");
+        let head = sha(b"Main plan\n");
+        insert_job(
+            &conn,
+            &dohc_engine_domain::switch_projection_job_id(
+                WS,
+                &draft,
+                "plan.md",
+                dohc_engine_storage::MaterializationOperation::Write,
+                &head,
+                false,
+            ),
+            "plan.md",
+            &head,
+            updated_at_ms,
+            "complete",
+            None,
+        );
+        let tx = conn.transaction().expect("tx");
+        dohc_engine_storage::capture_file_holds::record_in(
+            &tx,
+            &dohc_engine_storage::capture_file_holds::CaptureFileHold {
+                workspace_id: WS.into(),
+                source_version_id: draft.clone(),
+                object_id,
+                path: "plan.md".into(),
+                observed_sha256: sha(outside),
+                observed_size: outside.len() as u64,
+                reason: dohc_engine_storage::capture_file_holds::NOT_REPRESENTABLE.into(),
+                observed_at_ms: 1,
+                attempt_count: 1,
+                retry_requested: false,
+            },
+        )
+        .expect("hold");
+        tx.commit().expect("commit hold");
+    }
+    write_file(home.root(), "plan.md", outside);
+    home.settle(&["plan.md"]);
+    let before_the_held_look = std::fs::read(home.root().join(STAT_HINTS)).expect("hints");
+    home.reopen().await;
+    assert_eq!(
+        home.head(&draft, "plan.md"),
+        saved(b"Main plan\n", "api"),
+        "held"
+    );
+    home.close().await;
+
+    store(&home)
+        .execute(
+            "DELETE FROM capture_file_holds WHERE workspace_id = ?1 AND path = 'plan.md'",
+            [WS],
+        )
+        .expect("clear hold");
+    let after_the_held_look = std::fs::read(home.root().join(STAT_HINTS)).expect("hints");
+    assert_ne!(before_the_held_look, after_the_held_look);
+    home.reopen().await;
+    assert_eq!(
+        home.head(&draft, "plan.md"),
+        saved(b"Main plan\n", "api"),
+        "capture's last look saw the held bytes"
+    );
+    home.close().await;
+
+    std::fs::write(home.root().join(STAT_HINTS), &before_the_held_look).expect("old hints");
+    home.reopen().await;
+    assert_eq!(home.head(&draft, "plan.md"), captured(outside));
+    home.close().await;
+}

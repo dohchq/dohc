@@ -3517,7 +3517,7 @@ mod tests {
                 ] {
                     wrote(path, 1_000)?;
                 }
-                let (sha, order, updated) = heads["observed.md"].clone();
+                let (sha, order, _) = heads["observed.md"].clone();
                 job(
                     "observed-mat_x",
                     "ws",
@@ -3560,7 +3560,6 @@ mod tests {
                     900,
                     "write",
                 )?;
-                let _ = updated;
                 let switch_job =
                     |version: &str, path: &str, target: &str, generation_offset: i64| {
                         let (sha, _, updated) = &heads[target];
@@ -3601,7 +3600,8 @@ mod tests {
                     "switch-other-spelling.md",
                     0,
                 )?;
-                // Fences 4 and 6.
+                // Fences 4 and 6. Main lists the other-spelling cases by its
+                // own exact-path rule, so the draft below proves those.
                 job(
                     "sync-mat_pending",
                     "ws",
@@ -3704,7 +3704,7 @@ mod tests {
                     900,
                     "write",
                 )?;
-                // Fence 5.
+                // Fence 5. As above, main lists these, and the draft proves them.
                 let object_of = |path: &str| {
                     let index = cases.iter().position(|case| *case == path).expect("case");
                     format!("obj-{index}")

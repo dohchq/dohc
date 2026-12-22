@@ -12,11 +12,11 @@
 //!   running workspace uses between scans.
 //! * A hint is also capture's last look at a head dohc wrote itself and
 //!   capture never claimed, such as one a version switch kept or wrote. The
-//!   seed lists that head only when the hint holds its exact bytes and the
-//!   store shows nothing dohc did at the path since (see
-//!   `capture_driver::manifest_seed`), so an edit or deletion made while
-//!   dohc was closed reaches History. Without the hint such a head stays
-//!   off the seed: the change is missed, never recorded wrongly.
+//!   seed lists that head only when the hint holds its exact bytes and
+//!   dohc's newest job at the path wrote exactly that head, with none
+//!   pending (see `capture_driver::manifest_seed`), so an edit or deletion
+//!   made while dohc was closed reaches History. Without the hint such a
+//!   head stays off the seed: the change is missed, never recorded wrongly.
 //! * Reads and writes are best effort. A missing, unreadable, oversized,
 //!   corrupt, foreign or older-format file reads as no hints, and a failed
 //!   write leaves the previous file or none. Open, capture and close never
