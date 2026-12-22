@@ -29,10 +29,14 @@ import { useLatest } from "../useLatest";
 const SWIPES_AT = 14;
 /** A finger that hasn't gone that far by now is holding a control or selecting words. Android selects at 400 ms. */
 const HOLD_MS = 350;
-/** Android selects words with a drag from a second tap this soon after the first. */
-const SECOND_TAP_MS = Platform.OS === "android" ? 300 : 0;
+/** Android selects words with a drag from a second tap, by these times and this distance (its EditorTouchState). */
+const SELECTS_ON_SECOND_TAP = Platform.OS === "android";
+const TAP_MS = 300;
+const TAP_AREA = 100;
 /** How much of the finger's travel the row follows once the swipe is armed. */
 const PAST_ARMED = 0.25;
+
+type Touch = { readonly x: number; readonly y: number; readonly at: number };
 
 const Swipe = createContext<PanGesture | null>(null);
 
@@ -63,8 +67,10 @@ export function SwipeToReply({
   // Where the row would be with the finger back where the swipe began, so one grabbed as it springs back doesn't jump.
   const from = useSharedValue(0);
   const armed = useSharedValue<-1 | 0 | 1>(0);
-  // When the finger last came down without swiping, or 0 after a swipe.
-  const downAt = useSharedValue(0);
+  // Where and when the finger came down, or null once it swipes.
+  const down = useSharedValue<Touch | null>(null);
+  // Where the last tap came down and when it lifted, until the next touch.
+  const tapped = useSharedValue<Touch | null>(null);
   // The finger has moved the row. A drag that `KeepsDrags` held back begins and ends as it lifts, moving nothing.
   const moved = useSharedValue(false);
   // Most rows are never swiped, so the mark mounts with a row's first swipe.
@@ -79,20 +85,35 @@ export function SwipeToReply({
       activeOffsetX: -SWIPES_AT,
       failOffsetX: 8,
       failOffsetY: [-10, 10],
-      onTouchesDown: () => {
+      onTouchesDown: (event) => {
         "worklet";
+        const touch = event.changedTouches[0];
+        if (event.numberOfTouches > 1 || !touch) return;
+        const { absoluteX, absoluteY } = touch;
         const now = Date.now();
+        const last = tapped.value;
+        const second =
+          last !== null &&
+          now - last.at <= TAP_MS &&
+          Math.hypot(absoluteX - last.x, absoluteY - last.y) <= TAP_AREA;
+        tapped.value = null;
         // A second tap counts as held from the start.
-        downAt.value = now - downAt.value < SECOND_TAP_MS ? 1 : now;
+        down.value = { x: absoluteX, y: absoluteY, at: second ? 0 : now };
       },
       onTouchesMove: (event) => {
         "worklet";
-        if (downAt.value !== 0 && Date.now() - downAt.value > HOLD_MS)
+        if (down.value && Date.now() - down.value.at > HOLD_MS)
           GestureStateManager.fail(event.handlerTag);
+      },
+      onTouchesUp: () => {
+        "worklet";
+        const now = Date.now();
+        if (SELECTS_ON_SECOND_TAP && down.value && now - down.value.at <= TAP_MS)
+          tapped.value = { ...down.value, at: now };
       },
       onActivate: () => {
         "worklet";
-        downAt.value = 0;
+        down.value = null;
         moved.value = false;
       },
       onUpdate: (event) => {
@@ -112,14 +133,17 @@ export function SwipeToReply({
         "worklet";
         if (!moved.value) return;
         moved.value = false;
-        armed.value = 0;
-        // Where the finger lifted: Android reports a last move only here.
+        // Where the finger lifted: Android reports a last move only here, which can be what arms it.
         const end = pulled(from.value + event.translationX);
-        if (!event.canceled && end <= -SWIPE_ARMS_AT) scheduleOnRN(reply);
+        if (!event.canceled && end <= -SWIPE_ARMS_AT) {
+          if (armed.value === 0) scheduleOnRN(tick);
+          scheduleOnRN(reply);
+        }
+        armed.value = 0;
         x.value = withSpring(0, { ...FLING, velocity: event.velocityX });
       },
     };
-  }, [enabled, latest, x, from, armed, downAt, moved]);
+  }, [enabled, latest, x, from, armed, down, tapped, moved]);
   const pan = usePanGesture(config);
   // Only its handler's tag is read, which never changes, so what's inside doesn't draw again with the row.
   const [swipe] = useState(pan);
