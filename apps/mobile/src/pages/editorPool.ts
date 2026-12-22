@@ -37,6 +37,14 @@ interface PoolState {
 
 let lastId = 0;
 
+const kindOf = (raw: string): unknown => {
+  try {
+    return (JSON.parse(raw) as { kind?: unknown } | null)?.kind;
+  } catch {
+    return undefined;
+  }
+};
+
 export function createEditorPool() {
   const listeners = new Set<() => void>();
   const owners = new Map<number, EditorOwner>();
@@ -44,7 +52,8 @@ export function createEditorPool() {
   // Taken and not yet drawn.
   const opening = new Set<number>();
   let editors: readonly Editor[] = [];
-  // The last spare failed to load: the next waits for a page to open or the app to return to the front.
+  // The last spare was lost: the next waits for a page to open or the app to return to the front, so a phone short of
+  // memory isn't asked again and again.
   let resting = false;
   let state: PoolState = { editors, wanted: true };
 
@@ -77,7 +86,7 @@ export function createEditorPool() {
       add(uri);
       changed();
     },
-    /** The app is back in front: a spare that failed to load may try again. */
+    /** The app is back in front: a lost spare may load again. */
     resume() {
       if (!resting) return;
       resting = false;
@@ -120,19 +129,19 @@ export function createEditorPool() {
     message(id: number, raw: string) {
       const editor = editors.find((each) => each.id === id);
       if (!editor) return;
-      // The first message is always "started" (editor/page.ts).
-      if (!editor.started) {
+      // Its HTML speaks first, before the script that takes a page has loaded (scripts/build-editor.mjs).
+      if (!editor.started && kindOf(raw) === "started") {
         editors = editors.map((each) => (each.id === id ? { ...each, started: true } : each));
         changed();
       }
       owners.get(id)?.message(raw);
     },
     /** A web view failed to load, or its process died. A page decides for its own; a spare goes. */
-    lost(id: number, why: "load" | "process") {
+    lost(id: number) {
       const owner = owners.get(id);
       if (owner) return owner.lost();
       if (!editors.some((editor) => editor.id === id)) return;
-      resting = why === "load";
+      resting = true;
       remove(id);
     },
   };

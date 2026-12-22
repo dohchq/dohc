@@ -7,8 +7,9 @@ const host = window as Window & { __dohcPage?: PageConfig };
 // When the script starts running, to split the time to first text into the web view's start and the render.
 post("started", { at: Date.now() });
 // Inter loads before the page draws, so its text never swaps or hides: the page waits only for the faces its own text
-// uses, and the rest load meanwhile, so a letter typed later has its face too (the spare has loaded all three already). If the faces its text uses can't load within 5 seconds, the page doesn't draw, and the app shows "dohc could
-// not open this file." with Try again. A large file's text is monospace only, so it doesn't wait.
+// uses, and the rest load meanwhile, so a letter typed later has its face too (a loaded spare has all three already).
+// If the faces its text uses can't load within 5 seconds, the page doesn't draw, and the app shows "dohc could not open
+// this file." with Try again. A large file's text is monospace only, so it doesn't wait.
 const INTER = '1rem "Inter Variable"';
 void document.fonts.load(INTER, "aĀạ").catch(() => undefined);
 // The "a" keeps the Latin face in every page's set, so a page written only in CJK still waits for a face that loads.

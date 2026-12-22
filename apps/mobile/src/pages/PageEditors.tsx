@@ -82,7 +82,7 @@ function EditorView({ editor }: { editor: Editor }) {
     () => editorPool.attach(id, (script) => web.current?.injectJavaScript(script)),
     [id],
   );
-  const gone = () => editorPool.lost(id, "process");
+  const lost = () => editorPool.lost(id);
   return (
     // Inactive: while hidden, the web view never takes a status-bar tap from the screen in front.
     <PageScrollTop active={false} ready={started} style={StyleSheet.absoluteFill}>
@@ -100,9 +100,9 @@ function EditorView({ editor }: { editor: Editor }) {
           allowingReadAccessToURL={editorFolderUri}
           allowFileAccess
           onMessage={(event) => editorPool.message(id, event.nativeEvent.data)}
-          onError={() => editorPool.lost(id, "load")}
-          onContentProcessDidTerminate={gone}
-          onRenderProcessGone={gone}
+          onError={lost}
+          onContentProcessDidTerminate={lost}
+          onRenderProcessGone={lost}
           keyboardDisplayRequiresUserAction={false}
           // WebKit's own bar above the keyboard repeats Done; the header's system Done is the one way out.
           hideKeyboardAccessoryView

@@ -25,6 +25,16 @@ describe("the page web views", () => {
     expect([first.id, second.id]).not.toContain(pool.state().editors[0]!.id);
   });
 
+  it("says a spare can take a page only once its script runs, not when its HTML loads", () => {
+    const pool = createEditorPool();
+    pool.prepare(URI);
+    const { id } = pool.state().editors[0]!;
+    pool.message(id, '{"kind":"head"}');
+    expect(pool.state().editors[0]!.started).toBe(false);
+    pool.message(id, STARTED);
+    expect(pool.take(URI, owner()).started).toBe(true);
+  });
+
   it("keeps each page's messages and scripts to its own web view, and ends both at release", () => {
     const pool = createEditorPool();
     const [a, b] = [owner(), owner()];
@@ -43,7 +53,7 @@ describe("the page web views", () => {
     // A's web view is still going away.
     pageA.release();
     pool.message(pageA.id, "late");
-    pool.lost(pageA.id, "process");
+    pool.lost(pageA.id);
     pageA.injectJavaScript("late");
     expect(a.message).toHaveBeenCalledTimes(1);
     expect(a.lost).not.toHaveBeenCalled();
@@ -77,16 +87,19 @@ describe("the page web views", () => {
     expect(pool.state().editors.map(({ id }) => id)).toEqual([page.id]);
   });
 
-  it("replaces a spare whose process died at once, and one that failed to load only later", () => {
+  it("replaces a lost spare once the app returns to the front or a page has opened", () => {
     const pool = createEditorPool();
-    pool.prepare(URI);
-    pool.lost(pool.state().editors[0]!.id, "process");
-    expect(pool.state()).toEqual({ editors: [], wanted: true });
-
-    pool.prepare(URI);
-    pool.lost(pool.state().editors[0]!.id, "load");
-    expect(pool.state()).toEqual({ editors: [], wanted: false });
+    const loseSpare = () => {
+      pool.prepare(URI);
+      pool.lost(pool.state().editors[0]!.id);
+      expect(pool.state()).toEqual({ editors: [], wanted: false });
+    };
+    loseSpare();
     pool.resume();
+    expect(pool.state().wanted).toBe(true);
+
+    loseSpare();
+    pool.take(URI, owner()).release();
     expect(pool.state().wanted).toBe(true);
   });
 
@@ -94,7 +107,7 @@ describe("the page web views", () => {
     const pool = createEditorPool();
     const page = owner();
     const taken = pool.take(URI, page);
-    pool.lost(taken.id, "process");
+    pool.lost(taken.id);
     expect(page.lost).toHaveBeenCalledTimes(1);
     expect(pool.state().editors).toHaveLength(1);
   });
