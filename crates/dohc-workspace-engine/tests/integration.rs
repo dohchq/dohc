@@ -26,6 +26,8 @@ mod history_operations_round3;
 mod history_page_benchmark;
 #[path = "history_sync_page.rs"]
 mod history_sync_page;
+#[path = "large_files.rs"]
+mod large_files;
 #[path = "open_close_interruption.rs"]
 mod open_close_interruption;
 #[path = "public_collection_recovery.rs"]

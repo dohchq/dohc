@@ -2159,13 +2159,17 @@ pub fn select_snapshot_by_path_in_tx(
     );
     let row: Option<HeadRow> = conn
         .query_row(
-            "SELECT s.object_id, s.path, b.sha256, s.blob_sha256, s.updated_at_ms, \
+            concat!(
+                "SELECT s.object_id, s.path, b.sha256, s.blob_sha256, s.updated_at_ms, \
              s.latest_moment_id, s.metadata_origin, s.metadata_summary, \
               s.metadata_correlation_id, COALESCE(s.content_kind, 'text'), \
-              bb.sha256, bb.byte_length, LENGTH(bb.bytes) FROM snapshots s \
+              bb.sha256, bb.byte_length, ",
+                dohc_engine_storage::stored_binary_length_sql!("bb"),
+                " FROM snapshots s \
              LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
              LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.path = ?3",
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.path = ?3"
+            ),
             params![workspace_id, version_id, path],
             |row| {
                 Ok((

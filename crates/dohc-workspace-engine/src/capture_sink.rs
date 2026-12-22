@@ -784,6 +784,16 @@ impl StoreCaptureSink {
             path,
             media_type,
             moved,
+            || {
+                let tracked_as = moved.map_or(path, |pair| pair.from.as_str());
+                self.actor
+                    .captures_large_file_blocking(
+                        self.workspace_id.clone(),
+                        self.version_id.clone(),
+                        tracked_as.to_owned(),
+                    )
+                    .map_err(|_| READ_FAILED)
+            },
         )?;
         captured_root
             .still_names(&self.shadow_root)
@@ -891,6 +901,7 @@ impl StoreCaptureSink {
             now_ms: self.now_ms,
             request_id: None,
             claim_foreign_head,
+            track_large: false,
         });
         let result = self.batch_retry.run_single(|| {
             self.actor.capture_ingest_binary_blocking(
@@ -2163,6 +2174,8 @@ fn read_current_with_canonical_root(
                 path,
                 media_type,
                 None,
+                // The ordinary path decides about a file past the cap.
+                || Ok(false),
             )?;
             captured_root
                 .still_names(root)
@@ -2183,6 +2196,7 @@ fn read_contained_current(
     path: &str,
     media_type: &str,
     moved: Option<&MovePair>,
+    is_large_file: impl FnOnce() -> Result<bool, CaptureError>,
 ) -> Result<CurrentContent, CaptureError> {
     let absolute = root.join(path);
     // Advisory lstat mirror of the TS refusal (symlink leaf and non-file
@@ -2221,6 +2235,8 @@ fn read_contained_current(
     let text_media = is_text_media_type(media_type, path);
     let content_cap = if text_media {
         MAX_CAPTURE_TEXT_BYTES
+    } else if metadata.len() > MAX_CAPTURE_BINARY_BYTES && is_large_file()? {
+        dohc_engine_storage::MAX_BLOB_BYTES as u64
     } else {
         MAX_CAPTURE_BINARY_BYTES
     };

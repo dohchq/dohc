@@ -16,10 +16,11 @@ use crate::records::{
     CaptureRetireResult, DeleteResult, DeleteTextFile, FileObjectRecord, MomentOp, MomentRecord,
     SnapshotRecord, TextSnapshot, WriteResult, WriteText,
 };
+use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     EngineStore, FaultInjector, MaterializationJobSpec, MaterializationOperation, Preimage,
-    hex_sha256, put_binary_blob,
+    hex_sha256, put_binary_blob, put_file_blob,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::borrow::Cow;
@@ -992,7 +993,8 @@ pub fn capture_ingest_binary_in_tx(
 
 /// Record observed binary content after admission, in the caller's transaction.
 ///
-/// Validates the coordinate, path, binary size cap, and version before replay.
+/// Validates the coordinate, path, storage size cap, and version before replay.
+/// Bytes over the capture cap need a file tracked with `track_large`.
 /// Matching request replay returns the recorded result without calling `admit`.
 /// Otherwise admission receives workspace, version, and the existing alias's
 /// object id or stable capture id, before object resolution and disambiguation.
@@ -1020,11 +1022,11 @@ where
     validate_identifier(&input.workspace_id, "workspace_id")?;
     validate_identifier(&input.version_id, "version_id")?;
     let path = validate_plaintext_storable_path(&input.path)?;
-    if input.bytes.len() > MAX_CAPTURE_BINARY_FILE_BYTES {
-        return Err(DomainError::InvalidInput {
-            reason: "binary bytes exceed the capture cap",
-        }
-        .into());
+    let over_cap = DomainError::InvalidInput {
+        reason: "binary bytes exceed the capture cap",
+    };
+    if input.bytes.len() > dohc_engine_storage::MAX_BLOB_BYTES {
+        return Err(over_cap.into());
     }
     if !version_exists(tx, &input.workspace_id, &input.version_id)? {
         return Err(DomainError::VersionNotFound.into());
@@ -1056,6 +1058,11 @@ where
             b"own-only".as_slice()
         },
     ]);
+    let payload_hash = if input.track_large {
+        hash_fields(&[payload_hash.as_bytes(), b"track-large"])
+    } else {
+        payload_hash
+    };
     if let Some(request_id) = &input.request_id
         && let Some(recorded) = lookup_request(tx, request_id)?
     {
@@ -1109,6 +1116,20 @@ where
         existing_alias,
         None,
     )?;
+    let is_large = input.bytes.len() > MAX_CAPTURE_BINARY_FILE_BYTES;
+    if is_large && is_text_media_type(media_type_for_path(&path), &path) {
+        // Text keeps its cap, and capture would stop tracking this file again.
+        return Err(over_cap.into());
+    }
+    if input.track_large {
+        dohc_engine_storage::track_large_file(tx, &input.workspace_id, &object_id)
+            .map_err(DomainError::from)?;
+    } else if is_large
+        && !dohc_engine_storage::is_large_file(tx, &input.workspace_id, &object_id)
+            .map_err(DomainError::from)?
+    {
+        return Err(over_cap.into());
+    }
     let before = get_snapshot(tx, &input.workspace_id, &input.version_id, &object_id)?;
     if let Some(existing) = &before
         && existing.metadata_origin != input.metadata_origin
@@ -1190,7 +1211,19 @@ where
         }
     }
 
-    put_binary_blob(tx, &input.bytes).map_err(DomainError::from)?;
+    if is_large {
+        // Only a tracked file's content goes into parts, so content that sync
+        // may send stays where sync reads it.
+        put_file_blob(
+            tx,
+            &binary_sha256,
+            input.bytes.len() as u64,
+            &mut input.bytes.as_slice(),
+        )
+        .map_err(DomainError::from)?;
+    } else {
+        put_binary_blob(tx, &input.bytes).map_err(DomainError::from)?;
+    }
     let next_order = match reserved_moment_order {
         Some(next_order) => next_order,
         None => next_moment_order(tx)?,
@@ -2926,6 +2959,27 @@ fn object_exists(
         .optional()
         .map_err(DomainError::sql_corrupt)?;
     Ok(found.is_some())
+}
+
+/// Whether capture would record the file at `path` as a tracked large file.
+pub fn captures_large_file(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    let object_id = match alias_object_id(conn, workspace_id, version_id, path)? {
+        Some(object_id) => object_id,
+        // A deleted file that came back takes its old object again.
+        None => {
+            let object_id = derive_capture_object_id(workspace_id, version_id, path);
+            if object_has_live_alias(conn, workspace_id, &object_id)? {
+                return Ok(false);
+            }
+            object_id
+        }
+    };
+    dohc_engine_storage::is_large_file(conn, workspace_id, &object_id).map_err(DomainError::from)
 }
 
 /// Derive the stable workspace-scoped object id for a captured version-local

@@ -397,6 +397,7 @@ fn a_binary_move_writes_nothing_to_disk() {
                 now_ms: 11,
                 request_id: None,
                 claim_foreign_head: false,
+                track_large: false,
             }),
             LeaseRegistry::new(),
             Arc::new(NoFaults),

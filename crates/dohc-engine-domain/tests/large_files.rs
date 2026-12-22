@@ -1,0 +1,330 @@
+//! A file tracked past the capture cap keeps whole-file History, and nothing
+//! else gets past the cap because of it.
+
+use dohc_engine_domain::{
+    CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CreateNamedVersion, DomainError,
+    ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MomentRecord, NoFaults, RenameTextFile,
+    VersionedTextStore, WriteBinary, write_published_binary_in_tx,
+};
+use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, is_large_file, is_stored_in_parts};
+use dohc_engine_testkit::{ScratchDir, engine_db_path, open_empty_store};
+
+const WS: &str = "ws";
+const PATH: &str = "film.mov";
+const LARGE: usize = MAX_CAPTURE_BINARY_FILE_BYTES + FILE_PART_BYTES;
+
+fn enabled_store() -> (ScratchDir, EngineStore) {
+    let scratch = ScratchDir::new().unwrap();
+    let mut store = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version(WS, "main", 1, &NoFaults)
+        .unwrap();
+    store.enable_large_files(1).unwrap();
+    (scratch, store)
+}
+
+/// Bytes no text reader accepts, whose parts all differ.
+fn content(length: usize, edit: u8) -> Vec<u8> {
+    let mut bytes = vec![0xff; length];
+    for (at, part) in bytes.chunks_mut(FILE_PART_BYTES).enumerate() {
+        part[0] = at as u8;
+    }
+    bytes[1] = edit;
+    bytes
+}
+
+fn ingest(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
+    CaptureIngestBinary {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: path.into(),
+        bytes: bytes.to_vec(),
+        metadata_origin: "capture-test".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+        track_large: false,
+    }
+}
+
+fn capture(
+    store: &mut EngineStore,
+    path: &str,
+    bytes: &[u8],
+    now_ms: i64,
+) -> Result<CaptureIngestBinaryResult, DomainError> {
+    VersionedTextStore::new(store).capture_ingest_binary(&ingest(path, bytes, now_ms), &NoFaults)
+}
+
+fn track(store: &mut EngineStore, bytes: &[u8]) -> CaptureIngestBinaryResult {
+    let input = CaptureIngestBinary {
+        track_large: true,
+        ..ingest(PATH, bytes, 10)
+    };
+    VersionedTextStore::new(store)
+        .capture_ingest_binary(&input, &NoFaults)
+        .unwrap()
+}
+
+fn delete(store: &mut EngineStore, path: &str, now_ms: i64) {
+    let retired = VersionedTextStore::new(store)
+        .capture_retire(
+            &CaptureRetire {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: path.into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms,
+                request_id: None,
+                only_if_text_head: false,
+                only_if_capture_origin: false,
+                allow_ydoc_origin: true,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    assert!(retired.retired.is_some());
+}
+
+fn history(store: &mut EngineStore) -> Vec<MomentRecord> {
+    VersionedTextStore::new(store)
+        .list_moments(&ListMomentsQuery {
+            workspace_id: WS.into(),
+            version_id: Some("main".into()),
+            object_id: None,
+            limit: 100,
+            before_moment_order: None,
+        })
+        .unwrap()
+        .moments
+}
+
+/// Put back what `path` held before `moment`, as History and undo do.
+fn restore(store: &mut EngineStore, path: &str, moment: &str, bytes: &[u8], id: &str) -> String {
+    let input = WriteBinary {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        object_id: format!("object-{id}"),
+        path: path.into(),
+        bytes: bytes.to_vec(),
+        moment_id: format!("moment-{id}"),
+        metadata_origin: "restore".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 90,
+        request_id: None,
+    };
+    store
+        .write_with(&NoFaults, |tx| {
+            write_published_binary_in_tx(tx, &input, None, Some(moment), true)
+        })
+        .unwrap();
+    head(store, "main", path).0
+}
+
+/// The object at `path` and its bytes.
+fn head(store: &mut EngineStore, version: &str, path: &str) -> (String, Vec<u8>) {
+    let head = VersionedTextStore::new(store)
+        .read_binary(WS, version, path)
+        .unwrap()
+        .unwrap();
+    (head.object_id, head.bytes)
+}
+
+fn is_tracked(store: &EngineStore, object_id: &str) -> bool {
+    store
+        .read_with(|conn| is_large_file(conn, WS, object_id))
+        .unwrap()
+}
+
+fn in_parts(store: &EngineStore, sha256: &str) -> bool {
+    store
+        .read_with(|conn| is_stored_in_parts(conn, sha256))
+        .unwrap()
+}
+
+#[test]
+fn a_tracked_file_keeps_every_version_and_only_new_parts() {
+    let (_scratch, mut store) = enabled_store();
+    let (first, second) = (content(LARGE, 1), content(LARGE, 2));
+    let tracked = track(&mut store, &first);
+    let edited = capture(&mut store, PATH, &second, 20).unwrap();
+    assert_eq!(edited.object_id, tracked.object_id);
+    assert!(in_parts(&store, &tracked.binary_sha256));
+    assert_eq!(
+        store.table_row_count("file_parts").unwrap(),
+        (LARGE / FILE_PART_BYTES) as i64 + 1
+    );
+
+    let moments = history(&mut store);
+    assert_eq!(moments[0].before_byte_length, Some(LARGE as i64));
+    assert_eq!(moments[0].after_byte_length, Some(LARGE as i64));
+    assert_eq!(
+        VersionedTextStore::new(&mut store)
+            .get_moment(WS, &edited.moment_id)
+            .unwrap()
+            .unwrap()
+            .after_byte_length,
+        Some(LARGE as i64)
+    );
+    let versioned = VersionedTextStore::new(&mut store);
+    let inband = versioned
+        .read_binary_inband(WS, "main", PATH, 48 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!((inband.byte_length, inband.bytes), (LARGE as i64, None));
+    let blob = versioned
+        .read_binary_blob(WS, &tracked.binary_sha256)
+        .unwrap()
+        .unwrap();
+    assert_eq!((blob.byte_length, blob.bytes), (LARGE as i64, None));
+    let egress = versioned
+        .read_binary_blob_for_egress(WS, &tracked.binary_sha256)
+        .unwrap()
+        .unwrap();
+    assert_eq!(egress.bytes.unwrap(), first);
+
+    restore(&mut store, PATH, &edited.moment_id, &first, "undo");
+    assert_eq!(
+        head(&mut store, "main", PATH),
+        (tracked.object_id, first.clone())
+    );
+    assert!(in_parts(&store, &tracked.binary_sha256));
+    capture(&mut store, PATH, &second, 100).unwrap();
+}
+
+#[test]
+fn tracking_follows_the_file_and_no_other() {
+    let (_scratch, mut store) = enabled_store();
+    let bytes = content(LARGE, 1);
+    let tracked = track(&mut store, &bytes);
+    let error = capture(&mut store, "beside.mov", &bytes, 11).unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
+    let small = content(MAX_CAPTURE_BINARY_FILE_BYTES, 1);
+    let beside = capture(&mut store, "beside.mov", &small, 12).unwrap();
+    assert!(!in_parts(&store, &beside.binary_sha256));
+    assert!(!is_tracked(&store, &beside.object_id));
+
+    VersionedTextStore::new(&mut store)
+        .create_named_version(
+            &CreateNamedVersion {
+                workspace_id: WS.into(),
+                new_version_id: "draft".into(),
+                name: "Draft".into(),
+                from_version_id: "main".into(),
+                now_ms: 13,
+                request_id: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let draft = CaptureIngestBinary {
+        version_id: "draft".into(),
+        ..ingest(PATH, &content(LARGE, 3), 14)
+    };
+    VersionedTextStore::new(&mut store)
+        .capture_ingest_binary(&draft, &NoFaults)
+        .unwrap();
+    assert_eq!(head(&mut store, "draft", PATH).0, tracked.object_id);
+
+    VersionedTextStore::new(&mut store)
+        .rename_text_file(
+            &RenameTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                from_path: PATH.into(),
+                to_path: "final.mov".into(),
+                moment_id: "rename".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 15,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    capture(&mut store, "final.mov", &content(LARGE, 4), 16).unwrap();
+    // Another file at the old name is another file.
+    let error = capture(&mut store, PATH, &bytes, 17).unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
+    // Still tracked after it was small for a while.
+    capture(&mut store, "final.mov", &content(9, 5), 18).unwrap();
+    capture(&mut store, "final.mov", &content(LARGE, 6), 19).unwrap();
+}
+
+#[test]
+fn a_deleted_file_comes_back_tracked() {
+    let (_scratch, mut store) = enabled_store();
+    let bytes = content(LARGE, 1);
+    let tracked = track(&mut store, &bytes);
+    delete(&mut store, PATH, 20);
+    let deletion = history(&mut store)[0].moment_id.clone();
+    let revived = restore(&mut store, PATH, &deletion, &bytes, "back");
+    assert_eq!(revived, tracked.object_id);
+    capture(&mut store, PATH, &content(LARGE, 2), 100).unwrap();
+
+    // Programs that save by replacing a file delete it first.
+    delete(&mut store, PATH, 110);
+    capture(&mut store, PATH, &content(LARGE, 3), 111).unwrap();
+}
+
+#[test]
+fn an_old_version_restored_as_a_copy_is_tracked_too() {
+    let (_scratch, mut store) = enabled_store();
+    let small = content(100, 1);
+    let tracked = track(&mut store, &small);
+    let grown = capture(&mut store, PATH, &content(LARGE, 1), 20).unwrap();
+    VersionedTextStore::new(&mut store)
+        .rename_text_file(
+            &RenameTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                from_path: PATH.into(),
+                to_path: "final.mov".into(),
+                moment_id: "rename".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 30,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    // The file lives on under its new name, so this is a second file.
+    let copy = restore(&mut store, PATH, &grown.moment_id, &small, "copy");
+    assert_ne!(copy, tracked.object_id);
+    assert!(is_tracked(&store, &copy));
+}
+
+#[test]
+fn nothing_passes_the_storage_limit_or_a_store_without_large_files() {
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(LARGE, 1));
+    let too_big = vec![0xff; dohc_engine_storage::MAX_BLOB_BYTES + 1];
+    let error = capture(&mut store, PATH, &too_big, 20).unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
+    assert_eq!(head(&mut store, "main", PATH).1.len(), LARGE);
+
+    let scratch = ScratchDir::new().unwrap();
+    let mut plain = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
+    VersionedTextStore::new(&mut plain)
+        .ensure_main_version(WS, "main", 1, &NoFaults)
+        .unwrap();
+    let input = CaptureIngestBinary {
+        track_large: true,
+        ..ingest(PATH, &content(LARGE, 1), 10)
+    };
+    VersionedTextStore::new(&mut plain)
+        .capture_ingest_binary(&input, &NoFaults)
+        .unwrap_err();
+    assert_eq!(plain.table_row_count("binary_blobs").unwrap(), 0);
+}

@@ -22,8 +22,8 @@ const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
 pub(crate) struct Home {
     pub(crate) scratch: ScratchDir,
-    transport: InProcessTransport<EngineService>,
-    handle: WorkspaceHandle,
+    pub(crate) transport: InProcessTransport<EngineService>,
+    pub(crate) handle: WorkspaceHandle,
     id: std::sync::atomic::AtomicU64,
 }
 
@@ -110,7 +110,7 @@ impl Home {
         self.call("workspace.close", json!({})).await;
     }
 
-    async fn reopen(&mut self) {
+    pub(crate) async fn reopen(&mut self) {
         self.reopen_on(EngineService::new()).await;
     }
 
@@ -174,7 +174,7 @@ impl Home {
 
     /// Age files past the racy-write fence, as the seconds after a save do,
     /// so capture's next look pairs them with their bytes.
-    fn settle(&self, paths: &[&str]) {
+    pub(crate) fn settle(&self, paths: &[&str]) {
         for path in paths {
             stamp(
                 &self.root().join(path),
@@ -188,7 +188,7 @@ impl Home {
     }
 
     /// Names in the folder, so a stray conflict copy shows.
-    fn listing(&self) -> Vec<String> {
+    pub(crate) fn listing(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.root())
             .expect("list root")
             .filter_map(Result::ok)
@@ -226,7 +226,7 @@ fn stamp(file: &std::path::Path, modified: SystemTime) {
         .expect("stamp file");
 }
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

@@ -22,7 +22,7 @@ use std::io::{Read, Write};
 pub const FILE_PART_BYTES: usize = 1024 * 1024;
 
 /// The tables a store has once large files are enabled.
-pub(crate) const LARGE_FILE_TABLES: &[&str] = &["file_parts", "file_part_order"];
+pub(crate) const LARGE_FILE_TABLES: &[&str] = &["file_parts", "file_part_order", "large_files"];
 
 pub(crate) fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageError> {
     conn.query_row(
@@ -30,6 +30,90 @@ pub(crate) fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageEr
         [],
         |row| row.get(0),
     )
+    .map_err(StorageError::corrupt)
+}
+
+/// The length of the content a `binary_blobs` row holds, for a metadata read
+/// that compares it with `byte_length`. Content in parts reports the recorded
+/// length, because only reading it can show that the parts are whole.
+#[macro_export]
+macro_rules! stored_binary_length_sql {
+    ($table:literal) => {
+        concat!(
+            "CASE WHEN LENGTH(",
+            $table,
+            ".bytes) = 0 AND ",
+            $table,
+            ".byte_length > 1048576 THEN ",
+            $table,
+            ".byte_length ELSE LENGTH(",
+            $table,
+            ".bytes) END"
+        )
+    };
+}
+const _: () = assert!(FILE_PART_BYTES == 1_048_576);
+
+/// Track a file at any size up to [`MAX_BLOB_BYTES`], in every version and
+/// under every name it has. Fails in a store without the large file tables.
+pub fn track_large_file(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    object_id: &str,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "INSERT OR IGNORE INTO large_files (workspace_id, object_id) VALUES (?1, ?2)",
+        [workspace_id, object_id],
+    )
+    .map(drop)
+    .map_err(StorageError::persist)
+}
+
+/// Whether [`track_large_file`] tracked this file.
+pub fn is_large_file(
+    conn: &Connection,
+    workspace_id: &str,
+    object_id: &str,
+) -> Result<bool, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM large_files WHERE workspace_id = ?1 AND object_id = ?2)",
+    )
+    .and_then(|mut select| select.query_row([workspace_id, object_id], |row| row.get(0)))
+    .map_err(StorageError::corrupt)
+}
+
+/// The paths of tracked large files in a version.
+pub fn large_file_paths(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<String>, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(Vec::new());
+    }
+    conn.prepare_cached(
+        "SELECT a.path FROM large_files l \
+         JOIN path_aliases a ON a.workspace_id = l.workspace_id AND a.object_id = l.object_id \
+         WHERE l.workspace_id = ?1 AND a.version_id = ?2",
+    )
+    .and_then(|mut select| {
+        select
+            .query_map([workspace_id, version_id], |row| row.get(0))?
+            .collect()
+    })
+    .map_err(StorageError::corrupt)
+}
+
+/// Whether the content stored under `sha256` is in parts.
+pub fn is_stored_in_parts(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM binary_blobs \
+         WHERE sha256 = ?1 AND byte_length > 0 AND LENGTH(bytes) = 0)",
+    )
+    .and_then(|mut select| select.query_row([sha256], |row| row.get(0)))
     .map_err(StorageError::corrupt)
 }
 
@@ -255,13 +339,7 @@ pub(crate) fn keep_inline(
     sha256: &str,
     bytes: &[u8],
 ) -> Result<(), StorageError> {
-    let in_parts: bool = conn
-        .prepare_cached(
-            "SELECT byte_length > 0 AND length(bytes) = 0 FROM binary_blobs WHERE sha256 = ?1",
-        )
-        .and_then(|mut select| select.query_row([sha256], |row| row.get(0)))
-        .map_err(StorageError::corrupt)?;
-    if !in_parts {
+    if !is_stored_in_parts(conn, sha256)? {
         return Ok(());
     }
     atomically(conn, || {

@@ -378,6 +378,9 @@ pub struct CaptureIngestBinary {
     pub request_id: Option<String>,
     /// See [`CaptureIngest::claim_foreign_head`].
     pub claim_foreign_head: bool,
+    /// Track this file past the capture cap from now on, because a person
+    /// chose it. Its later captures leave this unset.
+    pub track_large: bool,
 }
 
 /// Result of [`crate::VersionedTextStore::capture_ingest_binary`].

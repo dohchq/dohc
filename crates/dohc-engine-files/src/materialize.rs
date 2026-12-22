@@ -631,6 +631,10 @@ pub enum ProjectionTargetState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionTargetKind {
     Plaintext,
+    /// Plaintext that reads as content past the binary capture cap. A caller
+    /// that would replace whatever it reads may use this only for a file
+    /// tracked at that size, because no History holds any other.
+    LargeFile,
     Secret,
 }
 
@@ -772,25 +776,27 @@ fn probe_projection_target_in(
             Ok(_) => ProjectionTargetState::Text { sha256 },
             Err(_) => ProjectionTargetState::UntrackedContent,
         },
-        ProjectionTargetKind::Plaintext if !text_media => ProjectionTargetState::Binary { sha256 },
-        ProjectionTargetKind::Plaintext => match String::from_utf8(bytes) {
-            Ok(_) => ProjectionTargetState::Text { sha256 },
-            Err(error) if error.as_bytes().len() as u64 <= MAX_CAPTURE_BINARY_BYTES => {
-                ProjectionTargetState::Binary { sha256 }
+        _ if !text_media => ProjectionTargetState::Binary { sha256 },
+        ProjectionTargetKind::Plaintext | ProjectionTargetKind::LargeFile => {
+            match String::from_utf8(bytes) {
+                Ok(_) => ProjectionTargetState::Text { sha256 },
+                Err(error) if error.as_bytes().len() as u64 <= MAX_CAPTURE_BINARY_BYTES => {
+                    ProjectionTargetState::Binary { sha256 }
+                }
+                Err(_) => ProjectionTargetState::UntrackedContent,
             }
-            Err(_) => ProjectionTargetState::UntrackedContent,
-        },
+        }
     }
 }
 
 /// The size capture owns a file up to: text up to the text cap, anything else
-/// up to the binary cap.
+/// up to the binary cap, or to the cap of a file tracked past it.
 pub(crate) fn capture_cap(rel: &str, kind: ProjectionTargetKind) -> u64 {
     match kind {
-        ProjectionTargetKind::Plaintext if !is_text_media_type(media_type_for_path(rel), rel) => {
-            MAX_CAPTURE_BINARY_BYTES
-        }
-        ProjectionTargetKind::Plaintext | ProjectionTargetKind::Secret => MAX_CAPTURE_TEXT_BYTES,
+        ProjectionTargetKind::Secret => MAX_CAPTURE_TEXT_BYTES,
+        _ if is_text_media_type(media_type_for_path(rel), rel) => MAX_CAPTURE_TEXT_BYTES,
+        ProjectionTargetKind::Plaintext => MAX_CAPTURE_BINARY_BYTES,
+        ProjectionTargetKind::LargeFile => MAX_MATERIALIZE_BYTES as u64,
     }
 }
 

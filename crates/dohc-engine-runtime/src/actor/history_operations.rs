@@ -484,7 +484,8 @@ fn probe_undo_source(
     probe: &dohc_engine_files::ProjectionProbe,
     path: &str,
 ) -> dohc_engine_files::ProjectionTargetState {
-    probe.probe(path, dohc_engine_files::ProjectionTargetKind::Plaintext)
+    // Undo compares what it reads with a digest History holds.
+    probe.probe(path, dohc_engine_files::ProjectionTargetKind::LargeFile)
 }
 
 fn check_undo_ownership(

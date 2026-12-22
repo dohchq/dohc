@@ -1,0 +1,184 @@
+//! A file tracked past the capture cap, through the real folder scan, History,
+//! undo and version switches. Nothing in dohc turns this on yet, so each test
+//! enables it in the store while dohc is closed.
+use crate::capture_after_switch::{Home, WS, sha};
+use crate::common::wait_for_undo_placement;
+use dohc_engine_domain::{CaptureIngestBinary, RenameTextFile, VersionedTextStore};
+use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults};
+use dohc_engine_testkit::engine_db_path;
+use serde_json::json;
+
+const FILM: &str = "film.mov";
+const LARGE: usize = 11 * FILE_PART_BYTES;
+
+fn content(edit: u8) -> Vec<u8> {
+    let mut bytes = vec![0xff; LARGE];
+    for (at, part) in bytes.chunks_mut(FILE_PART_BYTES).enumerate() {
+        part[0] = at as u8;
+    }
+    bytes[1] = edit;
+    bytes
+}
+
+fn store(home: &Home) -> EngineStore {
+    EngineStore::open(&engine_db_path(&home.scratch).unwrap(), 1).unwrap()
+}
+
+/// Save `bytes` as another program does, and let the scan see it.
+async fn save(home: &Home, path: &str, bytes: &[u8]) {
+    std::fs::write(home.root().join(path), bytes).unwrap();
+    home.settle(&[path]);
+    home.look().await;
+}
+
+fn head(home: &Home, version: &str, path: &str) -> Option<String> {
+    home.head(version, path).map(|(sha256, _)| sha256)
+}
+
+/// A folder with the tracked film and an untracked file of the same size.
+async fn home_with_film() -> Home {
+    let mut home = Home::new().await;
+    for path in [FILM, "beside.mov"] {
+        save(&home, path, &content(1)).await;
+        assert_eq!(head(&home, "main", path), None);
+    }
+    home.close().await;
+    let mut store = store(&home);
+    store.enable_large_files(1).unwrap();
+    VersionedTextStore::new(&mut store)
+        .capture_ingest_binary(
+            &CaptureIngestBinary {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: FILM.into(),
+                bytes: content(1),
+                metadata_origin: "capture".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 2,
+                request_id: None,
+                claim_foreign_head: true,
+                track_large: true,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    drop(store);
+    home.reopen().await;
+    home
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tracked_large_file_keeps_its_edits_versions_and_deletion() {
+    let home = home_with_film().await;
+    save(&home, FILM, &content(2)).await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(2))));
+
+    let draft = home.create_version("Draft").await;
+    save(&home, FILM, &content(3)).await;
+    assert_eq!(head(&home, &draft, FILM), Some(sha(&content(3))));
+    home.switch("main").await.unwrap();
+    assert_eq!(home.disk(FILM), Some(content(2)));
+
+    // An earlier version, by its hash, as History restores it.
+    home.call(
+        "versionedBinary.writeBlob",
+        json!({"versionId": "main", "path": FILM, "sha256": sha(&content(1)), "origin": "restore"}),
+    )
+    .await;
+    assert_eq!(home.disk(FILM), Some(content(1)));
+    home.look().await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(1))));
+
+    std::fs::remove_file(home.root().join(FILM)).unwrap();
+    home.look().await;
+    assert_eq!(head(&home, "main", FILM), None);
+    let deletion: String = store(&home)
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT moment_id FROM moments WHERE path = ?1 ORDER BY moment_order DESC LIMIT 1",
+                [FILM],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    home.call(
+        "versionedBinary.writeBlob",
+        json!({
+            "versionId": "main", "path": FILM, "sha256": sha(&content(1)),
+            "origin": "restore", "restoreBeforeMomentId": deletion,
+        }),
+    )
+    .await;
+    assert_eq!(home.disk(FILM), Some(content(1)));
+    save(&home, FILM, &content(4)).await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(4))));
+
+    home.switch(&draft).await.unwrap();
+    assert_eq!(home.disk(FILM), Some(content(3)));
+    assert_eq!(home.disk("beside.mov"), Some(content(1)));
+    assert_eq!(head(&home, "main", "beside.mov"), None);
+    assert_eq!(home.listing(), ["beside.mov", FILM]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_keeps_its_last_version_past_the_limit_and_its_name_changes() {
+    let mut home = home_with_film().await;
+    std::fs::File::options()
+        .write(true)
+        .open(home.root().join(FILM))
+        .unwrap()
+        .set_len(65 * FILE_PART_BYTES as u64)
+        .unwrap();
+    home.settle(&[FILM]);
+    home.look().await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(1))));
+    save(&home, FILM, &content(2)).await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(2))));
+
+    std::fs::rename(home.root().join(FILM), home.root().join("final.mov")).unwrap();
+    home.look().await;
+    assert_eq!(head(&home, "main", "final.mov"), Some(sha(&content(2))));
+    save(&home, "final.mov", &content(3)).await;
+    assert_eq!(head(&home, "main", "final.mov"), Some(sha(&content(3))));
+
+    // A move dohc made, and its undo.
+    home.close().await;
+    let operation = "dohc-operation:move";
+    VersionedTextStore::new(&mut store(&home))
+        .rename_text_file(
+            &RenameTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                from_path: "final.mov".into(),
+                to_path: "moved.mov".into(),
+                moment_id: "move".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: Some(operation.into()),
+                author_json: None,
+                now_ms: 3,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    std::fs::rename(home.root().join("final.mov"), home.root().join("moved.mov")).unwrap();
+    home.reopen().await;
+    wait_for_undo_placement(&home.transport, &home.handle, operation, "undo-move").await;
+    assert_eq!(home.disk("final.mov"), Some(content(3)));
+    assert_eq!(home.listing(), ["beside.mov", "final.mov"]);
+}
+
+/// A switch replaces what it can read, and no History holds this file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_leaves_an_untracked_large_file_alone() {
+    let home = home_with_film().await;
+    save(&home, "clip.mov", &[0xff, 1]).await;
+    let draft = home.create_version("Draft").await;
+    save(&home, "clip.mov", &content(7)).await;
+    assert_eq!(head(&home, &draft, "clip.mov"), None);
+    home.switch("main").await.unwrap();
+    assert_eq!(home.disk("clip.mov"), Some(content(7)));
+}

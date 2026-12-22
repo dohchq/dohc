@@ -1053,6 +1053,29 @@ fn plan_plaintext_switch(
         previous_paths.iter().map(|(path, _)| path.as_str()),
         &target_paths,
     );
+    // The switch replaces what it reads, so only a file the previous version
+    // tracks may read past the capture cap.
+    let large_file_key = |path: &str| {
+        if cfg!(windows) {
+            path_collision_key(path)
+        } else {
+            path.to_owned()
+        }
+    };
+    let large_files: HashSet<String> = store
+        .read_with(|conn| {
+            dohc_engine_storage::large_file_paths(conn, workspace_id, previous_version_id)
+        })?
+        .iter()
+        .map(|path| large_file_key(path))
+        .collect();
+    let kind = |path: &str| {
+        if !large_files.is_empty() && large_files.contains(&large_file_key(path)) {
+            ProjectionTargetKind::LargeFile
+        } else {
+            ProjectionTargetKind::Plaintext
+        }
+    };
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
     if !policy.is_degraded() {
@@ -1076,7 +1099,7 @@ fn plan_plaintext_switch(
             let state = if held.is_some() {
                 ProjectionTargetState::UntrackedContent
             } else {
-                probe_target(probe, &snapshot.path, ProjectionTargetKind::Plaintext)
+                probe_target(probe, &snapshot.path, kind(&snapshot.path))
             };
             let preimage = match held
                 .map(|(_, hold)| hold.preimage.clone())
@@ -1155,7 +1178,7 @@ fn plan_plaintext_switch(
             let state = if held.is_some() {
                 ProjectionTargetState::UntrackedContent
             } else {
-                probe_target(probe, &path, ProjectionTargetKind::Plaintext)
+                probe_target(probe, &path, kind(&path))
             };
             let Some(preimage) = held
                 .map(|(_, hold)| hold.preimage.clone())

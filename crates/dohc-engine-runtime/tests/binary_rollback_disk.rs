@@ -182,6 +182,7 @@ async fn conflicted_rename_rollback_terminates_delete_and_capture_sees_survivor(
                 now_ms: 30,
                 request_id: None,
                 claim_foreign_head: false,
+                track_large: false,
             },
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),

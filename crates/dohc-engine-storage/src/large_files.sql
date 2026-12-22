@@ -9,3 +9,11 @@ CREATE TABLE file_part_order (
     part_sha256 TEXT    NOT NULL REFERENCES file_parts(sha256),
     PRIMARY KEY (file_sha256, ordinal)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE large_files (
+    workspace_id TEXT NOT NULL,
+    object_id    TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, object_id),
+    FOREIGN KEY (workspace_id, object_id)
+        REFERENCES file_objects(workspace_id, object_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;

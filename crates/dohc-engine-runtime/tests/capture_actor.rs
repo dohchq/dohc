@@ -416,6 +416,7 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
         now_ms: 20,
         request_id: Some(request_id.to_owned()),
         claim_foreign_head: true,
+        track_large: false,
     };
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;

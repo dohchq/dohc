@@ -232,6 +232,7 @@ mod capture_file_hold_tests {
                         now_ms: 7,
                         request_id: None,
                         claim_foreign_head: false,
+                        track_large: false,
                     },
                     &LeaseRegistry::new(),
                     &NoFaults,
@@ -1011,6 +1012,22 @@ impl ActorHandle {
         #[cfg(feature = "fault-injection")]
         roundtrip.finish(if result.is_ok() { "returned" } else { "error" });
         result
+    }
+
+    /// See [`dohc_engine_domain::captures_large_file`]. Blocks the caller.
+    pub fn captures_large_file_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+    ) -> Result<bool, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            store
+                .read_with(|conn| {
+                    dohc_engine_domain::captures_large_file(conn, &workspace_id, &version_id, &path)
+                })
+                .map_err(RuntimeError::from)
+        })
     }
 
     /// Capture a binary file on the actor's writer, blocking the caller.
