@@ -100,7 +100,9 @@ In a received canvas's own desktop profile, `canvas list`, `canvas show`, and
 `links work` use the signed-in recipient's current grant. The desktop checks
 the relay, account, grant generation, and exact canvas folder before reading
 and again before returning results. An agent needs the relay online for these
-reads. A membership or a folder under `shared-with-me` cannot use this route.
+reads. When the relay can't confirm the grant, the agent gets nothing, and is
+told whether access changed or the check failed. A membership or a folder under
+`shared-with-me` cannot use this route.
 
 The agent sees only widget references that resolve to available files inside
 the share or lists with a current read operation for that table. Lists open
