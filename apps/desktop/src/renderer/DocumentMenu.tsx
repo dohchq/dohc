@@ -51,6 +51,7 @@ const openNotes = new Map<string, Set<{ current: DocumentMenuProps }>>();
 // Each note's newest Copy, from any of its menus or notices. Only that Copy
 // reports a failure for the note or takes its notice back.
 const newestCopies = new Map<string, number>();
+let copies = 0;
 
 function noteKey(note: CopiedNote): string {
   return JSON.stringify([note.workspaceId, note.path]);
@@ -58,7 +59,7 @@ function noteKey(note: CopiedNote): string {
 
 function nextCopy(note: CopiedNote): () => boolean {
   const key = noteKey(note);
-  const copy = (newestCopies.get(key) ?? 0) + 1;
+  const copy = ++copies;
   newestCopies.set(key, copy);
   return () => newestCopies.get(key) === copy;
 }
@@ -100,27 +101,33 @@ function reportNoteCopyFailure(notices: CopyNotices, failure: unknown, note: Cop
 // A notice's Copy as Markdown, or its Try again: the named note's text as it
 // is now, with no menu to answer on. When the note is not showing, it copies
 // nothing and says so. Only the note's newest Copy speaks. A widget reads its
-// own note, since another canvas can show the same one.
+// own note, since another canvas can show the same one, and stops a Copy still
+// reading when it goes. The clipboard is for the last note asked for.
 export function copyNoteAsMarkdown(
   note: CopiedNote,
   notices: CopyNotices,
   read: DocumentMenuProps["getMarkdown"] = () =>
     [...(openNotes.get(noteKey(note)) ?? [])][0]?.current.getMarkdown() ?? null,
+  showing: () => boolean = () => true,
 ): void {
   const newest = nextCopy(note);
+  const copy = copies;
   void (async () => {
     let failure: unknown;
+    let writing = false;
     try {
       const markdown = await read();
-      if (!newest()) return;
+      if (!newest() || !showing()) return;
       if (markdown === null) throw new NoteNotOpen();
+      if (copy !== copies) return;
+      writing = true;
       await writeClipboard(markdown);
       if (newest()) notices.clear?.(copyNoticeIdentity(note));
       return;
     } catch (error) {
       failure = error ?? new Error("clipboard write failed");
     }
-    if (newest()) reportNoteCopyFailure(notices, failure, note);
+    if (newest() && (writing || showing())) reportNoteCopyFailure(notices, failure, note);
   })();
 }
 
@@ -188,6 +195,12 @@ export function DocumentMenu(props: DocumentMenuProps) {
   // success needs no message, but a failure still owes them one, unless a
   // later action took over or the document went away.
   const actions = useRequestSequence([props.workspaceId, props.suggestedName, props.documentKey]);
+  // A widget's Copy counts alone, so an export started after it doesn't stop it.
+  const widgetCopies = useRequestSequence([
+    props.workspaceId,
+    props.suggestedName,
+    props.documentKey,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -411,10 +424,13 @@ export function DocumentMenu(props: DocumentMenuProps) {
       id,
       label: underExport ?? label,
       testId: `document-menu-item-${id}`,
-      onSelect: () =>
-        id === "copy-markdown"
-          ? copyNoteAsMarkdown(currentNote(), notices, props.getMarkdown)
-          : runItem(id),
+      onSelect: () => {
+        if (id !== "copy-markdown") return runItem(id);
+        const copy = widgetCopies.next();
+        copyNoteAsMarkdown(currentNote(), notices, props.getMarkdown, () =>
+          widgetCopies.isCurrent(copy),
+        );
+      },
     });
     const [copy, ...exports] = ITEMS.map(row);
     return (
