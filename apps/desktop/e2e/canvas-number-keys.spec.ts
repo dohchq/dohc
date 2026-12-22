@@ -44,20 +44,22 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     const tabs = page.locator("[data-cv-tab]");
     const ids: string[] = [];
     const id = () => canvas.getAttribute("data-current-canvas");
-    // The canvas the number asked for shows, and focus is on it and no longer
-    // in the note, app or page left behind.
+    await page.evaluate(() => {
+      const heard: string[] = [];
+      Object.assign(window, { heard });
+      window.addEventListener("keydown", (event) => {
+        if (event.target === document.body && event.key.length === 1) heard.push(event.key);
+      });
+    });
+    // The canvas the number asked for shows, and typing goes to it, not to the
+    // note, app or page left behind.
     const opened = async (number: number) => {
       await expect.poll(id).toBe(ids[number - 1]);
+      await page.evaluate(() => void (window as unknown as { heard: string[] }).heard.splice(0));
+      await page.keyboard.type("lost words");
       await expect
-        .poll(() => page.evaluate(() => document.activeElement === document.body))
-        .toBe(true);
-      await expect
-        .poll(() =>
-          app.evaluate(
-            ({ webContents }) => webContents.getFocusedWebContents()?.getType() ?? "window",
-          ),
-        )
-        .toBe("window");
+        .poll(() => page.evaluate(() => (window as unknown as { heard: string[] }).heard.join("")))
+        .toBe("lost words");
     };
     const inGuest = (script: string) =>
       app.evaluate(async ({ webContents }, code) => {
@@ -109,7 +111,6 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await expect(editor).toContainText("Now");
     const written = await editor.textContent();
     await go(page, 2);
-    await page.keyboard.type("lost words");
     await opened(2);
     expect(await page.getByTestId("markdown-editor").first().textContent()).toBe(written);
 
@@ -120,7 +121,6 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await expect.poll(() => inGuest(VALUE)).toBe("web");
     await go(page, 3);
     await opened(3);
-    await page.keyboard.type("lost words");
     expect(await inGuest(VALUE)).toBe("web");
 
     // From inside a visual.
@@ -130,7 +130,6 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await expect.poll(() => inVisual(VALUE)).toBe("ink");
     await go(page, 1);
     await opened(1);
-    await page.keyboard.type("lost words");
     expect(await inVisual(VALUE)).toBe("ink");
     expect(await editor.textContent()).toBe(written);
 
@@ -195,7 +194,6 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await expect.poll(() => inForm(VALUE)).toBe("River");
     await go(page, 1);
     await opened(1);
-    await page.keyboard.type("lost words");
     expect(await inForm(VALUE)).toBe("River");
     await go(page, 4);
     await opened(4);
