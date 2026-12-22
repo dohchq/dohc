@@ -1,4 +1,4 @@
-import { isPortableNamePath } from "@dohc/workspace-contracts/names";
+import { isAppSourcePath } from "@dohc/workspace-contracts/names";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -95,7 +95,7 @@ const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).de
 function canonicalPath(path: string): string {
   if (
     typeof path !== "string" ||
-    !isPortableNamePath(path) ||
+    !isAppSourcePath(path) ||
     path.startsWith("/") ||
     path.split("/").some((part) => part === "" || part === "." || part === "..")
   )
@@ -546,7 +546,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                     );
                   }
                   if (extension(path) === "") {
-                    if (base !== "" && base !== "." && !isPortableNamePath(base)) {
+                    if (base !== "" && base !== "." && !isAppSourcePath(base)) {
                       return refuse(`. ${appSourceNameAdvice(base)}`);
                     }
                     return refuse(
@@ -554,7 +554,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
                     );
                   }
                 }
-                if (!isPortableNamePath(path)) return refuse(`. ${appSourceNameAdvice(path)}`);
+                if (!isAppSourcePath(path)) return refuse(`. ${appSourceNameAdvice(path)}`);
                 if (!acceptedTypes.has(extension(path)))
                   return refuse(
                     `. Published apps can include only JavaScript, TypeScript, JSON, CSS, images, and WOFF2 fonts, not ${extension(path) || "files without a type"}.`,
