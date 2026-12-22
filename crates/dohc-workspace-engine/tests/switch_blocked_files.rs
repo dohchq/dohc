@@ -152,6 +152,8 @@ mod held_open {
                 answer["unwritten"],
                 json!([{ "reason": "old-text", "count": 1, "files": [{ "path": "plan.md" }] }])
             );
+            home.look().await;
+            assert_ne!(home.head("main", "plan.md"), captured(b"Draft\n"));
         }
         // Making a version names it too.
         let third = json!({"workspaceId": WS, "name": "Third", "fromVersionId": "main"});
