@@ -75,7 +75,8 @@ export function sampleNotice(read: {
  * The page that reaching the end of the records reads: the next one, unless no page is left or a read is on its way.
  * A sort, a filter, a board or a calendar reads it too, past its first SORT_SCAN_LIMIT records, and places what it
  * finds, as its sample notice says, but only once someone has scrolled since its last read: a filter that matches few
- * records keeps its end in reach, and would otherwise read every page by itself.
+ * records keeps its end in reach, and would otherwise read every page by itself. Below its records it offers the next
+ * page instead (`pageOffered`).
  */
 export function pageAtEnd(state: {
   readonly nextPath: string | null;

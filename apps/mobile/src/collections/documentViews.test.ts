@@ -307,5 +307,7 @@ describe("the end of the records", () => {
     expect(pageOffered({ nextPath: next, reading: null, readsAll: false })).toBeNull();
     expect(pageOffered({ nextPath: null, reading: null, readsAll: true })).toBeNull();
     expect(pageOffered({ nextPath: next, reading: "more", readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "changed", readsAll: true })).toBeNull();
+    expect(pageOffered({ nextPath: next, reading: "refresh", readsAll: true })).toBeNull();
   });
 });

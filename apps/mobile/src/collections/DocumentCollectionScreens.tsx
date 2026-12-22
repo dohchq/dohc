@@ -144,7 +144,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [reading, setReading] = useState<"first" | "refresh" | "changed" | "more" | null>("first");
   // The read on its way, as soon as it starts: a change from the feed can come before the screen draws it.
   const readingNow = useRef(reading);
-  // Whether someone has scrolled since the last page read: a sort, filter, board or calendar reads on only then.
+  // Whether someone has scrolled since the last page read: a sort, filter, board or calendar reads on at its end only
+  // then, or when Read more is tapped.
   const scrolled = useRef(false);
   const showReading = useCallback((next: typeof reading) => {
     readingNow.current = next;
