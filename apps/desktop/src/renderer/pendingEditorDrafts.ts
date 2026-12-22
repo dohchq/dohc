@@ -12,6 +12,7 @@ type PendingEditorDraft = {
   flush: DraftFlush;
   capture(): void;
   target?: () => PendingEditorDraftTarget;
+  saved?: () => boolean;
   retired: boolean;
 };
 const editors = new Set<PendingEditorDraft>();
@@ -37,8 +38,9 @@ export function registerPendingEditorDraft(
   flush: DraftFlush,
   capture: () => void,
   target?: () => PendingEditorDraftTarget,
+  saved?: () => boolean,
 ): () => void {
-  const editor: PendingEditorDraft = { pending, flush, capture, target, retired: false };
+  const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
   editors.add(editor);
   return () => {
     editor.retired = true;
@@ -66,6 +68,33 @@ export function onPendingEditorDraftSettled(listener: () => void): () => void {
 export function hasPendingEditorDrafts(): boolean {
   return [...editors].some((editor) => editor.pending());
 }
+
+// A proposal can only carry a file saved to the share. Unlike closing a
+// window, capturing a recovery draft does not finish this operation.
+export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
+  const pending = () =>
+    [...editors].filter(
+      (editor) => editor.target?.().workspaceId === workspaceId && editor.pending(),
+    );
+  const drafts = pending();
+  if (drafts.length === 0) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      // A retiring editor may leave the registry after capturing a recovery
+      // copy. Check the original documents even if none are still pending.
+      Promise.all(drafts.map((draft) => draft.flush())).then(
+        () => drafts.every((draft) => draft.saved?.() !== false) && pending().length === 0,
+      ),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), EDITOR_WRITE_STALL_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function settlePendingEditorDrafts(): Promise<boolean> {
   for (;;) {
     const pending = [...editors].filter((editor) => editor.pending());

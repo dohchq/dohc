@@ -902,6 +902,7 @@ export function useAutosavedTextDraft(props: {
         (options) => exitFlush.current(options),
         () => captureStalledExit.current(),
         () => pendingDraftTargetRef.current,
+        () => activeLocalBuffer.current.getSnapshot().saveState.kind === "saved-here",
       ),
     [],
   );

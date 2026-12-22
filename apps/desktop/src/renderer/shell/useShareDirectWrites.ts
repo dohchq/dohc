@@ -90,8 +90,7 @@ export function useShareDirectWrites(input: {
       delivery?: ShareDirectWriteAnswerDelivery,
     ): Promise<void> => {
       if (!isCurrent() || !latest.current.ready) return;
-      const { ownerName, refreshShareView, sendShareChanges, membership, workspaceName } =
-        latest.current;
+      const { ownerName, refreshShareView, membership, workspaceName } = latest.current;
       const notices: DirectWriteNotice[] = [];
       const showNotice = (notice: DirectWriteNotice) => {
         notices.push(notice);
@@ -99,11 +98,11 @@ export function useShareDirectWrites(input: {
       let refresh = false;
       try {
         const sendAsProposal = {
-          label: "Send as proposal",
+          label: "Propose all changes",
           run: () => {
             if (!isCurrent()) return;
             if (!latest.current.enabled) void report({ status: "unavailable" });
-            else void sendShareChanges();
+            else void latest.current.sendShareChanges();
           },
         };
         const reportAccess = (access: ShareViewRefresh): boolean => {
@@ -169,7 +168,7 @@ export function useShareDirectWrites(input: {
             kind: "direct-write-stale",
             message: draft
               ? `The name ${writeLabel(stale[0]!)} is already taken. Your draft is saved in ${draft} on this computer. ${draftNext(draft)}`
-              : `${stale.length === 1 ? "The file" : "The files"} ${writesLabel(stale)} changed before your update reached ${ownerName}. Check the new version, or send yours as a proposal.`,
+              : `${stale.length === 1 ? "The file" : "The files"} ${writesLabel(stale)} changed before your update reached ${ownerName}. Check the new version. A proposal includes all pending file changes in this share.`,
             retry: draft ? null : () => void push(),
             send: sendAsProposal,
           });
@@ -180,7 +179,7 @@ export function useShareDirectWrites(input: {
         if (refused.length > 0 && !lasting) {
           showNotice({
             kind: "direct-write-refused",
-            message: `${refusal} Send ${refused.length === 1 ? "it" : "them"} as a proposal.`,
+            message: `${refusal} A proposal includes all pending file changes in this share.`,
             retry: () => void push(),
             send: sendAsProposal,
           });
@@ -190,7 +189,7 @@ export function useShareDirectWrites(input: {
           lasting
             ? {
                 kind: "direct-write-refused",
-                message: `${refusal ? `${refusal} ` : ""}This share from ${ownerName} does not accept Collection changes directly. Send them as a proposal.`,
+                message: `${refusal ? `${refusal} ` : ""}This share from ${ownerName} does not accept Collection changes directly. A proposal includes all pending file changes in this share.`,
                 retry: () => void push(),
                 send: sendAsProposal,
               }

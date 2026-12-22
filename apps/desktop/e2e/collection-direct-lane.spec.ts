@@ -269,7 +269,7 @@ test("@two-client a recipient with Edit changes a Collection directly, and the o
       .filter({ hasText: "changed before your update reached" });
     await expect(stale).toBeVisible({ timeout: 60_000 });
     expect(await directPaths(relay, ownerWorkspaceId)).toHaveLength(2);
-    await stale.getByTestId("workspace-shell-error-action").click();
+    await stale.getByRole("button", { name: "Propose all changes" }).click();
     await expect
       .poll(
         async () => {

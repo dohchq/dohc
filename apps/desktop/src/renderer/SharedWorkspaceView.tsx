@@ -13,6 +13,7 @@ import {
 import {
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
+  type MyShareChangeRow,
   type RefreshSharedViewPayload,
   type WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -44,6 +45,8 @@ import { shareSenderParts } from "./ShareSender";
 import { levelMark } from "./workbench/membershipWords";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { isDatasetDescriptor } from "./path";
+import { saveShareDrafts } from "./pendingEditorDrafts";
+import { formatDayClock } from "./time";
 import { pathAllows } from "./shell/pathAllows";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
@@ -86,6 +89,24 @@ const DAMAGED: ShareView = { granterEmail: null, damaged: true };
 const LEVEL_WORDS: Record<Access, string> = { view: "View", comment: "Comment", edit: "Edit" };
 const COLLISION_ROW = "share-collision-record";
 const NOT_READY_ROW = "share-editing-not-ready";
+const SEND_ROW = "share-send-result";
+const DELIVERY = "Pages and lists send automatically. Send all pending files for review.";
+function proposalOutcome({ state, accepted, files }: MyShareChangeRow) {
+  const outcome = state === "open" ? "waiting for review" : state;
+  if (accepted && accepted < files)
+    return `${accepted} of ${files} files accepted, the rest ${outcome}`;
+  if (accepted === undefined && files > 1 && (state === "declined" || state === "withdrawn"))
+    return `remaining files ${state}`;
+  return outcome;
+}
+
+function outsideMessage(count: number) {
+  return count === 1
+    ? "1 file was not sent because it is outside this share."
+    : count > 1
+      ? `${count} files were not sent because they are outside this share.`
+      : null;
+}
 const REOPEN =
   "This share must be reopened. In Manage workspaces, choose Remove from list on its row, then open the share code again. Its folder stays.";
 const NOOP = () => undefined;
@@ -456,86 +477,135 @@ function View(props: SharedWorkspaceViewProps) {
   });
 
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
+  const canReadSent = ready && !ended && !damaged && !otherAccount && !accountUnverified;
+  const [sentRevision, setSentRevision] = useState(0);
+  // A proposal receipt confirms submission only. The owner's answer can
+  // change while this window is closed, so read it again on open and Refresh.
+  const sent = useWorkspaceQuery(session, {
+    key: JSON.stringify(["my-proposals", canReadSent, refreshed, sentRevision]),
+    manual: !canReadSent,
+    load: () => bridge().listMyShareChanges({ workspaceId }),
+  });
+  const proposals = canReadSent && !sent.error ? sent.value?.proposals : undefined;
+  const newest = proposals?.length
+    ? proposals.reduce((latest, row) => (row.createdAtMs > latest.createdAtMs ? row : latest))
+    : undefined;
+  const waiting = proposals?.filter((row) => row !== newest && row.state === "open").length ?? 0;
+  const declined =
+    proposals?.filter((row) => row !== newest && row.state === "declined").length ?? 0;
+  const savedRevision = useRef(0);
+  const [savedHere, setSavedHere] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const canSubmit = useRef(canSendChanges);
+  canSubmit.current = canSendChanges;
   const [shareChangesSubmitting, setShareChangesSubmitting] = useState(false);
   const submittingShareChangesRef = useRef(false);
   const [shareChangesSkipped, setShareChangesSkipped] = useState<{
+    message: string;
     outsideShare: number;
     morePending: boolean;
   } | null>(null);
   useEffect(() => {
-    if (ended || !canSendChanges) setShareChangesSkipped(null);
-  }, [ended, canSendChanges]);
-  const sendShareChangesRef = useRef<() => Promise<void>>(async () => undefined);
+    if (ended || damaged || otherAccount || !levelCanSend) {
+      setShareChangesSkipped(null);
+      setSavedHere(false);
+      setUnconfirmed(false);
+      clearIdentity(SEND_ROW);
+    }
+  }, [ended, damaged, otherAccount, levelCanSend, clearIdentity]);
   const sendShareChanges = useCallback(async () => {
     if (admission.superseded || submittingShareChangesRef.current) return;
-    if (!canSendChanges) {
+    if (!canSubmit.current) {
       reportShellError(refusal, new Error(refusal));
       return;
     }
     submittingShareChangesRef.current = true;
     setShareChangesSubmitting(true);
+    let attempted = false;
     try {
+      if (!(await saveShareDrafts(workspaceId)))
+        throw new Error("A file is still waiting to save.");
+      if (admission.superseded || !canSubmit.current) return;
+      const saved = savedRevision.current;
+      attempted = true;
       const result = await bridge().submitShareChanges({ workspaceId });
       if (admission.superseded) return;
-      if (result.capturedLocalChanges > 0)
-        await reloadFiles().then(() => advanceReopenKey(workspaceId));
-      if (!result.ok) {
-        reportShellError("dohc could not send your changes.", new Error(result.errorMessage));
-        return;
+      if (result.capturedLocalChanges > 0) {
+        await reloadFiles();
+        if (admission.superseded) return;
+        advanceReopenKey(workspaceId);
       }
+      if (!canSubmit.current) return;
+      if (!result.ok) throw new Error(result.errorMessage);
+      setSentRevision((value) => value + 1);
+      setUnconfirmed(false);
+      clearIdentity(SEND_ROW);
+      if (!result.morePending && !result.skippedOutsideShare && savedRevision.current === saved) {
+        setSavedHere(false);
+        clearKind("direct-write-stale", "direct-write-refused");
+      }
+      const skippedText = outsideMessage(result.skippedOutsideShare);
+      const moreText = result.morePending
+        ? "More changes are waiting. Choose Send changes again to propose all pending files."
+        : null;
+      const message = [skippedText, moreText].filter(Boolean).join(" ");
       setShareChangesSkipped(
-        result.skippedOutsideShare > 0 || result.morePending
-          ? { outsideShare: result.skippedOutsideShare, morePending: result.morePending }
+        message
+          ? { message, outsideShare: result.skippedOutsideShare, morePending: result.morePending }
           : null,
       );
-      const skippedText =
-        result.skippedOutsideShare === 1
-          ? "1 file was not sent because it is outside this share."
-          : result.skippedOutsideShare > 1
-            ? `${result.skippedOutsideShare} files were not sent because they are outside this share.`
-            : null;
-      const moreText = result.morePending
-        ? "More changes are waiting. Send again to send the rest."
-        : null;
-      if (result.submitted > 0) {
-        const sentText = `Sent ${result.submitted === 1 ? "1 change" : `${result.submitted} changes`} to ${granter}.`;
-        const extra = [skippedText, moreText].filter((part) => part !== null).join(" ");
-        if (extra) {
-          reportShellFailure({
-            tone: "warning",
-            repeat: true,
-            message: `${sentText} ${extra}`,
-            action: result.morePending
-              ? { label: "Send again", run: () => void sendShareChangesRef.current() }
-              : undefined,
-          });
-        } else {
-          showSuccessNotice(sentText);
-        }
-      } else if (skippedText || moreText) {
+      const sentText =
+        result.submitted > 0
+          ? `Sent ${result.submitted === 1 ? "1 change" : `${result.submitted} changes`} to ${granter} for review.`
+          : null;
+      if (message) {
         reportShellFailure({
           tone: "warning",
+          identity: SEND_ROW,
           repeat: true,
-          message: [skippedText, moreText].filter((part) => part !== null).join(" "),
-          action: result.morePending
-            ? { label: "Send again", run: () => void sendShareChangesRef.current() }
-            : undefined,
+          message: [sentText, message].filter(Boolean).join(" "),
         });
       } else {
-        showSuccessNotice("No pending changes to send.");
+        showSuccessNotice(sentText ?? "No file changes were submitted for review.");
       }
       void checkShareAccess.pull();
     } catch (error) {
       if (admission.superseded) return;
+      if (!attempted) {
+        reportShellError(
+          "Nothing sent. Check the file that could not save.",
+          error,
+          null,
+          undefined,
+          SEND_ROW,
+        );
+        return;
+      }
       void checkShareAccess();
-      reportShellError("dohc could not send your changes.", error);
+      if (!canSubmit.current) return;
+      setUnconfirmed(true);
+      setShareChangesSkipped((previous) =>
+        previous?.outsideShare
+          ? { ...previous, message: outsideMessage(previous.outsideShare)!, morePending: false }
+          : null,
+      );
+      clearIdentity(SEND_ROW);
+      setSentRevision((value) => value + 1);
+      reportShellError(
+        "dohc could not confirm delivery. Check your proposals before sending again.",
+        error,
+        null,
+        undefined,
+        SEND_ROW,
+      );
     } finally {
       submittingShareChangesRef.current = false;
       if (!admission.superseded) setShareChangesSubmitting(false);
     }
   }, [
     admission,
-    canSendChanges,
+    clearIdentity,
+    clearKind,
     refusal,
     workspaceId,
     reloadFiles,
@@ -545,7 +615,6 @@ function View(props: SharedWorkspaceViewProps) {
     granter,
     checkShareAccess,
   ]);
-  sendShareChangesRef.current = sendShareChanges;
   useShareDirectWrites({
     workspaceId,
     sharedView: true,
@@ -655,8 +724,14 @@ function View(props: SharedWorkspaceViewProps) {
     setHeading(target ?? null);
     setShowCollectionSchema(false);
   }, []);
-  useDocumentSaveNotices({
+  const [openRequest, openNotices] = useState(0);
+  const failedSaves = useDocumentSaveNotices({
     workspaceId,
+    openRequest,
+    onTextWritten: () => {
+      savedRevision.current++;
+      if (canSubmit.current) setSavedHere(true);
+    },
     report: reportShellFailure,
     clear: clearIdentity,
     open: selectFile,
@@ -850,10 +925,10 @@ function View(props: SharedWorkspaceViewProps) {
           ? SHARE_EDITING_NOT_READY_MESSAGE
           : membership
             ? canSendChanges
-              ? "Pages save as you type. Other files need Send changes."
+              ? DELIVERY
               : ""
             : writable
-              ? `Shared view from ${granter}. Pages save as you type. Other files need Send changes.`
+              ? `Shared view from ${granter}. ${DELIVERY}`
               : access === "comment"
                 ? `Shared view from ${granter}. You can comment. Ask ${view.granterEmail ?? "the owner"} for changes.`
                 : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
@@ -892,7 +967,7 @@ function View(props: SharedWorkspaceViewProps) {
                   {LEVEL_WORDS[access]}
                 </span>
               ) : null}
-              <span className="min-w-0 flex-1 truncate" title={status}>
+              <span id="share-delivery" className="min-w-40 flex-1">
                 {status}
               </span>
               {excluded.length > 0 ? (
@@ -922,30 +997,44 @@ function View(props: SharedWorkspaceViewProps) {
                   Dismiss
                 </button>
               ) : null}
-              {shareChangesSkipped ? (
+              {canSendChanges && (failedSaves || savedHere || unconfirmed) ? (
+                <span role="status" className="text-warning">
+                  {failedSaves ? (
+                    <button type="button" onClick={() => openNotices((request) => request + 1)}>
+                      File save failed. Check Notices.
+                    </button>
+                  ) : null}
+                  {savedHere && !failedSaves ? " File saved on this computer." : null}
+                  {unconfirmed ? " Delivery unconfirmed. Check before sending again." : null}
+                </span>
+              ) : null}
+              {canReadSent && hadEdit.current && sent.error ? (
+                <button type="button" className="text-warning" onClick={() => void sent.retry()}>
+                  Couldn’t check proposals. Try again
+                </button>
+              ) : newest ? (
+                <span role="status">
+                  Latest proposal ({formatDayClock(newest.createdAtMs)}) {proposalOutcome(newest)}.
+                  {waiting > 0 ? ` ${waiting} waiting for review.` : null}
+                  {declined > 0
+                    ? ` ${declined} earlier ${declined === 1 ? "proposal" : "proposals"} with declined files.`
+                    : null}
+                </span>
+              ) : null}
+              {canSendChanges && shareChangesSkipped ? (
                 <span
                   data-testid="share-changes-skipped"
                   data-skipped={shareChangesSkipped.outsideShare || undefined}
                   data-more-pending={shareChangesSkipped.morePending || undefined}
-                  className="min-w-0 truncate text-[12px] text-warning"
+                  className="text-warning"
                 >
-                  {[
-                    shareChangesSkipped.outsideShare === 0
-                      ? null
-                      : shareChangesSkipped.outsideShare === 1
-                        ? "1 file was not sent because it is outside this share."
-                        : `${shareChangesSkipped.outsideShare} files were not sent because they are outside this share.`,
-                    shareChangesSkipped.morePending
-                      ? "More changes are waiting. Send again to send the rest."
-                      : null,
-                  ]
-                    .filter((line) => line !== null)
-                    .join(" ")}
+                  {shareChangesSkipped.message}
                 </span>
               ) : null}
               {canSendChanges ? (
                 <SecondaryButton
                   data-testid="shared-view-send-changes"
+                  aria-describedby="share-delivery"
                   disabled={!ready || shareChangesSubmitting}
                   onClick={() => void sendShareChanges()}
                 >
@@ -1186,13 +1275,15 @@ function View(props: SharedWorkspaceViewProps) {
                 </section>
               </div>
             )}
-            {workspaceErrors.length > 0 ||
+            {openRequest > 0 ||
+            workspaceErrors.length > 0 ||
             recoveries ||
             crash.crashReport ||
             keptTyping.keptTyping.length > 0 ? (
               <div data-testid="shared-view-notices" className="fixed bottom-2 right-3 z-30">
                 <NoticeCenter
                   workspaceId={workspaceId}
+                  openRequest={openRequest}
                   host="corner"
                   activeAgentRun={null}
                   onOpenHistory={NOOP}
