@@ -480,53 +480,135 @@ fn a_relay_copy_whose_name_and_ids_come_from_different_builds_is_refused() {
 
 #[test]
 fn a_name_that_already_holds_the_marker_is_read_back_at_the_right_place() {
-    let mut device = Device::new(Kind::Relay);
-    let tagged = short_name("v1.md", &device.losing, KEPT);
-    let marker = tagged
-        .strip_prefix("v1")
-        .and_then(|rest| rest.strip_suffix(".md"))
-        .expect("marker")
-        .to_owned();
-    // Everything after the last dot is this file's extension.
-    let original = format!(
-        "notes/v1.0{}",
-        numbered(&format!("{marker}.md"), 7).trim_end_matches(".md")
-    );
-    let first = format!(
-        "notes/v1{marker}.0{}",
-        original.strip_prefix("notes/v1.0").expect("rest")
-    );
-    let copy = first.replacen(
-        &marker,
-        numbered(&format!("{marker}.md"), 2).trim_end_matches(".md"),
-        1,
-    );
-    seed_text_head(&mut device.engine, "mine", &first, PERSON);
-    let key = DocKey::new("ws", "main", "note").expect("key");
-    let (losing, winning) = (device.losing.clone(), device.winning.clone());
-    let made = device
-        .engine
-        .write_with(&NoFaults, |tx| {
-            recover_lineage_in_tx(
-                tx,
-                &key,
-                &original,
-                RecoveryEnvelopeBinding {
-                    content_kind: "plaintext",
-                    update_blob_sha256: &winning,
-                    lineage_claim_id: &winning,
-                    is_base_state: true,
-                },
-                &losing,
-                KEPT,
-                Some(AUTHOR),
-                "winner",
-                0,
-                1_200,
-                None,
-            )
-        })
-        .expect("recover");
-    assert!(matches!(made, TxnOutcome::Committed(made) if made.path == copy));
-    assert_eq!(device.repair(), [copy.as_str()]);
+    let losing = hex_sha256(b"losing lineage");
+    let tagged = short_name("v1.md", &losing, KEPT);
+    let marker = &tagged["v1".len()..tagged.len() - ".md".len()];
+    let with = |number: u32| marker.replace(')', &format!(" {number})"));
+    // Everything after a name's last dot is its extension.
+    let kept_extension = format!("notes/v1.0{}", with(7));
+    let long_extension = format!("notes/v1{}.0.{}", with(7), "\u{754c}".repeat(80));
+    for (original, taken, copy) in [
+        (
+            &kept_extension,
+            format!("notes/v1{marker}.0{}", with(7)),
+            format!("notes/v1{}.0{}", with(2), with(7)),
+        ),
+        // This extension leaves no room for the marker, so the copy drops it.
+        (
+            &long_extension,
+            format!("notes/v1{}.0{marker}", with(7)),
+            format!("notes/v1{}.0{}", with(7), with(2)),
+        ),
+    ] {
+        let mut device = Device::new(Kind::Relay);
+        assert_eq!(device.losing, losing);
+        seed_text_head(&mut device.engine, "mine", &taken, PERSON);
+        let key = DocKey::new("ws", "main", "note").expect("key");
+        let winning = device.winning.clone();
+        let made = device
+            .engine
+            .write_with(&NoFaults, |tx| {
+                recover_lineage_in_tx(
+                    tx,
+                    &key,
+                    original,
+                    RecoveryEnvelopeBinding {
+                        content_kind: "plaintext",
+                        update_blob_sha256: &winning,
+                        lineage_claim_id: &winning,
+                        is_base_state: true,
+                    },
+                    &losing,
+                    KEPT,
+                    Some(AUTHOR),
+                    "winner",
+                    0,
+                    1_200,
+                    None,
+                )
+            })
+            .expect("recover");
+        assert!(matches!(made, TxnOutcome::Committed(made) if made.path == copy));
+        assert_eq!(device.repair(), [copy.as_str()]);
+    }
+}
+
+#[test]
+fn a_copy_returns_after_the_file_in_its_place_is_deleted_before_repair() {
+    for kind in [Kind::Relay, Kind::Local] {
+        let mut device = Device::new(kind);
+        let short = short_name(PATH, &device.losing, KEPT);
+        device.recover(&NoFaults);
+        device.occupy(&short);
+        // dohc stops before repair, and the other file is deleted meanwhile.
+        device = device.restart();
+        device
+            .engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_domain::capture_retire_in_tx(
+                    tx,
+                    &dohc_engine_domain::CaptureRetire {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        path: short.clone(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        now_ms: 2_200,
+                        request_id: None,
+                        only_if_text_head: false,
+                        only_if_capture_origin: true,
+                        allow_ydoc_origin: true,
+                    },
+                )
+                .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))
+            })
+            .expect("capture the deletion");
+        assert_eq!(device.files(), [], "{kind:?}");
+        for _ in 0..2 {
+            assert_eq!(device.repair(), [short.as_str()], "{kind:?}");
+            device.recover(&NoFaults);
+            assert_eq!(device.files(), [kept(&short)], "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_the_person_deleted_stays_deleted() {
+    for kind in [Kind::Relay, Kind::Local] {
+        let mut device = Device::new(kind);
+        let short = short_name(PATH, &device.losing, KEPT);
+        device.recover(&NoFaults);
+        device
+            .engine
+            .write_with(&NoFaults, |tx| {
+                // The copy's write was refused, and nobody recorded why.
+                tx.execute(
+                    "UPDATE materialization_jobs SET status='conflict'
+                      WHERE target_path=?1 AND status='pending'",
+                    [&short],
+                )
+                .map_err(SyncError::persist)?;
+                dohc_engine_domain::delete_text_in_tx(
+                    tx,
+                    &dohc_engine_domain::DeleteTextFile {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        path: short.clone(),
+                        moment_id: "person-delete".to_owned(),
+                        request_id: None,
+                        metadata_origin: "api".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 2_200,
+                    },
+                )
+                .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))?;
+                Ok::<_, SyncError>(())
+            })
+            .expect("delete the copy");
+        device.recover(&NoFaults);
+        assert_eq!(device.repair(), [""; 0], "{kind:?}");
+        assert_eq!(device.files(), [], "{kind:?}");
+    }
 }
