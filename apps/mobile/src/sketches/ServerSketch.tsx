@@ -31,6 +31,7 @@ import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
+import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
@@ -55,7 +56,7 @@ export function ServerSketch() {
   const path = typeof params.path === "string" ? params.path : "";
   const workspace = typeof params.workspace === "string" ? params.workspace : undefined;
   if (
-    (workspace !== undefined && data?.workspaceId !== workspace) ||
+    (workspace !== undefined && data !== null && data.workspaceId !== workspace) ||
     (params.instance !== undefined && params.instance !== String(data?.instance))
   ) {
     return (
@@ -580,7 +581,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const onRenamed = (nextPath: string) =>
     expectedObjectId
       ? router.setParams({ path: encodeURIComponent(nextPath) })
-      : router.replace({ pathname: "/sketch", params: { path: nextPath } });
+      : data && router.replace(fileRoute("sketch", data.workspaceId, nextPath));
   const onDeleted = () => (router.canGoBack() ? router.back() : router.replace("/"));
   const startRename = () => {
     if (canEditFiles && objectId && !guardDirty())

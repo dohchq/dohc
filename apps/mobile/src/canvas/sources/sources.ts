@@ -1,7 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
-import { routeParam } from "../../collections/documentCollectionRoute";
+import { routeParam } from "../../workspace/fileRoute";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,

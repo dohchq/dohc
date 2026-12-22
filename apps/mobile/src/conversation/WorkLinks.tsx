@@ -12,10 +12,10 @@ import {
 import { Text } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { documentCollectionName } from "../collections/documentCollectionName";
-import { documentCollectionRoute } from "../collections/documentCollectionRoute";
 import { views } from "../server/workspaceData";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Theme } from "../theme";
+import { fileRoute } from "../workspace/fileRoute";
 import { useView } from "../workspace/useView";
 import { FileChip } from "./MessageFiles";
 import { useVisible } from "./useVisible";
@@ -118,7 +118,7 @@ function Destination({
         : chatWords.workLinkThread;
   const open = () => {
     if (destination.kind === "documentCollection") {
-      if (data) router.push(documentCollectionRoute(data.workspaceId, destination.path));
+      if (data) router.push(fileRoute("document-collection", data.workspaceId, destination.path));
     } else if (destination.kind === "collection")
       router.push({
         pathname: "/collection",
