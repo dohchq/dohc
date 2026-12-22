@@ -7,7 +7,7 @@ export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
 const OG_IMAGE_URL = `${SITE_ORIGIN}/og-image.png`;
 const OG_IMAGE_ALT =
-  "dohc. A home for your personal apps. A red coupe sits outside a mountain garage.";
+  "dohc. A canvas for your notes, lists and apps. A red coupe sits outside a mountain garage overlooking a valley at dusk.";
 const BRAND_MARK =
   '<svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>';
 const GITHUB_ICON =
@@ -54,7 +54,14 @@ export const exampleArchives = new Map(
 );
 
 const groups = [
-  ["Get started", "/docs", "/docs/build-with-agents", "/docs/app-backend", "/docs/share-an-app"],
+  [
+    "Get started",
+    "/docs",
+    "/docs/canvas",
+    "/docs/build-with-agents",
+    "/docs/app-backend",
+    "/docs/share-an-app",
+  ],
   ["Run a server", "/docs/self-host", "/docs/self-host-recovery"],
   [
     "Reference",
@@ -117,7 +124,15 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Overview",
     "Get started | dohc docs",
-    "Open a workspace, write a page, and try a personal app in dohc.",
+    "Create a folder and a canvas, write your first note, and try the Lisbon trip demo.",
+  ],
+  [
+    "/docs/canvas",
+    "apps/site/content/canvas.md",
+    "docs",
+    "Your first canvas",
+    "Set up your first canvas | dohc docs",
+    "Add widgets, reuse a list on two canvases, draw, chat in the Room, and restore earlier work.",
   ],
   [
     "/docs/share-an-app",
@@ -132,16 +147,16 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs/how-to/build-with-agents.md",
     "docs",
     "Build with an agent",
-    "Build with agents | dohc docs",
-    "Connect Claude Code, Codex, OpenCode, or OpenClaw to a local dohc workspace over MCP or the CLI.",
+    "Build an app with an agent | dohc docs",
+    "Connect your agent, build a trip planner, and check that it updates the guest list on your canvas.",
   ],
   [
     "/docs/app-backend",
     "docs/how-to/app-backend.md",
     "docs",
-    "Connect a Collection",
+    "Connect an app to a list",
     "Build an app connected to a Collection | dohc docs",
-    "Create transactional SQLite Collections, custom QuickJS operations, connected forms, migrations, and shared workspace apps.",
+    "Make a signup form, connect an app to the same records, and manage Collection rules and access.",
   ],
   [
     "/docs/self-host",
@@ -181,7 +196,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "File formats",
     "Workspace file versions | dohc docs",
-    "How to set the version in app.publish.json, collection.yaml, dohc.json, .dohc/files.toml, and settings files.",
+    "Version numbers for canvas layouts, apps, Collections, file tracking rules, and settings.",
   ],
   [
     "/docs/usage-and-error-reports",
@@ -245,7 +260,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "examples",
     "All examples",
     "Example apps | dohc",
-    "Download a personal app, run it in dohc, and edit the source code.",
+    "Download an example, add it to your canvas, and edit its source code.",
   ],
   ...examples.map(({ slug, name, description }): PageSpec => [
     `/examples/${slug}`,
@@ -441,14 +456,14 @@ export function siteHeader(section?: PageSection) {
 </header>`;
 }
 
-export const siteFooter = `<footer class="footer">
+export const siteFooter = `<footer class="footer"><div class="footer-inner">
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
   <p class="footer-tagline">Free and open source.</p>
   <nav class="footer-links" aria-label="Footer">
     <a href="/#demo">Demo</a><a href="/docs">Docs</a><a href="/examples">Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
   </nav>
   <p class="footer-line">© 2026 dohc</p>
-</footer>
+</div></footer>
 `;
 
 const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">
@@ -577,7 +592,7 @@ export function renderGeneratedPage(
     const folder = slug === "team-roadmap" ? "team-roadmap/roadmap-pm" : slug;
     const prepare =
       slug === "fundraiser"
-        ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) first. The app checks that you approved this version of its rules.\n"
+        ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) so the app can use this version of its rules.\n"
         : "";
     assembled = `# ${name}
 
@@ -587,9 +602,9 @@ ${description}
 
 ## Open in dohc
 
-1. [Install dohc](/#downloads) and open an empty folder as your workspace.
-2. Unzip the download. Move the \`${slug}\` folder directly into your workspace. Keep its name so the app can find its data.
-${prepare}${prepare ? 4 : 3}. Open \`${folder}\` in dohc. Choose **Review app**, check the code and the data it can access, then select **Approve and open**.
+1. [Install dohc](/#downloads). On the welcome screen, choose **Create folder and canvas**.
+2. Unzip the download. Put the whole \`${slug}\` folder directly inside the folder dohc created. Keep its name so the app can find its data. Check the code before you run it.
+${prepare}${prepare ? 4 : 3}. Choose **+ → Apps** on your canvas. Search for \`${folder}\` and select the app. On the widget, choose **… → App access**. Review the lists and actions it requests before you choose **Approve and open**.
 
 ${assembled}
 [Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)

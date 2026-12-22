@@ -1,11 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { compileFunction } from "node:vm";
-import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
-import { build, defineConfig, type Plugin, type Rolldown } from "vite";
-import { configDefaults } from "vitest/config";
+import { defineConfig, type Plugin, type Rolldown } from "vite";
 import {
   buildSitemapXml,
   exampleArchives,
@@ -16,12 +11,13 @@ import {
   siteHeader,
   siteFooter,
 } from "./pages.ts";
-import { demoAppsPlugin } from "./demoAppsPlugin.ts";
-import type { DemoSsrPayload } from "./src/DemoSsr.tsx";
+import { canvases, guests, stock } from "./src/canvas/content.ts";
+import { fitCanvas } from "./src/canvas/fit.ts";
+import { standHtml } from "./src/canvas/stand.ts";
+import { shellHtml } from "./src/canvas/view.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
-const SITE_ROOT = import.meta.dirname;
 const DEV_ASSETS = {
   headTags:
     '<link rel="stylesheet" href="/styles.css" />\n<script type="module" src="/src/navigation.ts"></script><script type="module" src="/src/analytics.ts"></script>',
@@ -40,73 +36,17 @@ function exampleZip(slug: string) {
   );
 }
 
-// The demo renders the desktop's styles inside a shadow root, where `:root`
-// matches nothing. Its tokens also apply to the shadow host.
-const shadowHostTokens = {
-  postcssPlugin: "shadow-host-tokens",
-  Rule(rule: { selector: string }) {
-    if (rule.selector === ":root") rule.selector = ":root, :host";
-  },
-};
-
-async function buildEarlyCaptureScript(): Promise<string> {
-  const result = await build({
-    configFile: false,
-    mode: "production",
-    logLevel: "warn",
-    root: SITE_ROOT,
-    build: {
-      write: false,
-      minify: true,
-      lib: {
-        entry: resolve(SITE_ROOT, "src/demoEarlyBootstrap.ts"),
-        formats: ["iife"],
-        name: "__dohcDemoEarlyInit",
-      },
-      rolldownOptions: {
-        output: { codeSplitting: false },
-      },
-    },
-  });
-  const outputs = (Array.isArray(result) ? result : [result]) as Rolldown.RolldownOutput[];
-  const chunk = outputs[0]?.output.find((entry) => entry.type === "chunk");
-  if (!chunk || chunk.type !== "chunk") {
-    throw new Error("Expected early capture chunk while bundling demoEarlyBootstrap.ts.");
-  }
-  return chunk.code.trim().replace(/<\/script/gi, "<\\/script");
-}
-
-async function renderDemoSsrAtBuild(): Promise<DemoSsrPayload> {
-  const result = await build({
-    configFile: false,
-    mode: "production",
-    logLevel: "warn",
-    root: SITE_ROOT,
-    plugins: [react(), tailwindcss()],
-    css: { postcss: { plugins: [shadowHostTokens] } },
-    build: {
-      write: false,
-      ssr: resolve(SITE_ROOT, "src/DemoSsr.tsx"),
-      rolldownOptions: {
-        output: { format: "cjs", codeSplitting: false },
-      },
-    },
-  });
-  const outputs = (Array.isArray(result) ? result : [result]) as Rolldown.RolldownOutput[];
-  const chunk = outputs[0]?.output.find((entry) => entry.type === "chunk");
-  if (!chunk || chunk.type !== "chunk") {
-    throw new Error("Expected SSR chunk while rendering DemoSsr.tsx.");
-  }
-  const siteRequire = createRequire(resolve(SITE_ROOT, "package.json"));
-  const mod = { exports: {} as { renderDemoSsr?: () => DemoSsrPayload } };
-  const evaluate = compileFunction(chunk.code, ["require", "module", "exports"], {
-    filename: resolve(SITE_ROOT, "src/DemoSsr.tsx"),
-  });
-  evaluate(siteRequire, mod, mod.exports);
-  if (typeof mod.exports.renderDemoSsr !== "function") {
-    throw new Error("Expected renderDemoSsr export from DemoSsr.tsx.");
-  }
-  return mod.exports.renderDemoSsr();
+// The home page's canvas is in the HTML, so it paints before any script loads.
+// fitCanvas runs beside it to size the canvas to the window.
+function renderHomeCanvas(html: string): string {
+  return html
+    .replace(
+      "<!-- canvas-demo -->",
+      () =>
+        `${shellHtml(canvases, { guests, stock })}<script>(${fitCanvas.toString()})(document.querySelector(".cx"))</script>`,
+    )
+    .replace("<!-- stand-shop -->", () => standHtml(stock, "shop"))
+    .replace("<!-- stand-fair -->", () => standHtml(stock, "fair"));
 }
 
 function escapeStyleContent(css: string): string {
@@ -138,7 +78,7 @@ function dohcPagesPlugin(): Plugin {
     name: "dohc-site-pages",
     enforce: "post",
     transformIndexHtml(html) {
-      return html
+      return renderHomeCanvas(html)
         .replace("<!-- site-header -->", siteHeader())
         .replace("<!-- site-footer -->", siteFooter);
     },
@@ -198,7 +138,7 @@ function dohcPagesPlugin(): Plugin {
         res.end(rendered.html);
       });
     },
-    async generateBundle(_options, bundle) {
+    generateBundle(_options, bundle) {
       const index = bundle["index.html"];
       const privacy = bundle["privacy.html"];
       const notFound = bundle["404.html"];
@@ -226,22 +166,6 @@ function dohcPagesPlugin(): Plugin {
         delete bundle[assetPath];
       }
 
-      // Prerender the interactive demo into Declarative Shadow DOM plus its
-      // trip shortcuts, and inline early-capture bootstrap so the
-      // workspace paints and accepts clicks on frame 1 even before main.tsx downloads.
-      const [demoSsr, earlyCaptureJs] = await Promise.all([
-        renderDemoSsrAtBuild(),
-        buildEarlyCaptureScript(),
-      ]);
-      const shadowMarkup = `<template shadowrootmode="open"><style data-demo-ssr-style>${escapeStyleContent(demoSsr.demoCss)}</style><div id="root" style="height:100%">${demoSsr.shadowHtml}</div></template>`;
-      const propertiesMarkup = `<style data-demo-properties>${escapeStyleContent(demoSsr.demoPropertiesCss)}</style>`;
-      const earlyScriptMarkup = `<script>${earlyCaptureJs}</script>`;
-      index.source = (index.source as string)
-        .replace("<!-- demo-ssr-properties -->", () => propertiesMarkup)
-        .replace("<!-- demo-ssr-shadow -->", () => shadowMarkup)
-        .replace("<!-- demo-ssr-sync -->", () => earlyScriptMarkup)
-        .replace("<!-- demo-ssr-trip-actions -->", () => demoSsr.tripActionsHtml);
-
       const assets = extractBuildPageAssets(privacy.source as string, notFound.source as string);
       const pages = renderAllGeneratedPages(REPO_ROOT, assets);
       for (const [path, slug] of exampleArchives) {
@@ -262,8 +186,7 @@ function dohcPagesPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), dohcPagesPlugin(), demoAppsPlugin(SITE_ROOT, REPO_ROOT)],
-  css: { postcss: { plugins: [shadowHostTokens] } },
+  plugins: [dohcPagesPlugin()],
   build: {
     rolldownOptions: {
       input: ["index.html", "privacy.html", "404.html"],
@@ -276,30 +199,5 @@ export default defineConfig({
   preview: {
     host: "127.0.0.1",
     port: 4173,
-  },
-  // The demo loader test waits on a lazy import and a React render, which a
-  // loaded gate host can hold for seconds. 30 s matches sync-relay.
-  test: {
-    testTimeout: 30_000,
-    projects: [
-      {
-        extends: true,
-        test: { name: "site", exclude: [...configDefaults.exclude, "src/renderer/**"] },
-      },
-      // The old workbench views in src/renderer came from apps/desktop, and
-      // their tests run with the desktop's renderer test setup.
-      {
-        extends: true,
-        test: {
-          name: "renderer",
-          include: ["src/renderer/**/*.test.{ts,tsx}"],
-          setupFiles: [resolve(REPO_ROOT, "apps/desktop/vitest.setup.ts")],
-          expect: { poll: { timeout: 10_000 } },
-          // As in apps/desktop/vitest.config.ts: node's own localStorage would
-          // shadow jsdom's.
-          execArgv: ["--no-experimental-webstorage"],
-        },
-      },
-    ],
   },
 });

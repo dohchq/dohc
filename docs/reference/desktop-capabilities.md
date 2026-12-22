@@ -1,21 +1,21 @@
 # Desktop capabilities
 
-You can write pages offline on Windows x64, Apple silicon Macs, and Linux x64. There is no Intel Mac build.
+You can work on a canvas offline on Windows x64, Apple silicon Macs, and Linux x64. There is no Intel Mac build.
 
 To run apps, use Windows x64, macOS 13.5 or later on Apple silicon, or Linux x64 with kernel 5.13 or later and Landlock enabled.
 
 | Capability | Requirements |
 | --- | --- |
-| Local workspaces and editing | Desktop app. No account or server. |
+| Local canvases, notes and lists | Desktop app. No account or server. |
 | Sync between devices | Reachable self-hosted services, an account, and workspace authorization. |
-| Sharing with named recipients | Reachable sharing services, recipient identity, and a share grant. |
+| Sharing a canvas with named recipients | Reachable sharing services, recipient identity, and a share grant. |
 | Browser access through a share link | Reachable share-web and relay services, with the owner's selected access. |
 | Shared live document editing | A configured session host and the relay's required admission settings. |
 | Publish an app from the packaged desktop | Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled, and a server configured to accept app publishing. |
-| Create a Collection and its actions | Desktop app on Windows x64, an Apple silicon Mac, or Linux. No account or server. |
-| Create and run a local Collection-backed app | Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled, with the bundled app compiler and dataset runtime. No account or server; the approved app opens in a local browser session. |
+| Create a list (Collection) and its actions | Desktop app on Windows x64, an Apple silicon Mac, or Linux. No account or server. |
+| Create and run a local Collection-backed app | Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled, with the bundled app compiler and dataset runtime. No account or server. The approved app runs in a widget on your canvas. |
 | Share an app with private data | App publishing plus backend-enabled relay services. The shared host must be reachable to confirm operations. |
-| Manage app data through tables or an agent | An approved transactional Collection; table edits and app operations use the same dataset rules. |
+| Manage app data through a list or an agent | An approved transactional Collection; table edits and app operations use the same dataset rules. |
 | Run the bundled MCP launcher | The installed desktop app on Windows x64, an Apple silicon Mac, or Linux x64. dohc supplies Node.js. Linux arm64 builds need Node.js 22.13+, 23.4+, or 24+ on `PATH`. |
 | Agent replies through MCP or `dohc chat reply` | An installed agent and the desktop app. dohc supplies the reply runtime on Windows x64, Apple silicon Macs, and Linux x64. Linux arm64 builds need Node.js 22.13+, 23.4+, or 24+ on `PATH`. |
 | dohc Drive | [Service paused](https://dohc.computer/#drive). Local work and self-hosting are available. |
@@ -45,9 +45,6 @@ the desktop does not independently accept its writes while that host is offline.
 A private server requires recipients to have network access. Public HTTPS
 hosting can support browser links without a private network. Hosting does not
 grant workspace access; the server still enforces each share's permissions.
-
-Self-hosting and dohc Drive use the same collaboration model. Their distinction
-is who operates the services.
 
 Check your server's configuration before using sync, browser sharing, live
 editing, or app publishing.

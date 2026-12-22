@@ -118,8 +118,8 @@ function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   );
 }
 
-// The add-on is CommonJS. Vite 7 hands over its default export; Vite 8, which
-// builds the website's demo, follows Node and hands over the whole module.
+// The add-on is CommonJS. Vite 7 hands over its default export; Vite 8 follows
+// Node and hands over the whole module.
 const withDragAndDrop: typeof dragAndDrop =
   "default" in dragAndDrop ? (dragAndDrop as { default: typeof dragAndDrop }).default : dragAndDrop;
 

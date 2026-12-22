@@ -10,9 +10,8 @@ import type { PresenceTransport } from "./presenceChannel";
 // one: a participant viewing a channel shared TO them must publish into a SHARE
 // scope (which the relay maps to the granter's workspace) so they land in the
 // same relay presence scope as the owner (who publishes into their WORKSPACE
-// scope). See the scope/topic derivation in the site demo's ChatsView
-// (apps/site/src/renderer/workbench/ChatsView.tsx). Still null when
-// solo/offline — the transport factory is simply never called.
+// scope). Still null when solo/offline — the transport factory is simply never
+// called.
 export interface ChatPresenceCollaboration {
   transportForScope: (scope: PresenceScopeInput) => PresenceTransport;
   clientId: string;

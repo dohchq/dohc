@@ -170,8 +170,8 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 
 ## Connect the desktop app
 
-1. Open **Settings → Sync and sharing** and select **Use your own server**.
-2. Enter the HTTPS address you configured above.
+1. On a canvas, open **dohc → Settings → Sync and sharing** and select **Use your own server**.
+2. Enter the HTTPS address you configured above and choose **Connect server**.
 3. Follow the browser sign-in flow.
 4. Create an account on your server and open the link in the email it sends.
 5. Approve the device after checking the displayed code.
@@ -181,7 +181,7 @@ The server account belongs to your server.
 A dohc Drive account is not required.
 The connection applies to this dohc installation; workspace permissions still determine what it can access.
 
-On another computer, choose **Join a synced workspace** and sign in to the same account on your server.
+On another computer, choose **Join a synced workspace** on the welcome screen and sign in to the same account on your server.
 Choose the home by name and select **Join workspace**.
 dohc creates a new folder inside your dohc folder. To use a different empty folder, choose **Browse** before joining.
 If the connection drops during the first download or the app closes, reopen the same home and choose **Finish download**.
@@ -191,9 +191,9 @@ If you already have a code from **Settings → Sync and sharing**, choose **Use 
 
 ## Share work
 
-Use the workspace's sharing controls to choose the work and the recipient's permissions.
-Share the resulting link.
-Anonymous access works only when the share permits it.
+Right-click a canvas tab and choose **Share canvas…**. Enter the person's email address, choose **Can view**, **Can comment** or **Can edit**, then check the invitation before you choose **Share**.
+They get the canvas files, the lists you include and the Room's message history.
+A canvas link shares the files and layout without the Room or lists. Anonymous access works only when the share permits it.
 
 For a private server, recipients also need Tailscale network access.
 Changing the network route does not change a share's permissions.
@@ -275,7 +275,7 @@ A person who signs in this way has no password. To delete their account, they fi
 
 To keep server data on an attached disk, set it up before the first start.
 You can then [move the server to a new host](self-host-recovery.md#move-to-a-new-host) by moving the disk.
-The disk holds the relay database with its files, the continuity record, the server's session host, and its copies of workspaces for automations and the phone.
+The disk holds the relay database with its files, the continuity record, the server's session host, and its copies of workspaces for automations and account access.
 It also holds the working space for [hourly snapshots](self-host-recovery.md#take-hourly-off-site-snapshots).
 A snapshot runs only while the disk has free space for two copies of the relay database, plus headroom for the relay's own writes.
 Caddy's certificates stay in a Docker volume on the host.
@@ -427,17 +427,18 @@ Set `DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT` to change the default li
 Reading an app does not consume this limit. Uploads and write operations do. Workspace storage quotas still apply.
 The release includes the isolated app runtime. The release build checks its compiled child and Wasm dependencies before creating the image.
 
-With a desktop and relay that support publishing local forms, choose **…** on the
-form widget, then **Publish app**. Sign in to the server and review the compiled
-app, list and fields before publishing. **Copy app link** gives you a link
+To publish a local form without syncing the workspace, choose **… → Publish app** on the
+form widget. Sign in to the server and review the compiled app, list and fields.
+Choose **Publish app** to confirm. **Copy app link** gives you a link
 that anyone can use to submit. The form must use one generated create action
 with text fields. Visitors can submit while your computer is off. Open the
 home while signed in to receive submissions. Your local records stay on your
 computer and the server keeps a history of submissions.
 
-To stop access, choose **Settings → Published apps**, select the form and
-choose **End link**. You can do this even after removing its widget. The app
-and records remain in your home. To share edits, publish the form again.
+To share edits on the same link, choose **Update published app**.
+To stop access, choose **dohc → Settings → Published apps**, select the form and
+choose **End link**, then **Confirm end**. You can do this even after removing its widget.
+The app and records remain in your home.
 
 ### Serve published apps behind Cloudflare
 
@@ -555,7 +556,7 @@ To act on what a reviewer finds, [disable the published app](#disable-a-publishe
 The self-host bundle enables server automations with `DOHC_RELAY_AUTOMATIONS=1`.
 Schedules, Group messages, and button presses trigger automations while the desktop app is closed.
 The workspace must have synced, and the server must be its automation host.
-In the desktop app, choose **This server** under **Settings > Advanced > Schedules run on**.
+In the desktop app, choose **This server** under **dohc → Settings → Automations → Schedules run on**.
 Automatically placed hosts move to the server at their next check-in, if the server has room.
 A computer the owner chose as host keeps that role until the owner changes it.
 Hosts recorded before automatic placement was introduced also stay where they are.
@@ -583,7 +584,7 @@ If it fails, inspect the sync-relay logs and verify disk space and the relay's p
 An incoming webhook can take a form on any website. Each response becomes a record in a private Collection.
 A form's address sits in the page, so anyone who loads the page can post to it. Make it a website form address so dohc limits what they can send.
 
-1. In **Settings > Secrets > Incoming webhooks**, choose **New webhook**.
+1. In **dohc → Settings → Automations → Incoming webhooks**, choose **New webhook**.
 2. Turn on **Website form**.
 3. Under **Fields to keep**, list the form's field names, such as `email, source`.
 4. Choose **Create webhook**, then copy the example form into your page.
@@ -612,7 +613,7 @@ Send them form-encoded, as `new URLSearchParams(new FormData(form))`, with no cu
 Each webhook takes 500 deliveries a day.
 dohc doesn't check that a person, rather than a script, filled in the form.
 A script that changes networks can still send junk records up to the daily limit.
-Rotate the address in **Settings > Secrets > Incoming webhooks** to stop it.
+Rotate the address in **Settings → Automations → Incoming webhooks** to stop it.
 To change a website form's fields, create a new webhook and delete the old one.
 
 ### Turn server automations off
@@ -628,22 +629,18 @@ Apply the setting without stopping the rest of the deployment:
 node tools/self-host/bootstrap.mjs start
 ```
 
-A copy the phone has also read stays for one day after the restart or the phone's last read, then goes with its run history.
-With automations off, a read from the phone or a personal agent still makes a copy of the workspace under `/host-data`.
+A copy also used for account reads stays for one day after the restart or the last read, then goes with its run history.
+With automations off, an account read or a personal agent can still create a copy under `/host-data`.
 That copy goes a day after the last read.
-At startup, the server ends the phone and personal-agent hold on a copy whose workspace has **Show on phone** turned off, or has a new owner.
+At startup, the server ends the hold on a copy if the workspace is hidden from account reads or has a new owner.
 Such a copy goes at once unless an automation still uses it.
-To keep a workspace's phone reads off the server, turn off **Show on phone** for it in the phone's Settings.
 The synced workspace files remain in the relay.
 At the owner's next desktop check-in, schedules move back to that computer.
 Set `DOHC_RELAY_AUTOMATIONS=1` and restart to enable server automations again.
 
 ## Send iPhone alerts
 
-The server can send alerts to the dohc phone app on iPhone through Apple Push Notification service (APNs).
-Alerts stay off until you set all five APNs settings. Without them the server starts as before.
-
-APNs delivers alerts for the phone app only when they are signed with an APNs auth key that belongs to the Apple Developer team that publishes the app.
+Apple Push Notification service (APNs) is optional. Leave all five settings empty unless you manage a compatible build and have an APNs auth key from the Apple Developer team that signs it.
 
 1. In that Apple Developer account, create an APNs auth key and download its `.p8` file.
    Apple lets you download the file only once.
@@ -668,7 +665,7 @@ APNs delivers alerts for the phone app only when they are signed with an APNs au
 
    | Setting | Value |
    | --- | --- |
-   | `DOHC_RELAY_APNS_TOPIC` | The phone app's bundle ID, `app.dohc.mobile`. |
+   | `DOHC_RELAY_APNS_TOPIC` | The bundle ID, `app.dohc.mobile`. |
    | `DOHC_RELAY_APNS_ENVIRONMENTS` | `production` for TestFlight and App Store builds. `production,sandbox` to also send to development builds. |
    | `DOHC_RELAY_APNS_KEY_FILE` | The absolute path of the APNs auth key (`.p8`) on the server. |
    | `DOHC_RELAY_APNS_KEY_ID` | The key's 10-character Key ID, which Apple shows with the key. |
@@ -682,9 +679,6 @@ They also refuse a key file inside `DOHC_DATA_DIRECTORY`, and an archive refuses
 The overlay binds the key file read-only into the relay at `/etc/dohc/apns-key.p8`.
 Docker refuses to start the relay when the file is missing, and never creates it.
 The relay refuses to start when the file is not a P-256 private key.
-
-To check the setup, open **Settings** in the phone app while signed in to this server.
-**Alerts** offers a switch. On a server without APNs, it says the server isn't set up to send alerts.
 
 To turn alerts off, clear all five settings, then run `node tools/self-host/bootstrap.mjs start`.
 To replace the key, install the new file at the same path, update `DOHC_RELAY_APNS_KEY_ID`, then run `node tools/self-host/bootstrap.mjs start`.
@@ -910,7 +904,7 @@ Upgrade the server to serve that desktop again.
 
 `DOHC_RELAY_ENGINE_API_MIN` in `.env.self-host` sets the oldest relay API version a desktop may sync with. It is 2 by default.
 A desktop older than that stops syncing and asks its user to update dohc. Its changes stay on that computer and sync once it is updated.
-Phones and share pages keep working. `GET /ready` reports the setting as `engineApiMin`.
+Share pages keep working. `GET /ready` reports the setting as `engineApiMin`.
 
 The server writes and accepts notes in the newer format, and desktops that sync with it start new notes in it.
 To let a desktop older than version 2 sync for a while, set `DOHC_RELAY_ENGINE_API_MIN=1` and restart.
@@ -996,7 +990,7 @@ The first time this release opens the relay database (`sync-relay.sqlite`), it p
 This cannot be undone. Any relay command from this release that opens the database for writing runs the deletion, not only starting the server.
 
 - To keep a copy, take a backup before you upgrade, as [Upgrade the server](#upgrade-the-server) describes. Backups and snapshots taken earlier still hold the messages until you delete them or they expire.
-- Upgrade only after a phone release without Direct messages is out. Older phones keep working, but their Direct message screens show errors.
+- Before upgrading, make sure your clients no longer use Direct messages. Older clients show errors on those screens.
 
 The upgrade drops the `sync_relay_direct_*` tables, then overwrites every free page in the database with zeros, so the messages and attachment bytes leave the file, including copies freed before the upgrade.
 Then it frees those pages again with SQLite's `secure_delete`, which zeroes the parts the first pass could not reach.

@@ -1,13 +1,14 @@
 ## Try it
 
 1. In `roadmap-pm`, choose **Load sample roadmap**.
-2. Open `eng-triage`, approve its access, and give a new item an estimate.
-3. Go back to `roadmap-pm`. Find that item and assign it a priority and a milestone.
-4. Open `exec-rollup` to see how many items are planned.
+2. Choose **+ → Apps** and select `team-roadmap/eng-triage`. Review **… → App access** and choose **Approve and open**.
+3. Choose **Triage** on a new item. Enter an estimate in days and choose **Mark triaged**.
+4. In `roadmap-pm`, choose **Plan** on that item. Pick a priority and a milestone, then choose **Save plan**.
+5. Add `team-roadmap/exec-rollup` from **+ → Apps** and approve its read access. Check how many items are planned.
 
 ## What's in it
 
-All three apps use the same **Roadmap** Collection. Each one has a different view of the work.
+The three widgets use the same **Roadmap** Collection. Each app can only use the actions you approved for it.
 
 | App | What you can do |
 | --- | --- |
@@ -23,7 +24,12 @@ If two people change the same item, the second person needs to reload it and che
 
 ## Who can do what
 
-Share `eng-triage` with each engineer by name. Give them access to `listItems`, `triageItem`, and `updateStatus`. The [setup guide](https://github.com/dohchq/dohc/blob/main/examples/team-roadmap/README.md#try-it) lists the commands.
+To let an engineer triage items, [connect a server and sync](/docs/share-an-app#connect-a-server).
+
+1. Start a new canvas. Add `team-roadmap/eng-triage` from **+ → Apps** and **Items** from **+ → Table**.
+2. Right-click the canvas tab, choose **Share canvas…** and enter the engineer's email. Choose **Can edit**.
+3. Choose **Include** beside **Roadmap**. Select only **List roadmap items**, **Triage a new item** and **Start, finish, or reopen planned work**. Check the files and Room history, then choose **Share**.
+4. Open the engineer's access menu and choose **Manage apps…**. Choose **Review** for `eng-triage`, check the actions and choose **Include app**.
 
 [Share a link](/docs/share-an-app) to `exec-rollup` for a read-only summary. People with that link see counts. Titles, notes, and names stay private. Choose **Refresh** for new totals.
 

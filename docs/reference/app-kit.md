@@ -176,7 +176,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ## Multi-Collection apps (`datasets`)
 
-An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links, Member apps, and phone apps take `datasets` too, and hear when any of their Collections changes.
+An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links and Member apps also support `datasets` and receive updates when any of their Collections changes.
 
 ```json
 {
@@ -312,12 +312,12 @@ dohc app stage '{"workspaceId":"<workspaceId>","appRoot":"personal-control-tower
 - Staging is read-only on workspace files and stores the staged review locally under `.dohc/local/staged-apps/`.
 - Every new or updated Collection is preflighted and the app is compiled before anything is saved.
 - Operations-only updates to an existing Collection need no migration file (`migrationPath` defaults to `null`, running an in-memory `SELECT 1;` no-op migration). Pass `"migrations": { "<alias-or-datasetPath>": "<migration.sql>" }` when a Collection's schema changed.
-- Open the app in dohc and click **Review app** to inspect every new/updated Collection and app capability in one card, then click **Approve and open** (or **Discard**). Interrupted approvals resume cleanly from per-step receipts without repeating already-applied Collections.
+- Choose **+ → Apps** and select the app. On its widget, choose **… → App access**. Review the new or changed Collections and the app's requested access, then choose **Approve and open** or **Discard**. Interrupted approvals resume cleanly from per-step receipts without repeating already-applied Collections.
 - See `examples/personal-control-tower` for a complete two-Collection example (`expenses` and `workouts`).
 
 ## Calling outside services with a workspace secret (`external`)
 
-An app can call an outside API with a secret from **Settings > Secrets** without the secret reaching the app. Declare each request in `app.publish.json`:
+An app can call an outside API with a secret from **dohc → Settings → Secrets** without the secret reaching the app. Declare each request in `app.publish.json`:
 
 ```json
 {
@@ -356,7 +356,7 @@ The owner approves these calls in the dohc window, when approving the app or sha
 Where the calls run:
 
 - An app approved on this computer, in a workspace that isn't synced, runs them on this computer with the secret in Settings > Secrets.
-- A shared app runs them on your dohc server, with the server's copy of the secret. This covers share links, the people the app is shared with, and the phone, which opens shared apps only. Sharing is refused until the secret is on the server as a header secret for the call's host. Sharing binds the secret as it is then: you can replace its value, but if you delete the secret and add it again, or change its usage or websites, stop sharing the app and share it again.
+- A shared app runs them on your dohc server, with the server's copy of the secret. This covers share links and people you share the app with by name. Sharing is refused until the secret is on the server as a header secret for the call's host. Sharing binds the secret as it is then: you can replace its value, but if you delete the secret and add it again, or change its usage or websites, stop sharing the app and share it again.
 - In a synced workspace, an app approved on this computer runs them on your dohc server, for you alone, with the server's copy of the secret. They stop while sync is paused. An app that creates Collection files can't call outside services there.
 - A shared app that creates Collection files can't declare `external`.
 
@@ -374,10 +374,10 @@ if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arri
 - Each arrival is `{ id, kind, by, first }`. `kind` is `"page"` or `"app"`. `by` is `"person"` or `"agent"`. `first` is true the first time that pair arrives since the switch went on.
 - Asking with `after` marks every arrival up to that id seen, and returns only later ones. Store the highest id you showed, and pass it next time.
 - Work counts from the moment the owner turns on **Work summary**. A finished local day brings at most two arrivals plus one first. At most three wait.
-- The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off unless the app is open on Main in a canvas Widget.
+- The answer is `{ on: false }` until the owner turns on **Work summary** under **… → App access**, and after the approval ends. It is always off unless the app is open on Main in a canvas widget.
 - `useApp().openAccess?.()` opens the app's review card so the owner can turn it on. Call it from a click. It returns false without one.
 
-Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `workSummary`, so its copy there always answers `{ on: false }`.
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app.
 
 ## Messages to the owner's agent (`agent`)
 
@@ -393,7 +393,7 @@ const answer = await useApp().askAgent?.({ text: "The bridge puzzle is stuck. Wh
 - `"busy"` means a message is sending, or one was sent from this Widget in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open on Main in a canvas Widget. An arrow key isn't a press.
 - `text` must not be empty, holds at most 2000 characters, and has no control characters other than line breaks. A refusal names the limit and the length used.
 
-Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app. The phone gets it without `agent`, so its copy there always answers `"unavailable"`.
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app.
 
 ## Opening a file from the app's folder
 
@@ -409,8 +409,8 @@ const { user, canSignIn, signIn, signOut } = useAppUser();
 
 - `user` is `undefined` while loading, `null` when nobody signed in, and `{ appUserId, email }` after a sign-in. A row rule's `caller.id` holds that `appUserId`.
 - One sign-in covers the apps on that link that allow it. The person who shared it can see the email address with `dohc app users`, and remove a person with `dohc app removeUser`. A removed person's records stay, but if they sign in again they start with none.
-- `canSignIn` is true on a share link, for an app with `"signIn": true`, and in the visitor preview below. On the phone and on a link to a person by name, it is false and `user` is `null`.
-- In the dohc window, you can preview an app as its link's visitor when it has `"signIn": true` and uses a Collection's actions, in a workspace that doesn't sync. Choose **View as** in the app's tab, then a signed-out visitor, Visitor A, or Visitor B. The app gets only what a link's visitor gets. `signIn()` there switches to Visitor A with no code, and `signOut()` to the signed-out visitor. What a visitor saves in the preview is saved in your Collections.
+- `canSignIn` is true on a share link, for an app with `"signIn": true`, and in the visitor preview below. On a link to a person by name, it is false and `user` is `null`.
+- In the dohc window, you can preview an app as its link's visitor when it has `"signIn": true` and uses a Collection's actions, in a workspace that doesn't sync. On the widget, open **…** and choose **Signed-out visitor**, **Visitor A** or **Visitor B** under **View as**. The app gets only what a link's visitor gets. `signIn()` there switches to Visitor A with no code, and `signOut()` to the signed-out visitor. What a visitor saves in the preview is saved in your Collections.
 - `signIn()` and `signOut()` leave the app for the link's page, which takes the address and code, then opens the app again. Call them from a click or key press. They return false without one, or where nobody can sign in.
 - An action with a `caller.id` rule refuses a visitor who hasn't signed in. The app gets an `AppBackendError` whose `refusal.code` is `sign_in_required`.
 
@@ -420,8 +420,8 @@ Published and local apps run inside an opaque-origin `srcdoc` iframe (`window.or
 
 - **Storage APIs.** `sessionStorage`, `localStorage`, `indexedDB`, and `document.cookie` throw `SecurityError` in an opaque origin. Keep transient UI state in React state or memory, and save durable data in an approved Collection.
 - **Clipboard.** Calling `navigator.clipboard.writeText` inside the app frame fails and logs a Chromium Permissions Policy console error, which fails `verifyFrontend`. Use `copyText(text)` from `dohc/app` inside a click or key handler instead. The trusted host bootstrap writes up to 65,536 UTF-8 bytes after a recent user click or key press, at most once per 1 s.
-- **Printing.** Calling `window.print()` inside the app frame is blocked because the sandbox omits `allow-modals`. Use `print()` from `dohc/app` inside a click or key handler so the trusted host bootstrap prints the app frame with its `@media print` styles, at most once per 5.5 s. When a report scrolls inside a fixed-height container (`height: 100vh; overflow: auto`), expand that container in `@media print` (`height: auto; overflow: visible`) and pass the expanded height with `print({ height })` (for example `document.documentElement.scrollHeight + (container.scrollHeight - container.clientHeight)`, up to 50,000 CSS px) so rows below the viewport are not clipped. On mobile WebViews where the OS print sheet is unavailable, or when people need a standalone file, export HTML through `allow-downloads`.
-- **Fullscreen.** On a share link, the frame allows full screen after a click or key press. In dohc's own tab and in `verifyFrontend`, it doesn't: `document.fullscreenEnabled` is `false`, and `requestFullscreen()` rejects and logs a Permissions Policy console error, which fails `verifyFrontend`. Fill the frame with CSS (`height: 100vh`), and offer full screen only when `document.fullscreenEnabled` is `true`, from a click or key handler.
+- **Printing.** Calling `window.print()` inside the app frame is blocked because the sandbox omits `allow-modals`. Use `print()` from `dohc/app` inside a click or key handler so the trusted host bootstrap prints the app frame with its `@media print` styles, at most once per 5.5 s. When a report scrolls inside a fixed-height container (`height: 100vh; overflow: auto`), expand that container in `@media print` (`height: auto; overflow: visible`) and pass the expanded height with `print({ height })` (for example `document.documentElement.scrollHeight + (container.scrollHeight - container.clientHeight)`, up to 50,000 CSS px) so rows below the viewport are not clipped. When people need a standalone file, export HTML through `allow-downloads`.
+- **Fullscreen.** On a share link, the frame allows full screen after a click or key press. In a canvas widget and in `verifyFrontend`, it doesn't: `document.fullscreenEnabled` is `false`, and `requestFullscreen()` rejects and logs a Permissions Policy console error, which fails `verifyFrontend`. Fill the frame with CSS (`height: 100vh`), and offer full screen only when `document.fullscreenEnabled` is `true`, from a click or key handler.
 - **IntersectionObserver.** Without a `root`, an observer ignores `rootMargin`, because the frame's origin differs from the page around it. To load content before it scrolls into view, pass `root: document` or the scrolling element.
-- **Failures in Notices.** After your own error toast, call `notice({ message, detail })` from `dohc/app` so the failure stays in dohc's Notices after the toast is gone. In dohc's own app tab, it adds one row for the app, which names the app and shows your text as plain text, and its Try again opens the app. A newer notice replaces the app's row. `message` is one line of up to 200 characters and `detail` one line of up to 500. It resolves `true` when dohc recorded the row, and `false` on a share link, in a browser, while another notice is on its way, or within 5 s of the last recorded notice.
+- **Failures in Notices.** After your own error toast, call `notice({ message, detail })` from `dohc/app` so the failure stays in dohc's Notices after the toast is gone. On the canvas, dohc shows the app's name and your message as plain text. `message` is one line of up to 200 characters and `detail` one line of up to 500. It resolves `true` when dohc recorded the row, and `false` on a share link, in a browser, while another notice is on its way, or within 5 s of the last recorded notice.
 - **Stale queries and rate limits.** `useDatasetQuery` and `useDatasetPages` cancel queued superseded requests when their operation, dataset, or input changes. A read waits up to 10 s for its turn when calls run out, two reads at a time, and leaves the last call for a save. When a request still hits a rate limit (`error.status === 429`), `error.message` names the limit, unit, usage window, and retry timing, and `error.retryAfterMs` gives the retry delay in milliseconds when known. `await appBudget()` returns the host's budget: how many requests can be in flight, and the burst and refill of operation calls and of file reads, which have their own budget. The client sends waiting calls before waiting file reads and keeps one slot free for calls, so a save never waits behind a wall of photos.

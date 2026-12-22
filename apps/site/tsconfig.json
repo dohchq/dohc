@@ -1,8 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "paths": { "dohc/app": ["../../packages/app-kit/src/app.tsx"] }
+    "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts", "pages.ts", "demoAppsPlugin.ts"]
+  "include": ["src/**/*.ts", "vite.config.ts", "pages.ts"]
 }

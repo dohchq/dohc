@@ -1,6 +1,5 @@
 # Deploys the marketing site to Cloudflare after a change on main reaches it.
-# The site's demo builds from the desktop renderer and shared packages, so
-# changes there deploy it too. Deploys run only while the repository variable
+# Deploys run only while the repository variable
 # SITE_DEPLOY_ENABLED is true. The site environment holds the Cloudflare
 # token and account ID, and only main can deploy to it. Both jobs run on
 # GitHub's hosted runners, which start fresh for each job.
@@ -11,15 +10,12 @@ on:
     branches: [main]
     paths:
       - apps/site/**
-      - apps/desktop/src/**
-      - apps/desktop/package.json
-      - apps/desktop/tsconfig*.json
       - docs/README.md
       - docs/how-to/**
       - docs/reference/**
       - skills/dohc/**
       - examples/**
-      - packages/**
+      - packages/workspace-core/**
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -58,7 +54,7 @@ jobs:
         with:
           node-version-file: .node-version
 
-      # The site builds desktop sources, not the Electron app.
+      # The site needs no Electron binary.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
         env:

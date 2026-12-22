@@ -1,7 +1,7 @@
 # Usage and error reports
 
 Official dohc releases send two kinds of reports to dohc's developers: usage
-reports and error reports. Each has its own switch in **Settings > Privacy**,
+reports and error reports. Each has its own switch under **dohc → Settings → Privacy** on a canvas,
 and both start on. The first time a release could send a report (and once again
 if a release expands what usage reports count), dohc shows a notice naming the
 reports that release sends. It stays until you close it. No report leaves before
@@ -63,12 +63,12 @@ dumps.
 
 The crash report and diagnostics stay on this computer. A crash report leaves
 only when you choose **Send report** and confirm in dohc's dialog.
-**Settings > Privacy > Diagnostics** shows the same facts about this computer,
+**Settings → Privacy → Diagnostics** shows the same facts about this computer,
 and you can copy them or save them to a file.
 
 ## Turn reports off
 
-- Turn off either switch in **Settings > Privacy**. dohc stops the report
+- Turn off either switch in **dohc → Settings → Privacy**. dohc stops the report
   under way and drops reports that are waiting.
 - Or set `"privacy": { "usageReports": false, "errorReports": false }` in
   `dohc-settings.json`.
