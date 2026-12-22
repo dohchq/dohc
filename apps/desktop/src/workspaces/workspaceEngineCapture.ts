@@ -7941,7 +7941,7 @@ export function createWorkspaceEngineCapture(
           // file. Its base is that computer's copy, so a change missing here would look undone here.
           // A save the server made is "sync" too, but says what it did.
           !(base.metadata?.origin === "sync" && !base.metadata.summary);
-        const layouts: VersionedTextConflictRecord[] = [];
+        const open: VersionedTextConflictRecord[] = [];
         let afterConflictId: string | undefined;
         do {
           const input = {
@@ -7952,13 +7952,14 @@ export function createWorkspaceEngineCapture(
           let page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
           // A page with bodies can end sooner, so continue from the page that was read.
           if (page.conflicts.some(isLayout)) page = await engine.listTextConflicts(input);
-          layouts.push(...page.conflicts.filter(isLayout));
+          open.push(...page.conflicts.filter(({ path }) => isCanvasLayoutPath(path)));
           afterConflictId = page.nextAfterConflictId ?? undefined;
         } while (afterConflictId !== undefined);
-        const combinable = layouts.flatMap(
-          ({ id, path, targetVersionId, base, current, incoming }) => {
+        const combinable = open
+          .filter(isLayout)
+          .flatMap(({ id, path, targetVersionId, base, current, incoming }) => {
             // Settling one of several leaves the others out of date, so the person chooses.
-            const alone = !layouts.some(
+            const alone = !open.some(
               (other) =>
                 other.id !== id && other.path === path && other.targetVersionId === targetVersionId,
             );
@@ -7976,8 +7977,7 @@ export function createWorkspaceEngineCapture(
               // Both changed one widget, so the person chooses.
               return [];
             }
-          },
-        );
+          });
         if (combinable.length === 0) return 0;
         await engine.flushCapture?.();
         let combined = 0;

@@ -827,12 +827,13 @@ describe("combineCanvasLayouts", () => {
       return { path: marker(layout.id), at };
     };
     const [apart, three, review] = [canvas("Apart"), canvas("Three"), canvas("Review")];
-    const served = canvas("Served");
+    const [served, mixed] = [canvas("Served"), canvas("Mixed")];
     await write(root, "notes.md", "notes\n");
     await write(root, apart.path, apart.at(10, 0, 0));
     await write(root, three.path, three.at(10, 0, 0));
     await write(root, review.path, review.at(10, 0, 30));
     await write(root, served.path, served.at(10, 0, 0));
+    await write(root, mixed.path, mixed.at(10, 0, 30));
     engine.start();
     await engine.flush();
 
@@ -862,6 +863,16 @@ describe("combineCanvasLayouts", () => {
       baseOrigin: "sync",
     });
 
+    // Its move and its result arrived together. Combining the move would leave the result stale.
+    await loopback.openSyncConflict("conflict-g", mixed.path, {
+      base: mixed.at(0, 0, 0),
+      incoming: mixed.at(0, 20, 0),
+    });
+    await loopback.openSyncConflict("conflict-h", mixed.path, {
+      base: mixed.at(0, 20, 0),
+      incoming: mixed.at(10, 20, 0),
+      baseOrigin: "sync",
+    });
     // Both changed a save the server made.
     await loopback.openSyncConflict("conflict-f", served.path, {
       base: served.at(0, 0, 0),
@@ -875,7 +886,8 @@ describe("combineCanvasLayouts", () => {
     expect(await readText(root, served.path)).toBe(served.at(10, 20, 0));
     expect(await readText(root, three.path)).toBe(three.at(10, 0, 0));
     expect(await readText(root, review.path)).toBe(review.at(10, 0, 30));
-    expect(await engine.countOpenConflicts()).toBe(4);
+    expect(await readText(root, mixed.path)).toBe(mixed.at(10, 0, 30));
+    expect(await engine.countOpenConflicts()).toBe(6);
     await engine.stop();
   });
 });
