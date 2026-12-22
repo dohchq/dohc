@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -147,7 +147,14 @@ test("widget lineup", async () => {
         ),
       )
       .toBe("0");
-    await shoot(page, "10-app");
+    // Playwright's pictures leave that frame out, so the window takes this one.
+    await page.mouse.move(2, 2);
+    const png = await desktop.app.evaluate(async ({ BrowserWindow }) =>
+      (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage())
+        .toPNG()
+        .toString("base64"),
+    );
+    await writeFile(join(SHOT_DIR, "10-app.png"), png, "base64");
 
     await blankCanvas(page);
     const canvas = page.locator("[data-current-canvas]");

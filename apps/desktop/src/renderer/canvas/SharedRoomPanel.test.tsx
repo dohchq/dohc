@@ -93,7 +93,7 @@ it("posts in the Room's channel at Comment or Edit", async () => {
   });
 });
 
-it("says an empty Room has no messages at View, and shows only the composer at Comment", async () => {
+it("says an empty Room has no messages at View, and shows its mark and the composer at Comment", async () => {
   chat.addChannel("empty-wire");
   const view = render(panel({ ...atView, channelWireId: "empty-wire" }));
   await screen.findByText("No messages in this Room yet");

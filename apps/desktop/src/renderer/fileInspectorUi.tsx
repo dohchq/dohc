@@ -40,8 +40,8 @@ import { useRequestSequence } from "./useRequestSequence";
 // list (NARROW_GROUP_HIDDEN). A status with nothing visible, such as a calm save
 // state or a quick open kept for screen readers, draws no box, so loading,
 // ready and failed views take the same width. Outside an editor group, they
-// draw in a row of their own. A widget has no row: its … menu holds the
-// actions, and only a status worth reading floats over the file's corner.
+// draw in a row of their own. A widget's … menu holds the actions, and only a
+// status worth reading takes a row, under the file.
 export function ViewActions(props: {
   onShare?: () => void;
   status?: ReactNode;
