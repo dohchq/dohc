@@ -68,18 +68,17 @@ import {
   pendingSharedPublication,
   publicationIdOf,
   requireLinkAppPublication,
+  requirePublicationGrant,
   WHOLE_WORKSPACE,
 } from "./storage/publications";
 import { getWorkspaceMembership, workspaceRoleOf } from "./storage/workspaceMembers";
 import { workspaceStanding } from "./storage/workspaceStanding";
-import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { linkWriteRefusal } from "./storage/linkEnrollment";
 import { authorizeShareGrantAction, authorizeShareAction } from "./shareAuthorization";
 import {
   effectiveShareSelector,
   isWorkspaceSelector,
   MAIN_VERSION_ID,
-  parseStoredAnyShareSelectorJson,
   targetVersionId,
 } from "./shareFilter";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
@@ -971,42 +970,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     if (row.audience === "workspace")
       return workspacePublication(auth, publicationId, row, candidate);
     if (row.audience === "owner") return ownPublication(auth, publicationId, row, candidate);
-    const currentGrant = readCurrentShareGrant(storage, {
-      grantId: String(row.grant_id),
-      generation: Number(row.grant_generation),
-    });
-    if (
-      !currentGrant ||
-      currentGrant.share.shareId !== row.share_id ||
-      currentGrant.share.workspaceId !== auth.workspaceId ||
-      currentGrant.share.granterUserId !== row.owner_user_id
-    )
-      throw notFound();
-    const { share, grant } = currentGrant;
-    const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-    const selector =
-      parsed &&
-      effectiveShareSelector(
-        // Read at most once, when this selector first judges a path in a canvas.
-        () => storage.canvasListFolders(share.workspaceId),
-        parsed,
-        grant.access,
-      );
-    if (
-      !selector ||
-      "kind" in selector ||
-      targetVersionId(selector) !== candidate.versionId ||
-      visibleSharePath(selector, candidate.appRoot) !== candidate.appRoot ||
-      candidate.inputs.some((file) => visibleSharePath(selector, file.path) !== file.path)
-    )
-      throw notFound();
     const publicationOwner = {
       workspaceId: auth.workspaceId,
-      shareId: share.shareId,
-      grantId: grant.grantId,
-      generation: grant.generation,
+      shareId: String(row.share_id),
+      grantId: String(row.grant_id),
+      generation: Number(row.grant_generation),
       ownerUserId: String(row.owner_user_id),
     };
+    const parsed = requirePublicationGrant(storage, publicationOwner, candidate);
     if (publicationIdOf(publicationOwner, hash(JSON.stringify(candidate))) !== publicationId)
       throw notFound();
     const authorityRevision = Number(row.authority_revision);
@@ -1020,7 +991,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const authorized = authorizeShareAction({
       storage,
       actorUserId: auth.userId,
-      shareId: share.shareId,
+      shareId: publicationOwner.shareId,
       action: "read",
     });
     const grantId = auth.grantId ?? (authorized.ok ? authorized.grant.grantId : undefined);
@@ -1028,17 +999,16 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const authority = named(auth.workspaceId, grantId, auth.userId);
     const recipientGrant = storage.getShareGrant(grantId);
     const namedSelector =
-      parsed &&
       recipientGrant &&
       effectiveShareSelector(
         // Read at most once, when this selector first judges a path in a canvas.
-        () => storage.canvasListFolders(share.workspaceId),
+        () => storage.canvasListFolders(auth.workspaceId),
         parsed,
         recipientGrant.access,
       );
     if (
       !recipientGrant ||
-      recipientGrant.shareId !== share.shareId ||
+      recipientGrant.shareId !== publicationOwner.shareId ||
       !namedSelector ||
       "kind" in namedSelector ||
       targetVersionId(namedSelector) !== candidate.versionId ||
