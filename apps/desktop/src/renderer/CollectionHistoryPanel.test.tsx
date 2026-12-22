@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DatasetHistoryRevision } from "@dohc/cli/dataset";
 import { deferred } from "../testing/deferred";
 import { CollectionHistoryPanel, type CollectionHistoryPanelProps } from "./CollectionHistoryPanel";
 import { useState } from "react";
@@ -111,6 +112,94 @@ describe("CollectionHistoryPanel", () => {
     expect(screen.getByText(operation)).toBeTruthy();
     view.rerender(panel(reversal.operationId, "c".repeat(64)));
     expect(screen.getByText(operation)).toBeTruthy();
+  });
+
+  it("names an earlier record change by the rules it was saved under", async () => {
+    const older = "c".repeat(64),
+      custom = "d".repeat(64),
+      missing = "e".repeat(64);
+    const owned = `owner_${reversal.operationId.replaceAll("-", "")}`;
+    const operation = (name: string, kind: "create" | "edit", operationId = datasetId) => ({
+      name,
+      kind,
+      tableId: datasetId,
+      operationId,
+    });
+    const saved: Record<string, ReturnType<typeof operation>[]> = {
+      [older]: [
+        operation("records.create", "create"),
+        operation(owned, "edit", reversal.operationId),
+      ],
+      // Custom rules may use a generated name for something else.
+      [custom]: [operation("records.create", "edit")],
+    };
+    const onLoadRevision = vi.fn(async (hash: string) => {
+      if (!saved[hash]) throw Error("This saved revision is unavailable.");
+      return {
+        revision: { revisionSha256: hash, definition: { operations: saved[hash] } },
+      } as unknown as DatasetHistoryRevision;
+    });
+    const change = (revision: number, name: string, approvedRevisionHash: string) => ({
+      ...entry(revision),
+      operation: name,
+      approvedRevisionHash,
+    });
+    const onLoad = async () => ({
+      datasetId,
+      headRevision: 6,
+      entries: [
+        change(6, "records.create", reversal.revisionSha256),
+        change(5, owned, older),
+        change(4, "records.create", older),
+        change(3, "records.create", custom),
+        change(2, owned, missing),
+        change(1, "submit", "f".repeat(64)),
+      ],
+      nextBeforeRevision: null,
+    });
+    const panel = (refreshVersion: number, revisionSha256 = reversal.revisionSha256) => (
+      <CollectionHistoryPanel
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Orders"
+        onLoad={onLoad}
+        onLoadRevision={onLoadRevision}
+        onError={vi.fn()}
+        onClose={vi.fn()}
+        opened={1}
+        focus
+        refreshVersion={refreshVersion}
+        rules={{ revisionSha256, operations: [operation("records.create", "create")] }}
+      />
+    );
+    const titles = () =>
+      [...document.querySelectorAll("details > summary span.font-medium")].map(
+        (title) => title.textContent,
+      );
+    const expected = [
+      "Added a record",
+      "Edited a record",
+      "Added a record",
+      "records.create",
+      owned,
+      "submit",
+    ];
+    const view = render(panel(0));
+    await waitFor(() => expect(titles()).toEqual(expected));
+    // Saved rules never change, so a refresh asks again only for those it could not read.
+    expect(onLoadRevision.mock.calls.map(([hash]) => hash)).toEqual([older, custom, missing]);
+    view.rerender(panel(1));
+    await waitFor(() => expect(onLoadRevision).toHaveBeenCalledTimes(4));
+    expect(onLoadRevision.mock.calls.at(-1)![0]).toBe(missing);
+    await waitFor(() => expect(screen.queryByText("Loading history…")).toBeNull());
+    expect(titles()).toEqual(expected);
+    // A field change while History is open makes the newest entry an earlier one.
+    saved[reversal.revisionSha256] = [operation("records.create", "create")];
+    view.rerender(panel(1, "9".repeat(64)));
+    await waitFor(() =>
+      expect(onLoadRevision.mock.calls.map(([hash]) => hash)).toContain(reversal.revisionSha256),
+    );
+    await waitFor(() => expect(titles()).toEqual(expected));
   });
 
   it.each([false, true])(

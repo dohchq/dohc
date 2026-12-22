@@ -36,13 +36,8 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   datasetId: string;
   name: string;
   records?: HistoryRecords;
-  rules?: {
-    revisionSha256: string;
-    operations: readonly Pick<
-      DatasetOperation,
-      "name" | "kind" | "profile" | "tableId" | "operationId"
-    >[];
-  };
+  /** The rules the Collection runs now. */
+  rules?: HistoryRules;
   /** Rises with each open from the menu, a timeline row or an app. Each shows the newest page. */
   opened: number;
   /** The open moves focus into the panel. An app's open leaves focus where it is. */
@@ -58,6 +53,13 @@ export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
   /** Rises when the Collection changed. The page shown loads again. */
   refreshVersion?: number;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
+}
+interface HistoryRules {
+  revisionSha256: string;
+  operations: readonly Pick<
+    DatasetOperation,
+    "name" | "kind" | "profile" | "tableId" | "operationId"
+  >[];
 }
 type Edit = NonNullable<DatasetHistoryPage["entries"][number]["undo"]>;
 
@@ -130,10 +132,10 @@ function EditValues({
   );
 }
 
-function changeName(
-  entry: DatasetHistoryPage["entries"][number],
-  rules: CollectionHistoryPanelProps["rules"],
-) {
+const GENERATED_OPERATION = /^(?:records\.(?:create|edit|delete)|owner_[0-9a-f]{32})$/;
+
+/** `rules` are the ones the entry was saved under. Custom rules can reuse a generated name. */
+function changeName(entry: DatasetHistoryPage["entries"][number], rules: HistoryRules | undefined) {
   if (rules?.revisionSha256 !== entry.approvedRevisionHash) return entry.operation;
   const op = rules.operations.find((item) => item.name === entry.operation);
   if (!op || op.profile === "bulk") return entry.operation;
@@ -160,6 +162,8 @@ function History(props: CollectionHistoryPanelProps) {
     request = useRef<AbortController | null>(null),
     // The page asked for last, so a change while it loads reloads that page.
     wanted = useRef<number | undefined>(undefined),
+    // Rules older entries were saved under, by hash. Saved rules never change.
+    savedRules = useRef(new Map<string, HistoryRules>()),
     panel = useRef<HTMLElement | null>(null),
     openedShown = useRef<number | null>(null);
   const over = useNarrowPanelOverlay(panel, RECORD_PANEL_DEFAULT_WIDTH);
@@ -170,6 +174,31 @@ function History(props: CollectionHistoryPanelProps) {
       request.current?.abort();
     };
   }, []);
+  const rulesFor = (hash: string) =>
+    props.rules?.revisionSha256 === hash ? props.rules : savedRules.current.get(hash);
+  // An entry whose rules can't be read keeps its operation's own name.
+  async function loadSavedRules(entries: DatasetHistoryPage["entries"], signal: AbortSignal) {
+    const read = props.onLoadRevision;
+    if (!read) return;
+    const hashes = new Set(
+      entries
+        .filter((entry) => GENERATED_OPERATION.test(entry.operation))
+        .map((entry) => entry.approvedRevisionHash)
+        .filter((hash) => !rulesFor(hash)),
+    );
+    await Promise.all(
+      [...hashes].map(async (hash) => {
+        try {
+          const { revision } = await read(hash, signal);
+          if (revision.revisionSha256 === hash)
+            savedRules.current.set(hash, {
+              revisionSha256: hash,
+              operations: revision.definition.operations,
+            });
+        } catch {}
+      }),
+    );
+  }
   async function load(beforeRevision?: number) {
     if (!alive.current) return;
     wanted.current = beforeRevision;
@@ -197,6 +226,7 @@ function History(props: CollectionHistoryPanelProps) {
           result.nextBeforeRevision !== result.entries.at(-1)?.revision)
       )
         throw Error("The Collection returned an invalid history page.");
+      await loadSavedRules(result.entries, controller.signal);
       if (alive.current && !controller.signal.aborted) {
         setPage(result);
         setFailed(null);
@@ -207,12 +237,12 @@ function History(props: CollectionHistoryPanelProps) {
       if (alive.current && !controller.signal.aborted) setBusy(false);
     }
   }
-  // An open shows the newest page. A change to the Collection keeps the page asked for.
+  // An open shows the newest page. A change to the Collection or its rules keeps the page asked for.
   useEffect(() => {
     const fresh = openedShown.current !== props.opened;
     openedShown.current = props.opened;
     void load(fresh ? undefined : wanted.current);
-  }, [props.opened, props.refreshVersion]);
+  }, [props.opened, props.refreshVersion, props.rules?.revisionSha256]);
   useLayoutEffect(() => {
     if (props.focus) panel.current?.focus({ preventScroll: true });
   }, [props.opened]);
@@ -320,7 +350,7 @@ function History(props: CollectionHistoryPanelProps) {
                 />
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
                   <span className="font-medium [overflow-wrap:anywhere]">
-                    {changeName(entry, props.rules)}
+                    {changeName(entry, rulesFor(entry.approvedRevisionHash))}
                   </span>
                   {entry.recordedAtMs !== null && (
                     <time
@@ -414,7 +444,7 @@ function History(props: CollectionHistoryPanelProps) {
                   Technical details
                 </summary>
                 <dl className="mb-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">
-                  {changeName(entry, props.rules) !== entry.operation && (
+                  {changeName(entry, rulesFor(entry.approvedRevisionHash)) !== entry.operation && (
                     <>
                       <dt className="text-muted">Operation</dt>
                       <dd className="m-0 break-all font-mono">{entry.operation}</dd>
