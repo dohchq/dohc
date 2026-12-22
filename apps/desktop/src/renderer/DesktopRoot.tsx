@@ -723,7 +723,14 @@ export function DesktopRoot() {
       defer={shareHandoffStatus.status !== "idle"}
     >
       {shareHandoffStatus.status !== "idle" ? (
-        <Overlay onClose={dismissShareHandoff} panelProps={dialogPanel("Open a share")}>
+        <Overlay
+          onClose={dismissShareHandoff}
+          panelProps={dialogPanel(
+            "invitation" in shareHandoffStatus && shareHandoffStatus.invitation
+              ? "Open a canvas"
+              : "Open a share",
+          )}
+        >
           <ShareHandoffSurface
             status={shareHandoffStatus}
             onBack={dismissShareHandoff}

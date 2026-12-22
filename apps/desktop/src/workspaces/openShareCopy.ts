@@ -11,10 +11,9 @@ export function openShareCopy(
 ): RegistryEntry | undefined {
   return entries.find(
     ({ shareView: view }) =>
-      view !== undefined &&
-      view.shareId === share.shareId &&
+      view?.shareId === share.shareId &&
       view.recipientUserId === share.userId &&
-      view.relayUrl !== undefined &&
+      typeof view.relayUrl === "string" &&
       relayUrlsMatch(view.relayUrl, share.relayUrl) &&
       view.ended !== true,
   );

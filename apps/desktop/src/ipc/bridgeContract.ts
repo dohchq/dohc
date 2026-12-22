@@ -514,6 +514,8 @@ export const DefaultShareRootPayload = z.object({
   shareId: z.string().min(1).max(128),
   // A membership's workspace name, which names its folder.
   name: z.string().min(1).max(320).optional(),
+  // Another folder when an earlier copy left files in the share's own.
+  unused: z.literal(true).optional(),
 });
 export type DefaultShareRootPayload = z.infer<typeof DefaultShareRootPayload>;
 export const DefaultShareRootResult = PATH_STRING;
@@ -4964,8 +4966,6 @@ export const GetRelayReceivedShareResult = z.union([
     .object({
       found: z.literal(true),
       share: RelayShareReceivedRow,
-      // The copy of it this account already has open on this computer.
-      openWorkspaceId: OPAQUE_ID.optional(),
     })
     .strict(),
   // A Group or a direct message. It opens in Chats, where the person joins

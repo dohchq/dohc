@@ -56,7 +56,7 @@ import {
 import { shareSenderParts } from "../ShareSender";
 import {
   BROWSER_INVITATION_SECRET,
-  INVITATION_SECRET,
+  LISTED_INVITATION_SECRET,
   SHARE_CODE_SECRET,
 } from "../shareCopySecrets";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "../shareSkipNotice";
@@ -945,7 +945,7 @@ function PersonRow(props: {
     sensitive: browserFirst
       ? BROWSER_INVITATION_SECRET
       : canvas && invited
-        ? INVITATION_SECRET
+        ? LISTED_INVITATION_SECRET
         : SHARE_CODE_SECRET,
   });
   const codeCopy = useCopy({

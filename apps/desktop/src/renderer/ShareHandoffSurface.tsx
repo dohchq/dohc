@@ -58,15 +58,7 @@ type ReceivedShareState =
       shareId: string;
       shareCode: string;
       share: RelayShareReceivedRow;
-      // This account's copy already open on this computer.
-      openCopy: Workspace | null;
     };
-
-async function openCopyOf(workspaceId: string | undefined): Promise<Workspace | null> {
-  if (workspaceId === undefined) return null;
-  const { workspaces } = await bridge().getWorkspaceRegistry();
-  return workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? null;
-}
 
 function HandoffCard(props: { title: string; onBack?: () => void; children?: ReactNode }) {
   useMouseBackButton(props.onBack);
@@ -97,7 +89,8 @@ function OpeningCard(props: { onBack: () => void }) {
 }
 
 // A canvas someone shared with this account. Any website can open a dohc link,
-// so nothing downloads until the person presses Open canvas.
+// so nothing downloads or changes on screen until the person presses Open
+// canvas. When they already have a copy, that shows it.
 function CanvasInvitationCard(props: {
   shareCode: string;
   share: RelayShareReceivedRow & { access: ShareAccess };
@@ -124,7 +117,10 @@ function CanvasInvitationCard(props: {
     setError(null);
     setReadFiles(null);
     try {
-      const rootPath = await bridge().getDefaultShareRoot({ shareId: share.shareId });
+      const rootPath = await bridge().getDefaultShareRoot({
+        shareId: share.shareId,
+        unused: true,
+      });
       if (!requests.isCurrent(request)) return;
       const { workspace } = await bridge().openSharedView({
         shareCode: props.shareCode,
@@ -240,9 +236,7 @@ export function ShareHandoffSurface(
     setReceivedShare({ kind: "loading", shareId });
     void bridge()
       .getRelayReceivedShare({ shareId })
-      .then(async (result) => {
-        const openCopy =
-          invitation && "share" in result ? await openCopyOf(result.openWorkspaceId) : null;
+      .then((result) => {
         if (!lookupRequest.isCurrent(request)) return;
         setReceivedShare(
           !result.found
@@ -254,7 +248,6 @@ export function ShareHandoffSurface(
                   shareId,
                   shareCode: result.share.shareCode,
                   share: result.share,
-                  openCopy,
                 },
         );
       })
@@ -268,16 +261,6 @@ export function ShareHandoffSurface(
     };
     // The same invitation is looked up again for each account that signs in.
   }, [lookupAttempt, shareId, invitation?.email]);
-
-  const openCopy = receivedShare.kind === "ready" ? receivedShare.openCopy : null;
-  const showOpenCopy = useRef((_copy: Workspace) => {});
-  showOpenCopy.current = (copy) => {
-    props.onOpened();
-    props.onWorkspaceReady(copy);
-  };
-  useEffect(() => {
-    if (openCopy) showOpenCopy.current(openCopy);
-  }, [openCopy]);
 
   const chatsInvitation =
     receivedShare.kind === "chats" &&
@@ -389,7 +372,6 @@ export function ShareHandoffSurface(
 
   if (receivedShare.kind === "ready" && receivedShare.shareId === shareId) {
     const { share, shareCode } = receivedShare;
-    if (receivedShare.openCopy) return <OpeningCard onBack={props.onBack} />;
     if (invitation && share.roomShareId !== undefined && !share.damaged) {
       return (
         <CanvasInvitationCard
@@ -491,7 +473,7 @@ export function ShareHandoffSurface(
 
   if (receivedShare.kind === "failed" && receivedShare.shareId === shareId) {
     return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
           {NETWORK_COPY}
         </p>

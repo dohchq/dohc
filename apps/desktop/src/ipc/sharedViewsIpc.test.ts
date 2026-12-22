@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { sharedViewAccessOperations } from "./bridgeContract";
 import { requireShareViewProposalScope } from "../workspaces/shareProposals";
 import { workspaceSummaryFor } from "../workspaces/workspaceSummaryProjection";
@@ -320,6 +321,74 @@ describe("registered received-view handlers", () => {
       ]);
       expect(second).toEqual(first);
       expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    // The first pull is still copying: the copy is listed and unfinished.
+    async function whileCopying() {
+      const h = await harness();
+      h.registry.clear();
+      let finish = () => {};
+      const held = new Promise<void>((resolve) => (finish = resolve));
+      const pull = h.reconcile.getMockImplementation()!;
+      h.reconcile.mockImplementationOnce(async (...args) => {
+        await held;
+        return pull(...args);
+      });
+      const first = h.invoke(channel, h.openPayload) as Promise<{
+        workspace: { workspaceId: string };
+      }>;
+      await vi.waitFor(() => expect(h.reconcile).toHaveBeenCalledOnce());
+      expect(h.registry.size).toBe(1);
+      return { h, first, finish };
+    }
+
+    it("waits for a copy still being made, also from a pasted code", async () => {
+      const { h, first, finish } = await whileCopying();
+      const answered = vi.fn();
+      const again = h.invoke(channel, { ...h.openPayload, reopen: true });
+      void again.then(answered, answered);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(answered).not.toHaveBeenCalled();
+      finish();
+      expect(await again).toEqual(await first);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("gives another account its own copy, not the one being made", async () => {
+      const { h, first, finish } = await whileCopying();
+      h.cache.set({ ...credentials, userId: "someone-else" });
+      const rootPath = `${h.openPayload.rootPath} 2`;
+      h.roots.approveRoot(rootPath);
+      const other = (await h.invoke(channel, { ...h.openPayload, rootPath, reopen: true })) as {
+        workspace: { workspaceId: string };
+      };
+      finish();
+      expect(other.workspace.workspaceId).not.toBe((await first).workspace.workspaceId);
+      expect(h.registry.get(other.workspace.workspaceId)!.shareView!.recipientUserId).toBe(
+        "someone-else",
+      );
+    });
+
+    it("skips a damaged entry in the workspace list", async () => {
+      const h = await harness();
+      h.registry.set("damaged", {
+        ...h.workspace,
+        workspaceId: "damaged",
+        shareView: null as unknown as undefined,
+      });
+      h.registry.delete("existing");
+      h.registry.set("existing", h.workspace);
+      await expect(h.invoke(channel, { ...h.openPayload, reopen: true })).resolves.toMatchObject({
+        workspace: { workspaceId: "existing" },
+      });
+    });
+
+    it("says the share ended, not that a code is wrong", async () => {
+      const h = await harness();
+      h.fetchInfo.mockRejectedValueOnce(new ShareUnavailableError());
+      await expect(h.invoke(channel, { ...h.openPayload, reopen: true })).rejects.toThrow(
+        "This share ended before it could be opened. Ask the owner to share again.",
+      );
     });
 
     it("never tells the person to choose a folder they were not shown", async () => {

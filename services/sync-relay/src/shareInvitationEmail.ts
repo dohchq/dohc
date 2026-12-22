@@ -6,8 +6,6 @@ import {
   shareInvitationMessage,
 } from "./shareInvitationMessage";
 import type { SyncRelayStorage } from "./storage";
-import { canvasShareOf } from "./storage/canvasShares";
-import type { StorageContext } from "./storage/context";
 import {
   admitShareInvitationEmail,
   forgetShareInvitationEmailGrant,
@@ -112,8 +110,7 @@ export function createShareInvitationEmailer(options: {
       try {
         if (!recipientEmail || !ONE_MAILBOX.test(recipientEmail))
           throw new Error("not one mailbox");
-        const canvas =
-          canvasShareOf(options.storage as StorageContext, invitation.shareId)?.part === "canvas";
+        const canvas = options.storage.canvasRoomShareId(invitation.shareId) !== null;
         const message = shareInvitationMessage({
           workspace: invitation.kind === "workspace",
           recipientEmail,

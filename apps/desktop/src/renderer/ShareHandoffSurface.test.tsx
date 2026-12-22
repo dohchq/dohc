@@ -6,7 +6,6 @@ import { ShareHandoffSurface } from "./ShareHandoffSurface";
 
 const bridgeMock = {
   cloudStatus: vi.fn(),
-  getWorkspaceRegistry: vi.fn(),
   getRelayReceivedShare: vi.fn(),
   listRelayShares: vi.fn(),
   acceptShareHandoff: vi.fn(),
@@ -253,6 +252,11 @@ describe("a canvas invitation", () => {
       rootPath: "/home/sam/dohc/shared/share-exact",
       reopen: true,
     });
+    // An earlier copy's leftover files must not stop it.
+    expect(bridgeMock.getDefaultShareRoot).toHaveBeenCalledWith({
+      shareId: "share-exact",
+      unused: true,
+    });
     expect(h.onOpened).toHaveBeenCalledOnce();
   });
 
@@ -265,19 +269,6 @@ describe("a canvas invitation", () => {
     expect(h.onOpened).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
     await waitFor(() => expect(h.onOpened).toHaveBeenCalledOnce());
-  });
-
-  it("goes straight to the copy already open here", async () => {
-    bridgeMock.getRelayReceivedShare.mockResolvedValue({
-      found: true,
-      share: canvas,
-      openWorkspaceId: SHARED_VIEW.workspaceId,
-    });
-    bridgeMock.getWorkspaceRegistry.mockResolvedValue({ workspaces: [SHARED_VIEW] });
-    const h = show(done);
-    await waitFor(() => expect(h.onWorkspaceReady).toHaveBeenCalledExactlyOnceWith(SHARED_VIEW));
-    expect(h.onOpened).toHaveBeenCalledOnce();
-    expect(bridgeMock.openSharedView).not.toHaveBeenCalled();
   });
 
   it("signs in at the inviting server, and names it when signed in to another", () => {

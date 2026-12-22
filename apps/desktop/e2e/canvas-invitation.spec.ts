@@ -40,11 +40,13 @@ const newAccount = (name: string): Account => ({
 const card = (page: Page) => page.getByTestId("share-handoff-surface");
 const openButton = (page: Page) => page.getByTestId("canvas-invitation-open");
 
-// A second press of the page's link while dohc runs: the OS starts dohc again,
-// and that launch hands its arguments to the one running.
-async function pressAgain(desktop: LaunchedDesktopApp, link: string): Promise<void> {
+// The page's link pressed while dohc runs. Windows and Linux start dohc again,
+// and that launch hands its arguments to the one running. macOS sends the link.
+async function press(desktop: LaunchedDesktopApp, link: string): Promise<void> {
   await desktop.app.evaluate(({ app }, argument) => {
-    app.emit("second-instance", {}, ["dohc", argument], "");
+    if (process.platform === "darwin")
+      app.emit("open-url", { preventDefault: () => undefined }, argument);
+    else app.emit("second-instance", {}, ["dohc", argument], "");
   }, link);
 }
 
@@ -86,8 +88,14 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
     return context.newPage();
   };
   const launch = async (temp: typeof ownerTemp, link?: string) => {
-    const desktop = await launchDesktopApp({ workspace: temp, env: stack!.trustEnv, link });
+    const mac = process.platform === "darwin";
+    const desktop = await launchDesktopApp({
+      workspace: temp,
+      env: stack!.trustEnv,
+      link: mac ? undefined : link,
+    });
     apps.push(desktop);
+    if (mac && link) await press(desktop, link);
     return desktop;
   };
   try {
@@ -196,9 +204,9 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
       await shoot(guest.page, "invitation-canvas-open");
     });
 
-    await test.step("pressing the link again shows the same copy", async () => {
-      await pressAgain(guest, link);
-      await expect(card(guest.page)).toBeVisible();
+    await test.step("pressing the link again asks again, then shows the same copy", async () => {
+      await press(guest, link);
+      await openButton(guest.page).click({ timeout: 60_000 });
       await expect(card(guest.page)).toHaveCount(0, { timeout: 60_000 });
       await expect(guest.page.getByTestId("shared-workspace-view")).toHaveAttribute(
         "data-ready",
@@ -228,8 +236,11 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
         (id) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShare({ shareId: id }),
         shareId,
       );
-      await pressAgain(guest, link);
-      await expect(card(guest.page).getByRole("alert")).toBeVisible({ timeout: 60_000 });
+      await press(guest, link);
+      await expect(card(guest.page).getByRole("alert")).toHaveText(
+        "The owner removed your access.",
+        { timeout: 60_000 },
+      );
       await expect(openButton(guest.page)).toHaveCount(0);
       await shoot(guest.page, "invitation-ended");
     });

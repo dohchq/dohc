@@ -82,6 +82,9 @@ import type { ShareViewRebuildOutcome } from "../workspaces/shareViewRebuild";
 // How long a held pull waits at the relay, under its 30 s limit.
 const SHARE_VIEW_HOLD_MS = 25_000;
 
+const ENDED_BEFORE_OPENING =
+  "This share ended before it could be opened. Ask the owner to share again.";
+
 export function registerSharedViewsIpcHandlers<
   Sender,
   Event extends { sender: Sender },
@@ -457,20 +460,11 @@ export function registerSharedViewsIpcHandlers<
   // before local state exists, the token only ever goes to the signed-in
   // relay, and a failed first pull rolls the whole thing back. A membership
   // keeps what its first pull brought instead, unless it ended.
-  // Two presses on one invitation make one copy: the second waits for the first.
-  const reopening = new Map<string, ReturnType<typeof openShareAsView>>();
-  function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
-    if (!input.reopen) return openShareAsView(input, context);
-    const running = reopening.get(input.shareCode);
-    if (running) return running;
-    const opening = openShareAsView(input, context).finally(() =>
-      reopening.delete(input.shareCode),
-    );
-    reopening.set(input.shareCode, opening);
-    return opening;
-  }
-
-  async function openShareAsView(input: OpenSharedViewPayload, context?: { event: Event }) {
+  //
+  // A copy is listed before its first pull ends, so pressing an invitation
+  // again waits for this account's open in progress, however it started.
+  const opening = new Map<string, ReturnType<typeof openShareAsView>>();
+  async function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
     const parsed = parseShareCode(input.shareCode);
     if (!parsed) {
       throw new Error("That doesn't look like a share code. Copy it again and retry.");
@@ -485,6 +479,29 @@ export function registerSharedViewsIpcHandlers<
           "Connect to the server that hosts this share, then try again.",
       );
     }
+    const key = JSON.stringify([parsed.shareId, parsed.relayUrl, credentials.userId]);
+    const running = input.reopen ? opening.get(key) : undefined;
+    if (running) return await running;
+    const started = openShareAsView(
+      input,
+      parsed.shareId,
+      { ...credentials, relayUrl: credentials.relayUrl },
+      context,
+    );
+    opening.set(key, started);
+    try {
+      return await started;
+    } finally {
+      if (opening.get(key) === started) opening.delete(key);
+    }
+  }
+
+  async function openShareAsView(
+    input: OpenSharedViewPayload,
+    shareId: string,
+    credentials: { relayUrl: string; token: string; userId: string },
+    context?: { event: Event },
+  ) {
     const openGeneration = dependencies.currentCredentialGeneration();
     const assertOpenIdentity = () => {
       if (openGeneration !== dependencies.currentCredentialGeneration())
@@ -497,14 +514,16 @@ export function registerSharedViewsIpcHandlers<
     // A membership's levels, which its first pull already gates by.
     let reach: ListedReach | null = null;
     try {
-      info = await fetchShareViewInfo({ relay, shareId: parsed.shareId });
+      info = await fetchShareViewInfo({ relay, shareId });
       if (info.selector?.wholeWorkspace === true) {
-        reach = await dependencies.fetchShareViewReach({ relay, shareId: parsed.shareId });
+        reach = await dependencies.fetchShareViewReach({ relay, shareId });
       }
     } catch (error) {
       if (error instanceof ShareUnavailableError) {
         throw new Error(
-          "No share matches that code for your account. Check the code and that you are signed in with the account it was shared with.",
+          input.reopen
+            ? ENDED_BEFORE_OPENING
+            : "No share matches that code for your account. Check the code and that you are signed in with the account it was shared with.",
         );
       }
       if (error instanceof RelayUnauthorizedError) {
@@ -532,7 +551,7 @@ export function registerSharedViewsIpcHandlers<
     const grantedSelector = info.selector;
     const copy = input.reopen
       ? openShareCopy(listWorkspaces(), {
-          shareId: parsed.shareId,
+          shareId,
           relayUrl: credentials.relayUrl,
           userId: credentials.userId,
         })
@@ -556,7 +575,7 @@ export function registerSharedViewsIpcHandlers<
           (entry) =>
             normalizeRootPath(entry.rootPath, process.platform) ===
               normalizeRootPath(rootPath, process.platform) &&
-            entry.shareView?.shareId === parsed.shareId &&
+            entry.shareView?.shareId === shareId &&
             entry.shareView.recipientUserId === credentials.userId &&
             entry.shareView.ended !== true &&
             (entry.shareView.grantedSelector as { wholeWorkspace?: unknown } | undefined)
@@ -617,7 +636,7 @@ export function registerSharedViewsIpcHandlers<
           statedEdit ||
           membershipWaitsToSend(null, { grantedSelector, ...(reach ? { reach } : {}) });
         const shareView: ShareViewIdentity = {
-          shareId: parsed.shareId,
+          shareId,
           ...(info.granterUserId ? { granterUserId: info.granterUserId } : {}),
           granterEmail: info.granterEmail,
           subjectName: info.subjectName,
@@ -662,7 +681,7 @@ export function registerSharedViewsIpcHandlers<
           const written = requireWorkspace(created.workspaceId).shareView;
           if (
             recorded &&
-            written?.shareId === parsed.shareId &&
+            written?.shareId === shareId &&
             !written.ended &&
             recordedShareSelector(written.grantedSelector)?.access === "view"
           ) {
@@ -682,12 +701,12 @@ export function registerSharedViewsIpcHandlers<
         }
       },
       rollbackLabel: "open-share",
-      cleanupFailureMessage: `dohc could not close the failed share download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before opening the share again. Its folder stays. Then choose another empty folder.`,
+      cleanupFailureMessage: `dohc could not close the failed share download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before opening the share again. Its folder stays.${input.reopen ? "" : " Then choose another empty folder."}`,
       failure: (error) => {
         if (error instanceof ShareUnavailableError) {
           return new Error(
             input.reopen
-              ? "This share ended before it could be opened. Ask the owner to share again."
+              ? ENDED_BEFORE_OPENING
               : `This share ended before it could be opened. Files stay in ${rootPath}. Ask the owner to share again, then choose another empty folder.`,
           );
         }

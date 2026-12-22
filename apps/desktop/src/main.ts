@@ -356,7 +356,6 @@ import { createAppLifecycle } from "./appLifecycle";
 import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
 import { createOpenPathFailures } from "./window/openPathFailures";
 import { createWorkspaceFileOpens } from "./window/workspaceFileOpens";
-import { openShareCopy } from "./workspaces/openShareCopy";
 import { confirmOpenPathWorkspace, createOpenPathOpener } from "./workspaces/openPathTarget";
 import { folderIdentitySync, folderNamesSync } from "./workspaces/workspaceRootIdentity";
 import { runInWorkspaceAuthorityLane } from "./workspaces/workspaceAuthorityLane";
@@ -11957,7 +11956,6 @@ function registerIpcHandlers(): AgentDoors {
     receivedSharesChanged: (leftHere) =>
       leftHere ? receivedShareAcquisition.changedHere() : receivedShareAcquisition.outdated(),
     reconcileReceivedShares,
-    openShareCopy: (share) => openShareCopy(listWorkspaces(), share)?.workspaceId ?? null,
   });
   registerOperations(operationBoundary, relayShareOperations, relayShareHandlers);
   registerOperations(operationBoundary, liveNoteOperations, relayShareHandlers);

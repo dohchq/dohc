@@ -10,6 +10,11 @@ export const INVITATION_SECRET: CopySecret = {
   what: "the invitation",
   again: "Copy it again from the person's row in Share while the share is active.",
 };
+// The same invitation, copied from Shared by me instead.
+export const LISTED_INVITATION_SECRET: CopySecret = {
+  what: "the invitation",
+  again: "Copy it again from Shared by me while the share is active.",
+};
 export const BROWSER_INVITATION_SECRET: CopySecret = {
   what: "the browser invitation",
   again: "Copy it again from Shared by me while the share is active.",

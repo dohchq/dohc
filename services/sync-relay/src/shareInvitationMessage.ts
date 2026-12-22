@@ -68,7 +68,9 @@ export function canvasInvitationUrlFor(
   origins: { relay: string | undefined; browser: string | undefined },
 ): string | null {
   const relayUrl = origins.relay === undefined ? null : canonicalRelayUrl(origins.relay);
-  return relayUrl === null || relayUrl !== origins.browser
+  return relayUrl === null ||
+    origins.browser === undefined ||
+    relayUrl !== canonicalRelayUrl(origins.browser)
     ? null
     : canvasInvitationPageUrl({ shareId, serverUrl: relayUrl });
 }
@@ -112,6 +114,7 @@ export function shareInvitationMessage(input: {
   const canvasUrl = input.canvasInvitationUrl && webUrl(input.canvasInvitationUrl);
   const browserUrl = !canvasUrl && input.browserInvitationUrl && webUrl(input.browserInvitationUrl);
   const browserFirst = browserUrl && !input.canvas;
+  const fallbackUrl = canvasUrl || browserUrl;
   const filesOnly = "This shows the canvas's files only, without its layout or Room.";
   const code = input.shareCode;
 
@@ -230,9 +233,7 @@ export function shareInvitationMessage(input: {
       " invited ",
       literal(recipient),
       ". If you do not know them, ignore this email. Nothing happens if you do.",
-      ...(canvasUrl || browserUrl
-        ? [paragraphBreak(), linkFallback(canvasUrl || browserUrl || "")]
-        : []),
+      ...(fallbackUrl ? [paragraphBreak(), linkFallback(fallbackUrl)] : []),
     ],
   });
 

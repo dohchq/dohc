@@ -166,14 +166,17 @@ describe("registered workspace registry handlers", () => {
     }
   });
 
-  it("offers a share a folder an earlier copy left nothing in", async () => {
+  it("offers a share a folder an earlier copy left nothing in, only when asked", async () => {
     const h = await registryHarness();
-    const root = () => h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "share-1" });
+    const root = (unused?: true) =>
+      h.invoke(CHANNELS.getDefaultShareRoot, { shareId: "share-1", unused });
     const first = (await root()) as string;
     expect(first.endsWith("/shared/share-1")).toBe(true);
     await mkdir(first, { recursive: true });
     await writeFile(join(first, "keep.md"), "kept");
-    const next = (await root()) as string;
+    // Otherwise the open says the folder is taken, and makes no second copy.
+    expect(await root()).toBe(first);
+    const next = (await root(true)) as string;
     expect(next).toBe(`${first} 2`);
     expect(h.roots.usableRoot(next)).toBeTruthy();
   });
