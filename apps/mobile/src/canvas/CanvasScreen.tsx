@@ -166,7 +166,7 @@ function Overview() {
     () => (focused && dock ? register({ height: dock, openedOffset: 0 }) : undefined),
     [register, focused, dock],
   );
-  const { workspaceId, instance, refresh } = home;
+  const { workspaceId, instance, refresh, recheck } = home;
   const current =
     active &&
     data?.isOpen() &&
@@ -201,9 +201,9 @@ function Overview() {
       setSheet(null);
       return;
     }
-    if (shown.current) void refresh();
+    if (shown.current) void recheck();
     shown.current = true;
-  }, [visible, refresh]);
+  }, [visible, recheck]);
   const retry = () => {
     void refresh();
     sources.refresh();

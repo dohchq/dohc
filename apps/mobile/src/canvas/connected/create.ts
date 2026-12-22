@@ -48,7 +48,11 @@ export function canvasCreation(
         ? "ready"
         : "waiting";
     } catch {
-      return !current() ? "closed" : objectId ? "waiting" : "failed";
+      if (!current()) return "closed";
+      if (objectId) return "waiting";
+      // The server may hold an unfinished canvas that its change feed doesn't report.
+      data.invalidate(views.files);
+      return "failed";
     }
   };
 }

@@ -4,7 +4,14 @@ import { connectedCanvases, type Inventory } from "./model";
 
 export { shownCards, type CanvasLayout, type CanvasCard, type ConnectedCanvas } from "./model";
 
-export function useConnectedCanvases(): Inventory & { refresh(): Promise<void> } {
+type Reads = {
+  /** Reads everything again, as Refresh and Try again ask. */
+  refresh(): Promise<void>;
+  /** Reads what failed and what the change feed can't report, as a return to the canvas needs. */
+  recheck(): Promise<void>;
+};
+
+export function useConnectedCanvases(): Inventory & Reads {
   const { data, signIn, currentWorkspaceId, workspaces, choosingWorkspace, reloadWorkspaces } =
     useAccount();
   const loading = choosingWorkspace || workspaces.status === "loading";
@@ -23,8 +30,15 @@ export function useConnectedCanvases(): Inventory & { refresh(): Promise<void> }
   const model = useMemo(() => connectedCanvases(selected, signIn), [selected, signIn]);
   const retry = useCallback(async () => reloadWorkspaces(), [reloadWorkspaces]);
   const state = useSyncExternalStore(model.subscribe, model.snapshot);
-  if (loading) return { ...state, status: "loading", refresh: model.refresh };
+  const { refresh, recheck } = model;
+  if (loading) return { ...state, status: "loading", refresh, recheck };
   if (workspaces.status === "failed")
-    return { ...state, status: "error", problem: workspaces.problem, refresh: retry };
-  return { ...state, refresh: model.refresh };
+    return {
+      ...state,
+      status: "error",
+      problem: workspaces.problem,
+      refresh: retry,
+      recheck: retry,
+    };
+  return { ...state, refresh, recheck };
 }

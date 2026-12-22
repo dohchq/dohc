@@ -235,6 +235,45 @@ it("keeps repeated placements and binds only the exact wire, folder and chat Gro
   expect(rows()).toEqual([{ id, status: "locked" }]);
 });
 
+it("reads only the Groups on a return, plus what failed, and everything on a refresh", async () => {
+  const { open, server } = fixture();
+  const { data, model, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const reads = async (run: () => Promise<void>) => {
+    const from = server.calls.length;
+    await run();
+    await expect.poll(() => data.state(views.canvas(id, "a")).loading).toBe(false);
+    return server.calls.slice(from).map((call) => call.path.replace(prefix, ""));
+  };
+  expect(await reads(model.recheck)).toEqual(["groupsFull"]);
+  // Sharing the Room's folder with nobody locks the canvas, and no feed reports it.
+  server.on("POST", prefix + "groupsFull", chats({ ...group, fileFolder: null }), chats(group));
+  await reads(model.recheck);
+  expect(rows()).toEqual([{ id, status: "locked" }]);
+  server.on("POST", prefix + "readText", "offline", read(layout));
+  expect(await reads(model.refresh)).toEqual(["listFiles", "groupsFull", "readText"]);
+  expect(rows()[0]?.status).toBe("error");
+  expect((await reads(model.recheck)).sort()).toEqual(["groupsFull", "readText"]);
+  expect(rows()[0]?.status).toBe("ready");
+  close();
+  data.stop();
+});
+
+it("shows an unfinished canvas after its creation's reply is lost, which no feed reports", async () => {
+  const { open, server, signIn } = fixture();
+  server.on("POST", prefix + "listFiles", op({ ok: true, files: [] }), files());
+  server.on("POST", prefix + "groupsFull", chats());
+  const roomId = createdRoomId(id);
+  server.on("POST", prefix + "readText", read({ ...layout, title: "Canvas", roomId }));
+  const { data, model, rows, close } = open();
+  await expect.poll(() => model.snapshot().status).toBe("ready");
+  server.on("POST", prefix + "createCanvas", "offline");
+  expect(await canvasCreation(data, signIn, { requestId: id, title: "Canvas" })()).toBe("failed");
+  await expect.poll(rows).toMatchObject([{ id, status: "unfinished", title: "Canvas" }]);
+  close();
+  data.stop();
+});
+
 it("hides a deleted canvas and observes its restoration without a listing change", async () => {
   const { open, server } = fixture();
   const { model, rows } = open();
