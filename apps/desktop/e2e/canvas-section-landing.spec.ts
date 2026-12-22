@@ -71,25 +71,19 @@ test("a Search match in a note's text opens the note at the match, placed or not
 
     // Added from the preview: the widget lands on the match too.
     const note = page.locator("[data-current-canvas] .cv-file").filter({ hasText: "Garden notes" });
-    await expect(note.getByText("Water the beans.")).toBeInViewport();
+    const match = note.getByText("Water the beans.");
+    await expect(match).toBeInViewport();
 
-    // On the canvas, scrolled back to its top: its widget shows the match.
+    // A wheel gesture hands scrolling back to the reader while the jump is
+    // still settling. Setting scrollTop directly can be undone on the next frame.
     const top = note.getByRole("heading", { name: "Garden notes" });
-    // Scroll only the note's own text, so the canvas stays where it is.
-    await top.evaluate((heading) => {
-      let at = heading.parentElement;
-      while (
-        at &&
-        !(at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY))
-      )
-        at = at.parentElement;
-      if (at) at.scrollTop = 0;
-    });
+    await match.hover();
+    await page.mouse.wheel(0, -10_000);
     await expect(top).toBeInViewport();
-    await expect(note.getByText("Water the beans.")).not.toBeInViewport();
+    await expect(match).not.toBeInViewport();
     await (await find("water the beans")).click();
     await expect(search).toHaveCount(0);
-    await expect(note.getByText("Water the beans.")).toBeInViewport();
+    await expect(match).toBeInViewport();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
