@@ -116,7 +116,7 @@ export function authorizeNamedLiveEditShareGrant(input: {
     principal: { kind: "user", userId: input.actorUserId },
   });
   if (!current) return { ok: false, reason: "not-authorized" };
-  const validated = validateCurrentShareGrant(input.storage, current, "live-edit");
+  const validated = validateCurrentShareGrant(input.storage, current);
   if (!validated.ok || !isLiveEditShareSelector(validated.effectiveSelector)) {
     return { ok: false, reason: "stale-selector" };
   }
@@ -259,18 +259,14 @@ export function authorizeShareGrantAction(
 function validateShareGrant(input: ShareGrantAuthorizationInput): ShareAuthorizationResult {
   const current = readCurrentShareGrant(input.storage, input);
   return current
-    ? validateCurrentShareGrant(
-        input.storage,
-        current,
-        input.action === "live-edit" ? "live-edit" : "stream",
-      )
+    ? validateCurrentShareGrant(input.storage, current)
     : { ok: false, reason: "gauntlet" };
 }
 
 function validateCurrentShareGrant(
   storage: ShareGrantAuthorizationInput["storage"],
   current: SyncRelayShareWithGrantRow,
-  use: "received" | "stream" | "live-edit" = "stream",
+  use: "received" | "stream" = "stream",
 ): ShareAuthorizationResult {
   const { share, grant } = current;
   const storedSelector = parseStoredAnyShareSelectorJson(share.selectorJson);
@@ -294,7 +290,7 @@ function validateCurrentShareGrant(
       storage,
       share.workspaceId,
       storedSelector,
-      use === "received" ? "received" : "stream",
+      use,
     )
   ) {
     return { ok: false, reason: "gauntlet" };
@@ -321,8 +317,8 @@ function validateCurrentShareGrant(
     storedSelector,
     grant.access,
     // The lists come with the canvas for the person the owner named, never for
-    // a link or a copy someone opened from one. They are not edited live.
-    use !== "live-edit" && grant.principalKind !== "link" && grant.parentGrantId === null
+    // a link or a copy someone opened from one.
+    grant.principalKind !== "link" && grant.parentGrantId === null
       ? storage.sharedCollections?.(share.shareId)
       : null,
   );

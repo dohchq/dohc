@@ -79,6 +79,7 @@ import {
   fileSideOf,
   isLiveEditShareSelector,
   pathVisibleThroughShare,
+  inSharedCollection,
   pathLevel,
 } from "../shareFilter";
 import { validateUserWritePath } from "@dohc/workspace-core";
@@ -2110,7 +2111,10 @@ function bindLiveDocument(
   const view = liveRecipientView(
     bound.binding,
     actor,
-    "kind" in selector ? [path] : selector.paths,
+    // A record of a list a canvas share includes is outside the share's own paths.
+    "kind" in selector || inSharedCollection(selector, path)
+      ? [path]
+      : selector.paths,
   );
   return view ? { ...bound, view } : { kind: "refused", reason: "stale-selector" };
 }

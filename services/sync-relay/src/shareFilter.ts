@@ -266,6 +266,12 @@ function withCollections(
   };
 }
 
+/** Whether `path` is a record, or the definition, of a list this canvas share still includes. */
+export function inSharedCollection(selector: AnyShareSelector, path: string): boolean {
+  const collections = "collections" in selector ? selector.collections : undefined;
+  return !!collections && sharedCollectionOf(collections.active, path) !== null;
+}
+
 export function isWorkspaceSelector(
   selector: AnyShareSelector,
 ): selector is WorkspaceShareSelector {
