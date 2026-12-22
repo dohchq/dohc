@@ -378,8 +378,8 @@ pub fn capture_ingest_in_tx(
 /// Admission returns `E` directly; domain errors convert through `E: From<DomainError>`.
 ///
 /// A head with a different `metadata_origin` is refused unless
-/// `claim_foreign_head` is set or the head is a local Y.Doc recovery copy the
-/// materializer refused to place, see [`refused_local_recovery_occupies`]. The
+/// `claim_foreign_head` is set or the head is a recovered Y.Doc copy the
+/// materializer refused to place, see [`refused_recovery_occupies`]. The
 /// request payload hashes the caller's flag only. Equal bytes return the
 /// existing head, even a binary one; a claimed equal head can still update its
 /// stored origin. The caller supplies the disk observation and owns lease policy and
@@ -485,7 +485,7 @@ where
 
     let existing_alias = alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?;
     let claim_foreign_head = input.claim_foreign_head
-        || refused_local_recovery_occupies(
+        || refused_recovery_occupies(
             tx,
             &input.workspace_id,
             &input.version_id,
@@ -1058,7 +1058,7 @@ where
 
     let existing_alias = alias_object_id(tx, &input.workspace_id, &input.version_id, &path)?;
     let claim_foreign_head = input.claim_foreign_head
-        || refused_local_recovery_occupies(
+        || refused_recovery_occupies(
             tx,
             &input.workspace_id,
             &input.version_id,
@@ -2624,16 +2624,17 @@ fn refuse_unclaimable_head(
     }
 }
 
-/// Whether the path's object is a locally recovered Y.Doc copy whose write
-/// the materializer refused: the head is still the recovery moment with its
-/// text, that moment carries the local-recovery correlation, and the `sync`
-/// write job for exactly that moment, path, generation and content expected
-/// the path absent and is `conflict`. Such a head was never on disk, so the
+/// Whether the path's object is a recovered Y.Doc copy that repair can move and
+/// whose write the materializer refused: the head is still the recovery moment
+/// with its text, that moment carries the local-recovery correlation or a
+/// recovery decision names it, and the `sync` write job for exactly that
+/// moment, path, generation and content expected the path absent and is
+/// `conflict`. Such a head was never on disk, so the
 /// file at its path is another program's. Capture records it on first sight,
 /// and `repair_conflicted_ydoc_recoveries` then moves the copy to the next
 /// free name. A placed, pending, replaced, renamed or deleted copy fails this
 /// test and keeps the ordinary first-sight refusal.
-fn refused_local_recovery_occupies(
+fn refused_recovery_occupies(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
@@ -2652,13 +2653,17 @@ fn refused_local_recovery_occupies(
              ON job.job_id = 'sync-mat_' || moment.moment_id \
           WHERE snapshot.workspace_id = ?1 AND snapshot.version_id = ?2 \
             AND snapshot.object_id = ?3 AND snapshot.path = ?4 \
-            AND snapshot.metadata_origin = 'ydoc' \
             AND snapshot.content_kind = 'text' \
             AND moment.version_id = snapshot.version_id \
             AND moment.object_id = snapshot.object_id \
             AND moment.path = snapshot.path \
             AND moment.after_blob_sha256 = snapshot.blob_sha256 \
-            AND moment.metadata_correlation_id GLOB 'ydoc-local-recovery:*' \
+            AND ((snapshot.metadata_origin = 'ydoc' \
+                  AND moment.metadata_correlation_id GLOB 'ydoc-local-recovery:*') \
+              OR (snapshot.metadata_origin = 'sync' \
+                  AND EXISTS(SELECT 1 FROM ydoc_recovery_decisions AS decision \
+                              WHERE decision.workspace_id = moment.workspace_id \
+                                AND decision.recovery_moment_id = moment.moment_id))) \
             AND job.workspace_id = ?1 AND job.target_path = snapshot.path \
             AND job.operation = 'write' AND job.status = 'conflict' \
             AND job.preimage_present = 0 \
