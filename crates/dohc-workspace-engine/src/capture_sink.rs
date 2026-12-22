@@ -1850,7 +1850,8 @@ impl CaptureSink for StoreCaptureSink {
         reason: IngestReason,
     ) -> Result<IngestOutcome, CaptureError> {
         // Capture claims a head written by another origin only when it
-        // observed the disk transition (`Changed`). On first sight (`Added`,
+        // observed the disk transition, or a version change found bytes the
+        // store lacks (`Changed` for both). On first sight (`Added`,
         // e.g. a fresh or reset manifest) stale disk bytes are
         // indistinguishable from a genuine edit, so a foreign head is left
         // intact — the path is still tracked (so the next real edit is seen

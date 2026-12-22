@@ -9,7 +9,7 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::{ensure_mutation_version_on_store, load_projection_secret_key};
+use super::versions::{ensure_mutation_version_on_store, has_head, load_projection_secret_key};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
@@ -1251,11 +1251,12 @@ impl ActorHandle {
         .await
     }
 
-    /// Which of the scanned `files` hold bytes that are nowhere in History,
-    /// at a path where `version_id` has a file. Capture leaves a file dohc
-    /// wrote last alone on first sight, since its bytes may only be old.
-    /// Bytes no History holds are an edit capture missed. A version change
-    /// would record that edit in another version, or overwrite it.
+    /// Which of the scanned `files` hold an edit capture missed: the store
+    /// has their bytes nowhere, or for a protected file not in that path's
+    /// History, and `version_id` has a file at that path. Capture leaves a
+    /// file dohc wrote last alone on first sight, since its bytes may only
+    /// be old. A version change would record the edit in another version, or
+    /// overwrite it.
     pub async fn capture_missed_edits(
         &self,
         workspace_id: String,
@@ -1293,43 +1294,26 @@ fn missed_edits_on_store(
     let mut missed = std::collections::HashSet::new();
     for file in files {
         let secret = classify_engine_file_path(&file.path) == PathClassification::Secret;
-        if !secret && store.holds_content(&file.sha256)? {
+        if !has_head(store, workspace_id, version_id, &file.path, secret)? {
             continue;
         }
-        let in_version: bool = store.read_with(|conn| {
-            conn.prepare_cached(if secret {
-                "SELECT EXISTS(SELECT 1 FROM secret_files
-                 WHERE workspace_id=?1 AND version_id=?2 AND path=?3)"
-            } else {
-                "SELECT EXISTS(SELECT 1 FROM path_aliases a
-                 JOIN snapshots s USING (workspace_id, version_id, object_id)
-                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)"
-            })
-            .map_err(StorageError::corrupt_public)?
-            .query_row(params![workspace_id, version_id, file.path], |row| {
-                row.get(0)
-            })
-            .map_err(StorageError::corrupt_public)
-        })?;
-        if !in_version {
-            continue;
-        }
-        if secret {
+        let recorded = if secret {
             let key = match &secret_key {
                 Some(key) => key,
                 None => secret_key.insert(load_projection_secret_key(store)?),
             };
-            let size = usize::try_from(file.size).unwrap_or(usize::MAX);
-            if SecretFileStore::new(store, key).secret_sha256_recorded(
+            SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
                 &file.path,
-                size,
+                usize::try_from(file.size).unwrap_or(usize::MAX),
                 &file.sha256,
-            )? {
-                continue;
-            }
+            )?
+        } else {
+            store.holds_content(&file.sha256)?
+        };
+        if !recorded {
+            missed.insert(file.path);
         }
-        missed.insert(file.path);
     }
     Ok(missed)
 }

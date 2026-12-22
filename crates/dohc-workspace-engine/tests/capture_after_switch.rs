@@ -669,7 +669,7 @@ async fn a_job_pending_for_another_version_keeps_a_change_missed() {
 /// file had changed. The conflict stays the newest job for the readers that
 /// show it, so the change is not recorded at startup, only by a switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_whose_newest_job_conflicted_stays_missed() {
+async fn a_file_whose_newest_job_conflicted_stays_missed_until_a_switch() {
     let (mut home, draft) = switched_and_closed().await;
     {
         let conn = store(&home);
@@ -809,6 +809,7 @@ async fn missed_in_draft(change: impl FnOnce(&Home)) -> (Home, String) {
         home.head(&draft, "rec.yaml"),
         saved(b"title: Main\n", "local-file")
     );
+    assert_eq!(home.head(&draft, "pic.bin"), saved(b"Main", "api"));
     (home, draft)
 }
 
@@ -963,15 +964,35 @@ async fn a_switch_leaves_protected_text_history_holds_missed() {
     home.close().await;
 }
 
-/// A protected file too large for History: the switch refuses rather than
-/// replace it, and nothing changes.
+/// Where dohc cannot save a missed edit to a protected file, it refuses to
+/// change versions rather than replace the file later, and nothing changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_switch_refuses_to_replace_a_protected_file_it_cannot_record() {
+async fn a_protected_file_it_cannot_record_refuses_a_version_change() {
     let large = vec![b'k'; 2 << 20];
-    let (home, draft) = protected_missed_in_draft(&large).await;
-    home.switch("main").await.expect_err("switch to main");
-    assert_eq!(home.active().await, draft);
-    assert!(home.disk(".env").as_deref() == Some(&large[..]));
-    assert_eq!(secret(&home, &draft).await, "KEY=draft\n");
-    home.close().await;
+    for (edit, key_lost) in [(&large[..], false), (b"KEY=typed while closed\n", true)] {
+        let (home, draft) = protected_missed_in_draft(edit).await;
+        if key_lost {
+            std::fs::remove_file(home.root().join(".dohc/engine/secret.key")).expect("lose key");
+        }
+        let versions = home.call("versions.list", json!({})).await;
+        let refusals = [
+            home.switch("main").await,
+            home.try_call(
+                "versions.createNamed",
+                json!({"workspaceId": WS, "name": "Second", "fromVersionId": draft}),
+            )
+            .await,
+        ];
+        for refusal in refusals {
+            let refusal = refusal.expect_err("refuse the version change");
+            assert!(
+                refusal.contains("pre-version-reconcile-failed"),
+                "{refusal}"
+            );
+        }
+        assert_eq!(home.active().await, draft);
+        assert_eq!(home.call("versions.list", json!({})).await, versions);
+        assert!(home.disk(".env").as_deref() == Some(edit));
+        home.close().await;
+    }
 }

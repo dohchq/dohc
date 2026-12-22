@@ -3209,9 +3209,11 @@ pub(crate) async fn reconcile_full_for_switch(
         .map_err(|_| SwitchReconcileError::Unavailable);
     if undo.is_none()
         && let Ok(ReconcileRun::Completed(plan)) = &mut run
-        && claim_missed_edits(actor, workspace_id, plan).await.is_err()
+        && !plan.degraded
+        && let Err(error) = claim_missed_edits(actor, workspace_id, plan).await
     {
-        run = Err(SwitchReconcileError::Unavailable);
+        eprintln!("engine: missed edits could not be checked: {error}");
+        run = Err(SwitchReconcileError::ApplyFailed);
     }
     let result = match run {
         Err(error) => Err(error),
@@ -3275,7 +3277,7 @@ pub(crate) async fn reconcile_full_for_switch(
 
 /// Record an edit capture missed in the version about to be left. The scan
 /// offers a file dohc wrote last as `Added`, which capture leaves alone. One
-/// with bytes no History holds becomes `Changed`, so capture records it.
+/// with bytes the store lacks becomes `Changed`, so capture records it.
 async fn claim_missed_edits(
     actor: &ActorHandle,
     workspace_id: &str,

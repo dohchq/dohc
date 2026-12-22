@@ -167,8 +167,9 @@ pub struct CaptureSecret {
     pub now_ms: i64,
     /// Whether this write may overwrite a tip written by a different origin
     /// (API, replication). Capture sets it only when it observed the disk
-    /// transition; on first sight it must not silently revert another
-    /// writer whose plaintext may never have reached disk. Mirrors
+    /// transition, or when a version change finds text History lacks; on
+    /// first sight it must not silently revert another writer whose
+    /// plaintext may never have reached disk. Mirrors
     /// [`crate::CaptureIngest::claim_foreign_head`].
     pub claim_foreign_head: bool,
 }
@@ -725,7 +726,8 @@ impl<'a> SecretFileStore<'a> {
         path: &str,
         text: &[u8],
     ) -> Result<bool, DomainError> {
-        self.secret_recorded_where(workspace_id, path, text.len(), |recorded| recorded == text)
+        let sha256 = dohc_engine_storage::hex_sha256(text);
+        self.secret_sha256_recorded(workspace_id, path, text.len(), &sha256)
     }
 
     /// [`Self::secret_text_recorded`] for a caller that holds only the text's
@@ -736,18 +738,6 @@ impl<'a> SecretFileStore<'a> {
         path: &str,
         byte_length: usize,
         sha256: &str,
-    ) -> Result<bool, DomainError> {
-        self.secret_recorded_where(workspace_id, path, byte_length, |recorded| {
-            dohc_engine_storage::hex_sha256(recorded) == sha256
-        })
-    }
-
-    fn secret_recorded_where(
-        &self,
-        workspace_id: &str,
-        path: &str,
-        byte_length: usize,
-        matches: impl Fn(&[u8]) -> bool,
     ) -> Result<bool, DomainError> {
         validate_identifier(workspace_id, "workspace_id")?;
         let path = validate_secret_path(path)?;
@@ -783,7 +773,7 @@ impl<'a> SecretFileStore<'a> {
                 let Ok(plaintext) = aead::open(key, workspace_id, &path, &sealed) else {
                     continue;
                 };
-                if matches(plaintext.as_bytes()) {
+                if dohc_engine_storage::hex_sha256(plaintext.as_bytes()) == sha256 {
                     return Ok(true);
                 }
             }
