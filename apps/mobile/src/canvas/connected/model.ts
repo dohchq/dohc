@@ -20,6 +20,7 @@ import {
   type WorkspaceData,
 } from "../../server/workspaceData";
 import type { ChatGroup, WorkspaceFile } from "../../server/workspaceReads";
+import { holdMarkers, readMarkerFirst, type Marker } from "./marker";
 
 export type CanvasLayout = Model<typeof Layout>;
 export type CanvasCard = Model<typeof KnownCard>;
@@ -45,10 +46,16 @@ export type ConnectedCanvas =
       readonly status: "locked" | "room-unavailable";
       readonly title: string;
     }
-  | {
-      readonly id: string;
-      readonly status: "invalid" | "missing" | "loading" | "error";
-    };
+  | { readonly id: string; readonly status: "invalid" | "missing" | "loading" }
+  | { readonly id: string; readonly status: "error"; readonly problem: ReadProblem };
+type Unready = Exclude<ConnectedCanvas, { status: "ready" }>;
+/**
+ * A canvas to show, from what the phone last read. It carries no Room, Group or object, so nothing can write to it or
+ * open its Room: those take a ConnectedCanvas, which the server has confirmed.
+ */
+export type DrawnCanvas =
+  | { readonly id: string; readonly status: "ready"; readonly layout: CanvasLayout }
+  | Unready;
 
 type DeletedCanvas = { readonly id: string; readonly status: "deleted"; readonly title: string };
 
@@ -57,6 +64,8 @@ export interface Inventory {
   readonly workspaceId: string | null;
   readonly instance: number | null;
   readonly canvases: readonly ConnectedCanvas[];
+  /** What to show for them. A saved or changed layout shows here while the server confirms it. */
+  readonly drawn: readonly DrawnCanvas[];
   readonly deleted: readonly DeletedCanvas[];
   readonly problem: ReadProblem | null;
 }
@@ -96,6 +105,7 @@ const unavailable: Inventory = {
   workspaceId: null,
   instance: null,
   canvases: [],
+  drawn: [],
   deleted: [],
   problem: null,
 };
@@ -113,13 +123,12 @@ function markers(files: readonly WorkspaceFile[]) {
 }
 
 function bind(
-  data: WorkspaceData,
-  { id, objectId, view }: ReturnType<typeof markers>[number],
+  { id, objectId }: ReturnType<typeof markers>[number],
+  value: Marker | null,
+  problem: ReadProblem | null,
   groups: readonly ChatGroup[],
 ): ConnectedCanvas | DeletedCanvas {
-  const state = data.state(view);
-  const value = fresh(state);
-  if (!value) return { id, status: state.problem ? "error" : "loading" };
+  if (!value) return problem ? { id, status: "error", problem } : { id, status: "loading" };
   if (value.status !== "ready") return { id, status: value.status };
   const { layout } = value;
   if (layout.deleted) return { id, status: "deleted", title: layout.title };
@@ -156,14 +165,15 @@ function bind(
 /** A projection of the open store. Only the marker subscriptions vary with the file listing. */
 export function connectedCanvases(
   data: WorkspaceData | null,
-  signIn: Pick<SignIn, "isCurrent"> | null,
+  signIn: (Pick<SignIn, "isCurrent"> & Partial<Pick<SignIn, "client">>) | null,
 ) {
   const current = () => data?.role === "owner" && data.isOpen() && signIn?.isCurrent();
   let previous: Inventory = unavailable;
   let listing: readonly WorkspaceFile[] | null = null;
   let entries: ReturnType<typeof markers> = [];
   function listed() {
-    const files = data && fresh(data.state(views.files));
+    // Saved layouts come off disk for the saved listing. Only `snapshot` decides what counts as confirmed.
+    const files = data && data.state(views.files).value;
     if (listing !== files) {
       listing = files;
       entries = files ? markers(files) : [];
@@ -179,12 +189,23 @@ export function connectedCanvases(
     const groups = fresh(chats);
     const ready = !problem && fresh(files) && groups;
     const rows: ConnectedCanvas[] = [];
+    const drawn: DrawnCanvas[] = [];
     const deleted: DeletedCanvas[] = [];
-    if (ready)
+    if (files.value && chats.value)
       for (const entry of listed()) {
-        const row = bind(data, entry, groups);
+        const state = data.state(entry.view);
+        // The same checks, on what the phone last read. A Room or file that a confirmed listing lost fails them at once.
+        const last = bind(entry, state.value, null, chats.value);
+        const known = last.status === "ready" || last.status === "deleted";
+        if (last.status === "ready")
+          drawn.push({ id: last.id, status: "ready", layout: last.layout });
+        if (!ready) continue;
+        const row = bind(entry, fresh(state), state.problem, groups);
         if (row.status === "deleted") deleted.push(row);
-        else rows.push(row);
+        else {
+          rows.push(row);
+          if (!known && row.status !== "ready") drawn.push(row);
+        }
       }
     const next: Inventory = {
       status: problem ? "error" : ready ? "ready" : "loading",
@@ -193,10 +214,13 @@ export function connectedCanvases(
       problem,
       deleted: keep(previous.deleted, deleted, (row) => row.id, sameFields),
       canvases: keep(previous.canvases, rows, (row) => row.id, sameFields),
+      drawn: keep(previous.drawn, drawn, (row) => row.id, sameFields),
     };
     if (!sameFields(previous, next)) previous = next;
     return previous;
   }
+
+  const hold = (held: boolean) => signIn?.client && holdMarkers(signIn.client, held);
 
   function subscribe(notify: () => void) {
     if (!data || !current()) return () => {};
@@ -208,6 +232,12 @@ export function connectedCanvases(
         const state = data.state(view);
         if (state.fromCache && !state.loading && !state.problem) data.retry(view);
       }
+      hold(
+        listings.some((view) => {
+          const state = data.state(view);
+          return state.fromCache && !state.problem;
+        }),
+      );
       const wanted = new Set(listed().map(({ view }) => view.id));
       for (const [key, stop] of watching)
         if (!wanted.has(key)) {
@@ -221,7 +251,10 @@ export function connectedCanvases(
     const stops = listings.map((view) => data.subscribe(view, listingChanged));
     stops.push(data.subscribeFeed(notify));
     listingChanged();
-    return () => [...stops, ...watching.values()].forEach((stop) => stop());
+    return () => {
+      [...stops, ...watching.values()].forEach((stop) => stop());
+      hold(false);
+    };
   }
 
   async function refresh() {
@@ -246,5 +279,9 @@ export function connectedCanvases(
     // One already on its way may have been answered before the folder's sharing changed, so this replaces it.
     if (!problem || loading) await data.refresh(views.chats);
   }
-  return { snapshot, subscribe, refresh, recheck };
+  /** Confirms this canvas before the others: someone tapped a control that waits for it. */
+  const confirmFirst = (id: string) => {
+    if (signIn?.client) readMarkerFirst(signIn.client, id);
+  };
+  return { snapshot, subscribe, refresh, recheck, confirmFirst };
 }

@@ -7,6 +7,7 @@ import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   type ScrollViewInstance,
@@ -30,6 +31,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { useNoticesUnread } from "../notices/NoticesState";
 import { OfflineBand } from "../notices/OfflineBand";
 import { SetToastDock } from "../notices/Toast";
+import { Strip } from "../pages/pageParts";
 import { sampleBuild } from "../sampleBuild";
 import { canWriteFiles } from "../server/fileWrites";
 import { serverName } from "../server/origin";
@@ -40,8 +42,10 @@ import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useLatest } from "../useLatest";
 import { HoldScreen, NoWorkspace } from "../workspace/ListStates";
+import { useServerUnreachable } from "../workspace/serverUnreachable";
+import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
-import { shownCards, type ConnectedCanvas } from "./connected";
+import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
@@ -49,6 +53,7 @@ import { AddWidget } from "./AddWidget";
 import { placedKeys } from "./arrangement";
 import { targetOf, matches, type ReadyCanvas, type Target } from "./connected/widget";
 import { useAddWidget } from "./useAddWidget";
+import { useConfirmedTaps } from "./useConfirmedTaps";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
 import { SpringPressable } from "../SpringPressable";
@@ -130,7 +135,7 @@ function Menu() {
   );
 }
 
-function nameOf(entry: ConnectedCanvas, index: number) {
+function nameOf(entry: DrawnCanvas, index: number) {
   if ("title" in entry) return entry.title;
   return entry.status === "ready"
     ? entry.layout.title
@@ -164,7 +169,9 @@ function Overview() {
   const insets = useSafeAreaInsets();
   const { fontScale, width } = useWindowDimensions();
   const [selection, setSelection] = useState<string | null>(null);
-  const [sheet, setSheet] = useState<"canvases" | "library" | Target | null>(null);
+  const [sheet, setSheet] = useState<"canvases" | "library" | Target | { adding: string } | null>(
+    null,
+  );
   const stage = useRef<ScrollViewInstance>(null);
   const [dock, setDock] = useState(0);
   const register = useContext(SetToastDock);
@@ -172,7 +179,7 @@ function Overview() {
     () => (focused && dock ? register({ height: dock, openedOffset: 0 }) : undefined),
     [register, focused, dock],
   );
-  const { workspaceId, instance, refresh, recheck } = home;
+  const { workspaceId, instance, refresh, recheck, confirmFirst } = home;
   const current =
     active &&
     data?.isOpen() &&
@@ -181,23 +188,30 @@ function Overview() {
     data.instance === instance &&
     data.workspaceId === workspaceId &&
     active.workspaceId === workspaceId;
-  const entries = current && home.status === "ready" ? home.canvases : [];
-  const selected = selectedCanvas(entries, selection);
+  // What shows comes from what the phone last read. `selected` and `canvas` are the same canvas once the server has
+  // confirmed it, and everything that writes or opens the Room takes only those.
+  const entries = current ? home.drawn : [];
+  const drawn =
+    home.status === "ready" || selection === null
+      ? selectedCanvas(entries, selection)
+      : entries.find((entry) => entry.id === selection);
+  const selected =
+    current && home.status === "ready"
+      ? home.canvases.find((entry) => entry.id === drawn?.id)
+      : undefined;
   const canvas = selected?.status === "ready" ? selected : null;
   const [editing, edit] = useState<ReadyCanvas | null>(null);
-  const layout = (current && editing ? editing : canvas)?.layout;
-  const selectedId = canvas?.id;
+  const shownLayout = drawn?.status === "ready" ? drawn.layout : undefined;
+  const layout = current && editing ? editing.layout : shownLayout;
+  const selectedId = drawn?.status === "ready" ? drawn.id : undefined;
   useEffect(() => {
     if (selectedId) setSelection(selectedId);
   }, [selectedId]);
   const latest = useLatest(layout);
   const cards = useMemo(() => (layout ? shownCards(layout) : []), [layout]);
   const input = useMemo(
-    () =>
-      visible && layout && workspaceId && instance !== null
-        ? { workspaceId, instance, cards }
-        : null,
-    [visible, layout, cards, workspaceId, instance],
+    () => (layout && workspaceId && instance !== null ? { workspaceId, instance, cards } : null),
+    [layout, cards, workspaceId, instance],
   );
   const sources = useCanvasSources(input, setSheet);
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
@@ -217,7 +231,7 @@ function Overview() {
   const open = (cardId?: string) => {
     if (
       !visible ||
-      !canvas ||
+      !layout ||
       !workspaceId ||
       instance === null ||
       latest.current !== layout ||
@@ -227,8 +241,10 @@ function Overview() {
       return;
     // Safari presents from the top sheet. Keep Library mounted until the person returns.
     if (!cardId || sources.source(cardId).kind !== "browser") setSheet(null);
-    if (cardId !== undefined) sources.open(cardId);
-    else
+    if (cardId !== undefined) {
+      taps.cancel();
+      sources.open(cardId);
+    } else if (canvas)
       openRoom({
         workspaceId,
         instance,
@@ -252,7 +268,9 @@ function Overview() {
     open: captureFrom !== null,
     onClose: () => setCaptureFrom(null),
   });
-  const picker = typeof sheet === "object" ? sheet : null;
+  const picker = sheet !== null && typeof sheet === "object" && "roomId" in sheet ? sheet : null;
+  const adding =
+    sheet !== null && typeof sheet === "object" && "adding" in sheet ? sheet.adding : null;
   const loadingId =
     selected?.status === "loading" ? selected.id : home.status === "loading" ? selection : null;
   const widget = useAddWidget(
@@ -271,16 +289,52 @@ function Overview() {
   const create = useNewCanvas(writable && !widget.saving, home, widget.beginCreation, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
   const canCreate = create.canStart;
-  const more = entries.length > 1 || canCreate;
-  const title = selected ? nameOf(selected, entries.indexOf(selected)) : null;
-  const loading =
-    create.saving ||
-    widget.saving ||
-    choosingWorkspace ||
-    workspaces.status === "loading" ||
-    home.status === "loading" ||
-    selected?.status === "loading";
+  const confirming = home.status === "loading" || selected?.status === "loading";
+  const busy =
+    create.saving || widget.saving || choosingWorkspace || workspaces.status === "loading";
+  const loading = busy || confirming;
   const failure = home.status === "error" || selected?.status === "error";
+  // A new canvas is named after every other one, so it waits for them all.
+  const naming =
+    writable &&
+    !busy &&
+    (home.status === "loading" || home.canvases.some((entry) => entry.status === "loading"));
+  const more = entries.length > 1 || canCreate || naming;
+  const title = drawn ? nameOf(drawn, entries.indexOf(drawn)) : null;
+  const { report, clear } = useFailureReport();
+  const notice = "canvas-unconfirmed-" + instance;
+  const taps = useConfirmedTaps({
+    visible,
+    canvasId: drawn?.id ?? null,
+    confirmed: (control) =>
+      control === "create"
+        ? { ready: canCreate, checking: naming }
+        : { ready: canvas !== null, checking: confirming },
+    run(control) {
+      if (control === "create") create.start();
+      else if (control === "room") open();
+      else if (writable) edit(canvas);
+    },
+    fail() {
+      setSheet(null);
+      report(notice, words.unconfirmed, undefined, retry);
+    },
+    confirmFirst,
+  });
+  const confirmed = canvas !== null;
+  useEffect(() => (confirmed ? clear(notice) : undefined), [confirmed, clear, notice]);
+  useEffect(() => () => clear(notice), [clear, notice]);
+  useEffect(() => {
+    if (adding === null) return;
+    if (adding !== drawn?.id) setSheet(null);
+    else if (canvas) setSheet(writable ? targetOf(canvas) : "library");
+    else if (!confirming) setSheet("library");
+  }, [adding, drawn?.id, canvas, writable, confirming]);
+  const unreachable = useServerUnreachable() !== null;
+  const kept = useKeptContentProblem(
+    home.problem ?? (selected?.status === "error" ? selected.problem : null),
+    retry,
+  );
   const empty = data?.joined
     ? words.joined
     : home.problem === "offline"
@@ -326,7 +380,7 @@ function Overview() {
       <Pressable
         accessibilityRole="button"
         onPress={() => {
-          setCaptureFrom(picker ? "picker" : "library");
+          setCaptureFrom(picker || adding ? "picker" : "library");
           setSheet(null);
         }}
         android_ripple={ripple(theme)}
@@ -341,12 +395,13 @@ function Overview() {
         </Text>
       </Pressable>
     ) : null;
+  const room = { kind: taps.waiting === "room" ? "loading" : "room" } as const;
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
       {sheet === "library" ? captureRow : null}
       {layout ? (
         <>
-          <Widget compact source={{ kind: "room" }} onPress={() => open()} />
+          <Widget compact source={room} onPress={() => taps.tap("room")} />
           {cards
             .filter((c) => c.reference !== "room")
             .map((c) => (
@@ -393,15 +448,24 @@ function Overview() {
         </SpringPressable>
         <Menu />
       </View>
+      {kept && shownLayout && !unreachable ? (
+        <Strip
+          theme={theme}
+          icon="failed"
+          text={kept.text}
+          action={noticesWords.tryAgain}
+          onAction={retry}
+        />
+      ) : null}
       <ScrollView
         ref={stage}
-        key={selected?.id ?? selection ?? "empty"}
+        key={drawn?.id ?? selection ?? "empty"}
         contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
         <OfflineBand onRetry={retry} />
-        {loading ? (
+        {busy || (confirming && !shownLayout) ? (
           <HoldScreen />
-        ) : !canvas ? (
+        ) : !shownLayout ? (
           <View style={styles.empty}>
             {waitingForHome && workspaces.problem ? (
               <Text style={[styles.message, { color: theme.danger }]} accessibilityRole="alert">
@@ -416,10 +480,10 @@ function Overview() {
             )}
             {writable && unfinished ? (
               <ActionPill label={words.finish} onPress={() => create.finish(unfinished)} />
-            ) : canCreate && !selected ? (
+            ) : canCreate && !drawn ? (
               <ActionPill label={words.newCanvas} onPress={create.start} />
             ) : null}
-            {currentWorkspaceId && !data?.joined && (selected || !canCreate) ? (
+            {currentWorkspaceId && !data?.joined && (drawn || !canCreate) ? (
               <ActionPill label={noticesWords.tryAgain} onPress={retry} />
             ) : null}
             {!sampleBuild && data ? (
@@ -445,7 +509,7 @@ function Overview() {
               }}
             >
               {row.map((card) => {
-                const room = card.reference === "room";
+                const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
                 return (
                   <View
@@ -457,9 +521,9 @@ function Overview() {
                     }}
                   >
                     <Widget
-                      source={room ? { kind: "room" } : sources.source(card.id)}
+                      source={isRoom ? room : sources.source(card.id)}
                       sticky={card.sticky}
-                      onPress={() => open(room ? undefined : card.id)}
+                      onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
                     />
                   </View>
                 );
@@ -471,10 +535,10 @@ function Overview() {
             {writable &&
             data
               ?.state(views.files)
-              .value?.some((f) => f.path === inkPath(canvasFolder(canvas.id))) ? (
-              <ActionPill label={words.drawing} onPress={() => edit(canvas)} />
+              .value?.some((f) => f.path === inkPath(canvasFolder(drawn!.id))) ? (
+              <ActionPill label={words.drawing} onPress={() => taps.tap("arrange")} />
             ) : null}
-            <ActionPill label={words.room} onPress={() => open()} />
+            <ActionPill label={words.room} onPress={() => taps.tap("room")} />
           </View>
         )}
       </ScrollView>
@@ -507,23 +571,37 @@ function Overview() {
           ) : (
             <View />
           )}
-          {canvas && writable ? (
+          {shownLayout && writable ? (
             <SpringPressable
               accessibilityRole="button"
               accessibilityLabel={words.arrange}
-              onPress={() => edit(canvas)}
+              accessibilityState={{ busy: taps.waiting === "arrange" }}
+              onPress={() => taps.tap("arrange")}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.float, styles.circle, colors, pressOpacity(pressed)]}
             >
-              <Move size={22} color={theme.ink} />
+              {taps.waiting === "arrange" ? (
+                <ActivityIndicator color={theme.muted} />
+              ) : (
+                <Move size={22} color={theme.ink} />
+              )}
             </SpringPressable>
           ) : null}
-          {canvas || !sampleBuild ? (
+          {shownLayout || !sampleBuild ? (
             <SpringPressable
               accessibilityRole="button"
               accessibilityLabel={words.library}
               android_ripple={ripple(theme, false, theme.bg)}
-              onPress={() => setSheet(canvas && writable ? targetOf(canvas) : "library")}
+              onPress={() => {
+                taps.cancel();
+                if (canvas && writable) setSheet(targetOf(canvas));
+                else
+                  setSheet(
+                    drawn && shownLayout && writable && confirming
+                      ? { adding: drawn.id }
+                      : "library",
+                  );
+              }}
               style={({ pressed }) => [
                 styles.circle,
                 styles.add,
@@ -542,9 +620,10 @@ function Overview() {
         </View>
       ) : null}
       {captureFrom === "picker" ||
+      (visible && writable && adding !== null) ||
       (visible && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
         <AddWidget
-          checking={loadingId === picker?.id}
+          checking={adding !== null || loadingId === picker?.id}
           captureRow={captureRow}
           captureSheet={captureFrom === "picker" ? captureSheet : null}
           placed={placedKeys(cards, sources.target)}
@@ -564,22 +643,27 @@ function Overview() {
         >
           {sheet === "canvases" ? (
             <ScrollView contentContainerStyle={styles.list}>
-              {canCreate ? (
+              {canCreate || naming ? (
                 <Pressable
                   accessibilityRole="button"
-                  onPress={create.start}
+                  accessibilityState={{ busy: taps.waiting === "create" }}
+                  onPress={() => taps.tap("create")}
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
                 >
                   <Text style={[styles.label, { color: theme.ink }]}>{words.newCanvas}</Text>
-                  <Plus size={22} color={theme.ink} />
+                  {taps.waiting === "create" ? (
+                    <ActivityIndicator color={theme.muted} />
+                  ) : (
+                    <Plus size={22} color={theme.ink} />
+                  )}
                 </Pressable>
               ) : null}
               {entries.map((entry, i) => (
                 <Pressable
                   key={entry.id}
                   accessibilityRole="button"
-                  accessibilityState={{ selected: entry === selected }}
+                  accessibilityState={{ selected: entry === drawn }}
                   onPress={() => {
                     haptics.tick();
                     setSelection(entry.id);
@@ -589,7 +673,7 @@ function Overview() {
                   style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
                 >
                   <Text style={[styles.label, { color: theme.ink }]}>{nameOf(entry, i)}</Text>
-                  {entry === selected ? <Check size={22} color={theme.ink} /> : null}
+                  {entry === drawn ? <Check size={22} color={theme.ink} /> : null}
                 </Pressable>
               ))}
             </ScrollView>

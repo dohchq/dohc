@@ -15,7 +15,10 @@ const inactive = {
   open: (_id: string) => {},
   refresh: () => {},
 };
-/** Pass null unless the connected owner canvas is ready. Keep the input stable while the same layout is visible. */
+/**
+ * Pass null unless an owner canvas is drawn. Keep the input stable while the same layout is drawn. Behind an alert or
+ * another screen it asks the server nothing, and its widgets keep the names they last had.
+ */
 export function useCanvasSources(
   canvas: Canvas | null,
   setSheet: (value: null) => void,
@@ -29,7 +32,7 @@ export function useCanvasSources(
   const files = useView(visible && canvas ? views.files : null).state.value;
   const [, changed] = useReducer((n) => n + 1, 0);
   const actions = useMemo(() => {
-    if (!visible || !data || !signIn || !canvas) return null;
+    if (!data || !signIn || !canvas) return null;
     const lists = collections?.workspaceId === canvas.workspaceId;
     return canvasSources(
       canvas,
@@ -49,15 +52,17 @@ export function useCanvasSources(
         },
         browserFailure: (retry) =>
           report("canvas-browser", canvasWords.browserFailed, undefined, retry),
+        openFailed: (name, retry) =>
+          report("canvas-browser", canvasWords.widgetFailed(name), undefined, retry),
       },
       changed,
     );
-  }, [visible, data, signIn, canvas, apps, collections, openList, push, clear, report, setSheet]);
+  }, [data, signIn, canvas, apps, collections, openList, push, clear, report, setSheet]);
   useLayoutEffect(() => () => clear("canvas-browser"), [actions, clear]);
-  useLayoutEffect(() => actions?.start(), [actions]);
+  useLayoutEffect(() => (visible ? actions?.start() : undefined), [actions, visible]);
   useLayoutEffect(() => {
-    void actions?.refresh();
-  }, [actions, files, reach]);
+    if (visible) void actions?.refresh();
+  }, [actions, visible, files, reach]);
   // Read only for a canvas that shows one: its cards draw again with the names.
   useView(actions?.placesDocumentCollection() ? views.documentCollections : null);
   return actions ?? inactive;

@@ -9,6 +9,8 @@ import {
 } from "@dohc/workspace-contracts/canvas";
 import { expect, expectTypeOf, it, vi } from "vitest";
 import { createServerClient } from "../../server/client";
+import { createCacheRows } from "../../server/cacheRows";
+import { keptDisk } from "../../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import {
   cacheScope,
@@ -288,6 +290,119 @@ it("shows an unfinished canvas after its creation's reply is lost, which no feed
   data.stop();
 });
 
+const drawing = [{ id, status: "ready", layout }];
+
+/** A phone with the canvas saved, launched again from the same disk. */
+async function relaunched(prepare?: (f: ReturnType<typeof fixture>) => void) {
+  const disk = keptDisk().cache;
+  const f = fixture();
+  const launch = () => {
+    const rows = createCacheRows(disk.launch());
+    const data = createWorkspaceData({
+      signIn: f.signIn,
+      workspaceId: "home",
+      cache: createReadCache(rows),
+    });
+    const model = connectedCanvases(data, f.signIn);
+    const close = model.subscribe(() => {});
+    return { data, model, close, rows, snapshot: model.snapshot };
+  };
+  const first = launch();
+  await expect.poll(() => first.snapshot().canvases[0]?.status).toBe("ready");
+  first.close();
+  first.data.stop();
+  await first.rows.flush();
+  prepare?.(f);
+  f.server.calls.length = 0;
+  return { ...f, ...launch(), launch, paths: () => f.server.calls.map((c) => c.path) };
+}
+
+it("draws a saved canvas while every read waits, and confirms nothing from it", async () => {
+  const held = deferred<Answer>();
+  const phone = await relaunched(({ server }) => {
+    for (const read of ["listFiles", "groupsFull", "readText"])
+      server.on("POST", prefix + read, () => held.promise);
+  });
+  await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+  expect(phone.snapshot()).toMatchObject({ status: "loading", canvases: [] });
+  expect(nextCanvasTitle(phone.snapshot())).toBeNull();
+  // The layout waits for both listings, so a tap still finds a free visit on the server.
+  expect(phone.paths().sort()).toEqual([prefix + "groupsFull", prefix + "listFiles"]);
+  const pin = { workspaceId: "home", instance: phone.data.instance, canvasId: id };
+  const room = { ...pin, groupId: group.id, roomId: "stable", channelName: "Original" };
+  expect(roomBinding(room, phone.snapshot())).toBeNull();
+  phone.close();
+  phone.data.stop();
+});
+
+it("never writes to a saved canvas the server has not confirmed", async () => {
+  const phone = await relaunched(({ server }) => {
+    server.on("POST", prefix + "readText", "offline");
+  });
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("error");
+  expect(phone.snapshot().drawn).toEqual(drawing);
+  expect(nextCanvasTitle(phone.snapshot())).toBeNull();
+  expect((await changeWidget(phone.data, phone.signIn, add)).status).toBe("refused");
+  expect(phone.paths()).not.toContain(arrange);
+  phone.close();
+  phone.data.stop();
+});
+
+it("confirms a saved canvas without drawing it again, then draws an edit made elsewhere", async () => {
+  const phone = await relaunched();
+  await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+  const drawn = phone.snapshot().drawn[0];
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  expect(phone.snapshot().drawn[0]).toBe(drawn);
+  const edit = deferred<Answer>();
+  phone.server.on("POST", prefix + "readText", () => edit.promise);
+  phone.data.invalidate(views.canvas(id, "a"));
+  expect(phone.snapshot().canvases).toEqual([{ id, status: "loading" }]);
+  expect(phone.snapshot().drawn[0]).toBe(drawn);
+  edit.resolve(read({ ...layout, title: "Moved" }));
+  await expect.poll(() => phone.snapshot().drawn).toMatchObject([{ layout: { title: "Moved" } }]);
+  phone.close();
+  phone.data.stop();
+});
+
+it.each([
+  ["its Room is gone", "groupsFull", chats()],
+  ["its Room is archived", "groupsFull", chats({ ...group, archived: true })],
+  ["its folder is no longer shared", "groupsFull", chats({ ...group, fileFolder: null })],
+  ["its file is gone", "listFiles", op({ ok: true, files: [] })],
+])(
+  "takes a saved canvas away once %s, before its layout answers",
+  async (_why, listing, answer) => {
+    const confirmed = deferred<Answer>();
+    const phone = await relaunched(({ server }) => {
+      server.on("POST", prefix + listing, () => confirmed.promise);
+      server.on("POST", prefix + "readText", () => deferred<Answer>().promise);
+    });
+    await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+    confirmed.resolve(answer);
+    await expect.poll(() => phone.snapshot().status).toBe("ready");
+    expect(phone.snapshot().drawn.filter((entry) => entry.status === "ready")).toEqual([]);
+    phone.close();
+    phone.data.stop();
+  },
+);
+
+it("removes a saved canvas from screen and disk when the phone loses access", async () => {
+  const phone = await relaunched(({ server }) => {
+    server.on("POST", prefix + "listFiles", { status: 404 });
+  });
+  await expect.poll(() => phone.snapshot().status).toBe("unavailable");
+  expect(phone.snapshot().drawn).toEqual([]);
+  phone.close();
+  await phone.rows.flush();
+  phone.server.on("POST", prefix + "listFiles", () => deferred<Answer>().promise);
+  const again = phone.launch();
+  await expect.poll(() => again.data.state(views.files).loading).toBe(true);
+  expect(again.snapshot().drawn).toEqual([]);
+  again.close();
+  again.data.stop();
+});
+
 it("hides a deleted canvas and observes its restoration without a listing change", async () => {
   const { open, server } = fixture();
   const { model, rows } = open();
@@ -402,7 +517,7 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
       .entries(cacheScope(signIn, "home"))
       .map((entry) => entry.view.id)
       .sort(),
-  ).toEqual(["chats", "files"]);
+  ).toEqual([`canvas:${id}:a`, "chats", "files"]);
   const observed = vi.fn();
   first.data.subscribeFeed(() => observed(first.model.snapshot().status));
   first.data.stop();
@@ -413,6 +528,7 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
   const next = open();
   expect(next.model.snapshot().status).toBe("loading");
   expect(next.rows()).toEqual([]);
+  expect(nextCanvasTitle(next.model.snapshot())).toBeNull();
   held.resolve(chats(group));
   await expect.poll(() => next.rows()[0]?.status).toBe("ready");
   expect(next.data.instance).not.toBe(first.data.instance);

@@ -36,7 +36,10 @@ export function canvasRows(cards: readonly CanvasCard[], width: number, fontScal
   return rows;
 }
 
-export function selectedCanvas(entries: readonly ConnectedCanvas[], id: string | null) {
+export function selectedCanvas<T extends Pick<ConnectedCanvas, "id" | "status">>(
+  entries: readonly T[],
+  id: string | null,
+): T | undefined {
   return (
     entries.find((entry) => entry.id === id) ??
     entries.find((entry) => entry.status === "ready") ??
