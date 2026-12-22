@@ -70,8 +70,8 @@
 .cloud:nth-of-type(1) { top: 15%; }
 .cloud:nth-of-type(2) { top: 47%; width: 10vw; animation-duration: 230s; animation-delay: -175s; }
 .cloud:nth-of-type(3) { top: 30%; width: 7vw; min-width: 70px; animation-duration: 290s; animation-delay: -120s; }
-.stars, .shooting, .beam { display: none; }
-[data-theme='dark'] :is(.stars, .shooting, .beam) { display: block; }
+.stars, .shooting, .headlight { display: none; }
+[data-theme='dark'] :is(.stars, .shooting, .headlight) { display: block; }
 .stars { position: absolute; top: 0; left: 0; width: 3px; height: 3px; color: #fff6dd; box-shadow: 8vw 9vw, 21vw 3vw, 33vw 13vw, 47vw 2vw, 61vw 7vw, 72vw 3vw, 91vw 11vw, 15vw 17vw; animation: twinkle 5s ease-in-out infinite; }
 .stars + .stars { box-shadow: 4vw 4vw, 13vw 12vw, 28vw 7vw, 40vw 9vw, 55vw 4vw, 67vw 12vw, 79vw 14vw, 96vw 5vw; animation-delay: -2.5s; }
 .shooting { position: absolute; top: 12%; left: 34%; width: 90px; height: 3px; background: linear-gradient(90deg, transparent, #fff6dd); rotate: 24deg; opacity: 0; animation: shoot 17s linear 4s infinite; }
@@ -79,8 +79,8 @@
 .smoke i { position: absolute; inset: 0; background: var(--smoke); opacity: 0; animation: puff 6s steps(14) infinite; }
 .smoke i:nth-child(2) { animation-delay: -2s; }
 .smoke i:nth-child(3) { animation-delay: -4s; }
-.beam { position: absolute; left: 60.5%; top: 60.5%; width: 14.5%; height: 13%; pointer-events: none; opacity: .5; background: linear-gradient(258deg, #ffe7a3d9, #ffe7a300 82%); clip-path: polygon(100% 8%, 100% 22%, 0 100%, 0 34%); transition: opacity .4s; }
-.scene:has(.garage:is(:hover, :focus-visible)) .beam { opacity: 1; }
+.headlight { position: absolute; left: 60.5%; top: 60.5%; width: 14.5%; height: 13%; pointer-events: none; opacity: .5; background: linear-gradient(258deg, #ffe7a3d9, #ffe7a300 82%); clip-path: polygon(100% 8%, 100% 22%, 0 100%, 0 34%); transition: opacity .4s; }
+.scene:has(.garage:is(:hover, :focus-visible)) .headlight { opacity: 1; }
 @keyframes drift { from { transform: translateX(-20vw); } to { transform: translateX(105vw); } }
 @keyframes twinkle { 50% { opacity: .15; } }
 @keyframes shoot { 0%, 100% { opacity: 0; transform: none; } 1% { opacity: 1; } 5% { opacity: 0; transform: translateX(26vw); } }
@@ -138,7 +138,7 @@
   .scene { background-image: var(--sky-small); }
   .garage { left: 56%; top: 67%; width: 32%; height: 18%; }
   .smoke { left: 76.6%; top: 65.2%; width: 2.6%; }
-  .beam { left: 24%; top: 79.6%; width: 34%; height: 8%; }
+  .headlight { left: 24%; top: 79.6%; width: 34%; height: 8%; }
   .cloud { width: 34vw; }
   h1 { font-size: clamp(34px, 10.2vw, 56px); line-height: 1.03; }
   .hero p { max-width: 23em; font-size: 16px; padding-inline: 4px; margin-top: 18px; }

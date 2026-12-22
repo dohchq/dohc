@@ -10,7 +10,8 @@ export function fitCanvas(shell: HTMLElement): void {
   const plane = shell.querySelector<HTMLElement>(".cx-plane");
   if (!plane) return;
   let [x, y, zoom] = [16, 62, 1];
-  if (shell.clientWidth > 720) {
+  // The phone layout needs no measuring, so the page can still be loading here.
+  if (!matchMedia("(max-width: 720px)").matches) {
     let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const card of plane.querySelectorAll<HTMLElement>(".cx-card")) {
       const [cx, cy, cw, ch] = ["--x", "--y", "--w", "--h"].map((name) =>

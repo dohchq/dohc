@@ -81,7 +81,7 @@ function guestBoard(guests: readonly Guest[], place: string) {
           ]
         : [],
     );
-    return `<section data-column="${esc(status)}"><h4 data-is="${statusKey(status)}">${esc(status)}<b>${cards.length}</b></h4>${cards.join("")}</section>`;
+    return `<section data-column="${esc(status)}"><h3 data-is="${statusKey(status)}">${esc(status)}<b>${cards.length}</b></h3>${cards.join("")}</section>`;
   }).join("")}</div>`;
 }
 
@@ -127,7 +127,7 @@ function room(messages: readonly Message[], place: string) {
 function note(widget: Widget) {
   const [title, ...lines] = widget.lines ?? [];
   const body = title
-    ? `<h3>${esc(title)}</h3><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
+    ? `<h2>${esc(title)}</h2><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
     : "";
   return `<div class="cx-note" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(widget.title)}" spellcheck="false" data-placeholder="${esc(words.newNote)}">${body}</div>`;
 }

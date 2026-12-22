@@ -206,7 +206,7 @@
 
 .cx-note { min-height: 100%; padding: 18px 20px; font-size: 15px; line-height: 1.5; cursor: text; user-select: text; outline: none; }
 .cx-note:empty::before { content: attr(data-placeholder); color: var(--cx-muted); }
-.cx-note h3 { font-size: 21px; font-weight: 650; letter-spacing: -.045em; line-height: 1.2; margin-bottom: 10px; }
+.cx-note h2 { font-size: 21px; font-weight: 650; letter-spacing: -.045em; line-height: 1.2; margin-bottom: 10px; }
 .cx-note ul { list-style: none; }
 .cx-note li { padding-block: 4px; }
 .cx-photo { display: block; width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; }
@@ -236,7 +236,7 @@
 [data-face='2'] { background: #c3b7f2; }
 [data-face='3'] { background: #a8d3f0; }
 [data-face='4'] { background: #f5b1a2; }
-.cx-table select, .cx-board h4 {
+.cx-table select, .cx-board h3 {
   --tone: light-dark(#8a5a00, #ffd28a);
   border-radius: 8px;
   color: var(--tone);
@@ -245,7 +245,7 @@
   font-weight: 570;
 }
 .cx-table select { appearance: none; border: 0; padding: 4px 9px; cursor: pointer; }
-.cx .cx-table select, .cx-board h4 { color: var(--tone); }
+.cx .cx-table select, .cx-board h3 { color: var(--tone); }
 .cx-table option { color: var(--cx-ink); background: var(--cx-card); }
 [data-is='going'] { --tone: light-dark(#14654a, #96dcbd) !important; }
 [data-is='cantcome'] { --tone: light-dark(#9c3326, #ffb3a4) !important; }
@@ -259,7 +259,7 @@
 .cx-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-height: 100%; padding: 8px; }
 .cx-board section { padding: 5px; border-radius: 13px; background: color-mix(in srgb, var(--cx-ink) 4%, transparent); }
 .cx-board section[data-over] { background: color-mix(in srgb, var(--cx-accent) 15%, transparent); }
-.cx-board h4 { display: flex; justify-content: space-between; margin-bottom: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; }
+.cx-board h3 { display: flex; justify-content: space-between; margin-bottom: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; }
 .cx-board button { display: flex; align-items: center; width: 100%; margin-bottom: 5px; padding: 5px 9px; border: 1px solid var(--cx-line); border-radius: 11px; background: var(--cx-card); text-align: left; font-weight: 570; cursor: grab; touch-action: none; }
 .cx-board button[data-lift] { position: relative; z-index: 3; pointer-events: none; box-shadow: 0 10px 22px -8px var(--cx-depth); rotate: 2deg; }
 .cx-board small { display: block; font-weight: 450; font-size: 12px; color: var(--cx-muted); }
@@ -351,7 +351,7 @@
   .cx-board { gap: 5px; padding: 8px; }
   .cx-board button { padding: 7px 5px; }
   .cx-board .cx-face { display: none; }
-  .cx-board h4 { padding-inline: 6px; font-size: 12px; }
+  .cx-board h3 { padding-inline: 6px; font-size: 12px; }
   /* 16px keeps iOS from zooming in when the field takes focus. */
   .cx-room input, .cx-note { font-size: 16px !important; }
 }

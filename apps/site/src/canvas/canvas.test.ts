@@ -16,6 +16,7 @@ const card = (id: string) => `.cx [data-widget="${id}"]`;
 // The page as the build writes it, with the scripts that run on it.
 beforeEach(async () => {
   vi.resetModules();
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
