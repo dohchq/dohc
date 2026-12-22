@@ -5,17 +5,17 @@ use crate::records::{
     DeleteResult, DeleteTextFile, RenameResult, TextSnapshot, WriteResult, WriteText,
 };
 use crate::store::{
-    VersionedTextStore, delete_text_in_tx, get_version, hash_author_fields, hash_fields,
-    hash_optional_text_fields, is_large_content, lookup_request, moment_exists, next_moment_order,
-    record_request, refuse_large_content_at_text_path, require_unarchived_version,
-    validate_delete_input, validate_identifier, validate_moment_id, validate_moment_metadata,
-    validate_path, validate_write_input, version_is_active, write_revived_text_in_tx,
-    write_text_in_tx,
+    VersionedTextStore, delete_text_in_tx, get_moment, get_version, hash_author_fields,
+    hash_fields, hash_optional_text_fields, is_large_content, lookup_request, moment_exists,
+    next_moment_order, record_request, refuse_large_content_at_text_path,
+    require_unarchived_version, validate_delete_input, validate_identifier, validate_moment_id,
+    validate_moment_metadata, validate_path, validate_write_input, version_is_active,
+    write_revived_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     FaultInjector, MaterializationJobSpec, Preimage, StorageError, TxnOutcome, enqueue_delete_job,
-    enqueue_job, has_binary_blob, put_binary_blob_verified, track_large_file,
+    enqueue_job, has_binary_blob, is_large_file, put_binary_blob_verified, track_large_file,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -995,6 +995,20 @@ impl VersionedTextStore<'_> {
                                 &binary_input,
                                 revived.is_some(),
                             )?;
+                            // A tracked file stays tracked in the version it is chosen for.
+                            if let Some(incoming) = &conflict.incoming.binary_object_id
+                                && is_large_file(tx, &conflict.workspace_id, incoming)?
+                            {
+                                let written = get_moment(
+                                    tx,
+                                    &conflict.workspace_id,
+                                    &input.write_moment_id,
+                                )?
+                                .ok_or(DomainError::StateCorrupt {
+                                    reason: "binary resolve moment vanished within its transaction",
+                                })?;
+                                track_large_file(tx, &conflict.workspace_id, &written.object_id)?;
+                            }
                             binary_write = Some(BinaryResolveWrite {
                                 path: destination,
                                 binary_sha256,

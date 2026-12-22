@@ -4,8 +4,9 @@
 use dohc_engine_domain::{
     CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CreateNamedVersion, DomainError,
     DuplicateFile, ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MergeTextFileFromVersion,
-    MergeTextFileResult, MomentRecord, NoFaults, RenameTextFile, VersionedTextStore, WriteBinary,
-    duplicate_file_in_tx, write_published_binary_in_tx,
+    MergeTextFileResult, MomentRecord, NoFaults, RenameTextFile, ResolveConflictKind,
+    ResolveTextConflict, VersionedTextStore, WriteBinary, duplicate_file_in_tx,
+    write_published_binary_in_tx,
 };
 use dohc_engine_storage::{
     EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts, put_binary_blob,
@@ -134,6 +135,28 @@ fn rename(store: &mut EngineStore, from: &str, to: &str, now_ms: i64) {
     VersionedTextStore::new(store)
         .rename_text_file(&renaming(from, to, now_ms), &NoFaults)
         .unwrap();
+}
+
+fn merge(store: &mut EngineStore) -> Result<MergeTextFileResult, DomainError> {
+    VersionedTextStore::new(store).merge_text_file_from_version_with(
+        &MergeTextFileFromVersion {
+            workspace_id: WS.into(),
+            target_version_id: "main".into(),
+            source_version_id: "draft".into(),
+            path: PATH.into(),
+            object_id: "object-merge".into(),
+            moment_id: "merge".into(),
+            request_id: None,
+            conflict_id: "conflict".into(),
+            metadata_origin: "merge".into(),
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms: 20,
+        },
+        &NoFaults,
+        |_, _| Ok(()),
+    )
 }
 
 fn duplicate(to: &str) -> DuplicateFile {
@@ -346,27 +369,7 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
         let (_scratch, mut store) = enabled_store();
         fork(&mut store);
         track_in(&mut store, "draft", &content(length, 1));
-        let merged = VersionedTextStore::new(&mut store)
-            .merge_text_file_from_version_with(
-                &MergeTextFileFromVersion {
-                    workspace_id: WS.into(),
-                    target_version_id: "main".into(),
-                    source_version_id: "draft".into(),
-                    path: PATH.into(),
-                    object_id: "object-merge".into(),
-                    moment_id: "merge".into(),
-                    request_id: None,
-                    conflict_id: "conflict".into(),
-                    metadata_origin: "merge".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 20,
-                },
-                &NoFaults,
-                |_, _| Ok(()),
-            )
-            .unwrap();
+        let merged = merge(&mut store).unwrap();
         assert!(matches!(merged, MergeTextFileResult::BinaryWrite { .. }));
         assert!(is_tracked(&store, "object-merge"));
         capture(&mut store, PATH, &content(LARGE, 2), 100).unwrap();
@@ -377,6 +380,45 @@ fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
             })
             .unwrap();
         capture(&mut store, "copy.mov", &content(LARGE, 3), 120).unwrap();
+    }
+}
+
+#[test]
+fn a_file_chosen_in_a_conflict_is_tracked_at_any_size() {
+    for length in [9, LARGE] {
+        let (_scratch, mut store) = enabled_store();
+        fork(&mut store);
+        capture(&mut store, PATH, &content(9, 1), 14).unwrap();
+        track_in(&mut store, "draft", &content(length, 2));
+        let merged = merge(&mut store).unwrap();
+        assert!(matches!(merged, MergeTextFileResult::Conflict { .. }));
+        VersionedTextStore::new(&mut store)
+            .resolve_text_conflict_with(
+                &ResolveTextConflict {
+                    workspace_id: WS.into(),
+                    conflict_id: "conflict".into(),
+                    resolution: ResolveConflictKind::ApplyIncoming,
+                    object_id: "object-resolved".into(),
+                    write_moment_id: "resolved".into(),
+                    delete_moment_id: "resolved-delete".into(),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 30,
+                    request_id: None,
+                    conflict_answer_budget_bytes: usize::MAX,
+                },
+                &NoFaults,
+                |_, _, _| Ok(()),
+                |_, _, ()| Ok(()),
+            )
+            .unwrap();
+        let (object_id, bytes) = head(&mut store, "main", PATH);
+        assert_eq!(bytes, content(length, 2));
+        assert!(is_tracked(&store, &object_id));
+        capture(&mut store, PATH, &content(LARGE, 3), 100).unwrap();
+        assert_eq!(head(&mut store, "main", PATH).1, content(LARGE, 3));
     }
 }
 
