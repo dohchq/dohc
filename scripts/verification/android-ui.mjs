@@ -485,6 +485,9 @@ for (const mode of ["light", "dark"]) {
   shell(`cmd uimode night ${mode === "dark" ? "yes" : "no"}`);
   shell(`am force-stop ${app}`);
   for (const [name, link, label] of screens) {
+    // After uiautomator has read a page, as the canvas step just did, the emulator's WebView can give it a later page as
+    // an empty editor, though the page is drawn and has its words. A freshly started app has not done that.
+    if (name === "page") shell(`am force-stop ${app}`);
     shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
     const missing = await waitFor(label);
     // What the check last read, to see why a label it waited for was missing.
